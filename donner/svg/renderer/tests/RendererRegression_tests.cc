@@ -10181,12 +10181,13 @@ TEST_F(RendererRegressionTests, PaintServerTemplateTransformInheritanceAndHrefPr
 enum class TemplatedPaintServer { Linear, Radial, Pattern };
 
 /// An 80x80 rect painted by `#derived`, which has \p derivedAttributes and \p derivedChildren. Its
-/// template `#base` has a transform that is visible in the result.
+/// template `#base` has a transform that is visible in the result. Colors change only at pixel
+/// edges or in one step, so that plain shapes can draw the same picture.
 std::string TemplatedPaintServerDocument(TemplatedPaintServer kind,
                                          std::string_view derivedAttributes,
                                          std::string_view siblings = "") {
   constexpr std::string_view kStops =
-      R"svg(<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>)svg";
+      R"svg(<stop offset="0.5" stop-color="red"/><stop offset="0.5" stop-color="blue"/>)svg";
   std::string_view element;
   std::string base;
   switch (kind) {
@@ -10197,7 +10198,7 @@ std::string TemplatedPaintServerDocument(TemplatedPaintServer kind,
       break;
     case TemplatedPaintServer::Radial:
       element = "radialGradient";
-      base = R"svg(<radialGradient id="base" gradientTransform="scale(0.5 1)">)svg";
+      base = R"svg(<radialGradient id="base" gradientTransform="translate(0.25 0)">)svg";
       base += kStops;
       break;
     case TemplatedPaintServer::Pattern:
@@ -10219,13 +10220,45 @@ struct TemplatedPaintServerKind {
   const char* name;
   TemplatedPaintServer kind;
   const char* attribute;
+  /// Contents of 80x80 documents that draw what \ref TemplatedPaintServerDocument draws when the
+  /// transform of `#derived` comes from the template, is the identity, or is `scale(0.5)`.
+  const char* fromTemplate;
+  const char* identity;
+  const char* halfScale;
 };
 
 constexpr TemplatedPaintServerKind kTemplatedPaintServers[] = {
-    {"linear", TemplatedPaintServer::Linear, "gradientTransform"},
-    {"radial", TemplatedPaintServer::Radial, "gradientTransform"},
-    {"pattern", TemplatedPaintServer::Pattern, "patternTransform"},
+    {"linear", TemplatedPaintServer::Linear, "gradientTransform",
+     R"svg(<rect width="80" height="80" fill="blue"/><path d="M0 0h80v40H0z" fill="red"/>)svg",
+     R"svg(<rect width="80" height="80" fill="blue"/><path d="M0 0h40v80H0z" fill="red"/>)svg",
+     R"svg(<rect width="80" height="80" fill="blue"/><path d="M0 0h20v80H0z" fill="red"/>)svg"},
+    {"radial", TemplatedPaintServer::Radial, "gradientTransform",
+     R"svg(<radialGradient id="g" cx="0.75"><stop offset="0.5" stop-color="red"/>
+               <stop offset="0.5" stop-color="blue"/></radialGradient>
+             <rect width="80" height="80" fill="url(#g)"/>)svg",
+     R"svg(<radialGradient id="g"><stop offset="0.5" stop-color="red"/>
+               <stop offset="0.5" stop-color="blue"/></radialGradient>
+             <rect width="80" height="80" fill="url(#g)"/>)svg",
+     R"svg(<radialGradient id="g" cx="0.25" cy="0.25" r="0.25"><stop offset="0.5" stop-color="red"/>
+               <stop offset="0.5" stop-color="blue"/></radialGradient>
+             <rect width="80" height="80" fill="url(#g)"/>)svg"},
+    {"pattern", TemplatedPaintServer::Pattern, "patternTransform",
+     R"svg(<rect width="80" height="80" fill="orange"/>
+             <path d="M5 0h10v80H5zM25 0h10v80H25zM45 0h10v80H45zM65 0h10v80H65z" fill="green"/>)svg",
+     R"svg(<rect width="80" height="80" fill="orange"/>
+             <path d="M0 0h10v80H0zM20 0h10v80H20zM40 0h10v80H40zM60 0h10v80H60z" fill="green"/>)svg",
+     R"svg(<rect width="80" height="80" fill="orange"/>
+             <path stroke="green" stroke-width="5"
+                   d="M2.5 0v80M12.5 0v80M22.5 0v80M32.5 0v80M42.5 0v80M52.5 0v80M62.5 0v80M72.5 0v80"/>)svg"},
 };
+
+/// Renders an 80x80 document with \p content.
+RendererBitmap Render80(std::string_view content, RendererBackend backend) {
+  SVGDocument document =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">)svg" +
+               std::string(content) + "</svg>");
+  return RenderDocumentWithBackend(document, backend);
+}
 
 // SVG 2 sections 14.1.1 and 14.3 with CSS Transforms 1: an attribute without transform functions
 // maps to `transform: none`, which does not specify a transform for the template to lose to.
@@ -10254,7 +10287,12 @@ TEST_F(RendererRegressionTests, PaintServerTransformWithoutFunctionsUsesTheTempl
       const RendererBitmap inherited = render("");
       const RendererBitmap identity =
           render(std::string(server.attribute) + R"svg(="matrix(1 0 0 1 0 0)")svg");
-      EXPECT_THAT(IdentityMismatchCount(inherited, identity, server.name), testing::Gt(0));
+      editor::tests::CompareBitmapToBitmap(inherited, Render80(server.fromTemplate, backend),
+                                           std::string(server.name) + "_from_template",
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(identity, Render80(server.identity, backend),
+                                           std::string(server.name) + "_identity",
+                                           editor::tests::PixelmatchIdentityParams());
 
       for (const ValueCase& value : kValues) {
         const std::string label = std::string(server.name) + "_" + value.name;
@@ -10281,7 +10319,12 @@ TEST_F(RendererRegressionTests, PaintServerTransformBecomesEmptyAtRuntime) {
       const std::string own = std::string(server.attribute) + R"svg(="scale(0.5)")svg";
       SVGDocument document = ParseSvg(TemplatedPaintServerDocument(server.kind, own));
       const RendererBitmap overridden = RenderDocumentWithBackend(document, backend);
-      EXPECT_THAT(IdentityMismatchCount(inherited, overridden, server.name), testing::Gt(0));
+      editor::tests::CompareBitmapToBitmap(inherited, Render80(server.fromTemplate, backend),
+                                           std::string(server.name) + "_inherited",
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(overridden, Render80(server.halfScale, backend),
+                                           std::string(server.name) + "_overridden",
+                                           editor::tests::PixelmatchIdentityParams());
 
       SVGElement derived = document.querySelector("#derived").value();
       derived.setAttribute(xml::XMLQualifiedNameRef(server.attribute), "");
@@ -10316,7 +10359,13 @@ TEST_F(RendererRegressionTests, PaintServerTransformAnimationReplacesTheTemplate
     };
     const RendererBitmap inherited = render("");
     const RendererBitmap animated = render(R"svg(gradientTransform="scale(0.5)")svg");
-    EXPECT_THAT(IdentityMismatchCount(inherited, animated, "animated"), testing::Gt(0));
+    const TemplatedPaintServerKind& linear = kTemplatedPaintServers[0];
+    editor::tests::CompareBitmapToBitmap(inherited, Render80(linear.fromTemplate, backend),
+                                         "animation_inherited",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(animated, Render80(linear.halfScale, backend),
+                                         "animation_active",
+                                         editor::tests::PixelmatchIdentityParams());
 
     SVGDocument document = ParseSvg(TemplatedPaintServerDocument(
         TemplatedPaintServer::Linear, R"svg(gradientTransform="")svg", kAnimation));
