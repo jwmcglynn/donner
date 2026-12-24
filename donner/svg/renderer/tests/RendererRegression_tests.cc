@@ -11903,6 +11903,142 @@ TEST_F(RendererRegressionTests, PatternTilePercentagesFollowTheRootViewBox) {
   }
 }
 
+/// The pattern `#p` with the given attributes, whose content covers 64 units.
+std::string WhitePattern(std::string_view attributes) {
+  return R"(<pattern id="p" )" + std::string(attributes) +
+         R"svg(><rect width="64" height="64" fill="white"/></pattern>)svg";
+}
+
+/// A square of 64 units that is painted with \p paint, below a smaller white one that is always
+/// there.
+RendererBitmap RenderSquareWithPaint(const std::string& defs, const std::string& paint) {
+  return RenderIn64UnitViewBox(defs, R"(<rect width="64" height="64" )" + paint +
+                                         R"svg(/><rect x="24" y="24" width="16" height="16"
+                                           fill="white"/>)svg");
+}
+
+// SVG 2 section 14.3: the initial value of `width` and `height` of a pattern is 0, and a pattern
+// with a size of 0 applies no paint. As for an explicit 0, a fallback color is used, which the
+// specification leaves open and Chromium does.
+TEST_F(RendererRegressionTests, PatternWithoutASizeAppliesNoPaint) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view templatePattern = "";
+  };
+  constexpr Case kCases[] = {
+      {"no_size", ""},
+      {"no_size_user_space", R"(patternUnits="userSpaceOnUse")"},
+      {"no_size_view_box", R"(viewBox="0 0 64 64")"},
+      {"no_size_view_box_user_space", R"(patternUnits="userSpaceOnUse" viewBox="0 0 64 64")"},
+      {"only_width", R"(width="1")"},
+      {"only_width_user_space", R"(patternUnits="userSpaceOnUse" width="64")"},
+      {"only_width_view_box", R"(width="1" viewBox="0 0 64 64")"},
+      {"only_height", R"(height="1")"},
+      {"only_height_user_space", R"(patternUnits="userSpaceOnUse" height="64")"},
+      {"no_size_in_template", R"(href="#t")", R"(<pattern id="t"/>)"},
+      {"only_width_in_template", R"(href="#t")", R"(<pattern id="t" width="1"/>)"},
+      {"zero_size", R"(width="0" height="0")"},
+      {"zero_width_only", R"(width="0")"},
+      {"zero_width_in_template", R"(href="#t" height="1")", R"(<pattern id="t" width="0"/>)"},
+  };
+  const std::pair<std::string, std::string> paints[] = {
+      {R"svg(fill="url(#p)")svg", R"(fill="none")"},
+      {R"svg(fill="url(#p) blue")svg", R"(fill="blue")"},
+      {R"svg(fill="none" stroke-width="16" stroke="url(#p)")svg", R"(fill="none")"},
+      {R"svg(fill="none" stroke-width="16" stroke="url(#p) blue")svg",
+       R"(fill="none" stroke-width="16" stroke="blue")"},
+  };
+  for (const Case& testCase : kCases) {
+    const std::string defs =
+        std::string(testCase.templatePattern) + WhitePattern(testCase.attributes);
+    for (const auto& [paint, expectedPaint] : paints) {
+      SCOPED_TRACE(paint);
+      const std::string label = "pattern_" + std::string(testCase.label);
+      const RendererBitmap expected = RenderSquareWithPaint("", expectedPaint);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(RenderSquareWithPaint(defs, paint), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, PatternTakesAMissingSizeFromItsTemplates) {
+  constexpr std::string_view kSize = R"(patternUnits="userSpaceOnUse" width="32" height="128")";
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {R"(<pattern id="t" patternUnits="userSpaceOnUse" width="32" height="128"/>)",
+       R"(href="#t")"},
+      {R"(<pattern id="t" height="128"/>)",
+       R"(href="#t" patternUnits="userSpaceOnUse" width="32")"},
+      {R"(<pattern id="t" width="32"/>)",
+       R"(href="#t" patternUnits="userSpaceOnUse" height="128")"},
+      {R"(<pattern id="u" height="128"/><pattern id="t" href="#u" width="32"/>)",
+       R"(href="#t" patternUnits="userSpaceOnUse")"},
+  };
+  // The content covers the left half of the tile.
+  const auto pattern = [](std::string_view attributes) {
+    return R"(<pattern id="p" )" + std::string(attributes) +
+           R"svg(><rect width="16" height="64" fill="white"/></pattern>)svg";
+  };
+  const std::string paint = R"svg(fill="url(#p)")svg";
+  const RendererBitmap expected = RenderSquareWithPaint(pattern(kSize), paint);
+  ExpectVisibleBitmap(expected, "pattern_size_from_template");
+  for (const auto& [templates, attributes] : cases) {
+    SCOPED_TRACE(templates);
+    editor::tests::CompareBitmapToBitmap(
+        RenderSquareWithPaint(std::string(templates) + pattern(attributes), paint), expected,
+        "pattern_size_from_template", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, PatternFollowsASizeThatIsAddedAndRemoved) {
+  constexpr std::string_view kDefs = R"svg(<pattern id="t" patternUnits="userSpaceOnUse">
+      <rect width="16" height="64" fill="white"/></pattern><pattern id="p" href="#t"/>)svg";
+  constexpr std::string_view kContent = R"svg(<rect width="64" height="64" fill="url(#p)"/>
+      <rect x="24" y="24" width="16" height="16" fill="white"/>)svg";
+  /// All views refer to string literals. Without a value the attribute is removed.
+  struct Edit {
+    std::string_view selector;
+    std::string_view attribute;
+    std::optional<std::string_view> value;
+    bool paints;  ///< Whether the pattern has a size after the edit.
+  };
+  constexpr Edit kEdits[] = {
+      {"#p", "width", "32", false},          {"#p", "height", "64", true},
+      {"#p", "width", std::nullopt, false},  {"#t", "width", "32", true},
+      {"#p", "height", std::nullopt, false}, {"#t", "height", "64", true},
+      {"#t", "width", "0", false},           {"#t", "width", std::nullopt, false},
+  };
+  const RendererBitmap painted = RenderIn64UnitViewBox(
+      R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="32" height="64">
+        <rect width="16" height="64" fill="white"/></pattern>)svg",
+      kContent);
+  const RendererBitmap blank =
+      RenderIn64UnitViewBox("", R"(<rect x="24" y="24" width="16" height="16" fill="white"/>)");
+  ExpectVisibleBitmap(painted, "pattern_size_edit_painted");
+  ExpectVisibleBitmap(blank, "pattern_size_edit_blank");
+
+  SVGDocument document = ParseIn64UnitViewBox(kDefs, kContent);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       blank, "pattern_size_edit_start",
+                                       editor::tests::PixelmatchIdentityParams());
+  for (std::size_t i = 0; i < std::size(kEdits); ++i) {
+    const Edit& edit = kEdits[i];
+    SCOPED_TRACE(testing::Message() << "edit " << i << ": " << edit.selector << " "
+                                    << edit.attribute << "=" << edit.value.value_or("(removed)"));
+    SVGElement element = document.querySelector(edit.selector).value();
+    if (edit.value) {
+      element.setAttribute(edit.attribute, *edit.value);
+    } else {
+      element.removeAttribute(edit.attribute);
+    }
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), edit.paints ? painted : blank,
+        "pattern_size_edit_" + std::to_string(i), editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // SVG 2 section 8.8: a `<symbol>` that a `<use>` instantiates creates a viewport, also when the
 // `<use>` is content of a pattern, mask, marker or `<feImage>`.
 TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheInstance) {
