@@ -606,7 +606,8 @@ TEST_F(ShadowTreeSystemTest, OffscreenBranchSizesEachNestedUseInstanceOnce) {
   std::vector<Entity> uses;
   std::vector<Entity> sized;
   ShadowTreeSystem system([&](Registry&, Entity instance, EntityHandle use, Entity target,
-                              ShadowBranchType, ParseWarningSink&) {
+                              ShadowBranchType branchType, ParseWarningSink&) {
+    EXPECT_THAT(branchType, Eq(ShadowBranchType::Main));
     EXPECT_THAT(registry.get<ShadowEntityComponent>(instance).lightEntity, Eq(target));
     EXPECT_THAT(target, Eq(light("#s")));
     uses.push_back(use.entity());
@@ -621,6 +622,7 @@ TEST_F(ShadowTreeSystemTest, OffscreenBranchSizesEachNestedUseInstanceOnce) {
               Optional(0u));
 
   EXPECT_THAT(uses, testing::ElementsAre(light("#a"), light("#b")));
+  ASSERT_THAT(shadow.branches, SizeIs(1u));
   EXPECT_THAT(sized, testing::Each(testing::Ne(shadow.branches[0].shadowEntities.front())));
   // The pattern, the group, two uses, two symbols and two rectangles.
   EXPECT_THAT(shadow.branches[0].shadowEntities, SizeIs(8u));

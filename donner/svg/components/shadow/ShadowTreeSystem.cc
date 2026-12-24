@@ -575,8 +575,8 @@ Entity ShadowTreeSystem::createShadowAndChildren(
       if (nestedShadowEntity != entt::null && sizedElementHandler_) {
         // Use the provided sized element handler callback to process sized elements
         // This avoids a direct dependency on the LayoutSystem. The instance of a nested <use> is
-        // that element's main branch, even inside the offscreen branch of a pattern, mask or
-        // marker.
+        // that element's main branch, even inside an offscreen branch, such as that of a pattern,
+        // mask, marker or feImage target.
         ParseWarningSink disabledSink = ParseWarningSink::Disabled();
         sizedElementHandler_(registry, nestedShadowEntity, EntityHandle(registry, lightTarget),
                              targetEntity.value(), ShadowBranchType::Main, disabledSink);

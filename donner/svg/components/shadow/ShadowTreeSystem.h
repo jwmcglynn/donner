@@ -60,7 +60,8 @@ private:
  * @param shadowEntity The shadow entity to create a computed component for.
  * @param useEntity The source \ref xml_use that may provide size override.
  * @param symbolEntity The target \ref xml_symbol entity whose properties might be overridden.
- * @param branchType The type of branch being created.
+ * @param branchType The branch of \p useEntity that \p shadowEntity instantiates. This is \ref
+ * ShadowBranchType::Main for a nested \ref xml_use, also inside an offscreen branch.
  * @param warningSink Output vector of parse errors, if any.
  * @return true if a component was created, false otherwise.
  */

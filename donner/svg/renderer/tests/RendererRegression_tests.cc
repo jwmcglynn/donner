@@ -10279,11 +10279,13 @@ TEST_F(RendererRegressionTests, NestedMarkerReferencingParentRendersParentConten
 }
 
 // SVG 2 section 5.5: `width` and `height` on a `<use>` override those of the `<symbol>` or `<svg>`
-// it references, also when the `<use>` is content of a pattern, mask or marker.
+// it references, also when the `<use>` is content of a pattern, mask or marker. Without them a
+// `<symbol>` that has no size of its own fills the viewport.
 TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
   struct Target {
     std::string_view label;
     std::string_view markup;
+    std::string_view use = R"svg(<use href="#s" x="4" y="8" width="16" height="16"/>)svg";
   };
   struct Container {
     std::string_view label;
@@ -10299,11 +10301,15 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
        R"svg(<symbol id="s"><rect width="50%" height="100%" fill="white"/></symbol>)svg"},
       {"svg_percentage",
        R"svg(<svg id="s" x="2"><rect width="50%" height="100%" fill="white"/></svg>)svg"},
+      {"unsized_symbol_view_box",
+       R"svg(<symbol id="s" viewBox="0 0 2 2"><rect width="1" height="2" fill="white"/></symbol>)svg",
+       R"svg(<use href="#s"/>)svg"},
   };
   constexpr Container kContainers[] = {
       {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
        R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
-      {"mask", R"svg(<mask id="c" maskUnits="userSpaceOnUse" width="64" height="64">)svg",
+      {"mask",
+       R"svg(<mask id="c" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg",
        R"svg(</mask><rect width="64" height="64" fill="white" mask="url(#c)"/>)svg"},
       {"marker",
        R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">)svg",
@@ -10312,16 +10318,16 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
        R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"><g>)svg",
        R"svg(</g></pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
   };
-  constexpr std::string_view kUse = R"svg(<use href="#s" x="4" y="8" width="16" height="16"/>)svg";
   for (const Target& target : kTargets) {
     const std::string defs = "<defs>" + std::string(target.markup) + "</defs>";
-    const RendererBitmap expected = RenderReferenceContract(defs + std::string(kUse));
+    const RendererBitmap expected = RenderReferenceContract(defs + std::string(target.use));
     ExpectVisibleBitmap(expected, target.label);
     for (const Container& container : kContainers) {
       const std::string label =
           "use_size_in_" + std::string(container.label) + "_" + std::string(target.label);
-      const RendererBitmap actual = RenderReferenceContract(
-          defs + std::string(container.open) + std::string(kUse) + std::string(container.close));
+      const RendererBitmap actual =
+          RenderReferenceContract(defs + std::string(container.open) + std::string(target.use) +
+                                  std::string(container.close));
       editor::tests::CompareBitmapToBitmap(actual, expected, label,
                                            editor::tests::PixelmatchIdentityParams());
     }
