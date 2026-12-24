@@ -583,7 +583,7 @@ Derivation: (1) every name in the CR 6.6 presentation attribute table, one row e
 
 ## Unverified / could not fetch
 
-- Nothing was executed. Every divergent or missing row is by code reading; rows that depend on a multi-step path say so in their notes (display:none on mask, pattern and marker; overflow on image and pattern; foreign-namespace presentation attributes; marker shorthand keywords).
+- Nothing was executed. Every divergent or missing row is by code reading; rows that depend on a multi-step path say so in their notes (display:none on mask; overflow on image and pattern; foreign-namespace presentation attributes; marker shorthand keywords).
 - Browser behavior for invalid presentation attribute values was not checked for this ledger (browsers are understood to ignore such attributes too); the row is classed from the CR text, which is explicit.
 - `feat:css-style-attr/relative-url-base`: base URL handling for `url()` inside style attributes was not traced end to end.
 - `feat:svg2/styling-class-attribute-animatable`: only the style system path was read; `animation.md` has the definitive answer.

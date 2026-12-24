@@ -10397,7 +10397,29 @@ TEST_F(RendererRegressionTests, DisplayNonePatternAndMarkerStayReferencable) {
       R"( refX="6" refY="6"><rect width="12" height="12" fill="green"/></marker>)";
   const std::string line = R"(<path d="M10 30H50" fill="none" stroke="black" stroke-width="2")"
                            R"svg( marker-start="url(#m)" marker-end="url(#m)"/>)svg";
+  const std::string effects =
+      R"(<filter id="f"><feOffset dx="0"/></filter>)"
+      R"(<mask id="k"><rect width="60" height="60" fill="white"/></mask>)"
+      R"(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="0.5"/>)"
+      R"(</clipPath>)";
+  const auto withEffect = [&effects](std::string svg, std::string_view effect) {
+    svg.insert(svg.find("HIDDEN"), std::string(effect) + " ");
+    return effects + svg;
+  };
+  const std::string rect = R"svg(<rect width="60" height="60" fill="url(#p) red"/>)svg";
+  const std::string templateRect = R"(<pattern id="q" HIDDEN href="#p"/>)"
+                                   R"svg(<rect width="60" height="60" fill="url(#q) red"/>)svg";
+  const std::string filter = R"svg(filter="url(#f)")svg";
+  const std::string mask = R"svg(mask="url(#k)")svg";
+  const std::string clip = R"svg(clip-path="url(#c)")svg";
   const std::vector<DisplayNoneReferenceCase> cases = {
+      {"marker_with_filter", withEffect(marker, filter) + line},
+      {"marker_with_mask", withEffect(marker, mask) + line},
+      {"marker_with_clip_path", withEffect(marker, clip) + line},
+      {"pattern_with_filter", withEffect(pattern, filter) + rect},
+      {"pattern_with_mask", withEffect(pattern, mask) + rect},
+      {"pattern_with_clip_path", withEffect(pattern, clip) + rect},
+      {"pattern_template_with_filter", pattern + withEffect(templateRect, filter)},
       {"pattern_fill", pattern + R"(<rect width="60" height="60" fill="url(#p) red"/>)"},
       {"pattern_stroke",
        pattern + R"(<path d="M0 30H60" stroke="url(#p) red" stroke-width="20"/>)"},
@@ -10446,6 +10468,34 @@ TEST_F(RendererRegressionTests, DisplayNonePatternAndMarkerStayReferencable) {
                                              "display_none_reference_" + testCase.name,
                                              editor::tests::PixelmatchIdentityParams());
       }
+    }
+  }
+}
+
+// A change of `display` after the first draw keeps a referenced pattern or marker, too.
+TEST_F(RendererRegressionTests, DisplayNoneSetAfterDrawKeepsPatternAndMarker) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">
+          <filter id="f"><feOffset dx="0"/></filter>
+          <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="10">
+            <rect width="5" height="10" fill="green"/></pattern>
+          <marker id="m" filter="url(#f)" markerUnits="userSpaceOnUse" markerWidth="12"
+              markerHeight="12"><rect width="12" height="12" fill="blue"/></marker>
+          <path d="M10 10H40V40H10Z" fill="url(#p)" marker-start="url(#m)"/></svg>)svg");
+    const RendererBitmap expected = RenderDocumentWithBackend(document, backend);
+    AssertVisibleFixture(expected, "display_none_after_draw_visible");
+    for (const std::string_view display : {"none", "inline"}) {
+      SCOPED_TRACE(display);
+      for (const char* selector : {"#p", "#m"}) {
+        auto element = document.querySelector(selector);
+        ASSERT_THAT(element, testing::Ne(std::nullopt));
+        element->setAttribute("display", display);
+      }
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expected,
+                                           "display_none_after_draw_" + std::string(display),
+                                           editor::tests::PixelmatchIdentityParams());
     }
   }
 }
