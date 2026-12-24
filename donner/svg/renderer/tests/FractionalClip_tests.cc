@@ -100,6 +100,12 @@ constexpr ClipScene kScenes[] = {
      R"svg(<svg x="10.25" y="10" width="30.5" height="30">
              <rect x="0.25" width="60" height="60" fill="blue"/></svg>)svg",
      R"svg(<rect x="10.5" y="10" width="30.25" height="30" fill="blue"/>)svg"},
+    {"StrokeAcrossTheEdgeWhereTheFillEnds",
+     R"svg(<svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <path d="M0 -20 H30.5 V70 H0 Z" fill="blue" stroke="red" stroke-width="10"/>
+             </svg>)svg",
+     R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>
+             <path d="M10.25 9.5 h5 v30.25 h-5 Z M35.75 9.5 h5 v30.25 h-5 Z" fill="red"/>)svg"},
     {"Gradient",
      R"svg(<linearGradient id="g"><stop stop-color="blue"/><stop offset="1" stop-color="blue"/>
              </linearGradient><svg x="10.25" y="9.5" width="30.5" height="30.25">
