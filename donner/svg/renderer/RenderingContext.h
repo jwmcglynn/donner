@@ -82,7 +82,8 @@ Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
 /// tested by their distance to the path, which ignores caps and joins.
 class StrokeHitBudget {
 public:
-  /// Outline points that one hit test may build. The outline that crosses the limit is completed.
+  /// Outline points that one hit test may build. The stroke that crosses the limit is completed,
+  /// with a second outline if the hit test has a tolerance.
   static constexpr std::size_t kMaximumPoints = 256 * 1024;
 
   /// Constructor.

@@ -2835,31 +2835,82 @@ bool RenderingContext::tryRetainedUpdate(ParseWarningSink& warningSink,
 
 namespace {
 
-/// Whether \p point is in the area of a stroke, or at most \p tolerance outside it.
-bool StrokeContains(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
-                    double tolerance, StrokeHitBudget& budget) {
-  if (!(stroke.width > 0.0)) {
-    return false;
-  }
+/// The part of a stroke that can cover a point.
+struct StrokePart {
+  Path centerline;              ///< Path to stroke. Empty if the stroke has nothing near the point.
+  std::optional<Path> outline;  ///< Outline of the stroke, or none to go by the distance instead.
+};
+
+/// Returns the part of a stroke that is at most \p margin away from \p point. Its outline is
+/// charged to \p budget, and is only built if \p buildOutline is set.
+StrokePart StrokePartNearPoint(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
+                               double margin, bool buildOutline, StrokeHitBudget& budget) {
   // No cap or join reaches past this distance, so the rest of the path cannot affect the result.
-  const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + tolerance;
-  const Path centerline = PathPartNearPoint(path, point, reach);
-  if (centerline.empty()) {
-    return false;
+  const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + margin;
+  StrokePart part{.centerline = PathPartNearPoint(path, point, reach)};
+  if (part.centerline.empty() || !buildOutline) {
+    return part;
   }
-  if (!budget.spent()) {
-    const Path outline = centerline.strokeToFill(
-        stroke, StrokeHitFlattenTolerance(centerline, centerline.bounds(), stroke.width));
-    if (!outline.empty()) {
-      budget.spend(outline.points().size());
-      return outline.isInside(point, FillRule::NonZero, tolerance);
-    }
-    if (centerline.pathLength() <= 0.0) {
-      return false;  // A path without length paints only its caps, and this one has none.
-    }
+  Path outline = part.centerline.strokeToFill(
+      stroke, StrokeHitFlattenTolerance(part.centerline, part.centerline.bounds(), stroke.width));
+  if (!outline.empty()) {
+    budget.spend(outline.points().size());
+    part.outline = std::move(outline);
+  } else if (part.centerline.pathLength() <= 0.0) {
+    part.centerline = Path();  // A path without length paints only its caps, and this has none.
+  } else {
     budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
   }
-  return centerline.isOnPath(point, stroke.width * 0.5 + tolerance);
+  return part;
+}
+
+/// Whether \p point, in the space of \p path, is in the area of a stroke.
+bool StrokeContains(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
+                    bool buildOutline, StrokeHitBudget& budget) {
+  const StrokePart part = StrokePartNearPoint(path, stroke, point, 0.0, buildOutline, budget);
+  if (part.centerline.empty()) {
+    return false;
+  }
+  return part.outline ? part.outline->isInside(point, FillRule::NonZero, 0.0)
+                      : part.centerline.isOnPath(point, stroke.width * 0.5);
+}
+
+/// Largest factor by which \p transform stretches a distance.
+double LargestScale(const Transform2d& transform) {
+  const auto& m = transform.data;
+  return 0.5 * (std::hypot(m[0] + m[3], m[1] - m[2]) + std::hypot(m[0] - m[3], m[1] + m[2]));
+}
+
+/// Whether \p documentPoint is at most \p tolerance outside the area of a stroke, as a distance in
+/// the document. A transform without a usable inverse has no such points.
+bool StrokeIsWithinDocumentDistance(const Path& path, const StrokeStyle& stroke,
+                                    const Vector2d& documentPoint,
+                                    const Transform2d& entityFromDocument, double tolerance,
+                                    bool buildOutline, StrokeHitBudget& budget) {
+  // The document distance reaches furthest in the entity where the entity is drawn smallest.
+  const double largestScale = LargestScale(entityFromDocument);
+  const double margin = tolerance * largestScale;
+  if (!std::isnormal(entityFromDocument.determinant()) || !std::isfinite(margin)) {
+    return false;
+  }
+  const StrokePart part =
+      StrokePartNearPoint(path, stroke, entityFromDocument.transformPosition(documentPoint), margin,
+                          buildOutline, budget);
+  if (part.centerline.empty()) {
+    return false;
+  }
+
+  const Transform2d documentFromEntity = entityFromDocument.inverse();
+  if (part.outline) {
+    return part.outline->transformed(documentFromEntity)
+        .isInside(documentPoint, FillRule::NonZero, tolerance);
+  }
+  // Without an outline, take the stroke as equally wide in all directions, at its narrowest in the
+  // document. This leaves out caps and joins. Under an uneven scale it can miss a point near a wide
+  // side of the stroke, but it hits nothing further than the tolerance from a stroke with round
+  // caps.
+  return part.centerline.transformed(documentFromEntity)
+      .isOnPath(documentPoint, stroke.width * 0.5 / largestScale + tolerance);
 }
 
 }  // namespace
@@ -2883,11 +2934,17 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
   if (!testStroke) {
     return false;
   }
-  const double documentTolerance =
-      std::isfinite(strokeTolerance) ? std::max(strokeTolerance, 0.0) : 0.0;
-  const double localTolerance =
-      documentTolerance * std::sqrt(std::abs(entityFromDocumentTransform.determinant()));
-  return StrokeContains(*path, stroke, localPoint, localTolerance, budget);
+  if (!(stroke.width > 0.0)) {
+    return false;
+  }
+  // Both tests below use the same method, also if the first one spends the budget.
+  const bool buildOutline = !budget.spent();
+  if (StrokeContains(*path, stroke, localPoint, buildOutline, budget)) {
+    return true;
+  }
+  return std::isfinite(strokeTolerance) && strokeTolerance > 0.0 &&
+         StrokeIsWithinDocumentDistance(*path, stroke, point, entityFromDocumentTransform,
+                                        strokeTolerance, buildOutline, budget);
 }
 
 namespace {

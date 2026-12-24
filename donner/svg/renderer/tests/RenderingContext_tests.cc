@@ -1782,6 +1782,89 @@ TEST_F(RenderingContextTest, InvalidStrokeToleranceCountsAsZero) {
   }
 }
 
+TEST_F(RenderingContextTest, StrokeToleranceIsADistanceInTheDocument) {
+  struct TestCase {
+    std::string_view line;
+    std::vector<Vector2d> hits;    // 1.9 units outside the painted stroke.
+    std::vector<Vector2d> misses;  // 2.1 units outside it.
+  };
+  const TestCase kCases[] = {
+      // Paints x from 100 to 300 and y from 45 to 55.
+      {R"svg(x1="1" y1="50" x2="3" y2="50" stroke-width="10" transform="scale(100 1)")svg",
+       {{200, 43.1}, {200, 56.9}, {98.1, 50}, {301.9, 50}},
+       {{200, 42.9}, {200, 57.1}, {97.9, 50}, {302.1, 50}}},
+      // The same area, mirrored.
+      {R"svg(x1="1" y1="50" x2="3" y2="50" stroke-width="10" transform="matrix(-100 0 0 1 400 0)")svg",
+       {{200, 43.1}, {200, 56.9}, {98.1, 50}, {301.9, 50}},
+       {{200, 42.9}, {200, 57.1}, {97.9, 50}, {302.1, 50}}},
+      // Paints y from 100 to 200, and x - y from 95 to 105.
+      {R"svg(x1="100" y1="100" x2="100" y2="200" stroke-width="10" transform="skewX(45)")svg",
+       {{256.343, 148.657}, {243.657, 151.343}, {300, 201.9}},
+       {{256.485, 148.515}, {243.515, 151.485}, {300, 202.1}}},
+      // Paints x from 196 to 204 and y from 100 to 200.
+      {R"svg(x1="25" y1="-50" x2="50" y2="-50" stroke-width="2" transform="rotate(90) scale(4)")svg",
+       {{205.9, 150}, {194.1, 150}, {200, 201.9}},
+       {{206.1, 150}, {193.9, 150}, {200, 202.1}}},
+  };
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.line);
+    auto document = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><line id="l" stroke="black" )svg" +
+        std::string(testCase.line) + "/></svg>");
+    RenderingContext ctx(document.registry());
+    const Entity line = document.querySelector("#l")->unsafeEntityHandle().entity();
+    for (const Vector2d& point : testCase.hits) {
+      SCOPED_TRACE(point);
+      EXPECT_THAT(ctx.findIntersecting(point, HitTestMode::EditorSelection, 2.0), Eq(line));
+      EXPECT_THAT(ctx.findIntersecting(point, HitTestMode::EditorSelection),
+                  Eq(Entity(entt::null)));
+    }
+    for (const Vector2d& point : testCase.misses) {
+      SCOPED_TRACE(point);
+      EXPECT_THAT(ctx.findIntersecting(point, HitTestMode::EditorSelection, 2.0),
+                  Eq(Entity(entt::null)));
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeToleranceNeedsAnInvertibleTransform) {
+  const Path path = PathBuilder().moveTo({20, 20}).lineTo({80, 20}).build();
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke.width = 10.0;
+  for (const double scale : {0.0, 1e-200, 1e200, std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()}) {
+    SCOPED_TRACE(scale);
+    geometry.entityFromDocumentTransform = Transform2d::Scale(scale, scale);
+    StrokeHitBudget budget;
+    EXPECT_THAT(geometry.contains(Vector2d(1, 1), &path, 2.0, budget), testing::IsFalse());
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeToleranceChargesTheBudgetAndKeepsOneMethod) {
+  const Path path = PathBuilder().moveTo({20, 20}).lineTo({80, 20}).build();
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke.width = 10.0;
+
+  // The first outline spends the budget. The test with the tolerance still uses an outline, which
+  // ends at the butt cap.
+  StrokeHitBudget budget(1);
+  EXPECT_THAT(geometry.contains(Vector2d(83, 20), &path, 2.0, budget), testing::IsFalse());
+  EXPECT_THAT(budget.spent(), testing::IsTrue());
+
+  // After that, only the distance to the line counts.
+  EXPECT_THAT(geometry.contains(Vector2d(83, 20), &path, 2.0, budget), testing::IsTrue());
+  EXPECT_THAT(geometry.contains(Vector2d(50, 13.1), &path, 2.0, budget), testing::IsTrue());
+  EXPECT_THAT(geometry.contains(Vector2d(50, 12.9), &path, 2.0, budget), testing::IsFalse());
+
+  // The document draws x at a hundredth, so the tolerance alone reaches the line and is charged.
+  geometry.entityFromDocumentTransform = Transform2d::Scale(100, 1);
+  StrokeHitBudget unevenBudget(1);
+  EXPECT_THAT(geometry.contains(Vector2d(0.5, 55), &path, 2.0, unevenBudget), testing::IsFalse());
+  EXPECT_THAT(unevenBudget.spent(), testing::IsTrue());
+}
+
 TEST_F(RenderingContextTest, StrokeHitUsesDistanceOnceItsBudgetIsSpent) {
   const Path path = PathBuilder().moveTo({20, 80}).lineTo({20, 20}).lineTo({80, 20}).build();
   RenderingContext::HitGeometry geometry;

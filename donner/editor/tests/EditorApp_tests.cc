@@ -1,5 +1,6 @@
 #include "donner/editor/EditorApp.h"
 
+#include <array>
 #include <chrono>
 #include <future>
 #include <optional>
@@ -427,6 +428,27 @@ TEST(EditorAppTest, HitTestReachesTheToleranceAroundAGentleCurveAtEveryZoom) {
                 testing::Ne(std::nullopt));
     EXPECT_THAT(app.hitTest(Vector2d(70, kPaintedEdge + tolerance * 1.05), pixelsPerDocUnit),
                 testing::Eq(std::nullopt));
+  }
+}
+
+// The tolerance is measured on the screen, so it is the same on all sides of a line that is scaled
+// unevenly.
+TEST(EditorAppTest, HitTestToleranceIsEvenAroundAnUnevenlyScaledLine) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">
+      <line id="line" x1="1" y1="50" x2="3" y2="50" stroke="black" stroke-width="10"
+            transform="scale(100 1)"/>
+    </svg>)svg"));
+  for (const double pixelsPerDocUnit : {0.5, 1.0, 4.0}) {
+    SCOPED_TRACE(pixelsPerDocUnit);
+    const double tolerance = 2.0 / pixelsPerDocUnit;
+    const auto hitsOutside = [&](double distance) {
+      return std::array{app.hitTest(Vector2d(200, 55 + distance), pixelsPerDocUnit).has_value(),
+                        app.hitTest(Vector2d(300 + distance, 50), pixelsPerDocUnit).has_value()};
+    };
+    EXPECT_THAT(hitsOutside(tolerance * 0.95), testing::Each(true));
+    EXPECT_THAT(hitsOutside(tolerance * 1.05), testing::Each(false));
   }
 }
 
