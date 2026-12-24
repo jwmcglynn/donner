@@ -747,39 +747,58 @@ TEST(ExternalUseRetentionTest, SizeCheckPassesOverTheContentOfDescriptions) {
   }
 }
 
-// A draw that keeps the layout can still lay out the file again, to find warnings that an earlier
-// draw could not report. From then on, the symbol is laid out in the size of that draw.
-TEST(ExternalUseRetentionTest, SymbolFollowsItsSizeAfterAWarningLaidOutTheFile) {
-  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
-      DocumentOf64(R"svg(<use id="u" href="sprites.svg#s" width="16" height="16" fill="red"/>)svg"),
-      DocumentOf64(R"svg(<use href="#missing"/><symbol id="s">
-          <rect width="8" height="8" transform-origin="50% 50%"/></symbol>)svg"));
-  ASSERT_THAT(host, testing::Optional(testing::_));
-  Renderer renderer;
-  renderer.draw(host->document);
-  SVGElement rect = SpriteSheetOf(*host).querySelector("rect").value();
-  rect.setAttribute(xml::XMLQualifiedNameRef("width"), "6");
-  renderer.draw(host->document);
+// A draw that keeps the layout can still rebuild the file, to find warnings that an earlier draw
+// could not report. That does not lay out the symbol in another size, so a later change of its
+// content has to.
+TEST(ExternalUseRetentionTest, SymbolFollowsItsSizeAfterAWarningRebuiltTheFile) {
+  struct Case {
+    std::string_view label;      ///< Refers to a string literal.
+    int size;                    ///< Width and height of the `<use>` when the content changes.
+    std::string_view attribute;  ///< Refers to a string literal.
+    std::string_view value;      ///< Refers to a string literal.
+    std::string_view expected;   ///< Refers to a string literal.
+  };
+  constexpr Case kCases[] = {
+      {"percentage", 8, "width", "50%", R"svg(<rect width="4" height="8" fill="red"/>)svg"},
+      {"transform", 8, "transform", "scale(0.5)",
+       R"svg(<rect x="2" y="2" width="3" height="4" fill="red"/>)svg"},
+      {"percentage-in-first-size", 16, "width", "50%",
+       R"svg(<rect width="8" height="8" fill="red"/>)svg"},
+      {"transform-in-first-size", 16, "transform", "scale(0.5)",
+       R"svg(<rect x="4" y="4" width="3" height="4" fill="red"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        DocumentOf64(
+            R"svg(<use id="u" href="sprites.svg#s" width="16" height="16" fill="red"/>)svg"),
+        DocumentOf64(R"svg(<use href="#missing"/><symbol id="s">
+            <rect width="8" height="8" transform-origin="50% 50%"/></symbol>)svg"));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    const auto resize = [&](int size) {
+      SVGElement use = host->document.querySelector("#u").value();
+      use.setAttribute(xml::XMLQualifiedNameRef("width"), std::to_string(size));
+      use.setAttribute(xml::XMLQualifiedNameRef("height"), std::to_string(size));
+    };
+    Renderer renderer;
+    renderer.draw(host->document);
+    SVGElement rect = SpriteSheetOf(*host).querySelector("rect").value();
+    rect.setAttribute(xml::XMLQualifiedNameRef("width"), "6");
+    renderer.draw(host->document);
 
-  SVGElement use = host->document.querySelector("#u").value();
-  use.setAttribute(xml::XMLQualifiedNameRef("width"), "8");
-  use.setAttribute(xml::XMLQualifiedNameRef("height"), "8");
-  const std::uint64_t before = FullRebuilds(*host);
-  ParseWarningSink warnings;
-  renderer.draw(host->document, warnings);
-  ASSERT_THAT(FullRebuilds(*host) - before, testing::Eq(1u));
-  const std::uint64_t visits = SizeIndependenceVisits(*host);
-  ASSERT_THAT(visits, testing::Gt(0u));
-  ExpectFrames(host->document, renderer, 2,
-               DocumentOf64(R"svg(<rect width="6" height="8" fill="red"/>)svg"), "after-warning");
-  EXPECT_THAT(SizeIndependenceVisits(*host), testing::Eq(visits));
+    resize(8);
+    const std::uint64_t before = FullRebuilds(*host);
+    ParseWarningSink warnings;
+    renderer.draw(host->document, warnings);
+    ASSERT_THAT(FullRebuilds(*host) - before, testing::Eq(1u)) << testCase.label;
+    ExpectFrames(host->document, renderer, 2,
+                 DocumentOf64(R"svg(<rect width="6" height="8" fill="red"/>)svg"),
+                 "after-warning-" + std::string(testCase.label));
 
-  use.setAttribute(xml::XMLQualifiedNameRef("width"), "16");
-  use.setAttribute(xml::XMLQualifiedNameRef("height"), "16");
-  rect.setAttribute(xml::XMLQualifiedNameRef("transform"), "scale(0.5)");
-  ExpectFrames(host->document, renderer, 2,
-               DocumentOf64(R"svg(<rect x="4" y="4" width="3" height="4" fill="red"/>)svg"),
-               "transformed-after-warning");
+    resize(testCase.size);
+    rect.setAttribute(xml::XMLQualifiedNameRef(testCase.attribute), testCase.value);
+    ExpectFrames(host->document, renderer, 2, DocumentOf64(testCase.expected),
+                 "changed-after-warning-" + std::string(testCase.label));
+  }
 }
 
 // Files with animations are laid out again for each size. The files that a `<use>` references are
