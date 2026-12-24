@@ -2014,9 +2014,9 @@ std::uint64_t AffordableFeImageBytes(const components::FilterGraph& filterGraph,
   return budget.remainingImageBytes() / remainingImages;
 }
 
+/// Raster size in pixels that shows an feImage of \p userSize user units at full resolution.
 std::optional<Vector2d> resolveFeImageDesiredPixelSize(const components::FilterGraph& filterGraph,
-                                                       const components::FilterNode& node) {
-  const std::optional<Vector2d> userSize = resolveFeImageSubregionSize(filterGraph, node);
+                                                       const std::optional<Vector2d>& userSize) {
   if (!userSize.has_value()) {
     return std::nullopt;
   }
@@ -7659,8 +7659,14 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
     // own occurrence dimensions in the key. Other changes during drawing preclude reuse.
     const auto access = subDocument.writeAccess();
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
-    subDriver.drawSubDocument(subDocument, Box2d::FromXYWH(0.0, 0.0, targetSize.x, targetSize.y),
-                              image.preserveAspectRatio, Transform2d(), hostRegistry, hostEntity);
+    // Draw in user units, as for an <image>, so that layout and media queries do not depend on the
+    // size of the raster.
+    const Vector2d userSize = cacheKey.media.viewportSize;
+    const Transform2d rasterFromUser =
+        Transform2d::Scale(Vector2d(targetSize.x, targetSize.y) / userSize);
+    offscreen->setTransform(rasterFromUser);
+    subDriver.drawSubDocument(subDocument, Box2d::WithSize(userSize), image.preserveAspectRatio,
+                              rasterFromUser, hostRegistry, hostEntity);
     const auto rendered = cacheKey.source;
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
     if (!rendered.matches(cacheKey.source)) {
@@ -7686,7 +7692,9 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
 
     SamplePreparedImageDimensions(filterGraph, node, registry);
     SVGDocument subDoc = SVGDocument::CreateFromHandle(imageNode->svgSubDocument);
-    const std::optional<Vector2d> desiredSize = resolveFeImageDesiredPixelSize(filterGraph, node);
+    const std::optional<Vector2d> userSize = resolveFeImageSubregionSize(filterGraph, node);
+    const std::optional<Vector2d> desiredSize =
+        resolveFeImageDesiredPixelSize(filterGraph, userSize);
     if (!desiredSize.has_value()) {
       imageNode->svgSubDocument.reset();
       continue;
@@ -7719,7 +7727,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
         .windowSize = targetSize,
         .userToPixelScale = filterGraph.userToPixelScale,
         .preserveAspectRatio = imageNode->preserveAspectRatio,
-        .media = components::DocumentMediaEnvironment(registry).settings,
+        .media = {components::DocumentMediaEnvironment(registry).settings, *userSize},
         .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
@@ -7887,7 +7895,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .sourceUserFromPixel = *imageNode.fragmentUserFromPixel,
       .userToPixelScale = filterGraph.userToPixelScale,
       .preserveAspectRatio = imageNode.preserveAspectRatio,
-      .media = components::DocumentMediaEnvironment(registry).settings,
+      .media = components::DocumentMediaEnvironment(registry),
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
   };

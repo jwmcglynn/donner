@@ -307,8 +307,9 @@ struct RendererFilterImageCacheKey {
   Vector2d userToPixelScale = Vector2d::Zero();  //!< Filter graph scale.
   PreserveAspectRatio preserveAspectRatio =
       PreserveAspectRatio::Default();  //!< SVG-document viewport placement.
-  /// Media settings of the host document, which the source is drawn with.
-  css::MediaSettings media;
+  /// What the media queries of the source are evaluated against. The viewport of an SVG document is
+  /// the primitive subregion in user units, which \ref rasterSize does not determine.
+  css::MediaEnvironment media;
   std::vector<RendererFilterImageDocumentRevision> activeDocuments;  //!< Recursion context.
   std::vector<std::uint64_t> activeFragments;                        //!< Fragment recursion chain.
 
@@ -327,7 +328,7 @@ struct RendererFilterImageCacheKey {
         windowOffset != other.windowOffset || windowSize != other.windowSize ||
         sourceUserFromPixel != other.sourceUserFromPixel ||
         userToPixelScale != other.userToPixelScale ||
-        !(preserveAspectRatio == other.preserveAspectRatio) || media != other.media ||
+        !(preserveAspectRatio == other.preserveAspectRatio) || !(media == other.media) ||
         activeFragments != other.activeFragments ||
         activeDocuments.size() != other.activeDocuments.size()) {
       return false;

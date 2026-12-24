@@ -775,6 +775,105 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
   }
 }
 
+/// The center pixel of \p document drawn with a square canvas of \p canvasExtent pixels.
+auto CenterPixelAtCanvasSize(Renderer& renderer, SVGDocument& document, int canvasExtent) {
+  document.setCanvasSize(canvasExtent, canvasExtent);
+  renderer.draw(document);
+  return PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), canvasExtent / 2, canvasExtent / 2);
+}
+
+TEST(RendererPublicApiTest, MediaQueriesOfImagesUseTheirSizeInUserUnits) {
+  const std::string artwork = SvgDataUrl(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><style>"
+      "rect { fill: red } @media (width: 100px) { rect { fill: lime } }"
+      "@media (width: 200px) { rect { fill: blue } }</style><rect width='100' "
+      "height='100'/></svg>");
+  const std::string nested = SvgDataUrl(
+      "<svg xmlns='http://www.w3.org/2000/svg'><image width='100%' height='100%' href='" + artwork +
+      "'/></svg>");
+  const std::string filtered = "<rect width='100' height='100' filter='url(#f)'/>";
+  struct Case {
+    std::string_view label;  //!< A string literal.
+    std::string content;
+    std::string_view extent;         //!< Width and height for 100 units, a string literal.
+    std::string_view doubledExtent;  //!< Width and height for 200 units, a string literal.
+    bool usesFilter = false;
+  };
+  const Case cases[] = {
+      {"image", "<image id='image' href='" + artwork + "'/>", "100", "200"},
+      {"image in a pattern",
+       "<pattern id='p' patternUnits='userSpaceOnUse' width='100' height='100'>"
+       "<image id='image' href='" +
+           artwork + "'/></pattern><rect width='100' height='100' fill='url(#p)'/>",
+       "100", "200"},
+      {"feImage",
+       "<filter id='f' x='0' y='0' width='1' height='1'><feImage id='image' href='" + artwork +
+           "'/></filter>" + filtered,
+       "100", "200", true},
+      {"feImage with bounding box units",
+       "<filter id='f' x='0' y='0' width='1' height='1' primitiveUnits='objectBoundingBox'>"
+       "<feImage id='image' href='" +
+           artwork + "'/></filter>" + filtered,
+       "1", "2", true},
+      {"image in a document without a size that an feImage draws",
+       "<filter id='f' x='0' y='0' width='1' height='1'><feImage id='image' href='" + nested +
+           "'/></filter>" + filtered,
+       "100", "200", true},
+  };
+  for (const Case& testCase : cases) {
+    if (testCase.usesFilter &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    for (const std::string_view transform : {"scale(1)", "scale(2)"}) {
+      SCOPED_TRACE(testing::Message() << testCase.label << ", " << transform);
+      SVGDocument document = ParseDocument(
+          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><g transform='" +
+          std::string(transform) + "'>" + testCase.content + "</g></svg>");
+      std::optional<SVGElement> image = document.querySelector("#image");
+      ASSERT_THAT(image, testing::Optional(testing::_));
+      const auto setExtent = [&](std::string_view extent) {
+        image->setAttribute("width", extent);
+        image->setAttribute("height", extent);
+      };
+      setExtent(testCase.extent);
+
+      Renderer renderer;
+      // The raster of an feImage does not fit its budget at the largest size, and is reduced.
+      static_assert(1200 * 1200 * 4 > RendererFilterPreparationBudget::kMaximumImageBytes);
+      for (const int canvasExtent : {100, 200, 1200, 100}) {
+        SCOPED_TRACE(canvasExtent);
+        EXPECT_THAT(CenterPixelAtCanvasSize(renderer, document, canvasExtent),
+                    test::Rgba(0, 255, 0, 255));
+      }
+
+      setExtent(testCase.doubledExtent);
+      EXPECT_THAT(CenterPixelAtCanvasSize(renderer, document, 100), test::Rgba(0, 0, 255, 255));
+      EXPECT_THAT(CenterPixelAtCanvasSize(renderer, document, 200), test::Rgba(0, 0, 255, 255));
+      setExtent(testCase.extent);
+      EXPECT_THAT(CenterPixelAtCanvasSize(renderer, document, 200), test::Rgba(0, 255, 0, 255));
+    }
+  }
+}
+
+TEST(RendererPublicApiTest, FeImageLaysOutADocumentWithoutASizeInUserUnits) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not supported by this backend";
+  }
+  SVGDocument document = ParseDocument(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
+      "<filter id='f' x='0' y='0' width='1' height='1'><feImage href='" +
+      SvgDataUrl("<svg xmlns='http://www.w3.org/2000/svg'>"
+                 "<rect width='60' height='60' fill='blue'/></svg>") +
+      "'/></filter><rect width='100' height='100' filter='url(#f)'/></svg>");
+  Renderer renderer;
+  for (const int canvasExtent : {100, 200}) {
+    SCOPED_TRACE(canvasExtent);
+    EXPECT_THAT(CenterPixelAtCanvasSize(renderer, document, canvasExtent),
+                test::Rgba(0, 0, 255, 255));
+  }
+}
+
 TEST(RendererPublicApiTest, SecureDataImagesRenderThroughNestedSvgDocuments) {
   const RendererBitmap expected = AnalyticRedImage();
   for (const ProcessingMode mode : {ProcessingMode::DynamicInteractive,
