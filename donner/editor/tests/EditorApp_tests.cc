@@ -1834,6 +1834,31 @@ TEST(EditorAppTest, PathUnionReplacesSelectionWithBooleanPath) {
             std::string_view::npos);
 }
 
+TEST(EditorAppTest, PathOperationOnEqualPathsKeepsTheirPathData) {
+  for (const PathOperationKind operation :
+       {PathOperationKind::Union, PathOperationKind::Intersect}) {
+    for (const std::string d :
+         {"M 50 50 L 150 50 L 150 150 Z L 50 150", "M 50 50 L 150 50 L 150 150 Z Z",
+          "M 50 50 L 150 50 L 150 150 Z M 50 50 L 50 150", "M 50 50 L 150 50 L 150 150 Z"}) {
+      SCOPED_TRACE(d);
+      EditorApp app;
+      // The transform makes the operation map the points to the document and back.
+      const std::string paths = R"(<path id="a" d=")" + d + R"("/><path id="b" d=")" + d + R"("/>)";
+      ASSERT_THAT(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg"
+                                     R"svg(<g transform="translate(10 20)">)svg" +
+                                     paths + "</g></svg>"),
+                  ::testing::IsTrue());
+      app.setSelection(
+          std::vector<svg::SVGElement>{*app.document().document().querySelector("#a"),
+                                       *app.document().document().querySelector("#b")});
+      ASSERT_THAT(app.applyPathOperation(operation), ::testing::IsTrue());
+      ASSERT_THAT(app.selectedElements(), ::testing::SizeIs(1));
+      EXPECT_THAT(std::string(app.selectedElements().front().cast<svg::SVGPathElement>().d()),
+                  ::testing::Eq(d));
+    }
+  }
+}
+
 TEST(EditorAppTest, PathOperationRecordsStructuralUndo) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));

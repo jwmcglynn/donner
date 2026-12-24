@@ -396,32 +396,6 @@ Path CombineBooleanPaths(std::span<const Path> paths) {
   return builder.build();
 }
 
-Path TransformPath(const Path& path, const Transform2d& outputFromPath) {
-  PathBuilder builder;
-  const std::span<const Vector2d> points = path.points();
-  for (const Path::Command& command : path.commands()) {
-    switch (command.verb) {
-      case Path::Verb::MoveTo:
-        builder.moveTo(outputFromPath.transformPosition(points[command.pointIndex]));
-        break;
-      case Path::Verb::LineTo:
-        builder.lineTo(outputFromPath.transformPosition(points[command.pointIndex]));
-        break;
-      case Path::Verb::QuadTo:
-        builder.quadTo(outputFromPath.transformPosition(points[command.pointIndex]),
-                       outputFromPath.transformPosition(points[command.pointIndex + 1]));
-        break;
-      case Path::Verb::CurveTo:
-        builder.curveTo(outputFromPath.transformPosition(points[command.pointIndex]),
-                        outputFromPath.transformPosition(points[command.pointIndex + 1]),
-                        outputFromPath.transformPosition(points[command.pointIndex + 2]));
-        break;
-      case Path::Verb::ClosePath: builder.closePath(); break;
-    }
-  }
-  return builder.build();
-}
-
 svg::SVGElement BaseElementForPathOperation(PathOperationKind operation,
                                             std::span<const svg::SVGElement> selection) {
   switch (operation) {
@@ -3190,7 +3164,7 @@ bool EditorApp::applyPathOperation(PathOperationKind operation) {
     parentFromDocument = documentFromParent.inverse();
   }
 
-  const Path resultSpline = TransformPath(resultDocumentSpline, parentFromDocument);
+  const Path resultSpline = resultDocumentSpline.transformed(parentFromDocument);
   const RcString resultPathData = resultSpline.toSVGPathData();
   svg::SVGPathElement resultPath = svg::SVGPathElement::Create(document);
   resultPath.setAttribute("d", std::string_view(resultPathData));
