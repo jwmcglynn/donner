@@ -1731,9 +1731,11 @@ std::vector<Path::Vertex> Path::vertices() const {
     }
   }
 
-  // If the last subpath was open, place the final vertex.
-  if (openPathCommand && commands_.size() > 1) {
-    result.push_back(directionWalk.endOfOpenSubpath(commands_.size() - 1, previousEnd));
+  // If the last subpath was open, place the final vertex. The point of a path of one moveto alone
+  // is both the first and the last vertex.
+  if (openPathCommand) {
+    result.insert(result.end(), commands_.size() == 1 ? 2 : 1,
+                  directionWalk.endOfOpenSubpath(commands_.size() - 1, previousEnd));
   }
 
   return result;

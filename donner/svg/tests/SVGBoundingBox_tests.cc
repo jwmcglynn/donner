@@ -274,6 +274,30 @@ TEST(SVGBoundingBoxTests, MarkersOption) {
   EXPECT_THAT(Graphics(document, "#group").getBBox({.markers = true}), IsBox(100, 94, 56, 12));
 }
 
+// The markers of a path of one moveto alone are the only part of it with an area.
+TEST(SVGBoundingBoxTests, MarkersOfOneMoveToAlone) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <marker id="start" markerWidth="10" markerHeight="10" refX="10" refY="5"
+              markerUnits="userSpaceOnUse">
+        <rect width="10" height="10" />
+      </marker>
+      <marker id="end" markerWidth="20" markerHeight="4" refY="2" markerUnits="userSpaceOnUse"
+              orient="auto">
+        <rect width="20" height="4" />
+      </marker>
+      <path id="point" d="M 100 100" marker-start="url(#start)" marker-end="url(#end)"
+            stroke="black" stroke-width="2" stroke-linecap="square" />
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement point = Graphics(document, "#point");
+  EXPECT_THAT(point.getBBox({.fill = false, .markers = true}), IsBox(90, 95, 30, 10));
+  EXPECT_THAT(point.getBBox({.markers = true}), IsBox(90, 95, 30, 10));
+  // The markers do not change the boxes without them.
+  EXPECT_THAT(point.getBBox(), IsBox(100, 100, 0, 0));
+}
+
 TEST(SVGBoundingBoxTests, ClippedOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">

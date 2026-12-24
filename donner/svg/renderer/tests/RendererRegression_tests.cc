@@ -1200,6 +1200,47 @@ TEST_F(RendererRegressionTests, MarkersOfConsecutiveMoveTos) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// The point of a path of one moveto alone has a start and an end marker that point along the
+// positive x-axis, like the paths next to it that have no length. A path without a valid moveto has
+// none.
+TEST_F(RendererRegressionTests, MarkersOfOneMoveToAlone) {
+  const auto render = [](std::string_view shape) {
+    return RenderReferenceContract(R"svg(
+      <marker id="start" markerWidth="16" markerHeight="8" markerUnits="userSpaceOnUse"
+              refY="4" orient="auto">
+        <rect width="16" height="8" fill="blue"/>
+      </marker>
+      <marker id="mid" markerWidth="30" markerHeight="30" markerUnits="userSpaceOnUse"
+              refX="15" refY="15">
+        <rect width="30" height="30" fill="red"/>
+      </marker>
+      <marker id="end" markerWidth="8" markerHeight="4" markerUnits="userSpaceOnUse"
+              refY="2" orient="auto">
+        <rect width="8" height="4" fill="green"/>
+      </marker>
+      <g fill="none" marker-start="url(#start)" marker-mid="url(#mid)" marker-end="url(#end)">)svg" +
+                                   std::string(shape) + "</g>");
+  };
+  const RendererBitmap both = RenderReferenceContract(R"svg(
+      <rect x="20" y="16" width="16" height="8" fill="blue"/>
+      <rect x="20" y="18" width="8" height="4" fill="green"/>)svg");
+  const RendererBitmap none = RenderReferenceContract("");
+  const auto params = editor::tests::PixelmatchIdentityParams();
+
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="M20,20"/>)"), both, "marker_one_moveto",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<polyline points="20,20"/>)"), both,
+                                       "marker_one_point_polyline", params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="M20,20 Z"/>)"), both,
+                                       "marker_moveto_close", params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="M20,20 L20,20"/>)"), both,
+                                       "marker_zero_length_line", params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d=""/>)"), none, "marker_empty_path",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="L20,20"/>)"), none, "marker_invalid_path",
+                                       params);
+}
+
 // The start of a rounded rect has a start and an end marker, but no `marker-mid`.
 TEST_F(RendererRegressionTests, RoundedRectHasNoMarkerMidAtItsStart) {
   const auto actual = RenderReferenceContract(R"svg(

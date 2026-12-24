@@ -550,10 +550,10 @@ TEST(SVGMarkerElementRenderingTests, MarkerInsidePatternTileStaysInsideTheMarker
 }
 
 /**
- * A one-command path draws no markers; its inline marker content, and the pattern content inside
- * it, must not be drawn as ordinary content either.
+ * A path of one moveto alone draws its marker at that point. The inline marker content, and the
+ * pattern content inside it, must not be drawn as ordinary content as well.
  */
-TEST(SVGMarkerElementRenderingTests, OneCommandPathMarkerContentIsNotDrawn) {
+TEST(SVGMarkerElementRenderingTests, OneCommandPathDrawsMarkerOnlyAtItsPoint) {
   const AsciiImage generatedAscii = RendererTestUtils::renderToAsciiImage(R"-(
         <pattern id="n" patternUnits="userSpaceOnUse" width="4" height="4">
           <rect width="4" height="4" fill="black" />
@@ -562,6 +562,42 @@ TEST(SVGMarkerElementRenderingTests, OneCommandPathMarkerContentIsNotDrawn) {
           <rect width="4" height="4" fill="url(#n)" />
         </marker>
         <path d="M 12 12" stroke="none" marker-start="url(#mk)" />
+        <rect y="12" width="4" height="4" fill="black" />
+        )-");
+
+  EXPECT_TRUE(generatedAscii.matches(R"(
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        ................
+        @@@@........@@@@
+        @@@@........@@@@
+        @@@@........@@@@
+        @@@@........@@@@
+        )"));
+}
+
+/**
+ * A shape without any points draws no markers. Its inline marker content, and the pattern content
+ * inside it, must not be drawn as ordinary content either.
+ */
+TEST(SVGMarkerElementRenderingTests, EmptyPolylineMarkerContentIsNotDrawn) {
+  const AsciiImage generatedAscii = RendererTestUtils::renderToAsciiImage(R"-(
+        <pattern id="n" patternUnits="userSpaceOnUse" width="4" height="4">
+          <rect width="4" height="4" fill="black" />
+        </pattern>
+        <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4">
+          <rect width="4" height="4" fill="url(#n)" />
+        </marker>
+        <polyline points="" stroke="none" marker-start="url(#mk)" />
         <rect y="12" width="4" height="4" fill="black" />
         )-");
 

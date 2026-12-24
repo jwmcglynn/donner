@@ -2993,10 +2993,13 @@ TEST(Path, VerticesSingleLine) {
   ExpectNear(verts.back().point, Vector2d(10, 0));
 }
 
-TEST(Path, VerticesMoveOnlyReturnsEmpty) {
-  Path path = PathBuilder().moveTo({1, 2}).build();
+// The point of a path of one moveto alone is both the first and the last vertex. The path has no
+// length, so it points along the positive x-axis.
+TEST(Path, VerticesOfOneMoveToAlone) {
+  const Path path = PathBuilder().moveTo({1, 2}).build();
 
-  EXPECT_TRUE(path.vertices().empty());
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(1, 2), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(1, 2), Vector2d(1, 0))));
 }
 
 TEST(Path, VerticesPolyline) {
