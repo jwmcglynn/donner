@@ -10254,7 +10254,7 @@ TEST_F(RendererRegressionTests, PaintServerTransformWithoutFunctionsUsesTheTempl
       const RendererBitmap inherited = render("");
       const RendererBitmap identity =
           render(std::string(server.attribute) + R"svg(="matrix(1 0 0 1 0 0)")svg");
-      ExpectBitmapsDiffer(inherited, identity, server.name);
+      EXPECT_THAT(IdentityMismatchCount(inherited, identity, server.name), testing::Gt(0));
 
       for (const ValueCase& value : kValues) {
         const std::string label = std::string(server.name) + "_" + value.name;
@@ -10281,7 +10281,7 @@ TEST_F(RendererRegressionTests, PaintServerTransformBecomesEmptyAtRuntime) {
       const std::string own = std::string(server.attribute) + R"svg(="scale(0.5)")svg";
       SVGDocument document = ParseSvg(TemplatedPaintServerDocument(server.kind, own));
       const RendererBitmap overridden = RenderDocumentWithBackend(document, backend);
-      ExpectBitmapsDiffer(inherited, overridden, server.name);
+      EXPECT_THAT(IdentityMismatchCount(inherited, overridden, server.name), testing::Gt(0));
 
       SVGElement derived = document.querySelector("#derived").value();
       derived.setAttribute(xml::XMLQualifiedNameRef(server.attribute), "");
@@ -10316,7 +10316,7 @@ TEST_F(RendererRegressionTests, PaintServerTransformAnimationReplacesTheTemplate
     };
     const RendererBitmap inherited = render("");
     const RendererBitmap animated = render(R"svg(gradientTransform="scale(0.5)")svg");
-    ExpectBitmapsDiffer(inherited, animated, "animated");
+    EXPECT_THAT(IdentityMismatchCount(inherited, animated, "animated"), testing::Gt(0));
 
     SVGDocument document = ParseSvg(TemplatedPaintServerDocument(
         TemplatedPaintServer::Linear, R"svg(gradientTransform="")svg", kAnimation));
