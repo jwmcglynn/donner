@@ -3781,7 +3781,11 @@ bool Path::hasCurveShorterThan(double length) const {
   return false;
 }
 
-Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance) const {
+Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance,
+                        bool* usedCoarserOutline) const {
+  if (usedCoarserOutline != nullptr) {
+    *usedCoarserOutline = false;
+  }
   if (commands_.empty() || style.width <= 0.0 || !std::isfinite(style.width) ||
       flattenTolerance <= 0.0 || !std::isfinite(flattenTolerance)) {
     return Path();
@@ -3793,6 +3797,9 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance) const
     // A path with very many small curves can exceed the point budget with the finer tolerance that
     // they get. A coarser outline is better than none.
     outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0);
+    if (usedCoarserOutline != nullptr) {
+      *usedCoarserOutline = !outline.empty();
+    }
   }
   return outline;
 }

@@ -178,8 +178,9 @@ public:
   /// @param worldFromPath Transform from the space of \p path to world space.
   /// @param includeUnpainted Whether to return the area that a stroke would cover when `stroke` is
   ///   `none`, instead of an empty path.
+  /// @param usedCoarserOutline Optional output of \ref Path::strokeToFill, for counting its work.
   Path strokeOutlineInWorld(EntityHandle handle, const Path& path, const Transform2d& worldFromPath,
-                            bool includeUnpainted = false);
+                            bool includeUnpainted = false, bool* usedCoarserOutline = nullptr);
 
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.

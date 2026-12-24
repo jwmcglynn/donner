@@ -3905,9 +3905,17 @@ TEST(Path, StrokeToFillOfManySmallCirclesIsNotRefused) {
   }
   StrokeStyle style;
   style.width = 40.0;
-  const Path filled = builder.build().strokeToFill(style, 0.25);
+  bool usedCoarserOutline = false;
+  const Path filled = builder.build().strokeToFill(style, 0.25, &usedCoarserOutline);
 
   ASSERT_FALSE(filled.empty());
+  EXPECT_TRUE(usedCoarserOutline);
+  EXPECT_FALSE(PathBuilder()
+                   .addCircle({0, 0}, 0.1)
+                   .build()
+                   .strokeToFill(style, 0.25, &usedCoarserOutline)
+                   .empty());
+  EXPECT_FALSE(usedCoarserOutline);
   EXPECT_TRUE(filled.isInside({1000, 15}));
   EXPECT_FALSE(filled.isInside({1000, 25}));
 }

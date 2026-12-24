@@ -545,13 +545,17 @@ public:
    * @param flattenTolerance Tolerance for approximating curves, round caps, round joins and
    *   zero-length round dots with line segments, in this path's coordinate space. Curves smaller
    *   than half the stroke width use a proportionally smaller tolerance.
+   * @param usedCoarserOutline If not null, set to whether the outline with the smaller tolerance
+   * was refused for its size and the result is a second one without it. A caller that limits its
+   * work has to count both.
    *
    * @return A new Path representing the filled outline of the stroke. Returns an empty Path when
    *   this path is empty, when the stroke width or \p flattenTolerance is not a positive finite
    *   number, or when the outline cannot be represented: the aggregate point budget or the dash
    *   work budget is exhausted, or a piece's coordinates or corner products do not fit a double.
    */
-  Path strokeToFill(const StrokeStyle& style, double flattenTolerance) const;
+  Path strokeToFill(const StrokeStyle& style, double flattenTolerance,
+                    bool* usedCoarserOutline = nullptr) const;
 
   /// @}
 

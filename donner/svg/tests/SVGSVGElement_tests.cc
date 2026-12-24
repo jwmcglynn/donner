@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/DonnerController.h"
@@ -1494,6 +1495,27 @@ TEST(SVGSVGElementTests, TinyRectangleQueryFindsTheEdgeOfAStroke) {
   // The edge of the stroke is at y = 45.
   EXPECT_THAT(Ids(svg.getIntersectionList(Rect(20, 44.98, 0.05, 0.05))), ElementsAre("line"));
   EXPECT_THAT(Ids(svg.getIntersectionList(Rect(20, 44.92, 0.05, 0.05))), IsEmpty());
+}
+
+/// All elements of a query share one limit for building stroke outlines. Once it is spent, a stroke
+/// is matched by its bounds.
+TEST(SVGSVGElementTests, RectangleQueriesShareTheirOutlineLimit) {
+  PathBuilder builder;
+  for (int i = 0; i < 4000; ++i) {
+    builder.addCircle({10 + i * 0.001, 10}, 0.1);
+  }
+  const auto query = [](const std::string& before, const Box2d& rect) {
+    SVGDocument document = parseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" fill="none" stroke="black">)" +
+        before + R"(<path id="line" d="M 10 90 L 90 10" stroke-width="10" /></svg>)");
+    return Ids(document.svgElement().getIntersectionList(rect));
+  };
+  const std::string circles = R"(<path id="circles" stroke-width="40" d=")" +
+                              std::string(builder.build().toSVGPathData()) + R"(" />)";
+
+  // The rectangle is inside the bounds of the line, but far from its stroke.
+  EXPECT_THAT(query("", Rect(20, 20, 5, 5)), IsEmpty());
+  EXPECT_THAT(query(circles, Rect(20, 20, 5, 5)), ElementsAre("circles", "line"));
 }
 
 /// Content that a very large `viewBox` scales down is still found.

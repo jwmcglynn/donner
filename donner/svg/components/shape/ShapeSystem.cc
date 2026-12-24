@@ -239,6 +239,7 @@ void RejectPositiveExtentEmptyOutline(const Path& source, CircleClipGeometryBudg
 struct StrokeOutline {
   Path path;
   Transform2d worldFromOutline;
+  bool usedCoarserOutline = false;  ///< See \ref Path::strokeToFill.
 };
 
 std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const Path& centerline,
@@ -269,7 +270,9 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
   if (!strokeSource) {
     return std::nullopt;
   }
-  Path outline = strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance);
+  bool usedCoarserOutline = false;
+  Path outline =
+      strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance, &usedCoarserOutline);
   if (outline.empty()) {
     RejectPositiveExtentEmptyOutline(*strokeSource, budget, failed);
     return std::nullopt;
@@ -278,7 +281,8 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
     failed = true;
     return std::nullopt;
   }
-  return StrokeOutline{std::move(outline), hostSpace ? Transform2d() : worldFromGeometry};
+  return StrokeOutline{std::move(outline), hostSpace ? Transform2d() : worldFromGeometry,
+                       usedCoarserOutline};
 }
 
 std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerline,
@@ -1317,10 +1321,14 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
 }
 
 Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
-                                       const Transform2d& worldFromPath, bool includeUnpainted) {
+                                       const Transform2d& worldFromPath, bool includeUnpainted,
+                                       bool* usedCoarserOutline) {
   bool failed = false;
   const auto outline = MakeStrokeOutline(handle, path, worldFromPath, nullptr,
                                          /*geometryMustStayLocal=*/false, includeUnpainted, failed);
+  if (usedCoarserOutline != nullptr) {
+    *usedCoarserOutline = outline && outline->usedCoarserOutline;
+  }
   return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }
 

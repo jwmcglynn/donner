@@ -1850,8 +1850,9 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
     RenderingContext ctx(document.registry());
     const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
     const auto rectangleHits = [&](const Vector2d& point) {
+      StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
       return ctx.matchesRect(path, Box2d(point, point + Vector2d(1e-3, 1e-3)), Transform2d(),
-                             RectMatch::Intersects);
+                             RectMatch::Intersects, budget);
     };
     EXPECT_THAT(ctx.findIntersecting(testCase.inside), Eq(path));
     EXPECT_THAT(rectangleHits(testCase.inside), testing::IsTrue());
@@ -2164,6 +2165,73 @@ TEST_F(RenderingContextTest, StrokeHitUsesDistanceOnceItsBudgetIsSpent) {
   const Path curve = PathBuilder().moveTo({20, 80}).quadTo({50, 20}, {80, 80}).build();
   EXPECT_THAT(geometry.contains(Vector2d(50, 45.5), &curve, 0.0, budget), testing::IsTrue());
   EXPECT_THAT(geometry.contains(Vector2d(50, 44.5), &curve, 0.0, budget), testing::IsFalse());
+}
+
+/// The budget counts every outline that is built.
+TEST_F(RenderingContextTest, StrokeHitCountsEveryAttempt) {
+  PathBuilder builder;
+  for (int i = 0; i < 4000; ++i) {
+    builder.addCircle({100 + i * 0.001, 100}, 0.1);
+  }
+  const Path path = builder.build();
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke = StrokeStyle{.width = 40.0, .join = LineJoin::Bevel};
+
+  // The coarser outline alone fits in the budget.
+  bool usedCoarserOutline = false;
+  const Path outline = path.strokeToFill(geometry.stroke, 0.04, &usedCoarserOutline);
+  ASSERT_THAT(usedCoarserOutline, testing::IsTrue());
+  ASSERT_THAT(path.commands().size() + outline.points().size(),
+              testing::Lt(StrokeHitBudget::kMaximumPoints));
+
+  StrokeHitBudget budget;
+  EXPECT_THAT(geometry.contains(Vector2d(102, 115), &path, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(budget.spent(), testing::IsTrue());
+}
+
+/// The tests of one rectangle query share a budget. Once it is spent, a stroke is matched by the
+/// bounds of its path segments, widened by half the stroke width.
+TEST_F(RenderingContextTest, RectangleQueryUsesSegmentBoundsOnceItsBudgetIsSpent) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <path d="M 20 20 L 50 80 H 90" fill="none" stroke="black" stroke-width="10"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
+  ctx.findIntersecting(Vector2d(0, 0));  // Prepares the render tree.
+  const auto matches = [&](const Box2d& rect, RectMatch match, StrokeHitBudget& budget) {
+    return ctx.matchesRect(path, rect, Transform2d(), match, budget);
+  };
+  const Box2d onTheStroke({70, 75.5}, {71, 76});
+  const Box2d besideTheDiagonal({45, 25}, {46, 26});  // Inside its bounds.
+  const Box2d outsideBothSegments({60, 40}, {80, 60});
+  const Box2d around({10, 10}, {96, 90});
+  const Box2d tight({15.2, 17}, {91, 86});  // Encloses the stroke, but not the widened bounds.
+
+  StrokeHitBudget full = StrokeHitBudget::ForRectQuery();
+  EXPECT_THAT(matches(onTheStroke, RectMatch::Intersects, full), testing::IsTrue());
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, full), testing::IsFalse());
+  EXPECT_THAT(matches(outsideBothSegments, RectMatch::Intersects, full), testing::IsFalse());
+  EXPECT_THAT(matches(around, RectMatch::Encloses, full), testing::IsTrue());
+  EXPECT_THAT(matches(tight, RectMatch::Encloses, full), testing::IsTrue());
+  EXPECT_THAT(full.spent(), testing::IsFalse());
+
+  // The path has three commands, and its outline spends the rest.
+  StrokeHitBudget small(4);
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, small), testing::IsFalse());
+  EXPECT_THAT(small.spent(), testing::IsTrue());
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, small), testing::IsTrue());
+  EXPECT_THAT(matches(onTheStroke, RectMatch::Intersects, small), testing::IsTrue());
+  EXPECT_THAT(matches(outsideBothSegments, RectMatch::Intersects, small), testing::IsFalse());
+  EXPECT_THAT(matches(around, RectMatch::Encloses, small), testing::IsTrue());
+  EXPECT_THAT(matches(tight, RectMatch::Encloses, small), testing::IsFalse());
+
+  // A path that is too long for the budget gets no outline at all, and is not charged.
+  StrokeHitBudget tooSmall(2);
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, tooSmall), testing::IsTrue());
+  EXPECT_THAT(tooSmall.spent(), testing::IsFalse());
 }
 
 /// A path that turns at every one of its \p segments lines, between y = 100 and y = 200.
