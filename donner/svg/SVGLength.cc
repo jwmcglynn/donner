@@ -4,6 +4,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -50,28 +51,29 @@ Box2d PercentageBox(EntityHandle handle, const components::ComputedStyleComponen
 /// The basis of the relative units for \p element, or nullopt if it is not in the document tree.
 std::optional<LengthBasis> ResolveLengthBasis(const SVGElement& element,
                                               bool needsFontTableMetrics) {
-  return element.withWriteAccess(
-      [&](DocumentWriteAccess&, EntityHandle handle) -> std::optional<LengthBasis> {
-        Registry& registry = *handle.registry();
-        if (!IsInDocumentTree(registry, handle.entity())) {
-          return std::nullopt;
-        }
-        components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
-        // The font size and the viewports around the element can depend on font metrics too, so
-        // prepare the fonts first, whatever the unit of the length.
-        if (!registry.ctx().contains<FontMetricsProvider>()) {
-          TextEngine::ensureDocumentFontsPrepared(registry);
-        }
-        components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
-        ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-        const components::ComputedStyleComponent& style =
-            components::StyleSystem().computeStyle(handle, disabledSink);
-        LengthBasis basis;
-        basis.viewBox = PercentageBox(handle, style, disabledSink);
-        basis.fontMetrics = components::LayoutSystem::resolveFontMetrics(
-            registry, handle.entity(), basis.viewBox, needsFontTableMetrics);
-        return basis;
-      });
+  // SVGElement::withWriteAccess() is for edits: it takes the animated values off the element.
+  const SVGDocument document = SVGElement(element).ownerDocument();
+  const DocumentWriteAccess access(*document.handle());
+  const EntityHandle handle = element.entityHandle();
+  Registry& registry = *handle.registry();
+  if (!IsInDocumentTree(registry, handle.entity())) {
+    return std::nullopt;
+  }
+  components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
+  // The font size and the viewports around the element can depend on font metrics too, so prepare
+  // the fonts first, whatever the unit of the length.
+  if (!registry.ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(registry);
+  }
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const components::ComputedStyleComponent& style =
+      components::StyleSystem().computeStyle(handle, disabledSink);
+  LengthBasis basis;
+  basis.viewBox = PercentageBox(handle, style, disabledSink);
+  basis.fontMetrics = components::LayoutSystem::resolveFontMetrics(
+      registry, handle.entity(), basis.viewBox, needsFontTableMetrics);
+  return basis;
 }
 
 }  // namespace
