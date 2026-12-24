@@ -3463,6 +3463,7 @@ donner_perf_cc_test(
     # sprite redraw and warning sink limit cases that originally shared its 60 s shard.
     correctness_shard_count = 6,
     correctness_srcs = ["ExternalUseSpriteCorrectness_tests.cc"],
+    correctness_variants = ["geode"],
     wallclock_srcs = ["ExternalUseSpriteWallclock_tests.cc"],
     deps = [
         ":external_use_sprite_scene",

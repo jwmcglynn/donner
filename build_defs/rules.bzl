@@ -1108,7 +1108,7 @@ def donner_cc_test(
                 **forwarded
             )
 
-def donner_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], linkopts = [], deps = [], tags = [], wallclock_tags = [], correctness_shard_count = None, wallclock_timeout = None, **kwargs):
+def donner_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], linkopts = [], deps = [], tags = [], wallclock_tags = [], correctness_shard_count = None, correctness_variants = None, wallclock_timeout = None, **kwargs):
     """
     Create paired correctness and wall-clock cc_tests with donner defaults.
 
@@ -1128,6 +1128,7 @@ def donner_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], linko
       wallclock_tags: Additional tags applied only to the wall-clock target.
       correctness_shard_count: Optional `shard_count` for the correctness target only, which
         leaves the wall-clock target in one process so its timings stay comparable.
+      correctness_variants: Optional `variants` of `donner_cc_test` for the correctness target only.
       wallclock_timeout: Optional timeout for the entire wall-clock test process, including
         setup, warmup, and work between samples.
       **kwargs: Additional arguments, matching the implementation of cc_test.
@@ -1150,6 +1151,9 @@ def donner_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], linko
     correctness_kwargs = dict(kwargs)
     if correctness_shard_count != None:
         correctness_kwargs["shard_count"] = correctness_shard_count
+    if correctness_variants != None:
+        correctness_kwargs["variants"] = correctness_variants
+        correctness_kwargs["opens_gpu_device"] = "geode" in correctness_variants
 
     donner_cc_test(
         name = name + "_correctness",
