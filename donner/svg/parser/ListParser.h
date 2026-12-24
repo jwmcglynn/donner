@@ -75,8 +75,7 @@ public:
         continue;
       }
 
-      if (const auto* error = token.tryGet<css::Token::ErrorToken>();
-          error && error->type == css::Token::ErrorToken::Type::EofInComment) {
+      if (IsUnterminatedComment(token)) {
         break;
       }
 
@@ -110,6 +109,13 @@ public:
       return ParseDiagnostic::Error("Unexpected trailing comma", *pendingComma);
     }
     return std::nullopt;
+  }
+
+private:
+  /// Whether \p token is a comment that runs to the end of the input.
+  static bool IsUnterminatedComment(const css::Token& token) {
+    const auto* error = token.tryGet<css::Token::ErrorToken>();
+    return error && error->type == css::Token::ErrorToken::Type::EofInComment;
   }
 };
 
