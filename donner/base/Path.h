@@ -543,7 +543,8 @@ public:
    *
    * @param style Stroke parameters (width, cap, join, miter limit, dash pattern).
    * @param flattenTolerance Tolerance for approximating curves, round caps, round joins and
-   *   zero-length round dots with line segments, in this path's coordinate space.
+   *   zero-length round dots with line segments, in this path's coordinate space. Curves smaller
+   *   than half the stroke width use a proportionally smaller tolerance.
    *
    * @return A new Path representing the filled outline of the stroke. Returns an empty Path when
    *   this path is empty, when the stroke width or \p flattenTolerance is not a positive finite
@@ -654,7 +655,11 @@ public:
 private:
   friend class PathBuilder;
 
-  [[nodiscard]] bool flattenInto(PathBuilder& builder, double tolerance) const;
+  /// Append the flattened path to \p builder. A stroke outline passes its \p strokeHalfWidth, which
+  /// reduces the tolerance for curves smaller than that; other callers pass zero. Returns false
+  /// when the builder's point budget is exhausted.
+  [[nodiscard]] bool flattenInto(PathBuilder& builder, double tolerance,
+                                 double strokeHalfWidth) const;
 
   std::vector<Vector2d> points_;
   std::vector<Command> commands_;

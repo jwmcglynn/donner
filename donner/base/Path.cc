@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <span>
@@ -2137,13 +2138,32 @@ Path Path::flatten(double tolerance) const {
   }
   PathBuilder builder;
 
-  if (!flattenInto(builder, tolerance)) {
+  if (!flattenInto(builder, tolerance, /*strokeHalfWidth=*/0.0)) {
     return Path();
   }
   return builder.build();
 }
 
-bool Path::flattenInto(PathBuilder& builder, double tolerance) const {
+namespace {
+
+/// Flattening tolerance for the centerline curve with the control polygon \p polygon in a stroke of
+/// \p halfWidth. The stroke edge turns with the curve at a distance of the half width, so the error
+/// of a curve smaller than that grows by the ratio of the two sizes at the edge. Without this, a
+/// tiny circle flattens to a few segments and its wide stroke becomes a polygon.
+double strokeCurveTolerance(std::initializer_list<Vector2d> polygon, double tolerance,
+                            double halfWidth) {
+  double length = 0.0;
+  const Vector2d* previous = polygon.begin();
+  for (const Vector2d& point : polygon) {
+    length += point.distance(*previous);
+    previous = &point;
+  }
+  return length > 0.0 && length < halfWidth ? tolerance * (length / halfWidth) : tolerance;
+}
+
+}  // namespace
+
+bool Path::flattenInto(PathBuilder& builder, double tolerance, double strokeHalfWidth) const {
   for (size_t i = 0; i < commands_.size(); ++i) {
     if (builder.exceededMaximumPoints()) {
       return false;
@@ -2158,7 +2178,9 @@ bool Path::flattenInto(PathBuilder& builder, double tolerance) const {
         const Vector2d start = findStartPoint(commands_, points_, i);
         const Vector2d& control = points_[cmd.pointIndex];
         const Vector2d& end = points_[cmd.pointIndex + 1];
-        if (!flattenQuadratic(builder, start, control, end, tolerance, 0)) {
+        const double curveTolerance =
+            strokeCurveTolerance({start, control, end}, tolerance, strokeHalfWidth);
+        if (!flattenQuadratic(builder, start, control, end, curveTolerance, 0)) {
           return false;
         }
         break;
@@ -2169,7 +2191,9 @@ bool Path::flattenInto(PathBuilder& builder, double tolerance) const {
         const Vector2d& c1 = points_[cmd.pointIndex];
         const Vector2d& c2 = points_[cmd.pointIndex + 1];
         const Vector2d& end = points_[cmd.pointIndex + 2];
-        if (!flattenCubic(builder, start, c1, c2, end, tolerance, 0)) {
+        const double curveTolerance =
+            strokeCurveTolerance({start, c1, c2, end}, tolerance, strokeHalfWidth);
+        if (!flattenCubic(builder, start, c1, c2, end, curveTolerance, 0)) {
           return false;
         }
         break;
@@ -3594,7 +3618,7 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance) const
   // extraction and outline generation. Without this cap, each cubic can expand to 1024 points
   // before the output builder has a chance to reject the stroke.
   PathBuilder flattenBuilder(kMaximumStrokeOutputPoints);
-  if (!flattenInto(flattenBuilder, flattenTolerance)) {
+  if (!flattenInto(flattenBuilder, flattenTolerance, style.width * 0.5)) {
     return Path();
   }
   const Path flattened = flattenBuilder.build();
