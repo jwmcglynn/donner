@@ -108,6 +108,15 @@ enum class EdgeClassificationStatus : std::uint8_t {
   TooComplex,
 };
 
+/// Where to look for the area next to an edge.
+struct EdgeSampling {
+  double maxDistance = std::numeric_limits<double>::infinity();  ///< Furthest from the edge.
+  /// Look beside several points of a curve, because it can have a cusp at its midpoint.
+  bool severalPoints = false;
+  /// If set, skip points of the edge outside this box, without the cost of testing the fill there.
+  std::optional<Box2d> box;
+};
+
 struct EdgeClassificationResult {
   EdgeClassificationStatus status = EdgeClassificationStatus::Drop;
   Edge edge;
@@ -181,6 +190,12 @@ int WindingNumberContributionCurve(const Vector2d& p0, const Vector2d& p1, const
   // evaluations) and prevents adversarial inputs from exhausting the fuzzer timeout
   // while StrictPathContains classifies many edges.
   constexpr int kMaxDepth = 10;
+
+  // A curve that stays above or below the ray does not cross it, and neither do its parts.
+  if ((p0.y > point.y && p1.y > point.y && p2.y > point.y && p3.y > point.y) ||
+      (p0.y <= point.y && p1.y <= point.y && p2.y <= point.y && p3.y <= point.y)) {
+    return 0;
+  }
   if (depth >= kMaxDepth || IsCurveFlatEnough(p0, p1, p2, p3, tolerance)) {
     return WindingNumberContribution(p0, p3, point);
   }
@@ -326,6 +341,19 @@ Box2d SegmentBounds(const Segment& segment) {
     }
     case SegmentKind::Quad: return QuadraticBounds(segment.p0, segment.p1, segment.p2);
     case SegmentKind::Cubic: return CubicBounds(segment.p0, segment.p1, segment.p2, segment.p3);
+  }
+  return Box2d();
+}
+
+Box2d EdgeBounds(const Edge& edge) {
+  switch (edge.kind) {
+    case SegmentKind::Line: {
+      Box2d box = Box2d::CreateEmpty(edge.p0);
+      box.addPoint(edge.p1);
+      return box;
+    }
+    case SegmentKind::Quad: return QuadraticBounds(edge.p0, edge.p1, edge.p2);
+    case SegmentKind::Cubic: return CubicBounds(edge.p0, edge.p1, edge.p2, edge.p3);
   }
   return Box2d();
 }
@@ -1334,16 +1362,17 @@ std::optional<bool> BooleanValue(PathBooleanOp op, std::span<const InputPath> in
   return false;
 }
 
-EdgeClassificationResult ClassifyEdge(const Edge& edge, PathBooleanOp op,
-                                      std::span<const InputPath> inputs, double tolerance,
-                                      ClassificationWorkBudget* budget) {
-  const Vector2d tangent = EdgeTangentAt(edge, 0.5).normalize();
-  if (NearZero(tangent.lengthSquared())) {
+EdgeClassificationResult ClassifyEdgeAt(const Edge& edge, double t, PathBooleanOp op,
+                                        std::span<const InputPath> inputs, double tolerance,
+                                        const EdgeSampling& sampling,
+                                        ClassificationWorkBudget* budget) {
+  const Vector2d edgePoint = EdgePointAt(edge, t);
+  const Vector2d tangent = EdgeTangentAt(edge, t).normalize();
+  if (NearZero(tangent.lengthSquared()) || (sampling.box && !sampling.box->contains(edgePoint))) {
     return {.status = EdgeClassificationStatus::Drop};
   }
 
   const Vector2d normal(-tangent.y, tangent.x);
-  const Vector2d midpoint = EdgePointAt(edge, 0.5);
   const std::array<double, 4> sampleDistances = {
       std::max(tolerance * 4.0, 1e-9),
       std::max(0.01, tolerance * 16.0),
@@ -1351,13 +1380,16 @@ EdgeClassificationResult ClassifyEdge(const Edge& edge, PathBooleanOp op,
       std::max(0.25, tolerance * 128.0),
   };
   for (double sampleDistance : sampleDistances) {
+    if (sampleDistance > sampling.maxDistance) {
+      break;
+    }
     const std::optional<bool> leftInside =
-        BooleanValue(op, inputs, midpoint + normal * sampleDistance, tolerance, budget);
+        BooleanValue(op, inputs, edgePoint + normal * sampleDistance, tolerance, budget);
     if (!leftInside.has_value()) {
       return {.status = EdgeClassificationStatus::TooComplex};
     }
     const std::optional<bool> rightInside =
-        BooleanValue(op, inputs, midpoint - normal * sampleDistance, tolerance, budget);
+        BooleanValue(op, inputs, edgePoint - normal * sampleDistance, tolerance, budget);
     if (!rightInside.has_value()) {
       return {.status = EdgeClassificationStatus::TooComplex};
     }
@@ -1371,6 +1403,23 @@ EdgeClassificationResult ClassifyEdge(const Edge& edge, PathBooleanOp op,
     return {.status = EdgeClassificationStatus::Keep, .edge = ReverseEdge(edge)};
   }
   return {.status = EdgeClassificationStatus::Drop};
+}
+
+EdgeClassificationResult ClassifyEdge(const Edge& edge, PathBooleanOp op,
+                                      std::span<const InputPath> inputs, double tolerance,
+                                      const EdgeSampling& sampling,
+                                      ClassificationWorkBudget* budget) {
+  EdgeClassificationResult result =
+      ClassifyEdgeAt(edge, 0.5, op, inputs, tolerance, sampling, budget);
+  if (sampling.severalPoints && edge.kind != SegmentKind::Line) {
+    for (const double t : {0.25, 0.75}) {
+      if (result.status != EdgeClassificationStatus::Drop) {
+        break;
+      }
+      result = ClassifyEdgeAt(edge, t, op, inputs, tolerance, sampling, budget);
+    }
+  }
+  return result;
 }
 
 PointKey QuantizePoint(const Vector2d& point, double tolerance) {
@@ -1716,7 +1765,7 @@ std::optional<PathBooleanResult> ComputeSegmentIntersections(
 std::optional<PathBooleanResult> ClassifySplitEdges(std::vector<Segment>* segments,
                                                     PathBooleanOp op,
                                                     std::span<const InputPath> transformedInputs,
-                                                    double tolerance,
+                                                    double tolerance, const EdgeSampling& sampling,
                                                     ClassificationWorkBudget* classificationBudget,
                                                     std::vector<Edge>* classifiedEdges) {
   for (Segment& segment : *segments) {
@@ -1730,7 +1779,7 @@ std::optional<PathBooleanResult> ClassifySplitEdges(std::vector<Segment>* segmen
         continue;
       }
       const EdgeClassificationResult classified =
-          ClassifyEdge(*edge, op, transformedInputs, tolerance, classificationBudget);
+          ClassifyEdge(*edge, op, transformedInputs, tolerance, sampling, classificationBudget);
       if (classified.status == EdgeClassificationStatus::TooComplex) {
         return PathBooleanResult{
             .status = PathBooleanStatus::TooComplex,
@@ -1781,7 +1830,7 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
   std::vector<Edge> classifiedEdges;
   if (std::optional<PathBooleanResult> error =
           ClassifySplitEdges(&segments, op, std::span<const InputPath>(transformedInputs),
-                             tolerance, &classificationBudget, &classifiedEdges)) {
+                             tolerance, EdgeSampling(), &classificationBudget, &classifiedEdges)) {
     return *error;
   }
 
@@ -1970,6 +2019,133 @@ bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
   }
 
   return OverlappingContoursIntersectRect(path, fillRule, documentFromPath, documentRect);
+}
+
+namespace {
+
+/// How far from an edge to look for the filled area next to it. Looking further away could find the
+/// area of another contour next to a canceled one.
+constexpr double kMaxSampleDistance = 0.01;
+
+}  // namespace
+
+FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
+                          const Box2d& rect) {
+  const PathBooleanOptions options;
+  const double tolerance = options.geometricTolerance;
+  const Path contours =
+      FilterContoursOverlappingRect(TransformPath(path, targetFromPath), rect, tolerance);
+  if (contours.empty()) {
+    return {};
+  }
+
+  const std::array<PathBooleanInput, 2> inputs = {
+      PathBooleanInput{.path = contours, .fillRule = fillRule},
+      PathBooleanInput{.path = PathBuilder().addRect(rect).build()},
+  };
+  std::vector<InputPath> transformedInputs;
+  std::vector<Segment> segments;
+  ClassificationWorkBudget budget{.maxWork = options.maxPairClassificationWork};
+  std::size_t intersectionCount = 0;
+  std::vector<Edge> edges;
+
+  // The edges that have the area on one side only are enough for its bounds. They do not have to be
+  // joined into contours.
+  std::optional<PathBooleanResult> error =
+      CollectTransformedSegments(inputs, options, tolerance, &transformedInputs, &segments);
+  // Segments away from the rectangle only matter for the fill rule, which uses the whole path.
+  std::erase_if(segments, [&](const Segment& segment) {
+    return !BoxesOverlap(SegmentBounds(segment), rect, tolerance);
+  });
+  if (!error) {
+    error = ComputeSegmentIntersections(&segments, options, tolerance, &budget, &intersectionCount);
+  }
+  if (!error) {
+    error = ClassifySplitEdges(&segments, PathBooleanOp::Intersect, transformedInputs, tolerance,
+                               EdgeSampling{.maxDistance = kMaxSampleDistance,
+                                            .severalPoints = true,
+                                            .box = rect.inflatedBy(kMaxSampleDistance)},
+                               &budget, &edges);
+  }
+  if (error) {
+    return {.tooComplex = error->status == PathBooleanStatus::TooComplex};
+  }
+
+  FilledArea result;
+  for (const Edge& edge : edges) {
+    const Box2d bounds = EdgeBounds(edge);
+    result.bounds = result.bounds ? Box2d::Union(*result.bounds, bounds) : bounds;
+  }
+  return result;
+}
+
+namespace {
+
+/// Whether there is a filled area right next to the middle of a segment.
+bool SegmentHasFill(const Segment& segment, std::span<const InputPath> inputs, double tolerance,
+                    ClassificationWorkBudget* budget) {
+  const std::optional<Edge> edge =
+      SplitSegmentSpan(segment, segment.splits.front(), segment.splits.back(), tolerance);
+  return edge && ClassifyEdge(*edge, PathBooleanOp::Union, inputs, tolerance,
+                              EdgeSampling{.maxDistance = kMaxSampleDistance}, budget)
+                         .status == EdgeClassificationStatus::Keep;
+}
+
+/// Whether the middle of a rectangle is filled, for a rectangle inside the fill that no edge
+/// crosses.
+bool MiddleIsFilled(const Box2d& rect, const InputPath& input, double tolerance,
+                    ClassificationWorkBudget* budget) {
+  // Rounding decides about a point that lies exactly on an edge, such as the middle of a line
+  // without area. Three points that are not on one line cannot all be on the same straight edge.
+  const Vector2d center = (rect.topLeft + rect.bottomRight) * 0.5;
+  const Vector2d offset = rect.size() * 0.25;
+  const std::array<Vector2d, 3> points = {center, center + Vector2d(offset.x, 0.0),
+                                          center + Vector2d(0.0, offset.y)};
+  return std::all_of(points.begin(), points.end(), [&](const Vector2d& point) {
+    return StrictPathContains(input.path, point, input.fillRule, tolerance, budget).value_or(false);
+  });
+}
+
+}  // namespace
+
+bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
+                        const Box2d& rect, RectSide side) {
+  const PathBooleanOptions options;
+  const double tolerance = options.geometricTolerance;
+  const bool inside = side == RectSide::Inside;
+  // This also closes open contours. Contours outside the rectangle do not affect the area inside
+  // it.
+  const Path contours = FilterContoursOverlappingRect(
+      TransformPath(path, targetFromPath), inside ? rect : path.transformedBounds(targetFromPath),
+      tolerance);
+  const std::array<PathBooleanInput, 1> inputs = {
+      PathBooleanInput{.path = contours, .fillRule = fillRule}};
+  std::vector<InputPath> transformedInputs;
+  std::vector<Segment> segments;
+  if (CollectTransformedSegments(inputs, options, tolerance, &transformedInputs, &segments)) {
+    return false;
+  }
+  ClassificationWorkBudget budget{.maxWork = options.maxPairClassificationWork};
+
+  if (inside && MiddleIsFilled(rect, transformedInputs[0], tolerance, &budget)) {
+    return true;
+  }
+
+  // Stay further away from the border than the samples do from their edge.
+  const Box2d border = rect.inflatedBy(inside ? -2 * kMaxSampleDistance : 2 * kMaxSampleDistance);
+  int samplesLeft = 16;
+  for (const Segment& segment : segments) {
+    if (border.contains(SegmentPointAt(segment, 0.5)) != inside) {
+      continue;
+    }
+    if (SegmentHasFill(segment, transformedInputs, tolerance, &budget)) {
+      return true;
+    }
+    if (--samplesLeft == 0) {
+      break;
+    }
+  }
+  return false;
 }
 
 }  // namespace donner

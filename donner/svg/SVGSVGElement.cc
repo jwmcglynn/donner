@@ -1,18 +1,107 @@
 #include "donner/svg/SVGSVGElement.h"
 
+#include <cmath>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SizedElementAttributes.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/core/UserAgentStylesheet.h"
+#include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
 
 using components::SizedElementProperties;
+
+namespace {
+
+bool IsFinite(const Vector2d& point) {
+  return std::isfinite(point.x) && std::isfinite(point.y);
+}
+
+/// Whether \p ancestor is \p element or one of its ancestors.
+bool IsInclusiveAncestor(const SVGElement& ancestor, const SVGElement& element) {
+  for (std::optional<SVGElement> current = element; current; current = current->parentElement()) {
+    if (*current == ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether rectangle queries test an element itself instead of searching its children.
+bool IsRectQueryElement(ElementType type) {
+  return SVGGeometryElement::IsBaseOf(type) || type == ElementType::ForeignObject ||
+         type == ElementType::Image || type == ElementType::Text || type == ElementType::Use;
+}
+
+/// Whether rectangle queries search the children of an element. Definitions, such as in `defs`, are
+/// not rendered where they appear.
+bool IsRectQueryContainer(ElementType type) {
+  return type == ElementType::SVG || type == ElementType::G || type == ElementType::A ||
+         type == ElementType::Switch;
+}
+
+/// Finds the children that a `switch` did not choose. Remembers the last `switch`, because choosing
+/// looks at all of its children.
+class SwitchBranchFilter {
+public:
+  explicit SwitchBranchFilter(Registry& registry) : registry_(registry) {}
+
+  /// Whether \p entity is a child of a `switch` that chose another child, or none.
+  bool isUnchosenBranch(Entity entity) {
+    const Entity parent = registry_.get<donner::components::TreeComponent>(entity).parent();
+    const auto* parentType = parent != entt::null
+                                 ? registry_.try_get<components::ElementTypeComponent>(parent)
+                                 : nullptr;
+    if (!parentType || parentType->type() != ElementType::Switch) {
+      return false;
+    }
+    if (parent != switch_) {
+      const auto& context = registry_.ctx().get<components::SVGDocumentContext>();
+      switch_ = parent;
+      chosen_ = components::SelectSwitchChild(registry_, parent,
+                                              {.userLanguages = context.userLanguages,
+                                               .supportedExtensions = context.supportedExtensions});
+    }
+    return entity != chosen_;
+  }
+
+private:
+  Registry& registry_;
+  Entity switch_ = entt::null;
+  Entity chosen_ = entt::null;
+};
+
+/// Call \p visit, in document order, for each element at or below \p root that rectangle queries
+/// test, until it returns false.
+template <typename Visitor>
+void VisitRectQueryElements(EntityHandle root, const Visitor& visit) {
+  bool done = false;
+  SwitchBranchFilter switchFilter(*root.registry());
+  donner::components::ForAllChildrenRecursivePruned(root, [&](EntityHandle handle) {
+    const auto* type = handle.try_get<components::ElementTypeComponent>();
+    if (done || !type || switchFilter.isUnchosenBranch(handle.entity())) {
+      return false;
+    }
+    if (IsRectQueryElement(type->type())) {
+      done = !visit(handle);
+    }
+    return !done && IsRectQueryContainer(type->type());
+  });
+}
+
+}  // namespace
 
 SVGSVGElement SVGSVGElement::CreateOn(EntityHandle handle, std::string_view userAgentStylesheet) {
   CreateEntityOn(handle, Tag, Type);
@@ -110,6 +199,102 @@ void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
 std::optional<SVGElement> SVGSVGElement::getElementById(std::string_view id) const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   return details::FindDescendantById(id, handle_.resolve());
+}
+
+std::vector<SVGGraphicsElement> SVGSVGElement::getIntersectionList(
+    const Box2d& rect, const std::optional<SVGElement>& referenceElement) const {
+  return elementsMatchingRect(rect, referenceElement, components::RectMatch::Intersects);
+}
+
+std::vector<SVGGraphicsElement> SVGSVGElement::getEnclosureList(
+    const Box2d& rect, const std::optional<SVGElement>& referenceElement) const {
+  return elementsMatchingRect(rect, referenceElement, components::RectMatch::Encloses);
+}
+
+bool SVGSVGElement::checkIntersection(const SVGElement& element, const Box2d& rect) const {
+  return allContentMatchesRect(element, rect, components::RectMatch::Intersects);
+}
+
+bool SVGSVGElement::checkEnclosure(const SVGElement& element, const Box2d& rect) const {
+  return allContentMatchesRect(element, rect, components::RectMatch::Encloses);
+}
+
+std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
+    const Box2d& rect, const std::optional<SVGElement>& referenceElement,
+    components::RectMatch match) const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  std::vector<SVGGraphicsElement> result;
+
+  // Descendants of both this element and the reference element are below whichever is deeper.
+  SVGElement root = *this;
+  if (referenceElement && !IsInclusiveAncestor(*referenceElement, *this)) {
+    if (!IsInclusiveAncestor(*this, *referenceElement)) {
+      return result;
+    }
+    root = *referenceElement;
+  }
+
+  const std::optional<Transform2d> rectFromDocument = prepareRectQuery(rect);
+  if (!rectFromDocument) {
+    return result;
+  }
+  components::RenderingContext context(*handle_.registry());
+  VisitRectQueryElements(root.entityHandle(), [&](EntityHandle handle) {
+    if (handle.entity() != root.entityHandle().entity() &&
+        context.matchesRect(handle.entity(), rect, *rectFromDocument, match)) {
+      result.push_back(CreateFromEntityHandle(handle).cast<SVGGraphicsElement>());
+    }
+    return true;
+  });
+  return result;
+}
+
+bool SVGSVGElement::allContentMatchesRect(const SVGElement& element, const Box2d& rect,
+                                          components::RectMatch match) const {
+  [[maybe_unused]] const auto access = handle_.writeAccess();
+  if (!IsInclusiveAncestor(*this, element)) {
+    return false;
+  }
+  const std::optional<Transform2d> rectFromDocument = prepareRectQuery(rect);
+  if (!rectFromDocument) {
+    return false;
+  }
+  components::RenderingContext context(*handle_.registry());
+  bool foundAny = false;
+  bool allMatch = true;
+  VisitRectQueryElements(element.entityHandle(), [&](EntityHandle handle) {
+    foundAny = true;
+    allMatch = context.matchesRect(handle.entity(), rect, *rectFromDocument, match);
+    return allMatch;
+  });
+  return foundAny && allMatch;
+}
+
+std::optional<Transform2d> SVGSVGElement::prepareRectQuery(const Box2d& rect) const {
+  const Vector2d size = rect.size();
+  if (!IsFinite(rect.topLeft) || !IsFinite(rect.bottomRight) || size.x < 0.0 || size.y < 0.0) {
+    return std::nullopt;
+  }
+
+  Registry& registry = *handle_.registry();
+  restoreStandaloneState();
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  components::RenderingContext(registry).instantiateRenderTree(/*verbose=*/false, sink);
+
+  components::LayoutSystem layoutSystem;
+  if (handle_.entity() == registry.ctx().get<components::SVGDocumentContext>().rootEntity) {
+    return layoutSystem.getRootViewBoxTransform(registry);
+  }
+  const std::optional<SVGElement> parent = parentElement();
+  if (!parent) {
+    return std::nullopt;
+  }
+  const Transform2d documentFromParent =
+      layoutSystem.getEntityFromWorldTransform(parent->entityHandle());
+  if (documentFromParent.determinant() == 0.0) {
+    return std::nullopt;
+  }
+  return documentFromParent.inverse();
 }
 
 }  // namespace donner::svg

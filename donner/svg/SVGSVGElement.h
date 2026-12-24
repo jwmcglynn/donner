@@ -3,13 +3,22 @@
 
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/Box.h"
 #include "donner/base/Length.h"
+#include "donner/base/Transform.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 
 namespace donner::svg {
+
+namespace components {
+
+// Forward declaration
+enum class RectMatch;
+
+}  // namespace components
 
 namespace parser {
 
@@ -288,6 +297,109 @@ public:
    * @return The first descendant with that id, or `std::nullopt` if none exists.
    */
   std::optional<SVGElement> getElementById(std::string_view id) const;
+
+  /**
+   * @name Rectangle queries
+   *
+   * Find graphics elements below this `svg` by their rendered content, matching the SVG DOM
+   * methods of the same names.
+   *
+   * **Coordinate space:** `rect` is in the coordinate system that this `svg` element is placed in,
+   * outside its own `viewBox`. For the outermost `svg` that is the viewport: canvas pixels, before
+   * the element's own `transform`. For a nested `svg` it is the user space of its parent, so the
+   * nested element's `x`, `y`, `viewBox` and `transform` all apply to its content. SVG 2 only says
+   * "the current 'svg' element's coordinate system"; this follows Chromium.
+   *
+   * **What is tested:** the area that `pointer-events` makes sensitive on each shape, `image` and
+   * `text`, and on each `foreignObject` that has a frame to show. By default that is the painted
+   * fill and stroke of visible elements. Content of `svg`, `g`, `a` and `switch` is searched. A
+   * `use` is returned itself, once, if any of its content matches. Content that does not render,
+   * such as in `defs` or under `display: none`, never matches.
+   *
+   * **Limits, shared with point queries (issue #1233):** clipping is ignored, and a `text` element
+   * is tested as one box around its ink instead of as character cells. The gaps of a dashed stroke
+   * count as part of it.
+   *
+   * A `use` of an element in another file never matches.
+   *
+   * Edges are tested to within a tenth of a unit of the rectangle's space, and curved parts of a
+   * stroke are approximated to within a quarter of a unit of the element's own space.
+   *
+   * Contours without area, or that cancel each other under `fill-rule`, are not part of the fill.
+   * SVG 2 only counts the area that is sensitive to pointer events; Chromium tests the bounds of
+   * all contours instead. This is exact with up to about 800 lines or 400 curves of one path near
+   * the rectangle, or in the whole path for enclosure, and with fewer if the contours there are
+   * much longer. Beyond that, or if curves nearly coincide, such contours may still count, and a
+   * rectangle in a gap of the path may intersect it. Such contours also count if they are closer
+   * than a hundredth of a unit to a filled area.
+   *
+   * A rectangle with zero width or height is tested as a line or a point. A rectangle with a
+   * negative or non-finite size matches nothing.
+   * @{
+   */
+
+  /**
+   * Get the elements whose rendered content lies at least partly inside a rectangle.
+   *
+   * @param rect Rectangle to test, in the space described above.
+   * @param referenceElement If set, return only elements that have this element as an ancestor.
+   * @return Matching elements in document order.
+   */
+  std::vector<SVGGraphicsElement> getIntersectionList(
+      const Box2d& rect, const std::optional<SVGElement>& referenceElement = std::nullopt) const;
+
+  /**
+   * Get the elements whose rendered content lies fully inside a rectangle.
+   *
+   * @param rect Rectangle to test, in the space described above.
+   * @param referenceElement If set, return only elements that have this element as an ancestor.
+   * @return Matching elements in document order.
+   */
+  std::vector<SVGGraphicsElement> getEnclosureList(
+      const Box2d& rect, const std::optional<SVGElement>& referenceElement = std::nullopt) const;
+
+  /**
+   * Check whether \ref getIntersectionList would return \p element or, for a container, every
+   * graphics element inside it.
+   *
+   * Inside a container, definitions such as `defs` and the branches that a `switch` did not choose
+   * are skipped, but an element hidden in another way, such as by `display: none`, does not match.
+   *
+   * @param element Element to check.
+   * @param rect Rectangle to test, in the space described above.
+   * @return False if \p element holds no graphics elements, or is neither this `svg` nor inside it.
+   */
+  bool checkIntersection(const SVGElement& element, const Box2d& rect) const;
+
+  /**
+   * Check whether \ref getEnclosureList would return \p element or, for a container, every
+   * graphics element inside it.
+   *
+   * Inside a container, definitions such as `defs` and the branches that a `switch` did not choose
+   * are skipped, but an element hidden in another way, such as by `display: none`, does not match.
+   *
+   * @param element Element to check.
+   * @param rect Rectangle to test, in the space described above.
+   * @return False if \p element holds no graphics elements, or is neither this `svg` nor inside it.
+   */
+  bool checkEnclosure(const SVGElement& element, const Box2d& rect) const;
+
+  /// @}
+
+private:
+  /// Descendants whose content matches \p rect, limited to those of \p referenceElement if set.
+  std::vector<SVGGraphicsElement> elementsMatchingRect(
+      const Box2d& rect, const std::optional<SVGElement>& referenceElement,
+      components::RectMatch match) const;
+
+  /// Whether \p element holds graphics elements and all of them match \p rect.
+  bool allContentMatchesRect(const SVGElement& element, const Box2d& rect,
+                             components::RectMatch match) const;
+
+  /// Bring the render tree up to date for a rectangle query.
+  /// @return Transform from document space to the space of \p rect, or `std::nullopt` if nothing
+  ///   can match.
+  std::optional<Transform2d> prepareRectQuery(const Box2d& rect) const;
 };
 
 }  // namespace donner::svg
