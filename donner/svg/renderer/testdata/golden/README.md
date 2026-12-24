@@ -1241,6 +1241,21 @@ Independent evidence: `CircleClipPath.DefaultAndStrokeBoxIncludeStrokeGeometry` 
 `CircleClipPath.ViewBoxUsesNearestSvgViewport` compare each clip with an explicit `<circle>` clip
 path of the expected radius.
 
+### `painting/marker/marker-on-rounded-rect`
+
+`donner-marker-on-rounded-rect.png` (500x500). The first and the last vertex of a rounded rect are
+the same point. SVG 2 section 13.7.2 says that with `marker-start` and `marker-end` both set, "two
+markers will be rendered on that final vertex". The equivalent path ends with a closing line of zero
+length, but section 10.1 places markers on these elements "not by counting the commands listed for
+each shape", so that line adds no `marker-mid`. The vendored PNG stacks three markers at (35, 20),
+the end of the top left corner; it differs from Donner by 366 pixels, nearly all of them inside that
+marker. Chromium 159 draws no markers on a `rect`. Geode matches the golden at the default settings.
+
+Independent evidence: `Path.VerticesRoundedRectStacksTwiceAtStart` in
+`donner/base/tests/Path_tests.cc` lists the position and direction of each vertex, and
+`RoundedRectHasNoMarkerMidAtItsStart` in `RendererRegression_tests.cc` checks the pixels at that point
+on both renderers.
+
 ### `painting/marker/orient=auto-on-M-L-Z` and `orient=auto-on-M-L-L-Z-Z-Z`
 
 `donner-marker-orient-M-L-Z.png` and `donner-marker-orient-M-L-L-Z-Z-Z.png` (500x500). SVG 2 section
@@ -1392,6 +1407,7 @@ the ink of "Text" to equal the exact area of its outline, computed in the test f
 | `donner-one-invalid-url-in-list.png` | `383d16d1523001752ac353ce8875e1b900a1efa3561eb95fab9fb1d7a0ad598a` |
 | `donner-circle-shorthand-with-stroke-box.png` | `5bddc6ef292d0970c3571dead6e4d6a7b9588329d86183c633a7632f9915c3a3` |
 | `donner-circle-shorthand-with-view-box.png` | `bc60330d7e98ea0a01d40667ba2802d78b9a89e297d555431cffb11ac2fef1c3` |
+| `donner-marker-on-rounded-rect.png` | `491762adab257c6abdd26d205f3525a6deb9ec443db825ab90bbbe99f4e9a1db` |
 | `donner-marker-orient-M-L-Z.png` | `84c32ed6c95a5c5505936689dd44a6b9b1d1c3d90b895281b22c3944d5c95498` |
 | `donner-marker-orient-M-L-L-Z-Z-Z.png` | `6cb7df7581e5c565787e970c665c4978024f6fa690c7470fa1b7d9095ec3dc3e` |
 | `donner-miter-clip.png` | `b3e811b251d2cafc1f258dcf557169a51cbc0e403d070b55951a739636fabc59` |
@@ -2045,6 +2061,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-in-BackgroundAlpha.png` | `31f0653e11fdba78f6f23ff4c5abf93d52168c3d6a19d169eef1e29f0be4a990` | `filters/filter/in=BackgroundAlpha` |
 | `donner-invalid-FuncIRI.png` | `e1409e0b459dfb962a6c6a38ffe82fdaa57a4435a016696fb85ff0555558a50f` | Donner renderings of disputed rows |
 | `donner-japanese-with-tb.png` | `f750e889461dea59c46ceb3945aac85f06ff5baa312ad7fb5b9300dc5e291812` | Donner-rendered references |
+| `donner-marker-on-rounded-rect.png` | `491762adab257c6abdd26d205f3525a6deb9ec443db825ab90bbbe99f4e9a1db` | Donner renderings of disputed rows |
 | `donner-marker-orient-M-L-L-Z-Z-Z.png` | `6cb7df7581e5c565787e970c665c4978024f6fa690c7470fa1b7d9095ec3dc3e` | Donner renderings of disputed rows |
 | `donner-marker-orient-M-L-Z.png` | `84c32ed6c95a5c5505936689dd44a6b9b1d1c3d90b895281b22c3944d5c95498` | Donner renderings of disputed rows |
 | `donner-marker-text-coverage.png` | `5ae503d2088e3029f1a70b61e61dd3e0d4b641b873ce2419eba41e5c9fb7b606` | Polygon coverage at text markers |

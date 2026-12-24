@@ -115,7 +115,8 @@ public:
     uint32_t pointIndex;      ///< Index of the first point for this command in the points array.
     bool isInternal = false;  ///< True if the end point of this command is not a vertex of its own:
                               ///< for each cubic of a decomposed arc except the last, and for the
-                              ///< last arc of an ellipse, which ends where the ellipse starts.
+                              ///< last arc of an ellipse or a rounded rect, which ends where the
+                              ///< shape starts.
                               ///< \ref Path::vertices skips those points when placing markers.
     uint16_t repeatedCloses = 0;  ///< For a ClosePath, the number of closepath commands directly
                                   ///< after it, up to the largest value of the type. Each one

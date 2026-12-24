@@ -345,6 +345,19 @@ TEST(SVGAnimateMotionElement, CircleSplineTimesEachArcAndTheClosingLine) {
   ExpectMotionTransformNear(document, 4.5, {100, 0}, {1, 0});
 }
 
+// Each line and corner of a rounded rect and its closing line take the same time, nine in all.
+TEST(SVGAnimateMotionElement, RoundedRectSplineTimesEachSegmentAndTheClosingLine) {
+  auto document = ParseMotion(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><path id="route" d="M0 0L0 100"/>
+      <rect id="r"><animateMotion dur="9s" calcMode="linear"><mpath href="#route"/></animateMotion>
+      </rect></svg>)svg");
+  document.querySelector("#route")->cast<SVGPathElement>().setSpline(
+      PathBuilder().addRoundedRect(Box2d({0, 0}, {100, 100}), 20, 20).build());
+  ExpectMotionTransformNear(document, 1, {80, 0}, {1, 0});
+  ExpectMotionTransformNear(document, 7, {0, 20}, {1, 0});
+  ExpectMotionTransformNear(document, 8.5, {20, 0}, {1, 0});
+}
+
 TEST(SVGAnimateMotionElement, SharedMotionWorkExhaustionRejectsTheWholeSample) {
   std::string route = "M0 0";
   for (int i = 0; i < 4000; ++i) {

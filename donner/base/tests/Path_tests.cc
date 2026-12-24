@@ -2999,16 +2999,6 @@ TEST(Path, VerticesMoveOnlyReturnsEmpty) {
   EXPECT_TRUE(path.vertices().empty());
 }
 
-TEST(Path, VerticesRepeatedMoveOnlyKeepsFinalMovePoint) {
-  Path path = PathBuilder().moveTo({1, 2}).moveTo({3, 4}).build();
-
-  std::vector<Path::Vertex> verts = path.vertices();
-
-  ASSERT_EQ(verts.size(), 1u);
-  ExpectNear(verts[0].point, Vector2d(3, 4));
-  ExpectNear(verts[0].orientation, Vector2d(0, 0));
-}
-
 TEST(Path, VerticesPolyline) {
   Path path = PathBuilder().moveTo({0, 0}).lineTo({10, 0}).lineTo({10, 10}).lineTo({0, 10}).build();
   std::vector<Path::Vertex> verts = path.vertices();
@@ -3348,36 +3338,35 @@ TEST(Path, VerticesClosedCurveKeepsItsLastVertex) {
                                                     VertexNear(Vector2d(30, 10), Vector2d(-1, 0))));
 }
 
-// When a closed subpath's final drawing segment already arrives at the subpath start
-// (so the ClosePath line is zero-length, e.g. a circle, ellipse, or rounded rect built
-// from curves), the arrival point is still a real path vertex and must receive a
-// marker-mid. SVG 2 §11.6.2 places marker-start, that marker-mid, and marker-end all at
-// the coincident vertex (they stack). Issue #623: dropping the mid left one fewer marker
-// at the start corner of a rounded rect (and circle), differing from resvg.
-TEST(Path, VerticesClosedCurveEmitsMidAtCoincidentStart) {
-  // A rounded rect built from curves: the last curve lands on (35,20) = the subpath start,
-  // then a zero-length closePath. The (35,20) vertex must appear *twice* - once as the
-  // marker-mid for the last segment's arrival, once as the marker-end at the subpath start
-  // - in addition to the marker-start emitted from the first segment.
-  Path path =
-      PathBuilder().addRoundedRect(Box2d(Vector2d(20, 20), Vector2d(180, 180)), 15, 15).build();
-  std::vector<Path::Vertex> verts = path.vertices();
+// A rounded rect has two vertices at its start point, the first and the last. The end of its last
+// corner is not another one, although the equivalent path closes with a zero-length line.
+TEST(Path, VerticesRoundedRectStacksTwiceAtStart) {
+  const Path path = PathBuilder().addRoundedRect(Box2d({20, 20}, {180, 180}), 15, 15).build();
 
-  // 8 segment endpoints + the coincident-start mid = 10 vertices total: V0 (marker-start),
-  // V1..V8 (marker-mid), V9 (marker-end). V0, V8, V9 all sit on the start point (35,20).
-  EXPECT_THAT(verts, testing::ElementsAre(VertexPointIs(Vector2d(35, 20)), testing::_, testing::_,
-                                          testing::_, testing::_, testing::_, testing::_,
-                                          testing::_, VertexPointIs(Vector2d(35, 20)),
-                                          VertexPointIs(Vector2d(35, 20))));
+  EXPECT_THAT(
+      path.vertices(),
+      testing::ElementsAre(VertexPointIs(Vector2d(35, 20)), VertexPointIs(Vector2d(165, 20)),
+                           VertexPointIs(Vector2d(180, 35)), VertexPointIs(Vector2d(180, 165)),
+                           VertexPointIs(Vector2d(165, 180)), VertexPointIs(Vector2d(35, 180)),
+                           VertexPointIs(Vector2d(20, 165)), VertexPointIs(Vector2d(20, 35)),
+                           VertexPointIs(Vector2d(35, 20))));
+}
 
-  // Exactly three vertices coincide with the start point (start + arrival-mid + end).
-  int atStart = 0;
-  for (const auto& v : verts) {
-    if (v.point == Vector2d(35, 20)) {
-      ++atStart;
-    }
-  }
-  EXPECT_EQ(atStart, 3);
+// In a path that is written out, the last curve and the closepath are separate commands, so the
+// start point has three vertices.
+TEST(Path, VerticesWrittenOutCurveKeepsItsEndBeforeClose) {
+  const Path path = PathBuilder()
+                        .moveTo({10, 0})
+                        .lineTo({20, 0})
+                        .curveTo({30, 0}, {30, 20}, {20, 20})
+                        .curveTo({0, 20}, {0, 0}, {10, 0})
+                        .closePath()
+                        .build();
+
+  EXPECT_THAT(path.vertices(),
+              testing::ElementsAre(VertexPointIs(Vector2d(10, 0)), VertexPointIs(Vector2d(20, 0)),
+                                   VertexPointIs(Vector2d(20, 20)), VertexPointIs(Vector2d(10, 0)),
+                                   VertexPointIs(Vector2d(10, 0))));
 }
 
 // A circle has two vertices at its start point, the first and the last. The end of its last arc is
@@ -3422,13 +3411,67 @@ TEST(Path, VerticesOpenSubpathFinalizesBeforeNextMove) {
                                   VertexPointIs(Vector2d(20, 0)), VertexPointIs(Vector2d(20, 10))));
 }
 
-TEST(Path, VerticesSkipEmptyOpenSubpathBeforeRepeatedMove) {
-  Path path = PathBuilder().moveTo({0, 0}).moveTo({5, 5}).lineTo({10, 5}).build();
+// Every moveto has a vertex, also directly before another moveto (SVG 2 section 9.5.3). It points
+// along the next segment, or along the last one if none follows (section 9.4).
+TEST(Path, VerticesOfConsecutiveMoveTosAtStart) {
+  const Path path =
+      PathBuilder().moveTo({30, 40}).moveTo({60, 90}).moveTo({90, 40}).lineTo({90, 100}).build();
 
-  std::vector<Path::Vertex> verts = path.vertices();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(30, 40), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(60, 90), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(90, 40), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(90, 100), Vector2d(0, 1))));
 
-  EXPECT_THAT(verts,
-              testing::ElementsAre(VertexPointIs(Vector2d(5, 5)), VertexPointIs(Vector2d(10, 5))));
+  const Path twoMoveTos = PathBuilder().moveTo({0, 0}).moveTo({5, 5}).lineTo({10, 5}).build();
+  EXPECT_THAT(twoMoveTos.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(10, 5), Vector2d(1, 0))));
+}
+
+TEST(Path, VerticesOfConsecutiveMoveTosBetweenSubpaths) {
+  const Path open = PathBuilder()
+                        .moveTo({30, 40})
+                        .lineTo({30, 100})
+                        .moveTo({90, 40})
+                        .moveTo({130, 120})
+                        .lineTo({170, 120})
+                        .build();
+  EXPECT_THAT(open.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(30, 40), Vector2d(0, 1)),
+                                   VertexNear(Vector2d(30, 100), Vector2d(0, 1)),
+                                   VertexNear(Vector2d(90, 40), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(130, 120), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(170, 120), Vector2d(1, 0))));
+
+  const Path closed = PathBuilder()
+                          .moveTo({30, 40})
+                          .lineTo({30, 100})
+                          .closePath()
+                          .moveTo({90, 40})
+                          .moveTo({130, 120})
+                          .lineTo({170, 120})
+                          .build();
+  EXPECT_THAT(closed.vertices(),
+              testing::ElementsAre(
+                  VertexPointIs(Vector2d(30, 40)), VertexPointIs(Vector2d(30, 100)),
+                  VertexPointIs(Vector2d(30, 40)), VertexNear(Vector2d(90, 40), Vector2d(1, 0)),
+                  VertexNear(Vector2d(130, 120), Vector2d(1, 0)),
+                  VertexNear(Vector2d(170, 120), Vector2d(1, 0))));
+}
+
+TEST(Path, VerticesOfMoveTosAtEnd) {
+  const Path path =
+      PathBuilder().moveTo({30, 40}).lineTo({30, 100}).moveTo({90, 40}).moveTo({150, 40}).build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(30, 40), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(30, 100), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(90, 40), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(150, 40), Vector2d(0, 1))));
+
+  const Path withoutSegments = PathBuilder().moveTo({1, 2}).moveTo({3, 4}).build();
+  EXPECT_THAT(withoutSegments.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(1, 2), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(3, 4), Vector2d(1, 0))));
 }
 
 TEST(Path, VerticesArcSkipsInternalDecompositionSegments) {

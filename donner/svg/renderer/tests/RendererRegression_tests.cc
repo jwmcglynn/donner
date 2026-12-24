@@ -1179,6 +1179,47 @@ TEST_F(RendererRegressionTests, MarkerMidAtEndOfLastCurveOfClosedSubpath) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// Every moveto has a vertex, so the first one of the path has the start marker.
+TEST_F(RendererRegressionTests, MarkersOfConsecutiveMoveTos) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="start" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="blue"/>
+      </marker>
+      <marker id="mid" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="green"/>
+      </marker>
+      <path d="M10,10 M30,20 M10,40 L40,40" fill="none"
+            marker-start="url(#start)" marker-mid="url(#mid)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(R"svg(
+          <rect x="6" y="6" width="8" height="8" fill="blue"/>
+          <rect x="26" y="16" width="8" height="8" fill="green"/>
+          <rect x="6" y="36" width="8" height="8" fill="green"/>)svg"),
+                                       "marker_consecutive_movetos",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The start of a rounded rect has a start and an end marker, but no `marker-mid`.
+TEST_F(RendererRegressionTests, RoundedRectHasNoMarkerMidAtItsStart) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="4" markerHeight="4" markerUnits="userSpaceOnUse"
+              refX="2" refY="2">
+        <rect width="4" height="4" fill="green"/>
+      </marker>
+      <rect x="10" y="10" width="40" height="40" rx="10" fill="none" marker-mid="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(R"svg(
+          <rect x="38" y="8" width="4" height="4" fill="green"/>
+          <rect x="48" y="18" width="4" height="4" fill="green"/>
+          <rect x="48" y="38" width="4" height="4" fill="green"/>
+          <rect x="38" y="48" width="4" height="4" fill="green"/>
+          <rect x="18" y="48" width="4" height="4" fill="green"/>
+          <rect x="8" y="38" width="4" height="4" fill="green"/>
+          <rect x="8" y="18" width="4" height="4" fill="green"/>)svg"),
+                                       "marker_rounded_rect",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // SVG 2 section 13.7.4 establishes a marker's implicit overflow clip at its viewport, the
 // markerWidth by markerHeight box, so `meet` keeps content in the letterbox and `slice` clips
 // the viewBox content that falls outside the viewport.

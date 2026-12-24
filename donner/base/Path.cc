@@ -1621,6 +1621,15 @@ public:
             following != Vector2d::Zero() ? following : preceding_};
   }
 
+  /// Last vertex of an open subpath that ends with command \p i. If that is the MoveTo itself, the
+  /// vertex takes the direction of the path at that distance: the start of the next segment with a
+  /// length, or the end of the last one if none follows.
+  Path::Vertex endOfOpenSubpath(size_t i, const Vector2d& previousEnd) {
+    const bool isMoveTo = commands_[i].verb == Path::Verb::MoveTo;
+    return {endPointOfCommand(commands_, points_, i),
+            isMoveTo ? zeroLengthAfter(i).end : previousEnd};
+  }
+
 private:
   /// Start direction of the first segment with a length from command \p i on. Zero if there is
   /// none.
@@ -1668,13 +1677,12 @@ std::vector<Path::Vertex> Path::vertices() const {
     wasInternal = command.isInternal;
 
     if (command.verb == Verb::MoveTo) {
-      if (openPathCommand && !justMoved) {
+      if (openPathCommand) {
         assert(i > 0);
 
         // Place a vertex at the end of the previous segment. For open subpaths, the orientation is
-        // the direction of the line. Skip if the previous command was also a MoveTo (empty
-        // subpath).
-        result.push_back(Vertex{endPointOfCommand(commands_, points_, i - 1), previousEnd});
+        // the direction of the line. Consecutive movetos have a vertex each (SVG 2 section 9.5.3).
+        result.push_back(directionWalk.endOfOpenSubpath(i - 1, previousEnd));
       }
 
       openPathCommand = i;
@@ -1725,8 +1733,7 @@ std::vector<Path::Vertex> Path::vertices() const {
 
   // If the last subpath was open, place the final vertex.
   if (openPathCommand && commands_.size() > 1) {
-    result.push_back(
-        Vertex{endPointOfCommand(commands_, points_, commands_.size() - 1), previousEnd});
+    result.push_back(directionWalk.endOfOpenSubpath(commands_.size() - 1, previousEnd));
   }
 
   return result;
@@ -3974,6 +3981,11 @@ PathBuilder& PathBuilder::addRoundedRect(const Box2d& rect, double rx, double ry
   curveTo(Vector2d(x0 + rx - kx, y1), Vector2d(x0, y1 - ry + ky), Vector2d(x0, y1 - ry));
   lineTo(Vector2d(x0, y0 + ry));
   curveTo(Vector2d(x0, y0 + ry - ky), Vector2d(x0 + rx - kx, y0), Vector2d(x0 + rx, y0));
+  // Like a circle, a rounded rect has two vertices at its start point (SVG 2 sections 10.1 and
+  // 13.7.2). The end of the last corner is not one of its own.
+  if (!path_.commands_.empty()) {
+    path_.commands_.back().isInternal = true;
+  }
   closePath();
   return *this;
 }

@@ -322,7 +322,7 @@ shapes_paths	feat:svg2/arc-x-axis-rotation	conformant	-	-	yes
 shapes_paths	feat:svg2/arc-non-finite-parameters	conformant	-	-	yes
 shapes_paths	feat:svg2/zero-length-segments-valid	conformant	-	-	yes
 shapes_paths	feat:svg2/zero-length-subpath-caps	conformant	-	-	yes
-shapes_paths	feat:svg2/zero-length-segment-markers	partial	low	S	yes
+shapes_paths	feat:svg2/zero-length-segment-markers	conformant	-	-	yes
 shapes_paths	feat:svg2/path-direction-at-distance	conformant	-	-	yes
 shapes_paths	feat:svg2/path-direction-segment-start	conformant	-	-	yes
 shapes_paths	feat:svg2/path-direction-segment-end	conformant	-	-	yes

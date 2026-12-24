@@ -940,6 +940,12 @@ INSTANTIATE_TEST_SUITE_P(
         ValuesIn(getTestsInCategory(
             "painting/marker",
             {
+                {"marker-on-rounded-rect.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-marker-on-rounded-rect.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: SVG 2 gives the start point of a rounded rect two "
+                     "vertices, the first and the last")},
                 {"orient=auto-on-M-L-L-Z-Z-Z.svg",
                  Params::WithGoldenOverride(
                      "donner/svg/renderer/testdata/golden/donner-marker-orient-M-L-L-Z-Z-Z.png",

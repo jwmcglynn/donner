@@ -102,7 +102,7 @@ one lane is not counted among that lane's comparisons.
 | --- | ---: |
 | Total | 1,755 |
 | Pixel comparisons | 1,667 |
-| Comparisons with a numeric setting or custom golden | 97 |
+| Comparisons with a numeric setting or custom golden | 98 |
 | Render-only, undefined-behavior registration | 54 |
 | Render-only, legacy feature | 33 |
 | Explicit skips | 1 |
@@ -666,7 +666,7 @@ content-placement transform.
 | text/font                 |     2 | `font` shorthand; canvas-size mismatch (test harness)                                                                                                                                                                                                                                                                                                |
 | text/tspan                |     0 | tspan `clip-path`, `filter` and `mask` compare; `with-filter` compares against a Donner golden because its reference draws glyph edges outside the outline                                                                                                                                                                                           |
 | painting/stroke-dasharray |     4 | `0 n` dash patterns with caps; `40 0` closed-rect dash-seam (see note)                                                                                                                                                                                                                                                                               |
-| painting/marker           |     3 | multiple closepaths, recursive-5 (rounded-rect corner fixed, [#623](https://github.com/jwmcglynn/donner/issues/623))                                                                                                                                                                                                                                 |
+| painting/marker           |     3 | multiple closepaths, recursive-5 (marker-on-rounded-rect uses a Donner golden)                                                                                                                                                                                                                                                                       |
 
 **`painting/stroke-dasharray/n-0` (`40 0`)** — root-caused under [#623](https://github.com/jwmcglynn/donner/issues/623)
 and intentionally left skipped: an SVG `<rect>` is a _closed_ contour, so tiny-skia
@@ -677,10 +677,9 @@ path before dashing. Donner's mitered closed-contour seam is the spec-conformant
 behavior (matches Skia/Chrome/Firefox); the diff is a resvg-pipeline difference, not a
 Donner/tiny-skia bug. Pinned by `RendererTests.DashSeamClosedContourMitersStartCorner`.
 
-**`painting/marker/marker-on-rounded-rect`** — fixed under [#623](https://github.com/jwmcglynn/donner/issues/623):
-`Path::vertices()` now emits the arrival marker-mid at a rounded rect's zero-length-close
-start corner (stacking start + mid + end, matching resvg), while still excluding smooth
-all-curve loops (circle/ellipse).
+**`painting/marker/marker-on-rounded-rect`** compares with a Donner golden. The reference stacks
+three markers at the start point of the rounded rect, where SVG 2 section 13.7.2 puts two, as on a
+circle.
 | text/writing-mode | ~7 | `vertical-lr` / `vertical-rl` edge cases and mixed-script (upright CJK plus rotated Latin) column geometry. Obsolete `tb*` SVG 1.1 values should be classified or mapped to their required compatibility aliases, not implemented as distinct modes. Font fallback is per cluster, so the `mixed-languages-with-tb*` cases draw their Arabic words; vertical anchoring measures chunks between pen positions. `mixed-languages-with-tb` compares against a Donner rendering because its reference sets upright CJK lower than the font's vmtx origin. The underline case renders without a comparison: CSS Text Decoration 3 leaves underline position and thickness to the user agent. `tb-and-punctuation` compares against a Donner rendering. |
 
 ---
