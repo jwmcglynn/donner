@@ -85,7 +85,7 @@ bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef&
 ///
 /// See https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
 std::string_view SkipSurroundingComments(std::string_view value UTILS_LIFETIME_BOUND) {
-  if (value.find("/*") == std::string_view::npos) {
+  if (value.find('/') == std::string_view::npos) {
     return value;
   }
 
