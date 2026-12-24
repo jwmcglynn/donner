@@ -880,11 +880,18 @@ class TestedMergeHistoryTest(_ScriptTest):
         self.git(repo, "branch", "pr-head", self.head)
         self.git(repo, "branch", "advanced-base", self.advanced)
 
-    def check_out(self, ref, depth=None):
-        """Clones the fixture into the workspace as actions/checkout does, at `ref`."""
+    def check_out(self, ref, depth=None, blobless=False):
+        """Clones the fixture into the workspace as actions/checkout does, at `ref`.
+
+        A `blobless` clone holds the file contents of `ref` only; Git fetches others on demand.
+        """
         self.workspace.rmdir()
-        shallow = ["--depth", str(depth)] if depth else []
-        subprocess.run(["git", "clone", "-q", *shallow, "--branch", ref,
+        options = ["--depth", str(depth)] if depth else []
+        if blobless:
+            for option in ("allowFilter", "allowAnySHA1InWant"):
+                self.git(self.origin, "config", "uploadpack." + option, "true")
+            options.append("--filter=blob:none")
+        subprocess.run(["git", "clone", "-q", *options, "--branch", ref,
                         "file://" + str(self.origin), str(self.workspace)], check=True,
                        env=dict(os.environ, **self._GIT_ENV),
                        timeout=test_timing.STALL_GUARD_SECONDS)
@@ -924,6 +931,61 @@ class TestedMergeHistoryTest(_ScriptTest):
                                   "//untouched:untouched"])
                 self.assertFalse(cached.with_name(self.root + ".json").exists())
                 shutil.rmtree(self.home)
+
+    def missing_contents(self):
+        """The objects of the workspace's history that its clone did not fetch."""
+        listed = self.git(self.workspace, "rev-list", "--objects", "--all", "--missing=print")
+        return [line for line in listed.splitlines() if line.startswith("?")]
+
+    def change_in_the_pull_request(self, path):
+        """Rebuilds the test merge for a pull request that edits feature/a.txt and moves it to
+        `path`. Only the base then has the old contents, which Git reads to pair a moved file."""
+        lines = "".join("line %d\n" % number for number in range(40))
+        self.git(self.origin, "checkout", "-q", "--detach", self.root)
+        base = self.commit(self.origin, ["feature/a.txt"], "add lines", content=lines)
+        if path != "feature/a.txt":
+            self.git(self.origin, "mv", "feature/a.txt", path)
+        self.head = self.commit(self.origin, [path], "pull request", content=lines + "end")
+        self.git(self.origin, "checkout", "-q", "--detach", base)
+        self.advanced = self.commit(self.origin, ["other/b.txt"], "other change")
+        self.git(self.origin, "merge", "-q", "--no-ff", "-m", "test merge", self.head)
+        self.git(self.origin, "branch", "-f", "test-merge", "HEAD")
+
+    def test_a_checkout_without_old_file_contents_selects_the_same_targets(self):
+        for path in ("feature/a.txt", "feature/moved.txt"):
+            with self.subTest(path=path):
+                self.change_in_the_pull_request(path)
+                selections = []
+                for blobless in (False, True):
+                    shutil.rmtree(self.workspace)
+                    self.workspace.mkdir()
+                    self.check_out("test-merge", blobless=blobless)
+                    self.assertEqual(bool(self.missing_contents()), blobless)
+                    for mode in ("pr-meta", "determine"):
+                        result, _, outputs = self.select(mode)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        selections.append(outputs)
+                    shutil.rmtree(self.home)
+                self.assertEqual(selections[:2], selections[2:])
+                self.assertTrue(selections[1].endswith(
+                    "fallback=false\naffected=//feature:feature\n"), selections[1])
+
+    def test_file_contents_that_cannot_be_fetched_fail_instead_of_selecting(self):
+        # A moved file needs them for the list of changed paths, any change for the base worktree.
+        for path in ("feature/a.txt", "feature/moved.txt"):
+            with self.subTest(path=path):
+                self.change_in_the_pull_request(path)
+                shutil.rmtree(self.workspace)
+                self.workspace.mkdir()
+                self.check_out("test-merge", blobless=True)
+                self.git(self.workspace, "remote", "set-url", "origin",
+                         "file://" + str(self.work / "unreachable"))
+                result, calls, outputs = self.select("determine")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("affected=", outputs)
+                self.assertNotIn("fallback=", outputs)
+                self.assertFalse(any(call[0] == "java" for call in calls))
+                self.assertEqual("wgpu_reference_changed=" in outputs, path == "feature/a.txt")
 
     def test_reverting_a_change_merged_after_the_payload_base_selects_its_target(self):
         # The head is based on the advanced branch and restores other/b.txt. Against the payload's
