@@ -38,6 +38,21 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
   }
 
+  // A fragment never changes the data.
+  constexpr std::string_view kFragment = "#,A";
+  if (buffer.starts_with("data:") &&
+      size + kFragment.size() <= DataUrlParser::kDefaultMaximumInputSize) {
+    const auto withFragment = DataUrlParser::Parse(std::string(buffer).append(kFragment));
+    if (withFragment.index() != result.index()) {
+      std::abort();
+    }
+    if (const auto* parsed = std::get_if<DataUrlParser::Result>(&result);
+        parsed && (std::get<DataUrlParser::Result>(withFragment).payload != parsed->payload ||
+                   std::get<DataUrlParser::Result>(withFragment).mimeType != parsed->mimeType)) {
+      std::abort();
+    }
+  }
+
   DataUrlParser::Options limitedOptions;
   limitedOptions.maximumInputSize = size / 2;
   auto limitedResult = DataUrlParser::Parse(buffer, limitedOptions);

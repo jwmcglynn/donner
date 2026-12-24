@@ -30,7 +30,9 @@ std::variant<DataUrlParser::Result, DataUrlParserError> DataUrlParser::Parse(
     return result;
   }
 
+  // The first '#' starts the fragment, which is not part of the data. A '#' in the data is "%23".
   std::string_view remaining = uri.substr(dataPrefix.size());
+  remaining = remaining.substr(0, remaining.find('#'));
 
   result.kind = Result::Kind::Data;
 
