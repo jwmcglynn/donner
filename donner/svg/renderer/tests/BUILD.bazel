@@ -3459,9 +3459,9 @@ donner_perf_cc_test(
 # it with `--config=geode` for the GPU backend).
 donner_perf_cc_test(
     name = "external_use_sprite_tests",
-    # Six shards separate the warning replay case that hit the ASan deadline from the long
-    # sprite redraw and warning sink limit cases that originally shared its 60 s shard.
-    correctness_shard_count = 6,
+    # Twelve shards keep the long warning replay, sprite redraw and sheet edit cases apart, which
+    # fill the 60 s of a shard under ASan when several of them share it.
+    correctness_shard_count = 12,
     correctness_srcs = ["ExternalUseSpriteCorrectness_tests.cc"],
     correctness_variants = ["geode"],
     wallclock_srcs = ["ExternalUseSpriteWallclock_tests.cc"],

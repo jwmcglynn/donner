@@ -682,17 +682,25 @@ RendererBitmap DrawNewSheet(std::string_view element, std::string_view sizeAttri
   return bitmap;
 }
 
+/// A size of a `<use>`, and what a new document with that size draws after an edit.
+struct SheetPicture {
+  int size;
+  RendererBitmap bitmap;
+};
+
 /// Changes \p sizeAttribute of a `<use>` of an \p element from \p from to \p to and applies \p edit
 /// at \p time, and expects the picture of a new document in the same state.
 void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_view sizeAttribute,
-                                         const SheetEdit& edit, EditTime time, int from, int to,
+                                         const SheetEdit& edit, EditTime time,
+                                         const SheetPicture& from, const SheetPicture& to,
                                          bool withOther) {
-  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
-      HostOfSheet(sizeAttribute, from, withOther), SheetWithEdit(element, edit, /*after=*/false));
+  std::optional<ExternalUseDocument> host =
+      MakeExternalUseDocument(HostOfSheet(sizeAttribute, from.size, withOther),
+                              SheetWithEdit(element, edit, /*after=*/false));
   ASSERT_THAT(host, testing::Optional(testing::_));
   const std::string label = "edited-" + std::string(element) + "-" + std::string(edit.label) +
                             "-time" + std::to_string(static_cast<int>(time)) + "-from-" +
-                            std::to_string(from) + (withOther ? "-with-other" : "-alone");
+                            std::to_string(from.size) + (withOther ? "-with-other" : "-alone");
   Renderer renderer;
   renderer.draw(host->document);
   renderer.draw(host->document);
@@ -702,21 +710,20 @@ void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_v
   }
   if (time == EditTime::DrawnBeforeResize) {
     renderer.draw(host->document);
-    editor::tests::CompareBitmapToBitmap(
-        renderer.takeSnapshot(), DrawNewSheet(element, sizeAttribute, edit, from, withOther),
-        label + "-before-resize", editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), from.bitmap,
+                                         label + "-before-resize",
+                                         editor::tests::PixelmatchIdentityParams());
   }
   host->document.querySelector("#u")->setAttribute(xml::XMLQualifiedNameRef(sizeAttribute),
-                                                   std::to_string(to));
+                                                   std::to_string(to.size));
   if (time == EditTime::AfterDrawnResize) {
     renderer.draw(host->document);
     ApplySheetEdit(SpriteSheetOf(*host), edit);
   }
 
-  const RendererBitmap expected = DrawNewSheet(element, sizeAttribute, edit, to, withOther);
   for (int frame = 0; frame < 2; ++frame) {
     renderer.draw(host->document);
-    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), to.bitmap,
                                          label + "-" + std::to_string(frame),
                                          editor::tests::PixelmatchIdentityParams());
   }
@@ -725,15 +732,21 @@ void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_v
 /// Runs \ref ExpectEditedSheetMatchesNewDocument for growing and shrinking uses at every time.
 void ExpectEditsMatchNewDocuments(std::string_view element, std::string_view sizeAttribute,
                                   std::span<const SheetEdit> edits) {
+  constexpr EditTime kTimes[] = {EditTime::WithResize, EditTime::DrawnBeforeResize,
+                                 EditTime::AfterDrawnResize};
   for (const SheetEdit& edit : edits) {
-    for (const auto& [from, to] : {std::pair(16, 8), std::pair(8, 16)}) {
-      for (const EditTime time :
-           {EditTime::WithResize, EditTime::DrawnBeforeResize, EditTime::AfterDrawnResize}) {
-        ExpectEditedSheetMatchesNewDocument(element, sizeAttribute, edit, time, from, to,
-                                            /*withOther=*/false);
+    for (const bool withOther : {false, true}) {
+      const auto draw = [&](int size) {
+        return SheetPicture{size, DrawNewSheet(element, sizeAttribute, edit, size, withOther)};
+      };
+      const SheetPicture large = draw(16);
+      const SheetPicture small = draw(8);
+      for (const EditTime time : std::span(kTimes).first(withOther ? 1 : std::size(kTimes))) {
+        ExpectEditedSheetMatchesNewDocument(element, sizeAttribute, edit, time, large, small,
+                                            withOther);
+        ExpectEditedSheetMatchesNewDocument(element, sizeAttribute, edit, time, small, large,
+                                            withOther);
       }
-      ExpectEditedSheetMatchesNewDocument(element, sizeAttribute, edit, EditTime::WithResize, from,
-                                          to, /*withOther=*/true);
     }
   }
 }
