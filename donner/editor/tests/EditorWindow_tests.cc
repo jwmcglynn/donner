@@ -2312,8 +2312,8 @@ std::vector<Vector2i> PixelsUnlikeTheMiddle(const Vector2d& pan) {
   textures.uploadComposited(active, raster);
 
   EditorApp app;
-  EXPECT_TRUE(app.loadFromString(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"/>)"));
+  EXPECT_TRUE(
+      app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"/>)"));
   const PresentationIdentity identity{.captureId = 1, .documentGeneration = 1};
   const auto capture = CapturedPresentation::Capture(app.document().document(), identity, {});
   const auto resources = FramePresentationTestAccess::resources(capture, textures.tiles(),
