@@ -16,6 +16,9 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/Box.h"
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
@@ -137,6 +140,13 @@ struct SceneRender {
   bool scalableOutlineAvailable = false;
 };
 
+/// The cell of the first character of \p text, or \c std::nullopt if \p text is empty, as in the
+/// blank reference scenes.
+std::optional<Box2d> FirstCharacterExtent(const SVGTextElement& text) {
+  const Expected<Box2d, DomError> extent = text.getExtentOfChar(0);
+  return extent.has_value() ? std::optional<Box2d>(*extent) : std::nullopt;
+}
+
 SceneRender RenderScene(std::string_view body, bool includeSbix = true,
                         std::string_view selector = {}, bool corruptSbixPng = false,
                         std::string_view svgGlyph = {}, bool trustedFont = true,
@@ -178,7 +188,7 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     }
     const SVGTextElement text = selected->cast<SVGTextElement>();
     result.preAdmissionInkBounds = text.inkBoundingBox();
-    result.preAdmissionExtent = text.getExtentOfChar(0);
+    result.preAdmissionExtent = FirstCharacterExtent(text);
     if (captureConversions) {
       result.preAdmissionPathConversionBounds = PathBounds(text.convertToPath());
       result.preAdmissionOutlineConversionBounds = OutlineBounds(text.convertToOutlineGlyphs());
@@ -200,7 +210,7 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
   if (selector.empty()) {
     return result;
   }
-  result.finalExtent = selected->cast<SVGTextElement>().getExtentOfChar(0);
+  result.finalExtent = FirstCharacterExtent(selected->cast<SVGTextElement>());
   if (captureConversions) {
     result.finalPathConversionBounds = PathBounds(selected->cast<SVGTextElement>().convertToPath());
     result.finalOutlineConversionBounds =

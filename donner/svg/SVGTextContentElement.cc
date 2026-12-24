@@ -50,6 +50,19 @@ TextEngine& getPreparedTextEngine(EntityHandle handle) {
   return *textEngine;
 }
 
+Unexpected<DomError> CharacterIndexError() {
+  return Unexpected(DomError{DomErrorType::IndexSizeError, "Character index out of range"});
+}
+
+/// The text engine returns an empty result only for a character index that is out of range.
+template <typename T>
+Expected<T, DomError> ValueOrIndexSizeError(const std::optional<T>& result) {
+  if (!result) {
+    return CharacterIndexError();
+  }
+  return *result;
+}
+
 }  // namespace
 
 SVGTextContentElement::SVGTextContentElement(EntityHandle handle) : SVGGraphicsElement(handle) {
@@ -130,30 +143,35 @@ double SVGTextContentElement::getComputedTextLength() const {
   return getPreparedTextEngine(handle_).getComputedTextLength(handle_);
 }
 
-std::optional<double> SVGTextContentElement::getSubStringLength(std::size_t charnum,
-                                                                std::size_t nchars) const {
+Expected<double, DomError> SVGTextContentElement::getSubStringLength(std::size_t charnum,
+                                                                     std::size_t nchars) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return getPreparedTextEngine(handle_).getSubStringLength(handle_, charnum, nchars);
+  return ValueOrIndexSizeError(
+      getPreparedTextEngine(handle_).getSubStringLength(handle_, charnum, nchars));
 }
 
-std::optional<Vector2d> SVGTextContentElement::getStartPositionOfChar(std::size_t charnum) const {
+Expected<Vector2d, DomError> SVGTextContentElement::getStartPositionOfChar(
+    std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return getPreparedTextEngine(handle_).getStartPositionOfChar(handle_, charnum);
+  return ValueOrIndexSizeError(
+      getPreparedTextEngine(handle_).getStartPositionOfChar(handle_, charnum));
 }
 
-std::optional<Vector2d> SVGTextContentElement::getEndPositionOfChar(std::size_t charnum) const {
+Expected<Vector2d, DomError> SVGTextContentElement::getEndPositionOfChar(
+    std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return getPreparedTextEngine(handle_).getEndPositionOfChar(handle_, charnum);
+  return ValueOrIndexSizeError(
+      getPreparedTextEngine(handle_).getEndPositionOfChar(handle_, charnum));
 }
 
-std::optional<Box2d> SVGTextContentElement::getExtentOfChar(std::size_t charnum) const {
+Expected<Box2d, DomError> SVGTextContentElement::getExtentOfChar(std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return getPreparedTextEngine(handle_).getExtentOfChar(handle_, charnum);
+  return ValueOrIndexSizeError(getPreparedTextEngine(handle_).getExtentOfChar(handle_, charnum));
 }
 
-std::optional<double> SVGTextContentElement::getRotationOfChar(std::size_t charnum) const {
+Expected<double, DomError> SVGTextContentElement::getRotationOfChar(std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return getPreparedTextEngine(handle_).getRotationOfChar(handle_, charnum);
+  return ValueOrIndexSizeError(getPreparedTextEngine(handle_).getRotationOfChar(handle_, charnum));
 }
 
 long SVGTextContentElement::getCharNumAtPosition(const Vector2d& point) const {
@@ -161,8 +179,14 @@ long SVGTextContentElement::getCharNumAtPosition(const Vector2d& point) const {
   return getPreparedTextEngine(handle_).getCharNumAtPosition(handle_, point);
 }
 
-void SVGTextContentElement::selectSubString(std::size_t /*charnum*/, std::size_t /*nchars*/) {
+Expected<void, DomError> SVGTextContentElement::selectSubString(std::size_t charnum,
+                                                                std::size_t nchars) {
+  const auto count = static_cast<std::size_t>(getNumberOfChars());
+  if (charnum >= count || nchars >= count - charnum) {
+    return CharacterIndexError();
+  }
   // TODO: implement selection highlighting
+  return {};
 }
 
 void SVGTextContentElement::appendText(std::string_view text) {

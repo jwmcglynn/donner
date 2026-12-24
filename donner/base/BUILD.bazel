@@ -84,8 +84,10 @@ donner_cc_library(
         "ClassicNumberStream.h",
         "CompileTimeMap.h",
         "CssMathExpr.h",
+        "DomError.h",
         "EcsRegistry.h",
         "EcsRegistry_fwd.h",
+        "Expected.h",
         "FileOffset.h",
         "FileUtils.h",
         "FillRule.h",
@@ -219,7 +221,10 @@ donner_cc_library(
     testonly = 1,
     hdrs = ["tests/OptionalTestUtils.h"],
     visibility = donner_internal_visibility(),
-    deps = ["@com_google_gtest//:gtest"],
+    deps = [
+        ":base",
+        "@com_google_gtest//:gtest",
+    ],
 )
 
 donner_cc_library(
@@ -229,6 +234,7 @@ donner_cc_library(
     hdrs = [
         "tests/BaseTestUtils.h",
         "tests/ContinuousIntegrationMarkers.h",
+        "tests/DomErrorTestUtils.h",
         "tests/EnvironmentCapabilityGate.h",
         "tests/ParseResultTestUtils.h",
         "tests/RunfileGate.h",
@@ -414,8 +420,10 @@ donner_cc_test(
         "tests/ContinuousIntegrationMarkers_tests.cc",
         "tests/CssMathExpr_tests.cc",
         "tests/DiagnosticRenderer_tests.cc",
+        "tests/DomError_tests.cc",
         "tests/EcsRegistry_tests.cc",
         "tests/EnvironmentCapabilityGate_tests.cc",
+        "tests/Expected_tests.cc",
         "tests/FileUtils_tests.cc",
         "tests/Length_tests.cc",
         "tests/MathUtils_tests.cc",

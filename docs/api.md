@@ -42,7 +42,7 @@ flowchart TD
 
 - Donner does not use C++ exceptions.
 
-- `std::optional` and \ref donner::ParseResult are used to return values from functions. This allows the caller to check for errors and handle them as needed. `ParseResult` behaves similarly to `std::expected` (new in C++23), and may be replaced with it in the future.
+- `std::optional` and \ref donner::ParseResult are used to return values from functions. This allows the caller to check for errors and handle them as needed. `ParseResult` can also hold a partial result together with an error.
 
 - Callers can use `if` init-statements to check for success:
 
@@ -51,6 +51,22 @@ flowchart TD
     int intValue = maybeInt.result();
   }
   ```
+
+- Where a DOM method throws an exception, the Donner method returns \ref donner::Expected with a \ref donner::DomError. \ref donner::DomErrorName gives the name of the exception, such as `IndexSizeError`, so that a binding for a scripting language can raise it. After an error, the document is unchanged.
+
+  ```cpp
+  if (Expected<Vector2d, DomError> start = text.getStartPositionOfChar(0)) {
+    std::cout << *start << "\n";
+  } else {
+    std::cerr << start.error() << "\n";  // "IndexSizeError: Character index out of range"
+  }
+  ```
+
+- `querySelector`, `querySelectorAll`, `matches` and `closest` find nothing for an invalid selector. Use `tryQuerySelector`, `tryQuerySelectorAll`, `tryMatches` and `tryClosest` to get the DOM's `SyntaxError`.
+
+- An `Expected` that holds a `bool` or a `std::optional` cannot be tested with `if (result)`, since that could mean the call succeeded or the answer is yes. Use `has_value()`.
+
+- Not every DOM method reports its errors this way yet. In particular, some invalid tree changes, such as removing an element that is not a child, still stop the program.
 
 ### C++20 design patterns
 

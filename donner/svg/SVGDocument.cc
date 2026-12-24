@@ -17,7 +17,6 @@
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
-#include "donner/css/parser/SelectorParser.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
@@ -950,9 +949,10 @@ void SVGDocumentMutation::useAutomaticCanvasSize() {
   document_.useAutomaticCanvasSize();
 }
 
-void SVGDocumentMutation::setAttribute(SVGElement element, const xml::XMLQualifiedNameRef& name,
-                                       std::string_view value) {
-  element.setAttribute(name, value);
+Expected<void, DomError> SVGDocumentMutation::setAttribute(SVGElement element,
+                                                           const xml::XMLQualifiedNameRef& name,
+                                                           std::string_view value) {
+  return element.setAttribute(name, value);
 }
 
 void SVGDocumentMutation::removeAttribute(SVGElement element,
@@ -2572,28 +2572,31 @@ std::optional<SVGElement> SVGDocument::resolveFragment(const RcString& href) con
 }
 
 std::optional<SVGElement> SVGDocument::querySelector(std::string_view str) {
-  const auto selectorResult = css::parser::SelectorParser::Parse(str);
-  if (selectorResult.hasError()) {
-    return std::nullopt;
-  }
+  return tryQuerySelector(str).value_or(std::nullopt);
+}
 
-  const css::Selector& selector = selectorResult.result();
-  DocumentReadAccess access = documentState_->read();
-  Registry& registry = access.registry();
-  EntityHandle root(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
-  return details::QuerySelectorSearch(selector, root);
+Expected<std::optional<SVGElement>, DomError> SVGDocument::tryQuerySelector(std::string_view str) {
+  return details::SearchWithSelector(str, [this](const css::Selector& selector,
+                                                 css::SelectorTraversalBudget& budget) {
+    DocumentReadAccess access = documentState_->read();
+    Registry& registry = access.registry();
+    EntityHandle root(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
+    return details::QuerySelectorSearch(selector, root, budget);
+  });
 }
 
 std::vector<SVGElement> SVGDocument::querySelectorAll(std::string_view str) {
-  const auto selectorResult = css::parser::SelectorParser::Parse(str);
-  if (selectorResult.hasError()) {
-    return {};
-  }
+  return tryQuerySelectorAll(str).value_or(std::vector<SVGElement>());
+}
 
-  DocumentReadAccess access = documentState_->read();
-  Registry& registry = access.registry();
-  EntityHandle root(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
-  return details::QuerySelectorAllSearch(selectorResult.result(), root);
+Expected<std::vector<SVGElement>, DomError> SVGDocument::tryQuerySelectorAll(std::string_view str) {
+  return details::SearchWithSelector(str, [this](const css::Selector& selector,
+                                                 css::SelectorTraversalBudget& budget) {
+    DocumentReadAccess access = documentState_->read();
+    Registry& registry = access.registry();
+    EntityHandle root(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
+    return details::QuerySelectorAllSearch(selector, root, budget);
+  });
 }
 
 std::optional<SVGElement> SVGDocument::getElementById(std::string_view id) const {

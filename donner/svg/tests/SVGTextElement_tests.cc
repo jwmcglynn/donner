@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -817,7 +818,7 @@ TEST(SVGTextElementPublicApiTests, SelectSubstringIsNoOp) {
 
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
   const double before = textElement.getComputedTextLength();
-  textElement.selectSubString(0, 2);
+  EXPECT_THAT(textElement.selectSubString(0, 2), Succeeds());
   const double after = textElement.getComputedTextLength();
   EXPECT_DOUBLE_EQ(before, after);
 }
@@ -902,8 +903,8 @@ TEST(SVGTextElementPublicApiTests, TspanApisFilterToOwnSubtree) {
   EXPECT_EQ(span.getStartPositionOfChar(0), root.getStartPositionOfChar(1));
 }
 
-// An index at or past getNumberOfChars() is the spec's IndexSizeError, reported as std::nullopt.
-TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexReportsNoValue) {
+// An index at or past getNumberOfChars() is the spec's IndexSizeError.
+TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexIsAnIndexSizeError) {
   SVGDocument doc = instantiateSubtree(R"-(
     <svg viewBox="0 0 120 40">
       <text id="root" x="10" y="20" font-size="12px">AB<tspan id="span" rotate="30">CD</tspan></text>
@@ -922,30 +923,30 @@ TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexReportsNoValue) {
   constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
   for (const std::size_t index : {std::size_t{4}, std::size_t{5}, kHuge}) {
     SCOPED_TRACE(testing::Message() << "root index " << index);
-    EXPECT_THAT(root.getStartPositionOfChar(index), Eq(std::nullopt));
-    EXPECT_THAT(root.getEndPositionOfChar(index), Eq(std::nullopt));
-    EXPECT_THAT(root.getExtentOfChar(index), Eq(std::nullopt));
-    EXPECT_THAT(root.getRotationOfChar(index), Eq(std::nullopt));
-    EXPECT_THAT(root.getSubStringLength(index, 0), Eq(std::nullopt));
-    EXPECT_THAT(root.getSubStringLength(index, 1), Eq(std::nullopt));
+    EXPECT_THAT(root.getStartPositionOfChar(index), IsDomError(DomErrorType::IndexSizeError));
+    EXPECT_THAT(root.getEndPositionOfChar(index), IsDomError(DomErrorType::IndexSizeError));
+    EXPECT_THAT(root.getExtentOfChar(index), IsDomError(DomErrorType::IndexSizeError));
+    EXPECT_THAT(root.getRotationOfChar(index), IsDomError(DomErrorType::IndexSizeError));
+    EXPECT_THAT(root.getSubStringLength(index, 0), IsDomError(DomErrorType::IndexSizeError));
+    EXPECT_THAT(root.getSubStringLength(index, 1), IsDomError(DomErrorType::IndexSizeError));
   }
 
   // Indices on a tspan count from its own first character, so its range ends before the root's.
-  EXPECT_THAT(root.getStartPositionOfChar(3), Ne(std::nullopt));
+  EXPECT_THAT(root.getStartPositionOfChar(3), HoldsValue(testing::_));
   EXPECT_THAT(span.getStartPositionOfChar(1), Optional(Eq(root.getStartPositionOfChar(3))));
   EXPECT_THAT(span.getRotationOfChar(1), Optional(testing::DoubleEq(30.0)));
-  EXPECT_THAT(span.getStartPositionOfChar(2), Eq(std::nullopt));
-  EXPECT_THAT(span.getEndPositionOfChar(2), Eq(std::nullopt));
-  EXPECT_THAT(span.getExtentOfChar(2), Eq(std::nullopt));
-  EXPECT_THAT(span.getRotationOfChar(2), Eq(std::nullopt));
-  EXPECT_THAT(span.getSubStringLength(2, 1), Eq(std::nullopt));
+  EXPECT_THAT(span.getStartPositionOfChar(2), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(span.getEndPositionOfChar(2), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(span.getExtentOfChar(2), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(span.getRotationOfChar(2), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(span.getSubStringLength(2, 1), IsDomError(DomErrorType::IndexSizeError));
 
   // An element without addressable characters has no valid index, not even 0.
-  EXPECT_THAT(empty.getStartPositionOfChar(0), Eq(std::nullopt));
-  EXPECT_THAT(empty.getEndPositionOfChar(0), Eq(std::nullopt));
-  EXPECT_THAT(empty.getExtentOfChar(0), Eq(std::nullopt));
-  EXPECT_THAT(empty.getRotationOfChar(0), Eq(std::nullopt));
-  EXPECT_THAT(empty.getSubStringLength(0, 0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getStartPositionOfChar(0), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(empty.getEndPositionOfChar(0), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(empty.getExtentOfChar(0), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(empty.getRotationOfChar(0), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(empty.getSubStringLength(0, 0), IsDomError(DomErrorType::IndexSizeError));
 }
 
 // getSubStringLength clamps a range that runs past the last character instead of failing.
@@ -961,7 +962,7 @@ TEST(SVGTextElementPublicApiTests, SubStringLengthClampsRangePastTheEnd) {
   ASSERT_EQ(root.getNumberOfChars(), 4);
   const double total = root.getComputedTextLength();
   ASSERT_THAT(total, testing::Gt(0.0));
-  const std::optional<double> last = root.getSubStringLength(3, 1);
+  const Expected<double, DomError> last = root.getSubStringLength(3, 1);
   ASSERT_THAT(last, Optional(testing::Gt(0.0)));
 
   constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
@@ -992,7 +993,7 @@ TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
 
   const auto expectSameTypographicCharacter = [&root](std::size_t first, std::size_t alias) {
     SCOPED_TRACE(testing::Message() << "units " << first << " and " << alias);
-    ASSERT_THAT(root.getStartPositionOfChar(first), Ne(std::nullopt));
+    ASSERT_THAT(root.getStartPositionOfChar(first), HoldsValue(testing::_));
     EXPECT_THAT(root.getStartPositionOfChar(alias), Eq(root.getStartPositionOfChar(first)));
     EXPECT_THAT(root.getEndPositionOfChar(alias), Eq(root.getEndPositionOfChar(first)));
     EXPECT_THAT(root.getExtentOfChar(alias), Eq(root.getExtentOfChar(first)));
@@ -1029,8 +1030,8 @@ TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
       Optional(testing::DoubleNear(ValueOrTestFailure(root.getSubStringLength(5, 3)), 1e-9)));
   EXPECT_THAT(root.getSubStringLength(0, 8),
               Optional(testing::DoubleNear(root.getComputedTextLength(), 1e-9)));
-  EXPECT_THAT(span.getStartPositionOfChar(3), Eq(std::nullopt));
-  EXPECT_THAT(root.getStartPositionOfChar(8), Eq(std::nullopt));
+  EXPECT_THAT(span.getStartPositionOfChar(3), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(root.getStartPositionOfChar(8), IsDomError(DomErrorType::IndexSizeError));
 }
 
 // ── Cache invalidation tests ────────────────────────────────────────────────

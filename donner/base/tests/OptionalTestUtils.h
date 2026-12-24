@@ -6,6 +6,8 @@
 #include <optional>
 #include <source_location>
 
+#include "donner/base/Expected.h"
+
 namespace donner {
 
 /**
@@ -32,6 +34,24 @@ T ValueOrTestFailure(const std::optional<T>& optional,
     return T{};
   }
   return *optional;
+}
+
+/**
+ * Returns the value of \p expected like the overload for `std::optional`, and prints the error in
+ * the test failure if it holds one.
+ *
+ * @param expected Result that the test expects to hold a value.
+ * @param location Line to report; leave as the default.
+ */
+template <typename T, typename E>
+T ValueOrTestFailure(const Expected<T, E>& expected,
+                     std::source_location location = std::source_location::current()) {
+  if (!expected.has_value()) {
+    ADD_FAILURE_AT(location.file_name(), static_cast<int>(location.line()))
+        << "Expected a value, but got the error " << testing::PrintToString(expected.error());
+    return T{};
+  }
+  return *expected;
 }
 
 }  // namespace donner

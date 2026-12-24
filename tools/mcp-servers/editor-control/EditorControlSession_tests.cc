@@ -3530,6 +3530,12 @@ TEST(EditorControlAgentToolsTest, DocumentInspectMutatePathfinderAndUndo) {
                                            {"attrs", {{"onclick", "alert(1)"}}}}})}});
   EXPECT_TRUE(unsafe.isError);
 
+  const ToolCallResult invalidName = session.handleToolCall(
+      "mutate",
+      json{{"ops", json::array({{{"op", "insert"}, {"tag", "rect"}, {"attrs", {{"a b", "v"}}}}})}});
+  EXPECT_TRUE(invalidName.isError);
+  EXPECT_THAT(invalidName.body.dump(), testing::HasSubstr("invalid attribute name: a b"));
+
   const ToolCallResult punched = session.handleToolCall(
       "mutate", json{{"expected_source_revision", rev0},
                      {"label", "Punch center bore"},

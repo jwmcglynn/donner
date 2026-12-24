@@ -12,6 +12,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -171,7 +172,7 @@ TEST(SVGGeometryElementTests, EmptyPathHasNoGeometry) {
 
   EXPECT_THAT(empty.element, Not(InFill(Vector2d(0, 0))));
   EXPECT_THAT(empty.element, Not(InStroke(Vector2d(0, 0))));
-  EXPECT_EQ(empty.element.getPointAtLength(0), std::nullopt);
+  EXPECT_THAT(empty.element.getPointAtLength(0), IsDomError(DomErrorType::InvalidStateError));
 }
 
 TEST(SVGGeometryElementTests, StrokeIgnoresStrokePaint) {
@@ -380,11 +381,13 @@ TEST(SVGGeometryElementTests, PointAtLengthOnLine) {
   EXPECT_THAT(line.element.getPointAtLength(150), Optional(Vector2Near(110, 20)));
 }
 
-TEST(SVGGeometryElementTests, PointAtLengthNonFiniteIsEmpty) {
+TEST(SVGGeometryElementTests, PointAtLengthNonFiniteIsATypeError) {
   auto line = ParseGeometry(R"(<path id="g" d="M 10 20 L 110 20" />)");
 
-  EXPECT_EQ(line.element.getPointAtLength(std::numeric_limits<double>::quiet_NaN()), std::nullopt);
-  EXPECT_EQ(line.element.getPointAtLength(std::numeric_limits<double>::infinity()), std::nullopt);
+  EXPECT_THAT(line.element.getPointAtLength(std::numeric_limits<double>::quiet_NaN()),
+              IsDomError(DomErrorType::TypeError));
+  EXPECT_THAT(line.element.getPointAtLength(std::numeric_limits<double>::infinity()),
+              IsDomError(DomErrorType::TypeError));
 }
 
 TEST(SVGGeometryElementTests, PointAtLengthIgnoresPathLength) {

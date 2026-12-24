@@ -18,7 +18,6 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
-#include "donner/css/parser/SelectorParser.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGDocument.h"
@@ -784,6 +783,40 @@ SVGElement& SVGElement::operator=(SVGElement&& other) noexcept = default;
 
 namespace {
 
+/// Whether XML source can hold this name, given as written and split into prefix and local name.
+bool IsWritableName(const std::string& name, const xml::XMLQualifiedNameRef& splitName) {
+  // The tag parser does not check the encoding of the name.
+  return xml::EscapeTextContent(name).has_value() &&
+         xml::XMLParser::IsCompleteOpeningTag("<" + name + "/>", splitName);
+}
+
+/// Whether this is an XML name of ASCII characters without a colon.
+bool IsAsciiName(std::string_view name) {
+  static constexpr std::string_view kNameChars =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789-.";
+  static constexpr std::string_view kNameStartChars = kNameChars.substr(0, 53);
+  return !name.empty() && kNameStartChars.find(name.front()) != std::string_view::npos &&
+         name.find_first_not_of(kNameChars) == std::string_view::npos;
+}
+
+/// Whether XML source can hold an attribute with this name. The prefix can be given separately or
+/// as part of the name, as in `xlink:href`.
+bool IsValidAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
+  const std::string name = attributeName.toString();
+  const std::string_view nameView = name;
+  const std::size_t colon = nameView.find(':');
+  const std::string_view prefix =
+      colon == std::string_view::npos ? std::string_view() : nameView.substr(0, colon);
+  const std::string_view localName =
+      colon == std::string_view::npos ? nameView : nameView.substr(colon + 1);
+
+  // Nearly every name is plain ASCII, which needs no parser.
+  if (IsAsciiName(localName) && (colon == std::string_view::npos || IsAsciiName(prefix))) {
+    return true;
+  }
+  return IsWritableName(name, xml::XMLQualifiedNameRef(prefix, localName));
+}
+
 /// Whether an element in the SVG namespace can have this name, following "validate and extract" in
 /// https://dom.spec.whatwg.org/#validate-and-extract.
 bool IsValidElementName(const xml::XMLQualifiedNameRef& tagName) {
@@ -791,10 +824,7 @@ bool IsValidElementName(const xml::XMLQualifiedNameRef& tagName) {
       tagName == xml::XMLQualifiedNameRef("xmlns")) {
     return false;
   }
-  // The tag parser does not check the encoding of the name.
-  const std::string name = tagName.toString();
-  return xml::EscapeTextContent(name).has_value() &&
-         xml::XMLParser::IsCompleteOpeningTag("<" + name + "/>", tagName);
+  return IsWritableName(tagName.toString(), tagName);
 }
 
 }  // namespace
@@ -1241,9 +1271,15 @@ SmallVector<xml::XMLQualifiedNameRef, 10> SVGElement::attributes() const {
                                : SmallVector<xml::XMLQualifiedNameRef, 10>();
 }
 
-void SVGElement::setAttribute(const xml::XMLQualifiedNameRef& name, std::string_view value) {
+Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef& name,
+                                                  std::string_view value) {
+  if (!IsValidAttributeName(name)) {
+    return Unexpected(DomError{DomErrorType::InvalidCharacterError, "Invalid attribute name"});
+  }
+
   SVGDocument document = ownerDocument();
   (void)document.setElementAttribute(*this, name, value);
+  return {};
 }
 
 namespace {
@@ -1614,44 +1650,51 @@ void SVGElement::remove() {
 }
 
 std::optional<SVGElement> SVGElement::querySelector(std::string_view str) {
-  const auto selectorResult = css::parser::SelectorParser::Parse(str);
-  if (selectorResult.hasError()) {
-    return std::nullopt;
-  }
+  return tryQuerySelector(str).value_or(std::nullopt);
+}
 
-  const css::Selector& selector = selectorResult.result();
-  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
-  return details::QuerySelectorSearch(selector, handle_.resolve());
+Expected<std::optional<SVGElement>, DomError> SVGElement::tryQuerySelector(std::string_view str) {
+  return details::SearchWithSelector(
+      str, [this](const css::Selector& selector, css::SelectorTraversalBudget& budget) {
+        [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+        return details::QuerySelectorSearch(selector, handle_.resolve(), budget);
+      });
 }
 
 std::vector<SVGElement> SVGElement::querySelectorAll(std::string_view str) {
-  const auto selectorResult = css::parser::SelectorParser::Parse(str);
-  if (selectorResult.hasError()) {
-    return {};
-  }
+  return tryQuerySelectorAll(str).value_or(std::vector<SVGElement>());
+}
 
-  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
-  return details::QuerySelectorAllSearch(selectorResult.result(), handle_.resolve());
+Expected<std::vector<SVGElement>, DomError> SVGElement::tryQuerySelectorAll(std::string_view str) {
+  return details::SearchWithSelector(
+      str, [this](const css::Selector& selector, css::SelectorTraversalBudget& budget) {
+        [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+        return details::QuerySelectorAllSearch(selector, handle_.resolve(), budget);
+      });
 }
 
 bool SVGElement::matches(std::string_view str) const {
-  const auto selectorResult = css::parser::SelectorParser::Parse(str);
-  if (selectorResult.hasError()) {
-    return false;
-  }
+  return tryMatches(str).value_or(false);
+}
 
-  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
-  return details::MatchesSelector(selectorResult.result(), handle_.resolve());
+Expected<bool, DomError> SVGElement::tryMatches(std::string_view str) const {
+  return details::SearchWithSelector(
+      str, [this](const css::Selector& selector, css::SelectorTraversalBudget& budget) {
+        [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+        return details::MatchesSelector(selector, handle_.resolve(), budget);
+      });
 }
 
 std::optional<SVGElement> SVGElement::closest(std::string_view str) const {
-  const auto selectorResult = css::parser::SelectorParser::Parse(str);
-  if (selectorResult.hasError()) {
-    return std::nullopt;
-  }
+  return tryClosest(str).value_or(std::nullopt);
+}
 
-  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
-  return details::ClosestSearch(selectorResult.result(), handle_.resolve());
+Expected<std::optional<SVGElement>, DomError> SVGElement::tryClosest(std::string_view str) const {
+  return details::SearchWithSelector(
+      str, [this](const css::Selector& selector, css::SelectorTraversalBudget& budget) {
+        [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+        return details::ClosestSearch(selector, handle_.resolve(), budget);
+      });
 }
 
 std::vector<TransformFunction> SVGElement::transformListAttribute(std::string_view name) const {

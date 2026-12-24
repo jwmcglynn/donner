@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/Length.h"
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
@@ -140,10 +142,10 @@ public:
    *
    * @param charnum Index of the first addressable character in the substring.
    * @param nchars Number of characters in the substring.
-   * @return The advance distance, or `std::nullopt` if \p charnum is not less than
-   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
+   * @return The advance distance, or `IndexSizeError` if \p charnum is not less than
+   *   \ref getNumberOfChars.
    */
-  std::optional<double> getSubStringLength(std::size_t charnum, std::size_t nchars) const;
+  Expected<double, DomError> getSubStringLength(std::size_t charnum, std::size_t nchars) const;
 
   /**
    * Returns the start position (in user space) of the glyphs
@@ -151,10 +153,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getStartPositionOfChar
    *
    * @param charnum Index of the addressable character.
-   * @return The start position, or `std::nullopt` if \p charnum is not less than
-   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
+   * @return The start position, or `IndexSizeError` if \p charnum is not less than
+   *   \ref getNumberOfChars.
    */
-  std::optional<Vector2d> getStartPositionOfChar(std::size_t charnum) const;
+  Expected<Vector2d, DomError> getStartPositionOfChar(std::size_t charnum) const;
 
   /**
    * Returns the end position (in user space) of the glyphs
@@ -162,10 +164,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getEndPositionOfChar
    *
    * @param charnum Index of the addressable character.
-   * @return The end position, or `std::nullopt` if \p charnum is not less than
-   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
+   * @return The end position, or `IndexSizeError` if \p charnum is not less than
+   *   \ref getNumberOfChars.
    */
-  std::optional<Vector2d> getEndPositionOfChar(std::size_t charnum) const;
+  Expected<Vector2d, DomError> getEndPositionOfChar(std::size_t charnum) const;
 
   /**
    * Returns the bounding box of the glyph cell for the specified character,
@@ -173,10 +175,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getExtentOfChar
    *
    * @param charnum Index of the addressable character.
-   * @return The glyph cell, or `std::nullopt` if \p charnum is not less than
-   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
+   * @return The glyph cell, or `IndexSizeError` if \p charnum is not less than
+   *   \ref getNumberOfChars.
    */
-  std::optional<Box2d> getExtentOfChar(std::size_t charnum) const;
+  Expected<Box2d, DomError> getExtentOfChar(std::size_t charnum) const;
 
   /**
    * Returns the rotation applied to the glyphs corresponding to the
@@ -184,10 +186,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getRotationOfChar
    *
    * @param charnum Index of the addressable character.
-   * @return The rotation in degrees, or `std::nullopt` if \p charnum is not less than
-   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
+   * @return The rotation in degrees, or `IndexSizeError` if \p charnum is not less than
+   *   \ref getNumberOfChars.
    */
-  std::optional<double> getRotationOfChar(std::size_t charnum) const;
+  Expected<double, DomError> getRotationOfChar(std::size_t charnum) const;
 
   /**
    * Given a point in the element's coordinate space, returns which character
@@ -199,13 +201,17 @@ public:
   long getCharNumAtPosition(const Vector2d& point) const;
 
   /**
-   * Selection highlighting is not currently implemented; this function is a no-op.
+   * Checks the arguments of the DOM's `selectSubString`. Donner has no text selection yet, so a
+   * valid call has no effect.
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__selectSubString
    *
    * @param charnum Index of the first character to select.
    * @param nchars Number of characters to select.
+   * @return `IndexSizeError` if \p charnum or `charnum + nchars` is not less than
+   *   \ref getNumberOfChars. Following SVG 2, this includes a range that ends with the last
+   *   character, unlike in \ref getSubStringLength.
    */
-  void selectSubString(std::size_t charnum, std::size_t nchars);
+  Expected<void, DomError> selectSubString(std::size_t charnum, std::size_t nchars);
 
   /**
    * Invalidate cached text layout for the text root containing this element.

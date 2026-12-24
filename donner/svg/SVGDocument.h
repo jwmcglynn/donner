@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/DomError.h"
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
@@ -737,10 +739,19 @@ public:
    *
    * @param selector CSS selector to match.
    * @return The first matching element, or `std::nullopt` if no element matches or the selector is
-   * invalid.
+   * invalid. Use \ref tryQuerySelector to tell the two apart.
    */
 
   std::optional<SVGElement> querySelector(std::string_view selector);
+
+  /**
+   * Like \ref querySelector, but reports an invalid selector as an error, as the DOM does.
+   *
+   * @param selector CSS selector to match.
+   * @return The first matching element or `std::nullopt`, `SyntaxError` if the selector is
+   *   invalid, or `OperationError` if the search exceeds the selector work budget.
+   */
+  Expected<std::optional<SVGElement>, DomError> tryQuerySelector(std::string_view selector);
 
   /**
    * Find every descendant of the root `<svg>` element that matches the given CSS selector, in
@@ -755,9 +766,18 @@ public:
    * @param selector CSS selector to match.
    * @return The matching elements in document order. Empty if no element matches, if the selector
    * is invalid (no error is reported, matching \ref querySelector), or if the search exceeds the
-   * selector work budget.
+   * selector work budget. Use \ref tryQuerySelectorAll to get the error.
    */
   std::vector<SVGElement> querySelectorAll(std::string_view selector);
+
+  /**
+   * Like \ref querySelectorAll, but reports an invalid selector as an error, as the DOM does.
+   *
+   * @param selector CSS selector to match.
+   * @return The matching elements in document order, `SyntaxError` if the selector is
+   *   invalid, or `OperationError` if the search exceeds the selector work budget.
+   */
+  Expected<std::vector<SVGElement>, DomError> tryQuerySelectorAll(std::string_view selector);
 
   /**
    * Find the first element in document order, including the root `<svg>` element, whose `id` is
@@ -926,9 +946,10 @@ public:
    * @param element Element to mutate.
    * @param name Attribute name.
    * @param value Attribute value.
+   * @return The result of \ref SVGElement::setAttribute.
    */
-  void setAttribute(SVGElement element, const xml::XMLQualifiedNameRef& name,
-                    std::string_view value);
+  Expected<void, DomError> setAttribute(SVGElement element, const xml::XMLQualifiedNameRef& name,
+                                        std::string_view value);
 
   /**
    * Remove an element attribute.
