@@ -1760,6 +1760,11 @@ struct VulkanDevice::Impl {
     return surfaceLifetime->unproven.load(std::memory_order_acquire);
   }
 
+  /// The time of the clock that stalls are judged by.
+  std::chrono::steady_clock::time_point progressNow() const {
+    return queueProgress != nullptr ? queueProgress->now() : std::chrono::steady_clock::now();
+  }
+
   bool hasError() const {
     return surfaceLifetimeUnproven() || errorState->hadError.load(std::memory_order_acquire);
   }
@@ -3275,14 +3280,10 @@ SerialWaitResult VulkanDevice::onWaitForSerialUnlessStalled(uint64_t serial,
                                                             std::chrono::milliseconds stallBound) {
   DONNER_VULKAN_DEVICE_ENTRY();
   Impl& impl = *impl_;
-  const auto now = [&impl] {
-    return impl.queueProgress != nullptr ? impl.queueProgress->now()
-                                         : std::chrono::steady_clock::now();
-  };
-  const auto waitStart = now();
-  const auto ended = [&now, &waitStart](SerialWaitEnd end) {
+  const auto waitStart = impl.progressNow();
+  const auto ended = [&impl, &waitStart](SerialWaitEnd end) {
     return SerialWaitResult{
-        end, std::chrono::duration_cast<std::chrono::milliseconds>(now() - waitStart)};
+        end, std::chrono::duration_cast<std::chrono::milliseconds>(impl.progressNow() - waitStart)};
   };
   // The same checks, in the same order, as onWaitForSerial.
   impl.pollCompleted();
