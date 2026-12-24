@@ -2027,6 +2027,27 @@ namespace {
 /// area of another contour next to a canceled one.
 constexpr double kMaxSampleDistance = 0.01;
 
+/// Whether a segment can touch a rectangle. A long diagonal line can miss a small rectangle that
+/// lies inside its bounds.
+bool SegmentMayTouchRect(const Segment& segment, const Box2d& rect, double tolerance) {
+  if (!BoxesOverlap(SegmentBounds(segment), rect, tolerance)) {
+    return false;
+  }
+  if (segment.kind != SegmentKind::Line) {
+    return true;
+  }
+
+  // The line misses the rectangle if all corners are on the same side of it.
+  const Vector2d direction = segment.p1 - segment.p0;
+  const Vector2d center = (rect.topLeft + rect.bottomRight) * 0.5;
+  const Vector2d halfSize = rect.size() * 0.5 + Vector2d(tolerance, tolerance);
+  const double centerDistance = std::abs(direction.cross(center - segment.p0));
+  const double cornerReach =
+      std::abs(direction.x) * halfSize.y + std::abs(direction.y) * halfSize.x;
+  // Written this way so that NaN from an overflow keeps the segment.
+  return !(centerDistance > cornerReach);
+}
+
 }  // namespace
 
 FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
@@ -2055,7 +2076,7 @@ FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d
       CollectTransformedSegments(inputs, options, tolerance, &transformedInputs, &segments);
   // Segments away from the rectangle only matter for the fill rule, which uses the whole path.
   std::erase_if(segments, [&](const Segment& segment) {
-    return !BoxesOverlap(SegmentBounds(segment), rect, tolerance);
+    return !SegmentMayTouchRect(segment, rect, tolerance);
   });
   if (!error) {
     error = ComputeSegmentIntersections(&segments, options, tolerance, &budget, &intersectionCount);
