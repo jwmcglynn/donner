@@ -479,8 +479,10 @@ EntityHandle NearestViewportEntity(EntityHandle handle) {
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
 Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProperties& properties,
                                    const Box2d& inheritedViewBox) {
-  // `auto` resolves to zero for `foreignObject`, which never takes the size of its content.
-  if (IsElementType(entity, ElementType::ForeignObject)) {
+  // `auto` resolves to zero for `foreignObject`, which never takes the size of its content. The
+  // initial `width` and `height` of a `pattern` are zero, which disables it.
+  if (IsElementType(entity, ElementType::ForeignObject) ||
+      IsElementType(entity, ElementType::Pattern)) {
     return Vector2d::Zero();
   }
 
