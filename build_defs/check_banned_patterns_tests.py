@@ -206,7 +206,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
                 self.assertEqual([], self._descriptions_at_path(scan, path))
 
     def test_markup_scan_allowlist_caps_preexisting_sites(self):
-        path = "donner/editor/StrokeMarkerPrefabs.cc"
+        path = "donner/editor/SidebarPresenter.cc"
         self.assertEqual(1, check_banned_patterns._XML_SCAN_ALLOWLIST[path])
         one_site = 'bool Ref(std::string_view r) { return r.starts_with("url(#"); }\n'
         self.assertEqual([], self._descriptions_at_path(one_site, path))
@@ -220,7 +220,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
     def test_markup_scan_allowlist_rejects_a_stale_cap(self):
         one_site = 'bool Ref(std::string_view r) { return r.starts_with("url(#"); }\n'
         cases = (
-            ("donner/editor/StrokeMarkerPrefabs.cc", "void Unused() {}\n",
+            ("donner/editor/SidebarPresenter.cc", "void Unused() {}\n",
              "stale hand-rolled XML markup scan allowlist cap (0 sites, allowlist cap 1)",
              "remove this file's entry"),
             ("donner/editor/DocumentSyncController.cc", one_site,

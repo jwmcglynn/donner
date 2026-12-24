@@ -15,7 +15,6 @@
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/MathUtils.h"
-#include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
@@ -23,6 +22,7 @@
 #include "donner/editor/ReferenceFanout.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -422,28 +422,13 @@ void AppendAttributeCssReferences(const xml::XMLNode& node, const xml::XMLQualif
   }
 }
 
-void AppendHrefFragmentReference(std::string_view value, std::optional<std::size_t> valueOffset,
+void AppendHrefFragmentReference(const RcString& value, std::optional<std::size_t> valueOffset,
                                  std::vector<FragmentReference>* references) {
-  std::size_t start = 0;
-  while (start < value.size() && StringUtils::IsAsciiWhitespace(value[start])) {
-    ++start;
+  const RcString id = svg::Reference(value).sameDocumentId();
+  if (!id.empty() && valueOffset.has_value()) {
+    *valueOffset += std::string_view(value).find('#');
   }
-
-  if (start >= value.size() || value[start] != '#') {
-    return;
-  }
-
-  std::size_t end = value.size();
-  while (end > start + 1 && StringUtils::IsAsciiWhitespace(value[end - 1])) {
-    --end;
-  }
-
-  std::optional<std::size_t> sourceOffset;
-  if (valueOffset.has_value()) {
-    sourceOffset = *valueOffset + start;
-  }
-
-  AppendFragmentReference(references, value.substr(start + 1, end - start - 1), sourceOffset);
+  AppendFragmentReference(references, id, valueOffset);
 }
 
 std::vector<FragmentReference> ReferencedFragments(std::string_view source,
@@ -476,7 +461,7 @@ std::vector<FragmentReference> ReferencedFragments(std::string_view source,
     const std::string_view value = *attrValue;
     AppendAttributeCssReferences(*xmlNode, attrName, value, element, variables, &result, budget);
     if (attrName.name == "href" && (!budget || budget->consume(value.size()))) {
-      AppendHrefFragmentReference(value, valueOffset, &result);
+      AppendHrefFragmentReference(*attrValue, valueOffset, &result);
     }
   }
 

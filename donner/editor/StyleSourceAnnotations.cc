@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -23,9 +24,12 @@
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
+#include "donner/css/parser/ValueParser.h"
+#include "donner/editor/CssSourceReference.h"
 #include "donner/editor/ReferenceFanout.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
@@ -193,89 +197,16 @@ bool AppendFragmentReference(std::vector<FragmentReference>* references,
   return true;
 }
 
-std::size_t SkipAsciiWhitespace(std::string_view value, std::size_t index) {
-  while (index < value.size() && StringUtils::IsAsciiWhitespace(value[index])) {
-    ++index;
-  }
-  return index;
-}
-
-std::size_t FindFragmentEnd(std::string_view value, std::size_t start, char quote) {
-  std::size_t end = start;
-  while (end < value.size()) {
-    const char ch = value[end];
-    const bool hitQuote = quote != '\0' && ch == quote;
-    const bool hitUnquotedEnd = quote == '\0' && (ch == ')' || StringUtils::IsAsciiWhitespace(ch));
-    if (hitQuote || hitUnquotedEnd) {
-      break;
-    }
-    ++end;
-  }
-  return end;
-}
-
-struct ParsedUrlFragment {
-  std::string_view fragmentId;
-  std::size_t nextSearchPos = 0;
-};
-
-ParsedUrlFragment ParseUrlFragmentAt(std::string_view value, std::size_t urlPos) {
-  std::size_t index = SkipAsciiWhitespace(value, urlPos + 4);
-  char quote = '\0';
-  if (index < value.size() && (value[index] == '\'' || value[index] == '"')) {
-    quote = value[index];
-    index = SkipAsciiWhitespace(value, index + 1);
-  }
-  if (index >= value.size() || value[index] != '#') {
-    return ParsedUrlFragment{.nextSearchPos = index};
-  }
-  const std::size_t fragmentStart = index + 1;
-  const std::size_t fragmentEnd = FindFragmentEnd(value, fragmentStart, quote);
-  return ParsedUrlFragment{
-      .fragmentId = value.substr(fragmentStart, fragmentEnd - fragmentStart),
-      .nextSearchPos = fragmentEnd,
-  };
-}
-
-void AppendUrlFragmentReferences(std::string_view value,
+/// Append the `url()` references in \p values. Returns false once \p budget is exhausted.
+bool AppendUrlFragmentReferences(std::span<const css::ComponentValue> values,
+                                 std::string_view cssText,
                                  std::optional<svg::SVGElement> referencingElement,
                                  std::vector<FragmentReference>* references, FanoutBudget* budget) {
-  std::size_t searchPos = 0;
-  while (searchPos < value.size() && !budget->exhausted) {
-    const std::size_t urlPos = value.find("url(", searchPos);
-    if (urlPos == std::string_view::npos) {
-      return;
-    }
-    const ParsedUrlFragment parsed = ParseUrlFragmentAt(value, urlPos);
-    if (!AppendFragmentReference(references, parsed.fragmentId, referencingElement, budget)) {
-      return;
-    }
-    searchPos = parsed.nextSearchPos;
-  }
-}
-
-void AppendHrefFragmentReference(std::string_view value,
-                                 std::optional<svg::SVGElement> referencingElement,
-                                 std::vector<FragmentReference>* references, FanoutBudget* budget) {
-  if (budget->exhausted) {
-    return;
-  }
-  std::size_t start = 0;
-  while (start < value.size() && StringUtils::IsAsciiWhitespace(value[start])) {
-    ++start;
-  }
-
-  if (start >= value.size() || value[start] != '#') {
-    return;
-  }
-
-  std::size_t end = value.size();
-  while (end > start + 1 && StringUtils::IsAsciiWhitespace(value[end - 1])) {
-    --end;
-  }
-
-  (void)AppendFragmentReference(references, value.substr(start + 1, end - start - 1),
-                                referencingElement, budget);
+  VisitCssSourceReferences(values, cssText, [&](const CssSourceReference& reference) {
+    return reference.kind != CssSourceReference::Kind::FragmentUrl ||
+           AppendFragmentReference(references, reference.name, referencingElement, budget);
+  });
+  return !budget->exhausted;
 }
 
 [[nodiscard]] SourceByteRange ExpandCssDeclarationRange(std::string_view source,
@@ -488,9 +419,13 @@ void AppendAttributeFragmentReferences(const svg::SVGElement& element,
     }
 
     const std::string_view value = *attrValue;
-    AppendUrlFragmentReferences(value, element, references, budget);
     if (attrName.name == "href") {
-      AppendHrefFragmentReference(value, element, references, budget);
+      std::ignore = AppendFragmentReference(references, svg::Reference(*attrValue).sameDocumentId(),
+                                            element, budget);
+    } else if (value.find('(') != std::string_view::npos &&
+               value.find_first_of("#\\") != std::string_view::npos) {
+      std::ignore = AppendUrlFragmentReferences(css::parser::ValueParser::Parse(value), value,
+                                                element, references, budget);
     }
   }
 }
@@ -503,17 +438,22 @@ void AppendStylesheetFragmentReferences(std::span<const svg::SVGStylesheetRule> 
     if (budget->exhausted) {
       return;
     }
-    if (!rule.ruleSourceRange.has_value()) {
+    if (!rule.stylesheetElement.has_value() || !rule.ruleCssRange.has_value() ||
+        !rule.ruleSourceRange.has_value() ||
+        !ToByteRange(*rule.ruleSourceRange, source.size()).has_value()) {
       continue;
     }
 
-    std::optional<SourceByteRange> ruleRange = ToByteRange(*rule.ruleSourceRange, source.size());
-    if (!ruleRange.has_value()) {
-      continue;
-    }
-
-    AppendUrlFragmentReferences(source.substr(ruleRange->start, ruleRange->end - ruleRange->start),
-                                std::nullopt, references, budget);
+    svg::VisitAuthoredStylesheetDeclarations(
+        *rule.stylesheetElement, rule.ruleIndex, *rule.ruleCssRange,
+        [&](std::string_view cssText, std::span<const css::Declaration> declarations) {
+          for (const css::Declaration& declaration : declarations) {
+            if (!AppendUrlFragmentReferences(declaration.values, cssText, std::nullopt, references,
+                                             budget)) {
+              return;
+            }
+          }
+        });
   }
 }
 

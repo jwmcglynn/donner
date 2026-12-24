@@ -737,22 +737,27 @@ TEST(ViewFragmentTests, FeImageFragmentShowsTheView) {
   EXPECT_THAT(changedPixels, Gt(0));
 }
 
-/// `<use>` references an element, so a view shown by an image of the same file does not affect it,
-/// and its fragment is still compared without decoding.
-TEST(ViewFragmentTests, ExternalUseIsUnchanged) {
+/// `<use>` references an element, so a view shown by an image of the same file does not affect it.
+/// Its fragment is percent-decoded before the lookup.
+TEST(ViewFragmentTests, ExternalUseIgnoresTheViewAndDecodesItsFragment) {
   const std::string use = R"(<use href="sprites.svg#box"/><use href="sprites.svg#b%6Fx" y="16"/>)";
   const std::string image = R"(<image x="16" y="16" width="16" height="16" )";
   const RendererBitmap actual =
       DrawHost(image + "href=\"sprites.svg#right\"/>" + use, SpriteFile(kRootAttributes));
+  const std::string plainUse =
+      R"(<use href="sprites.svg#box"/><use href="sprites.svg#box" y="16"/>)";
   const RendererBitmap expected =
-      DrawHost(image + "href=\"sprites.svg#right\"/><use href=\"sprites.svg#box\"/>",
-               SpriteFile(kRootAttributes));
+      DrawHost(image + "href=\"sprites.svg#right\"/>" + plainUse, SpriteFile(kRootAttributes));
   CompareBitmapToBitmap(actual, expected, "view_external_use", PixelmatchIdentityParams());
-  int changedPixels = 0;
-  CompareBitmapToBitmap(
-      actual, DrawHost(image + "href=\"sprites.svg#right\"/>", SpriteFile(kRootAttributes)),
-      "view_external_use_draws", kCountChangedPixels, &changedPixels);
-  EXPECT_THAT(changedPixels, Gt(0));
+  for (const std::string_view fewerUses : {"", R"(<use href="sprites.svg#box"/>)"}) {
+    SCOPED_TRACE(fewerUses);
+    int changedPixels = 0;
+    CompareBitmapToBitmap(actual,
+                          DrawHost(image + "href=\"sprites.svg#right\"/>" + std::string(fewerUses),
+                                   SpriteFile(kRootAttributes)),
+                          "view_external_use_draws", kCountChangedPixels, &changedPixels);
+    EXPECT_THAT(changedPixels, Gt(0));
+  }
 }
 
 /// Paint servers in other files are not supported, so the fallback paint applies. The fragment of a

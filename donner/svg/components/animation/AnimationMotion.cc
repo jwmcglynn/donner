@@ -89,10 +89,10 @@ std::optional<std::string> MotionPathSource(Registry& registry, Entity entity,
     const std::string_view href =
         authoredHref ? std::string_view(*authoredHref)
                      : (attributes ? std::string_view{} : std::string_view(reference->href));
-    if (!href.starts_with('#') || !budget.reserveGeometryWork(href.size())) {
+    if (!budget.reserveGeometryWork(href.size())) {
       return std::string{};
     }
-    const auto target = FindAnimationReference(registry, href.substr(1), budget);
+    const auto target = FindAnimationReferenceByUrl(registry, href, budget);
     const auto* type = registry.try_get<ElementTypeComponent>(target);
     if (!type || type->type() != ElementType::Path ||
         !IsAnimationInSvgNamespace(registry, target)) {

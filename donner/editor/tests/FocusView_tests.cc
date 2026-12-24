@@ -2138,6 +2138,59 @@ TEST(FocusViewTest, IndexedFallbacksUseEachSubjectAndRefreshOnSourceEdit) {
   EXPECT_THAT(ComputeReferenceHighlightSummary(document, reverse).referencingElements, IsEmpty());
 }
 
+TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
+  constexpr std::string_view source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+<style>.sheet { fill: url(#a%20b) } .literal { fill: url(#a%2520b) }</style>
+<defs>
+<linearGradient id="a b"/>
+<linearGradient id="a%20b"/>
+</defs>
+<use id="href" href=" #a%20b "/>
+<rect id="attribute" fill="url(#a%20b)"/>
+<rect id="style" style="stroke: url( ' #a%20b ' )"/>
+<rect id="rule" class="sheet"/>
+<use id="literal-href" href="#a%2520b"/>
+<rect id="literal-rule" class="literal"/>
+</svg>)SVG";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
+  auto& document = app.document().document();
+  for (const auto& [selector, id] :
+       std::vector<std::pair<std::string_view, std::string_view>>{{"#href", "a b"},
+                                                                  {"#attribute", "a b"},
+                                                                  {"#style", "a b"},
+                                                                  {"#rule", "a b"},
+                                                                  {"#literal-href", "a%20b"},
+                                                                  {"#literal-rule", "a%20b"}}) {
+    SCOPED_TRACE(selector);
+    const auto target = document.querySelector(selector);
+    ASSERT_THAT(target, testing::Optional(testing::_));
+    std::ignore = target->getComputedStyle();
+    const std::array chosen{*target};
+    EXPECT_THAT(
+        FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements),
+        ElementsAre(id));
+    // A link from an href ends after the tag of the element, one from CSS at its id.
+    const SourcePoint to =
+        target->hasAttribute("href")
+            ? PointForOpeningTagEnd(source, "<linearGradient id=\"" + std::string(id) + "\"")
+            : PointForAuthoredId(source, id);
+    EXPECT_THAT(ComputeFocusPartition(document, *target).referenceLinks,
+                testing::Contains(Field("to", &FocusReferenceLink::to, SourcePointIs(to))));
+  }
+
+  const std::array spaced{*document.querySelector("linearGradient")};
+  EXPECT_THAT(
+      FocusElementIds(ComputeReferenceHighlightSummary(document, spaced).referencingElements),
+      testing::UnorderedElementsAre("href", "attribute", "style", "rule"));
+
+  // The link starts at the reference as it is written.
+  EXPECT_THAT(ComputeFocusPartition(document, *document.querySelector("#href")).referenceLinks,
+              testing::Contains(
+                  ReferenceLinkIs(PointForNeedleAfter(source, "#a%20b", "href=\""),
+                                  PointForOpeningTagEnd(source, "<linearGradient id=\"a b\""))));
+}
+
 TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {
   constexpr std::string_view source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
 <defs><linearGradient id="paint"/></defs>

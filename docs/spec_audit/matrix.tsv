@@ -4103,7 +4103,7 @@ xml_data_formats	feat:xlink/title	missing	low	S	no
 xml_data_formats	feat:xlink/removed-attributes	not-applicable	-	-	no
 xml_data_formats	feat:svg2-linking/same-document-fragment	conformant	-	-	yes
 xml_data_formats	feat:svg2-linking/same-document-by-url-compare	partial	low	M	yes
-xml_data_formats	feat:svg2-linking/url-parsing-fragment	partial	low	S	yes
+xml_data_formats	feat:svg2-linking/url-parsing-fragment	conformant	-	-	yes
 xml_data_formats	feat:svg2-linking/external-references-by-element	partial	low	L	yes
 xml_data_formats	feat:svg2-linking/secure-mode-restrictions	conformant	-	-	yes
 xml_data_formats	feat:svg2-linking/subresource-processing	conformant	-	-	yes

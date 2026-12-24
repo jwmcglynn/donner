@@ -67,6 +67,7 @@ donner_cc_library(
         ":components",
         "//donner/base:mutex",
         "//donner/base/encoding:decompress",
+        "//donner/base/encoding:url_decode",
         "//donner/css:core",
         "//donner/css/parser",
         "//donner/svg:svg_document_handle",

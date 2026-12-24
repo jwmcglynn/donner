@@ -145,6 +145,22 @@ TEST_F(RenderingContextTest, InstantiateRenderTreeBasic) {
   ctx.instantiateRenderTree(false, warningSink_);
 }
 
+TEST_F(RenderingContextTest, ResolvedFillPaintNamesTheIdOfItsServer) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <linearGradient id="a b"><stop stop-color="red"/></linearGradient>
+      <linearGradient id="a%20b"><stop stop-color="lime"/></linearGradient>
+      <rect width="80" height="80" fill="url(#a%2520b)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  ctx.instantiateRenderTree(false, warningSink_);
+  EXPECT_THAT(document.querySelector("rect")->resolvedFillPaint(),
+              Optional(Eq(PaintServer(
+                  PaintServer::ElementReference(Reference("#a%2520b"), std::nullopt)))));
+}
+
 /// With text built in, `ch` measurement asks for the fallback font once; the recorded miss is
 /// final.
 const char* ExpectedShapeOnlyReport() {

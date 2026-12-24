@@ -40,6 +40,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "embed_resources/BootstrapIcons.h"
 #include "embed_resources/EditorIcons.h"
@@ -493,6 +494,15 @@ std::string MarkerDisplayLabel(std::string_view reference) {
     return std::string(reference.substr(5, reference.size() - 6));
   }
   return reference == "none" ? "None" : std::string(reference);
+}
+
+/// The id of the marker that \p reference, `none` or `url(<href>)`, names in its own document, or
+/// an empty string if it names none.
+RcString MarkerReferenceId(std::string_view reference) {
+  if (!reference.starts_with("url(") || !reference.ends_with(')')) {
+    return RcString();
+  }
+  return svg::Reference(RcString(reference.substr(4, reference.size() - 5))).sameDocumentId();
 }
 
 /// Whether \p element is a `<path>` whose data has more than one subpath.
@@ -2331,10 +2341,11 @@ bool SidebarPresenter::renderDocumentMarkerChoices(const StrokeRenderContext& co
                                                    const char* property,
                                                    const std::string& current) {
   ImGui::SeparatorText("Document markers");
+  const RcString currentId = MarkerReferenceId(current);
   bool changed = false;
   for (const std::string& id : inspectorSnapshot_.markerIds) {
-    const std::string reference = "url(#" + id + ")";
-    if (ImGui::Selectable(id.c_str(), current == reference) && context.canMutate) {
+    const std::string reference = "url(" + svg::Reference::UrlForId(id).str() + ")";
+    if (ImGui::Selectable(id.c_str(), currentId == id) && context.canMutate) {
       changed =
           applyStyleProperty(*context.app, property, reference, "Change stroke marker") || changed;
     }

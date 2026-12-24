@@ -3432,6 +3432,47 @@ TEST(EditorAppRenameTest, RenameRepointsHrefReference) {
   EXPECT_EQ(AttrOf(app, "u", "href"), "#rect2");
 }
 
+TEST(EditorAppRenameTest, RenameRepointsPercentEncodedReferences) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="a b"/>
+      <linearGradient id="derived" href=" #a%20b "/>
+      <rect id="r" fill="url(#a%20b)" stroke="url(' #a%20b ')" width="10" height="10"/>
+      <rect id="other" fill="url(#a%2520b)" width="10" height="10"/></svg>)svg"));
+  const auto gradient = app.document().document().querySelector("linearGradient");
+  ASSERT_THAT(gradient, testing::Ne(std::nullopt));
+  app.setSelection(*gradient);
+  EXPECT_TRUE(app.renameSelectedElement("g2"));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(AttrOf(app, "derived", "href"), testing::Optional(testing::StrEq(" #g2 ")));
+  EXPECT_THAT(AttrOf(app, "r", "fill"), testing::Optional(testing::StrEq("url(#g2)")));
+  EXPECT_THAT(AttrOf(app, "r", "stroke"), testing::Optional(testing::StrEq("url('#g2')")));
+  EXPECT_THAT(AttrOf(app, "other", "fill"), testing::Optional(testing::StrEq("url(#a%2520b)")));
+}
+
+TEST(EditorAppRenameTest, RenameToAnIdWithAnEscapeKeepsReferencesResolving) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="g"/>
+      <linearGradient id="derived" href="#g"/>
+      <rect id="r" fill="url(#g)" stroke="url('#g')" width="10" height="10"/></svg>)svg"));
+  SelectById(app, "g");
+  EXPECT_TRUE(app.renameSelectedElement("a%20b"));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(AttrOf(app, "derived", "href"), testing::Optional(testing::StrEq("#a%2520b")));
+  EXPECT_THAT(AttrOf(app, "r", "fill"), testing::Optional(testing::StrEq("url(#a%2520b)")));
+  EXPECT_THAT(AttrOf(app, "r", "stroke"), testing::Optional(testing::StrEq("url('#a%2520b')")));
+
+  // Every reference still names the gradient, so another rename finds all of them.
+  EXPECT_TRUE(app.renameSelectedElement("g2"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(AttrOf(app, "derived", "href"), testing::Optional(testing::StrEq("#g2")));
+  EXPECT_THAT(AttrOf(app, "r", "fill"), testing::Optional(testing::StrEq("url(#g2)")));
+  EXPECT_THAT(AttrOf(app, "r", "stroke"), testing::Optional(testing::StrEq("url('#g2')")));
+}
+
 TEST(EditorAppRenameTest, RenameRepointsXlinkHrefAndKeepsItsPrefix) {
   constexpr std::string_view kXlinkDoc =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"

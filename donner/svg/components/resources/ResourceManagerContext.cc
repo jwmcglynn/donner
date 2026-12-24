@@ -12,6 +12,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/encoding/Decompress.h"
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -164,12 +165,14 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
   };
 }
 
+/// Whether \p uri, already without surrounding white space, is loaded through the resource loader.
 bool NeedsExternalLoader(std::string_view uri) {
   return !uri.empty() && !uri.starts_with("data:") && !uri.starts_with("#");
 }
 
 bool IsBlockedImageReference(const ImageComponent* image, bool allowExternalResources) {
-  return image != nullptr && !allowExternalResources && NeedsExternalLoader(image->href);
+  return image != nullptr && !allowExternalResources &&
+         NeedsExternalLoader(StripUrlWhitespace(image->href));
 }
 
 bool HasExternalImagesToLoad(Registry& registry) {
@@ -178,7 +181,7 @@ bool HasExternalImagesToLoad(Registry& registry) {
         registry.all_of<LoadedSVGImageComponent>(entity)) {
       continue;
     }
-    if (NeedsExternalLoader(view.get<ImageComponent>(entity).href)) {
+    if (NeedsExternalLoader(StripUrlWhitespace(view.get<ImageComponent>(entity).href))) {
       return true;
     }
   }
@@ -190,7 +193,7 @@ bool HasExternalFontFacesToLoad(std::span<const css::FontFace> fontFaces,
   for (const size_t index : indexes) {
     for (const css::FontFaceSource& source : fontFaces[index].sources) {
       if (source.kind == css::FontFaceSource::Kind::Url &&
-          NeedsExternalLoader(std::get<RcString>(source.payload))) {
+          NeedsExternalLoader(StripUrlWhitespace(std::get<RcString>(source.payload)))) {
         return true;
       }
     }
@@ -493,7 +496,7 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
   if (registry.all_of<LoadedSVGImageComponent>(entity)) {
     return;
   }
-  const auto& image = registry.get<ImageComponent>(entity);
+  const ImageComponent image{StripUrlWhitespace(registry.get<ImageComponent>(entity).href)};
   if (!PrepareDeferredImageRetry(registry, entity, image.href) || image.href.empty() ||
       std::string_view(image.href).starts_with("#")) {
     return;
@@ -560,7 +563,7 @@ void LoadFontFaces(std::vector<css::FontFace>& fontFaces, std::span<const size_t
   for (const size_t index : indexes) {
     for (css::FontFaceSource& source : fontFaces[index].sources) {
       if (source.kind == css::FontFaceSource::Kind::Url) {
-        const RcString& url = std::get<RcString>(source.payload);
+        const RcString url = StripUrlWhitespace(std::get<RcString>(source.payload));
         if (!loaderAvailable && NeedsExternalLoader(url)) {
           continue;
         }
@@ -1024,14 +1027,16 @@ void ResourceManagerContext::loadInlineImageResources() {
 }
 
 const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Entity entity) const {
-  const auto* image = registry_.try_get<ImageComponent>(entity);
+  const auto* authored = registry_.try_get<ImageComponent>(entity);
   const bool allowExternalResources = processingMode_ == ProcessingMode::DynamicInteractive;
-  if (IsBlockedImageReference(image, allowExternalResources)) {
+  if (IsBlockedImageReference(authored, allowExternalResources)) {
     return nullptr;
   }
-  if (!image) {
+  if (!authored) {
     return nullptr;
   }
+  const ImageComponent stripped{StripUrlWhitespace(authored->href)};
+  const ImageComponent* image = &stripped;
   if (!PrepareDeferredImageRetry(registry_, entity, image->href)) {
     return registry_.try_get<LoadedImageComponent>(entity);
   }

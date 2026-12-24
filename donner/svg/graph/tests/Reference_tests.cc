@@ -64,6 +64,55 @@ TEST(ReferenceTest, ExternalWithTrailingHash) {
   EXPECT_EQ(ref.fragment(), "");
 }
 
+TEST(ReferenceTest, AccessorsIgnoreSurroundingWhiteSpace) {
+  const Reference local(" \t#my id\n");
+  EXPECT_FALSE(local.isExternal());
+  EXPECT_EQ(local.url(), "#my id");
+  EXPECT_EQ(local.documentUrl(), "");
+  EXPECT_EQ(local.fragment(), "my id");
+  EXPECT_EQ(local.href, " \t#my id\n");
+
+  const Reference external("\r\n fi\nle.svg#a ");
+  EXPECT_TRUE(external.isExternal());
+  EXPECT_EQ(external.documentUrl(), "file.svg");
+  EXPECT_EQ(external.fragment(), "a");
+
+  const Reference data(" data:image/svg+xml,#a ");
+  EXPECT_FALSE(data.isExternal());
+  EXPECT_EQ(data.documentUrl(), "");
+  EXPECT_EQ(data.fragment(), "");
+
+  EXPECT_FALSE(Reference(" \t ").isExternal());
+  EXPECT_EQ(Reference("# red").fragment(), " red");
+}
+
+TEST(ReferenceTest, FragmentIsDecodedOnce) {
+  EXPECT_EQ(Reference(" #a%20b ").decodedFragment(), "a b");
+  EXPECT_EQ(Reference("#a%2520b").decodedFragment(), "a%20b");
+  EXPECT_EQ(Reference("#%zz%20%4").decodedFragment(), "%zz %4");
+  EXPECT_EQ(Reference("#a").decodedFragment(), "a");
+  EXPECT_EQ(Reference("#%ED%A0%80").decodedFragment(), "");
+}
+
+TEST(ReferenceTest, SameDocumentId) {
+  EXPECT_EQ(Reference("#a%20b").sameDocumentId(), "a b");
+  EXPECT_EQ(Reference(" #a b ").sameDocumentId(), "a b");
+  EXPECT_EQ(Reference("#%41").sameDocumentId(), "A");
+  EXPECT_EQ(Reference("#%2541").sameDocumentId(), "%41");
+  EXPECT_EQ(Reference("file.svg#a").sameDocumentId(), "");
+  EXPECT_EQ(Reference("#%00").sameDocumentId(), "");
+  EXPECT_EQ(Reference("").sameDocumentId(), "");
+}
+
+TEST(ReferenceTest, UrlForIdNamesTheId) {
+  EXPECT_EQ(Reference::UrlForId("a"), "#a");
+  EXPECT_EQ(Reference::UrlForId("a%20b"), "#a%2520b");
+  for (const std::string_view id :
+       {"a", " a ", "a%20b", "a%2520b", "%%41", "%4%41", "50%", "a\tb\n", "\xC3\xA9", "a#b"}) {
+    EXPECT_EQ(Reference(Reference::UrlForId(id)).decodedFragment(), id);
+  }
+}
+
 TEST(ReferenceTest, RejectsOversizedNullAndInvalidUtf8RepresentationsBeforeLookup) {
   EXPECT_FALSE(Reference(RcString(std::string(Reference::kMaximumHrefBytes + 1, 'a')))
                    .hasSafeRepresentation());

@@ -27,6 +27,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGUnknownElement.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -464,22 +465,31 @@ std::optional<std::size_t> findUrlFunctionStringArg(const std::vector<TokenSpan>
   return std::nullopt;
 }
 
+/// The id that \p url names in its own document, or an empty string if it names none.
+std::string SameDocumentId(std::string_view url) {
+  if (url.size() > svg::Reference::kMaximumHrefBytes) {
+    return std::string();
+  }
+  return svg::Reference{RcString(url)}.sameDocumentId().str();
+}
+
+/// Add the id that \p url names in its own document to \p out, if it names one.
+void InsertSameDocumentId(std::string_view url, VectorSet<std::string>& out) {
+  if (std::string id = SameDocumentId(url); !id.empty()) {
+    out.insert(std::move(id));
+  }
+}
+
 /// Collect every internal `#id` referenced by `url(#id)`, `url("#id")`, or `url('#id')`
 /// in \p cssText using the CSS tokenizer (which ignores CSS comments).
 void scanCssUrlReferences(std::string_view cssText, VectorSet<std::string>& out) {
   const std::vector<TokenSpan> tokens = tokenizeCss(cssText);
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     if (tokens[i].token.is<css::Token::Url>()) {
-      const std::string_view value = tokens[i].token.get<css::Token::Url>().value;
-      if (value.size() > 1 && value[0] == '#') {
-        out.insert(std::string(value.substr(1)));
-      }
+      InsertSameDocumentId(tokens[i].token.get<css::Token::Url>().value, out);
     } else if (isUrlFunction(tokens[i].token)) {
       if (const std::optional<std::size_t> argIdx = findUrlFunctionStringArg(tokens, i)) {
-        const std::string_view value = tokens[*argIdx].token.get<css::Token::String>().value;
-        if (value.size() > 1 && value[0] == '#') {
-          out.insert(std::string(value.substr(1)));
-        }
+        InsertSameDocumentId(tokens[*argIdx].token.get<css::Token::String>().value, out);
       }
     }
   }
@@ -522,18 +532,14 @@ struct CssTextReplacement {
 
 std::optional<CssTextReplacement> makeUrlTokenReplacement(
     const TokenSpan& span, const VectorMap<std::string, std::string>& renames) {
-  const std::string_view value = span.token.get<css::Token::Url>().value;
-  if (value.size() <= 1 || value[0] != '#') {
-    return std::nullopt;
-  }
-  auto it = renames.find(value.substr(1));
+  const auto it = renames.find(SameDocumentId(span.token.get<css::Token::Url>().value));
   if (it == renames.end()) {
     return std::nullopt;
   }
   return CssTextReplacement{
       .start = span.urlRange.first,
       .end = span.urlRange.second,
-      .bytes = css::SerializeUrlTokenValue("#" + it->second),
+      .bytes = css::SerializeUrlTokenValue(svg::Reference::UrlForId(it->second)),
   };
 }
 
@@ -544,11 +550,8 @@ std::optional<CssTextReplacement> makeUrlFunctionReplacement(
   if (!argIdx.has_value()) {
     return std::nullopt;
   }
-  const std::string_view value = tokens[*argIdx].token.get<css::Token::String>().value;
-  if (value.size() <= 1 || value[0] != '#') {
-    return std::nullopt;
-  }
-  auto it = renames.find(value.substr(1));
+  const auto it =
+      renames.find(SameDocumentId(tokens[*argIdx].token.get<css::Token::String>().value));
   if (it == renames.end()) {
     return std::nullopt;
   }
@@ -560,8 +563,8 @@ std::optional<CssTextReplacement> makeUrlFunctionReplacement(
   return CssTextReplacement{
       .start = strTok.start,
       .end = strTok.end,
-      .bytes =
-          std::string(1, quote) + css::SerializeStringContents("#" + it->second, quote) + quote,
+      .bytes = std::string(1, quote) +
+               css::SerializeStringContents(svg::Reference::UrlForId(it->second), quote) + quote,
   };
 }
 
@@ -677,9 +680,7 @@ bool isTextOrCDataNode(const xml::XMLNode& node) {
 void collectAttributeReferences(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& attrName,
                                 std::string_view value, VectorSet<std::string>& referencedIds) {
   if (isHrefAttribute(attrName)) {
-    if (value.size() > 1 && value[0] == '#') {
-      referencedIds.insert(std::string(value.substr(1)));
-    }
+    InsertSameDocumentId(value, referencedIds);
   } else if (isAnimationTimingAttribute(attrName) && isAnimationElement(node)) {
     for (const std::string& id : svg::AnimationTimingSourceIds(value)) {
       referencedIds.insert(id);
@@ -763,14 +764,12 @@ void copySingleAttributeWithRenames(xml::XMLNode& cloned, const xml::XMLQualifie
     return;
   }
   if (isHrefAttribute(attrName)) {
-    if (sv.size() > 1 && sv[0] == '#') {
-      auto it = renames.find(sv.substr(1));
-      if (it != renames.end()) {
-        cloned.setAttribute(attrName, "#" + it->second);
-        return;
-      }
+    const auto it = renames.find(SameDocumentId(sv));
+    if (it != renames.end()) {
+      cloned.setAttribute(attrName, svg::Reference::UrlForId(it->second));
+    } else {
+      cloned.setAttribute(attrName, sv);
     }
-    cloned.setAttribute(attrName, sv);
     return;
   }
   cloned.setAttribute(attrName, rewriteCssReferences(sv, renames, /*rewriteHashSelectors=*/false));

@@ -36,5 +36,24 @@ TEST(CssSourceReferences, RetainsSpellingAndVisitsOnlyTheSelectedFallback) {
                                    Pair("spectrum", R"(#s\70 ectrum)")));
 }
 
+TEST(CssSourceReferences, NamesTheElementThatTheRendererFollows) {
+  constexpr std::string_view source =
+      R"CSS(.test { fill: url(#a%20b) url( "#a%2520b" ) url(' #c ') url(#%00) url(other.svg#d); })CSS";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const auto sheet = css::CSS::ParseStylesheet(source, warnings);
+  ASSERT_THAT(sheet.rules(), testing::SizeIs(1));
+  ASSERT_THAT(sheet.rules()[0].declarations, testing::SizeIs(1));
+  std::vector<std::pair<std::string, std::string>> found;
+  EXPECT_TRUE(VisitCssSourceReferences(
+      sheet.rules()[0].declarations[0].values, source, [&](const CssSourceReference& ref) {
+        const auto begin = *ref.spelling.start.offset;
+        found.emplace_back(ref.name, source.substr(begin, *ref.spelling.end.offset - begin));
+        return true;
+      }));
+  using Pair = std::pair<std::string, std::string>;
+  EXPECT_THAT(found, testing::ElementsAre(Pair("a b", "#a%20b"), Pair("a%20b", "#a%2520b"),
+                                          Pair("c", "#c")));
+}
+
 }  // namespace
 }  // namespace donner::editor

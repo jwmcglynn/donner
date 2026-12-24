@@ -26,6 +26,9 @@ namespace donner::svg {
  * still fetched through the caller's loader, which enforces its own policy (for example the
  * sandbox root of \ref SandboxedFileResourceLoader).
  *
+ * Surrounding white space is dropped from both inputs. Resolving a result again, against the
+ * document, does not change it.
+ *
  * @param base URL of the resource containing the reference, or empty for the document.
  * @param reference The reference to resolve.
  * @return The resolved URL, or `std::nullopt` when \p reference is relative and \p base is a

@@ -12,12 +12,12 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/base/Utils.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/editor/CssSourceReference.h"
 #include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -69,13 +69,13 @@ bool NamesRemovedId(std::string_view fragment, const IdSet& ids) {
 }
 
 /// Called with each id a reference names. Returns false to stop the walk.
-using FragmentVisitor = std::function<bool(std::string_view fragment)>;
+using FragmentVisitor = std::function<bool(std::string_view id)>;
 
-/// Visit the fragment of an `href` value that is a same-document reference.
+/// Visit the id that @p reference names in its own document, if it names one.
 /// @return false if @p visit stopped the walk.
-bool VisitHrefFragment(std::string_view value, const FragmentVisitor& visit) {
-  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
-  return trimmed.size() <= 1u || trimmed.front() != '#' || visit(trimmed.substr(1));
+bool VisitReference(const svg::Reference& reference, const FragmentVisitor& visit) {
+  const RcString id = reference.sameDocumentId();
+  return id.empty() || visit(id);
 }
 
 /// Visit the syncbase and event-base element ids of a `begin` or `end` timing list, read with the
@@ -151,10 +151,10 @@ bool ParsesValue(AttributeReader reader, std::string_view value) {
 
 /// Visit the ids one attribute names. @return false if @p visit stopped the walk.
 bool VisitAttributeFragments(AttributeReader reader, const xml::XMLQualifiedNameRef& name,
-                             std::string_view value, const FragmentVisitor& visit,
+                             const RcString& value, const FragmentVisitor& visit,
                              ScanBudget& budget) {
   switch (reader) {
-    case AttributeReader::Href: return VisitHrefFragment(value, visit);
+    case AttributeReader::Href: return VisitReference(value, visit);
     case AttributeReader::Timing: return VisitTimingFragments(value, visit);
     case AttributeReader::Css: return VisitCssAttributeFragments(name, value, visit, budget);
     case AttributeReader::None: return true;
@@ -180,25 +180,24 @@ bool VisitElementAttributeFragments(const svg::SVGElement& element, const Fragme
     if (!budget.chargeBytes(value->size())) {
       return true;  // The exhausted budget reports the scan incomplete.
     }
-    if (!VisitAttributeFragments(reader, name, value->str(), visit, budget)) {
+    if (!VisitAttributeFragments(reader, name, *value, visit, budget)) {
       return false;
     }
   }
   return true;
 }
 
-/// The fragment of a paint reference, or empty when the paint is not a reference.
-std::string_view PaintFragment(const std::optional<svg::PaintServer>& paint UTILS_LIFETIME_BOUND) {
+/// The id that a paint reference names, or empty when the paint is not a reference.
+RcString PaintFragment(const std::optional<svg::PaintServer>& paint) {
   if (!paint.has_value() || !paint->is<svg::PaintServer::ElementReference>()) {
     return {};
   }
-  return paint->get<svg::PaintServer::ElementReference>().reference.fragment();
+  return paint->get<svg::PaintServer::ElementReference>().reference.sameDocumentId();
 }
 
-/// The fragment of an optional reference, or empty.
-std::string_view ReferenceFragment(
-    const std::optional<svg::Reference>& reference UTILS_LIFETIME_BOUND) {
-  return reference.has_value() ? reference->fragment() : std::string_view();
+/// The id that an optional reference names, or empty.
+RcString ReferenceFragment(const std::optional<svg::Reference>& reference) {
+  return reference.has_value() ? reference->sameDocumentId() : RcString();
 }
 
 /// Visit @p fragment unless it is empty. @return false if @p visit stopped the walk.
@@ -211,7 +210,7 @@ bool VisitNonEmpty(std::string_view fragment, const FragmentVisitor& visit) {
 bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const FragmentVisitor& visit) {
   if (const std::optional<svg::ClipPath> clip = style.clipPath.get(); clip.has_value()) {
     if (const auto* reference = std::get_if<svg::Reference>(&clip->value);
-        reference != nullptr && !VisitNonEmpty(reference->fragment(), visit)) {
+        reference != nullptr && !VisitReference(*reference, visit)) {
       return false;
     }
   }
@@ -221,7 +220,7 @@ bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const Fragme
   for (const svg::FilterEffect& effect :
        style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
     if (const auto* reference = std::get_if<svg::FilterEffect::ElementReference>(&effect.value);
-        reference != nullptr && !VisitNonEmpty(reference->reference.fragment(), visit)) {
+        reference != nullptr && !VisitReference(reference->reference, visit)) {
       return false;
     }
   }
@@ -238,25 +237,17 @@ bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentV
   const std::optional<svg::SVGElement> parent = element.parentElement();
   const svg::PropertyRegistry* parentStyle =
       parent.has_value() ? &parent->getComputedStyle() : nullptr;
-  // Property::get() returns its value by copy, and a short fragment lives inside that copy, so
-  // each accessor returns an owning string built while the copy is still alive.
-  using Accessor = std::string (*)(const svg::PropertyRegistry&);
+  using Accessor = RcString (*)(const svg::PropertyRegistry&);
   static constexpr Accessor kInheritedReferences[] = {
-      [](const svg::PropertyRegistry& s) { return std::string(PaintFragment(s.fill.get())); },
-      [](const svg::PropertyRegistry& s) { return std::string(PaintFragment(s.stroke.get())); },
-      [](const svg::PropertyRegistry& s) {
-        return std::string(ReferenceFragment(s.markerStart.get()));
-      },
-      [](const svg::PropertyRegistry& s) {
-        return std::string(ReferenceFragment(s.markerMid.get()));
-      },
-      [](const svg::PropertyRegistry& s) {
-        return std::string(ReferenceFragment(s.markerEnd.get()));
-      },
+      [](const svg::PropertyRegistry& s) { return PaintFragment(s.fill.get()); },
+      [](const svg::PropertyRegistry& s) { return PaintFragment(s.stroke.get()); },
+      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerStart.get()); },
+      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerMid.get()); },
+      [](const svg::PropertyRegistry& s) { return ReferenceFragment(s.markerEnd.get()); },
   };
   for (const Accessor accessor : kInheritedReferences) {
-    const std::string own = accessor(style);
-    const std::string inherited = parentStyle != nullptr ? accessor(*parentStyle) : std::string();
+    const RcString own = accessor(style);
+    const RcString inherited = parentStyle != nullptr ? accessor(*parentStyle) : RcString();
     if (own != inherited && !VisitNonEmpty(own, visit)) {
       return false;
     }

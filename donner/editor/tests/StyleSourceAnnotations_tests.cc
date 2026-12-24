@@ -425,6 +425,35 @@ TEST(StyleSourceAnnotations, EmptyFragmentReferencesDoNotIncrementResourceCounts
   EXPECT_EQ(shape->matchedElementCount, 0);
 }
 
+TEST(StyleSourceAnnotations, ResourceCountsFollowTheDecodedId) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>
+    .spaced { fill: url(#a%20b); stroke: URL("#a%2520b"); }
+    .escaped { fill: url(#a\ b); stroke: url(other.svg#a%20b); }
+  </style>
+  <defs>
+    <linearGradient id="a b"/>
+    <linearGradient id="a%20b" href=" #a%20b "/>
+  </defs>
+  <rect class="spaced" fill="url(#a%20b)"/>
+  <rect class="escaped" style="stroke: url(' #a%2520b ')"/>
+</svg>)svg";
+  svg::SVGDocument document = ParseSvg(kSource);
+
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
+
+  const StyleSourceContribution* spaced =
+      FindContribution(annotations, StyleContributionKind::ReferenceResourceElement,
+                       "linearGradient", R"(id="a b")", kSource);
+  ASSERT_THAT(spaced, testing::NotNull());
+  EXPECT_THAT(spaced->chipTooltip, testing::Eq("Referenced 4 times"));
+  const StyleSourceContribution* literal =
+      FindContribution(annotations, StyleContributionKind::ReferenceResourceElement,
+                       "linearGradient", R"(id="a%20b")", kSource);
+  ASSERT_THAT(literal, testing::NotNull());
+  EXPECT_THAT(literal->chipTooltip, testing::Eq("Referenced 2 times"));
+}
+
 TEST(StyleSourceAnnotations, CssUrlReferencesHandleSingleQuotesAndUnquotedWhitespace) {
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <style>

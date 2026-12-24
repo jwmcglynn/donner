@@ -28,6 +28,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -550,12 +551,12 @@ bool DrawsCopyOf(Registry& registry, Entity target) {
     }
   }
   for (const auto& [entity, image] : registry.view<components::FEImageComponent>().each()) {
-    const std::string_view href(image.href);
-    if (href.size() < 2 || href[0] != '#') {
+    const Reference reference(image.href);
+    if (reference.isExternal() || reference.fragment().empty()) {
       continue;
     }
     const Entity referenced =
-        components::FindAttachedEntityById(registry, RcString(href.substr(1)));
+        components::FindAttachedEntityByFragment(registry, reference.fragment());
     if (referenced != entt::null &&
         (referenced == target || IsDomDescendantOf(registry, referenced, target) ||
          IsDomDescendantOf(registry, target, referenced))) {

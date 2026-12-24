@@ -553,6 +553,46 @@ TEST(ShapeClipboardCommands, PasteRepairsUrlAndHrefReferencesToRenamedIds) {
   EXPECT_THAT(source, HasSubstr("xlink:href=\"#shape_pasted\""));
 }
 
+TEST(ShapeClipboardCommands, PasteRepairsEncodedAndPaddedReferences) {
+  svg::SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg">
+<defs><linearGradient id="a b"/><linearGradient id="a%20b"/></defs>
+<rect id="shape" width="10" height="10"/>
+</svg>)");
+  ShapeClipboardPayload payload;
+  payload.svgFragment =
+      R"SVG(<linearGradient id="a b"/><linearGradient id="a%20b"/>
+<rect id="shape" width="10" height="10" fill="url(#a%20b)" stroke="url('#a%2520b')"/>
+<use href=" #shape "/>)SVG";
+  payload.sourceElementIds = {"shape"};
+
+  const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+
+  const std::string source(document.source());
+  EXPECT_THAT(source, HasSubstr("id=\"a b_pasted\""));
+  EXPECT_THAT(source, HasSubstr("id=\"a%20b_pasted\""));
+  EXPECT_THAT(source, HasSubstr("stroke=\"url('#a%2520b_pasted')\""));
+  EXPECT_THAT(source, HasSubstr("href=\"#shape_pasted\""));
+  const std::optional<svg::SVGElement> pasted = document.querySelector("#shape_pasted");
+  ASSERT_THAT(pasted, testing::Ne(std::nullopt));
+  const std::optional<RcString> fill = pasted->getAttribute("fill");
+  ASSERT_THAT(fill, testing::Ne(std::nullopt));
+  // The space may be written as a CSS escape or in quotes; either way it is not percent-encoded.
+  EXPECT_THAT(fill->str(), testing::AllOf(HasSubstr("_pasted"), testing::Not(HasSubstr("%"))));
+}
+
+TEST(ShapeClipboardCommands, PasteFindsEncodedReferencesInTheDestination) {
+  svg::SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg">
+<linearGradient id="a b"/><rect id="r" width="1" height="1"/></svg>)");
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"SVG(<rect id="shape" width="10" height="10" fill="url(#a%20b)"/>)SVG";
+  payload.sourceElementIds = {"shape"};
+
+  const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_THAT(std::string(document.source()), HasSubstr("fill=\"url(#a%20b)\""));
+}
+
 TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
   constexpr std::string_view kDestination =
       R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

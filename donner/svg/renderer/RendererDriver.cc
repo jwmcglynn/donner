@@ -7168,7 +7168,7 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
                       components::DocumentMediaEnvironment(hostRegistry).viewportSize);
   const Entity root = fragment.empty()
                           ? child.ctx().get<components::SVGDocumentContext>().rootEntity
-                          : components::FindAttachedEntityById(child, RcString(fragment));
+                          : components::FindAttachedEntityByFragment(child, RcString(fragment));
   if (root == entt::null || !style.properties()) {
     return;
   }
@@ -7325,7 +7325,7 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
 
   // Find the referenced element by ID.
   const Entity targetEntity =
-      components::FindAttachedEntityById(subDocument.registry(), RcString(fragmentId));
+      components::FindAttachedEntityByFragment(subDocument.registry(), RcString(fragmentId));
   if (targetEntity == entt::null) {
     fontRenderScope.finish();
     recordChildFontDependencies(subDocument, entt::null, hostRegistry, hostEntity);
@@ -7528,7 +7528,7 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
                                                                             child);
   SetSubDocumentMedia(subDocument, hostRegistry,
                       components::DocumentMediaEnvironment(hostRegistry).viewportSize);
-  const Entity root = components::FindAttachedEntityById(child, externalUse->fragment);
+  const Entity root = components::FindAttachedEntityByFragment(child, externalUse->fragment);
   if (root == entt::null || !style.properties()) {
     return {};
   }
@@ -8006,7 +8006,8 @@ void RendererDriver::preRenderFeImageFragments(components::FilterGraph& filterGr
     if (!imageNode || imageNode->fragmentId.empty() || imageNode->hasPreparedImage()) {
       continue;
     }
-    const Entity targetEntity = components::FindAttachedEntityById(registry, imageNode->fragmentId);
+    const Entity targetEntity =
+        components::FindAttachedEntityByFragment(registry, imageNode->fragmentId);
     if (targetEntity == entt::null ||
         VectorContains(*feImageFragmentGuard_, entt::to_integral(targetEntity))) {
       imageNode->fragmentId = RcString();

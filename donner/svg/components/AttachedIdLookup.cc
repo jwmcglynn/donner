@@ -1,5 +1,9 @@
 #include "donner/svg/components/AttachedIdLookup.h"
 
+#include <vector>
+
+#include "donner/base/Utf8.h"
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
@@ -55,6 +59,20 @@ Entity FindFirstAttachedEntityById(Registry& registry, const RcString& id) {
   const auto* context = registry.ctx().find<const SVGDocumentContext>();
   return context != nullptr ? FindAttachedEntityByIdInSubtree(registry, context->rootEntity, id)
                             : Entity(entt::null);
+}
+
+RcString DecodeFragmentId(std::string_view fragment) {
+  const std::vector<uint8_t> bytes = UrlDecode(fragment);
+  const std::string_view decoded(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  if (decoded.find('\0') != std::string_view::npos || !Utf8::IsValidString(decoded)) {
+    return RcString();
+  }
+  return RcString(decoded);
+}
+
+Entity FindAttachedEntityByFragment(Registry& registry, const RcString& fragment) {
+  const RcString id = DecodeFragmentId(fragment);
+  return id.empty() ? Entity(entt::null) : FindAttachedEntityById(registry, id);
 }
 
 }  // namespace donner::svg::components

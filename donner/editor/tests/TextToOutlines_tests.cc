@@ -1147,6 +1147,18 @@ TEST(TextToOutlinesPaint, GradientPaintServerViaCss) {
       "paint_matrix_gradient_css");
 }
 
+// The id has a space, a parenthesis and a percent sign, so the written reference needs CSS escapes
+// and must keep its percent-encoding.
+TEST(TextToOutlinesPaint, GradientReferenceThatNeedsEscapes) {
+  ExpectPaintRetained(
+      R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<defs><linearGradient id="a (%20b" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="200" y2="0"><stop offset="0" stop-color="#0033aa"/><stop offset="1" stop-color="#008a33"/></linearGradient></defs>
+<rect x="0" y="0" width="200" height="200" fill="white"/>
+<text x="10" y="120" font-size="64" fill="url('#a (%2520b')">SVG</text>
+</svg>)SVG",
+      "paint_matrix_gradient_escaped");
+}
+
 // currentColor: `fill="currentColor"` resolved against the element's `color`.
 // The pre-fix converter copied `fill="currentColor"` but not the `color` that
 // defines it, so the group resolved currentColor against a different (default)

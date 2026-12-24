@@ -31,6 +31,22 @@ void SelectLine(EditorApp& app, std::string_view source) {
   app.setSelection(*target);
 }
 
+TEST(StrokeMarkerPrefabs, FindsThePresetOfAnEncodedReference) {
+  EditorApp app;
+  SelectLine(app, kLineSvg);
+  ASSERT_TRUE(ApplyStrokeMarkerPrefab(app, "marker-end", StrokeMarkerPrefab::FilledArrow));
+  ASSERT_TRUE(app.flushFrame());
+  svg::SVGDocument& document = app.document().document();
+  for (const std::string_view reference :
+       {"url(#donner%2Dmarker-filled-arrow)", "url( #donner-marker-filled-arrow )"}) {
+    EXPECT_THAT(StrokeMarkerPrefabForReference(document, reference),
+                testing::Optional(StrokeMarkerPrefab::FilledArrow))
+        << reference;
+  }
+  EXPECT_THAT(StrokeMarkerPrefabForReference(document, "url(#donner%252Dmarker-filled-arrow)"),
+              testing::Eq(std::nullopt));
+}
+
 TEST(StrokeMarkerPrefabs, InsertsDefinitionAndStyleAsOneUndoableDocumentEdit) {
   EditorApp app;
   SelectLine(app, kLineSvg);

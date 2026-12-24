@@ -5,6 +5,7 @@
 
 #include "donner/base/StringUtils.h"
 #include "donner/css/parser/details/ComponentValueParser.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::editor {
 namespace {
@@ -62,15 +63,14 @@ private:
     return visit_({kind, name, {FileOffset::Offset(start), FileOffset::Offset(start + length)}});
   }
 
-  bool fragment(std::string_view url, std::size_t start, std::size_t length) const {
-    url = StringUtils::TrimWhitespace(url);
-    if (!url.starts_with('#') || !length || start > source_.size() ||
-        length > source_.size() - start) {
+  bool fragment(const RcString& url, std::size_t start, std::size_t length) const {
+    const RcString id = svg::Reference(url).sameDocumentId();
+    if (id.empty() || !length || start > source_.size() || length > source_.size() - start) {
       return true;
     }
     const auto raw = source_.substr(start, length);
     const auto spelling = StringUtils::TrimWhitespace(raw);
-    return emit(CssSourceReference::Kind::FragmentUrl, url.substr(1),
+    return emit(CssSourceReference::Kind::FragmentUrl, id,
                 start + static_cast<std::size_t>(spelling.data() - raw.data()), spelling.size());
   }
 

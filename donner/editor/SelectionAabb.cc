@@ -3,9 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <type_traits>
 #include <variant>
@@ -77,32 +75,6 @@ LineJoin ToLineJoin(svg::StrokeLinejoin join) {
   return LineJoin::Miter;
 }
 
-// INVARIANT: Escape selector syntax in authored IDs so a fragment like pat.a resolves literally.
-std::string SerializeCssIdentifier(std::string_view identifier) {
-  const auto appendHexEscape = [](std::string& out, unsigned char c) {
-    char buffer[8] = {};
-    std::snprintf(buffer, sizeof(buffer), "\\%x ", c);
-    out += buffer;
-  };
-
-  std::string result;
-  result.reserve(identifier.size());
-  for (size_t i = 0; i < identifier.size(); ++i) {
-    const unsigned char c = static_cast<unsigned char>(identifier[i]);
-    const bool isDigit = c >= '0' && c <= '9';
-    const bool bare = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || isDigit || c == '_' ||
-                      c == '-' || c >= 0x80;
-    const bool leadingDigit = isDigit && (i == 0 || (i == 1 && identifier[0] == '-'));
-    if (bare && !leadingDigit) {
-      result += static_cast<char>(c);
-    } else {
-      appendHexEscape(result, c);
-    }
-  }
-
-  return result;
-}
-
 // INVARIANT: Resolving external fragments against this document could pick an unrelated pattern.
 bool StrokeIsPatternPainted(const svg::PropertyRegistry& style, svg::SVGElement element) {
   const svg::PaintServer stroke = style.stroke.get().value();
@@ -111,13 +83,8 @@ bool StrokeIsPatternPainted(const svg::PropertyRegistry& style, svg::SVGElement 
     return false;
   }
 
-  const std::string_view fragment = reference->reference.fragment();
-  if (fragment.empty()) {
-    return false;
-  }
-
   const std::optional<svg::SVGElement> target =
-      element.ownerDocument().querySelector("#" + SerializeCssIdentifier(fragment));
+      element.ownerDocument().resolveFragment(reference->reference.href);
   return target.has_value() && target->tryType() == svg::ElementType::Pattern;
 }
 
