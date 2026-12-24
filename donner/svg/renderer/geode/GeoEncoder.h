@@ -1057,7 +1057,7 @@ public:
    * slot.
    *
    * The slot's combined buffer holds the encoded band/curve/grid data and
-   * the 704-byte gradient uniform block; on an unchanged frame the draw
+   * the gradient uniform block; on an unchanged frame the draw
    * rewrites nothing and reuses the cached 11-binding bind group, which
    * binds the active path-clip mask's view (or the identity dummy) and is
    * rebuilt when the draw is clipped by a different view. A draw under a

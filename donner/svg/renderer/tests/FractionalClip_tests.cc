@@ -5,6 +5,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -174,6 +176,11 @@ constexpr ClipScene kScenes[] = {
              <feOffset/></filter>
              <g filter="url(#f)">
              <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g>)svg"},
+    {"RasterImage",
+     R"svg(<image x="10.25" y="9.25" width="30.5" height="30.5" preserveAspectRatio="none"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
+             2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/>)svg",
+     R"svg(<rect x="10.25" y="9.25" width="30.5" height="30.5" fill="blue"/>)svg"},
 };
 
 // TinySkia draws the shape, since Geode does not cover the corner pixels of a shape by their area.
@@ -191,6 +198,31 @@ TEST_P(FractionalClip, GeodeMatchesTinySkia) {
                                        Render(scene.clipped, RendererBackend::TinySkia),
                                        std::string("clip_backends_") + std::string(scene.name),
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+// Where a slanted edge and a clip edge cross the same pixel, Geode's coverage is approximate, while
+// TinySkia is within half a level of the area. The largest difference in this scene is 17; the same
+// triangle without the clip differs by up to 49, at a corner.
+TEST(FractionalClipCoverage, SlantedEdgesAcrossClipEdgesStayCloseToTheirArea) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kScene = R"svg(<svg x="10.25" y="9.5" width="30.5" height="30.25">
+      <path d="M-5 -9 L45 12 L20 51 Z" fill="blue"/></svg>)svg";
+  const RendererBitmap geode = Render(kScene, RendererBackend::Geode);
+  const RendererBitmap reference = Render(kScene, RendererBackend::TinySkia);
+  ASSERT_EQ(geode.dimensions, reference.dimensions);
+  int largest = 0;
+  for (int y = 0; y < geode.dimensions.y; ++y) {
+    for (int x = 0; x < geode.dimensions.x; ++x) {
+      const auto alpha = [x, y](const RendererBitmap& bitmap) {
+        return static_cast<int>(
+            bitmap.pixels[static_cast<std::size_t>(y) * bitmap.rowBytes + x * 4 + 3]);
+      };
+      largest = std::max(largest, std::abs(alpha(geode) - alpha(reference)));
+    }
+  }
+  EXPECT_LE(largest, 17);
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FractionalClip, testing::ValuesIn(kScenes), SceneName);
