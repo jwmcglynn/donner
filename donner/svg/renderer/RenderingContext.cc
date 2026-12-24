@@ -4,7 +4,6 @@
 #include <array>
 #include <cassert>
 #include <cmath>
-#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -1735,20 +1734,12 @@ public:
     Entity firstEntity = computedShadowTree->offscreenShadowRoot(maybeShadowIndex.value());
 
     // If this subtree was already traversed (e.g., multiple shadow entities sharing the same
-    // light entity's offscreen branch), reuse the cached SubtreeInfo to avoid re-traversal
-    // and assertion failures from duplicate RenderingInstanceComponent emplacement. Mask
-    // recursion is detected at a higher level by activeMaskElements_ in resolveMask().
-    if (registry_.try_get<RenderingInstanceComponent>(firstEntity)) {
-      if (const auto it = offscreenSubtreeLastEntity_.find(firstEntity);
-          it != offscreenSubtreeLastEntity_.end()) {
-        return SubtreeInfo{firstEntity, it->second, 0};
-      }
-
-      const auto& rootInst = registry_.get<RenderingInstanceComponent>(firstEntity);
-      if (rootInst.subtreeInfo) {
-        return SubtreeInfo{firstEntity, rootInst.subtreeInfo->lastRenderedEntity, 0};
-      }
-      return SubtreeInfo{firstEntity, firstEntity, 0};
+    // light entity's offscreen branch, or an earlier render of the tree), reuse it to avoid
+    // re-traversal and assertion failures from duplicate RenderingInstanceComponent emplacement.
+    // Mask recursion is detected at a higher level by activeMaskElements_ in resolveMask().
+    if (const auto* root = registry_.try_get<RenderingInstanceComponent>(firstEntity)) {
+      const Entity lastEntity = root->subtreeLastEntity;
+      return SubtreeInfo{firstEntity, lastEntity != entt::null ? lastEntity : firstEntity, 0};
     }
 
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
@@ -1762,7 +1753,6 @@ public:
     lastRenderedEntity_ = savedLastRenderedEntity;
 
     if (lastEntity != entt::null) {
-      offscreenSubtreeLastEntity_[firstEntity] = lastEntity;
       return SubtreeInfo{firstEntity, lastEntity, 0};
     } else {
       // This could happen if the subtree has no nodes.
@@ -2334,12 +2324,6 @@ private:
   /// active while all markers on one host shape are resolved, so a reciprocal marker does not
   /// expand the same cycle again from the opposite endpoint.
   std::set<std::pair<Entity, Entity>> cyclicMarkerReferences_;
-
-  /// The last rendered entity of each offscreen subtree instantiated by \ref
-  /// instantiateOffscreenSubtree, keyed by the subtree's root entity. Used to rebuild a correct
-  /// \ref SubtreeInfo when a later reference shares an already-instantiated subtree (the root's
-  /// own \ref RenderingInstanceComponent::subtreeInfo only exists when the root pushes layers).
-  std::map<Entity, Entity> offscreenSubtreeLastEntity_;
 };
 
 /**

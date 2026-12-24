@@ -1729,85 +1729,12 @@ void SeekToEntity(RenderingInstanceView& view, Entity entity) {
   }
 }
 
-/// Snapshot render instances in draw order, leaving out those in @p excluded, which is sorted.
-/// Filter preparation can reorder rendering instance storage, so traversals iterate this snapshot
-/// rather than a live view.
-///
-/// With @p range, the snapshot starts at `range->first` (empty when it is not found) and ends at
-/// `range->second` inclusive, or at the last instance when that is never reached. It then keeps
-/// the mask, marker and pattern content drawn for the instances in the range: that content is
-/// instantiated after the instance that draws it, so it can follow `range->second`, and a range
-/// draw reaches it only through the instance. Without @p range, the snapshot holds every instance.
-std::vector<Entity> CollectRenderingSlice(Registry& registry,
-                                          std::optional<std::pair<Entity, Entity>> range,
-                                          std::span<const Entity> excluded) {
-  std::vector<Entity> entities;
-  RenderingInstanceView view(registry);
-  if (range) {
-    SeekToEntity(view, range->first);
-  }
-  bool reachedLast = false;
-  // Draw order through which the range's instances draw content. Set by the first instance, so it
-  // has a value once `range->second` is reached.
-  int contentLastDrawOrder = std::numeric_limits<int>::min();
-  while (!view.done()) {
-    const Entity entity = view.currentEntity();
-    const components::RenderingInstanceComponent& instance = view.get();
-    if (reachedLast && instance.drawOrder > contentLastDrawOrder) {
-      break;
-    }
-    if (range) {
-      reachedLast = reachedLast || entity == range->second;
-      contentLastDrawOrder =
-          std::max(contentLastDrawOrder, DrawnContentLastDrawOrder(registry, instance));
-    }
-    if (!std::binary_search(excluded.begin(), excluded.end(), entity)) {
-      entities.push_back(entity);
-    }
-    view.advance();
-  }
-  return entities;
-}
-
-/// \ref CollectRenderingSlice of the main pass, which leaves out offscreen feImage shadow instances
-/// (see \ref collectOffscreenFeImageShadowEntities).
-std::vector<Entity> CollectMainEntities(
-    Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
-  return CollectRenderingSlice(registry, range, collectOffscreenFeImageShadowEntities(registry));
-}
-
-/// Draw order of the last rendered instance in @p instance's subtree, itself when it has none.
-int SubtreeLastDrawOrder(Registry& registry,
-                         const components::RenderingInstanceComponent& instance) {
-  const auto* last =
-      registry.try_get<components::RenderingInstanceComponent>(instance.subtreeLastEntity);
-  return last != nullptr ? std::max(last->drawOrder, instance.drawOrder) : instance.drawOrder;
-}
-
 /// Calls @p visit with the mask, marker and pattern content drawn for @p instance. That content is
 /// instantiated once, under the first element that draws it, and shared by every later element
 /// that draws the same marker, mask or pattern.
 template <typename Visit>
 void ForEachDrawnContent(const components::RenderingInstanceComponent& instance, Visit&& visit) {
   instance.forEachDrawnContent(std::forward<Visit>(visit));
-}
-
-/// Draw order through which @p instance's output depends on rendered instances: its subtree and
-/// the mask, marker and pattern content drawn for it. That content can come after the subtree.
-int ContentLastDrawOrder(Registry& registry,
-                         const components::RenderingInstanceComponent& instance) {
-  int last = SubtreeLastDrawOrder(registry, instance);
-  const auto extend = [&](const components::SubtreeInfo& content) {
-    if (const auto* contentLast =
-            registry.try_get<components::RenderingInstanceComponent>(content.lastRenderedEntity)) {
-      last = std::max(last, contentLast->drawOrder);
-    }
-  };
-  if (instance.subtreeInfo.has_value()) {
-    extend(*instance.subtreeInfo);
-  }
-  ForEachDrawnContent(instance, extend);
-  return last;
 }
 
 /// Closed draw-order ranges, for finding the shared content that a visible element draws.
@@ -1851,6 +1778,127 @@ public:
 private:
   std::vector<std::pair<int, int>> ranges_;
 };
+
+/// The shared mask, marker and pattern content that @p entities draw but that an instance before
+/// @p firstDrawOrder instantiated, in draw order and without @p excluded, which is sorted.
+/// Includes the content that this content draws in turn.
+std::vector<Entity> CollectEarlierDrawnContent(Registry& registry, std::span<const Entity> entities,
+                                               int firstDrawOrder,
+                                               std::span<const Entity> excluded) {
+  DrawOrderRanges ranges;
+  std::vector<Entity> earlier;
+  // The ranges only grow, by whole content subtrees, so this ends.
+  while (true) {
+    DrawOrderRanges drawn;
+    const auto addContent = [&](Entity entity) {
+      ForEachDrawnContent(
+          registry.get<components::RenderingInstanceComponent>(entity),
+          [&](const components::SubtreeInfo& content) {
+            if (DrawOrderOrLast(registry, content.firstRenderedEntity) < firstDrawOrder) {
+              drawn.add(registry, content);
+            }
+          });
+    };
+    std::ranges::for_each(entities, addContent);
+    std::ranges::for_each(earlier, addContent);
+    drawn.normalize();
+    if (drawn == ranges) {
+      return earlier;
+    }
+    ranges = std::move(drawn);
+
+    earlier.clear();
+    for (RenderingInstanceView view(registry);
+         !view.done() && view.get().drawOrder < firstDrawOrder; view.advance()) {
+      const Entity entity = view.currentEntity();
+      if (ranges.contains(view.get().drawOrder) &&
+          !std::binary_search(excluded.begin(), excluded.end(), entity)) {
+        earlier.push_back(entity);
+      }
+    }
+  }
+}
+
+/// Snapshot render instances in draw order, leaving out those in @p excluded, which is sorted.
+/// Filter preparation can reorder rendering instance storage, so traversals iterate this snapshot
+/// rather than a live view.
+///
+/// With @p range, the snapshot goes from `range->first` (empty when it is not found) through
+/// `range->second` inclusive, or at the last instance when that is never reached. It then keeps
+/// the mask, marker and pattern content drawn for the instances in the range: that content is
+/// instantiated after the instance that draws it, so it can follow `range->second`, and a range
+/// draw reaches it only through the instance. Content that an instance before the range shares with
+/// it comes first, before `range->first`. Without @p range, the snapshot holds every instance.
+std::vector<Entity> CollectRenderingSlice(Registry& registry,
+                                          std::optional<std::pair<Entity, Entity>> range,
+                                          std::span<const Entity> excluded) {
+  std::vector<Entity> entities;
+  RenderingInstanceView view(registry);
+  if (range) {
+    SeekToEntity(view, range->first);
+  }
+  bool reachedLast = false;
+  // Draw order through which the range's instances draw content. Set by the first instance, so it
+  // has a value once `range->second` is reached.
+  int contentLastDrawOrder = std::numeric_limits<int>::min();
+  while (!view.done()) {
+    const Entity entity = view.currentEntity();
+    const components::RenderingInstanceComponent& instance = view.get();
+    if (reachedLast && instance.drawOrder > contentLastDrawOrder) {
+      break;
+    }
+    if (range) {
+      reachedLast = reachedLast || entity == range->second;
+      contentLastDrawOrder =
+          std::max(contentLastDrawOrder, DrawnContentLastDrawOrder(registry, instance));
+    }
+    if (!std::binary_search(excluded.begin(), excluded.end(), entity)) {
+      entities.push_back(entity);
+    }
+    view.advance();
+  }
+  if (range && !entities.empty()) {
+    const int firstDrawOrder =
+        registry.get<components::RenderingInstanceComponent>(entities.front()).drawOrder;
+    const std::vector<Entity> earlier =
+        CollectEarlierDrawnContent(registry, entities, firstDrawOrder, excluded);
+    entities.insert(entities.begin(), earlier.begin(), earlier.end());
+  }
+  return entities;
+}
+
+/// \ref CollectRenderingSlice of the main pass, which leaves out offscreen feImage shadow instances
+/// (see \ref collectOffscreenFeImageShadowEntities).
+std::vector<Entity> CollectMainEntities(
+    Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
+  return CollectRenderingSlice(registry, range, collectOffscreenFeImageShadowEntities(registry));
+}
+
+/// Draw order of the last rendered instance in @p instance's subtree, itself when it has none.
+int SubtreeLastDrawOrder(Registry& registry,
+                         const components::RenderingInstanceComponent& instance) {
+  const auto* last =
+      registry.try_get<components::RenderingInstanceComponent>(instance.subtreeLastEntity);
+  return last != nullptr ? std::max(last->drawOrder, instance.drawOrder) : instance.drawOrder;
+}
+
+/// Draw order through which @p instance's output depends on rendered instances: its subtree and
+/// the mask, marker and pattern content drawn for it. That content can come after the subtree.
+int ContentLastDrawOrder(Registry& registry,
+                         const components::RenderingInstanceComponent& instance) {
+  int last = SubtreeLastDrawOrder(registry, instance);
+  const auto extend = [&](const components::SubtreeInfo& content) {
+    if (const auto* contentLast =
+            registry.try_get<components::RenderingInstanceComponent>(content.lastRenderedEntity)) {
+      last = std::max(last, contentLast->drawOrder);
+    }
+  };
+  if (instance.subtreeInfo.has_value()) {
+    extend(*instance.subtreeInfo);
+  }
+  ForEachDrawnContent(instance, extend);
+  return last;
+}
 
 /// Whether @p instance paints nothing itself and contributes nothing through its subtree or its
 /// content: a zero `opacity` hides it and everything drawn for it, and a hidden leaf draws neither
