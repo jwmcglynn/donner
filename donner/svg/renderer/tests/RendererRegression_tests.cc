@@ -10884,6 +10884,54 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheDocumentView
   }
 }
 
+// SVG 2 section 14.3: the `viewBox` of a pattern scales its content. Percentages of its own `x`,
+// `y`, `width` and `height` refer to the viewport around it.
+TEST_F(RendererRegressionTests, PatternTilePercentagesDoNotReferToItsViewBox) {
+  const PercentageCase tiles[] = {
+      {"size", R"(width="50%" height="25%")", R"(width="32" height="16")"},
+      {"position", R"(x="12.5%" y="6.25%" width="16" height="16")",
+       R"(x="8" y="4" width="16" height="16")"},
+      {"all", R"(x="12.5%" y="6.25%" width="25%" height="12.5%")",
+       R"(x="8" y="4" width="16" height="8")"},
+  };
+  // Where the pattern gets its `viewBox` from, and whether its viewport is a nested `<svg>`.
+  struct Definition {
+    std::string_view label;       ///< A string literal.
+    std::string_view open;        ///< A string literal.
+    std::string_view attributes;  ///< A string literal.
+    std::string_view close;       ///< A string literal.
+  };
+  constexpr Definition kDefinitions[] = {
+      {"none", "", "", ""},
+      {"own", "", R"(viewBox="0 0 10 10" preserveAspectRatio="none")", ""},
+      {"offset", "", R"(viewBox="5 5 20 40")", ""},
+      {"inherited",
+       R"svg(<pattern id="base" viewBox="0 0 10 10"><rect width="5" height="5" fill="white"/>
+         </pattern>)svg",
+       R"(href="#base")", ""},
+      {"nested_svg", R"svg(<svg width="8" height="8" viewBox="0 0 64 64">)svg",
+       R"(viewBox="0 0 10 10")", "</svg>"},
+  };
+  for (const PercentageCase& tile : tiles) {
+    for (const Definition& definition : kDefinitions) {
+      const std::string label =
+          "pattern_tile_" + std::string(tile.label) + "_" + std::string(definition.label);
+      const auto render = [&](const std::string& lengths) {
+        return RenderIn64UnitViewBox(
+            std::string(definition.open) + R"(<pattern id="p" patternUnits="userSpaceOnUse" )" +
+                lengths + " " + std::string(definition.attributes) +
+                R"svg(><rect width="8" height="8" fill="white"/></pattern>)svg" +
+                std::string(definition.close),
+            R"svg(<rect width="64" height="64" fill="url(#p)"/>)svg");
+      };
+      const RendererBitmap expected = render(tile.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(tile.relative), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 // SVG 2 section 8.8: a `<symbol>` that a `<use>` instantiates creates a viewport, also when the
 // `<use>` is content of a pattern, mask, marker or `<feImage>`.
 TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheInstance) {
