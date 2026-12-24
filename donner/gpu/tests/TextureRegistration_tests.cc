@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/RecordingDevice.h"
@@ -28,7 +29,6 @@
 
 using testing::ElementsAre;
 using testing::Eq;
-using testing::Ge;
 using testing::Gt;
 using testing::HasSubstr;
 using testing::IsEmpty;
@@ -677,61 +677,109 @@ TEST_F(TextureRegistrationTest, ATimedOutSourceWaitDeclaresNothing) {
 constexpr std::chrono::milliseconds kSourceStallBound{300};
 constexpr std::chrono::milliseconds kSourceProgressInterval{50};
 
+/// A stall-bounded source wait on a thread of its own, on a clock that only the test moves. The
+/// producer's submission never completes until the test releases it, so the wait sees only the
+/// progress and the time that the test gives it, however late the host runs either thread.
+class SteppedSourceWait {
+public:
+  /// Starts the wait. @param native Native device to share. @param consumer Device that waits.
+  SteppedSourceWait(FakeNativeDevice& native, SharingDevice& consumer)
+      : producer_(native, SharingOptions{.progressClock = clock_}),
+        owned_(MakeSharedTexture(producer_)) {
+    producer_.holdCompletion();
+    EXPECT_THAT(SubmitSharedTextureRead(producer_, owned_), HasResult());
+    producer_.noteProgress();
+    registered_ =
+        GetResultOrFail(consumer.registerTexture(GetResultOrFail(producer_.exportTexture(owned_))));
+    waiting_ = std::async(std::launch::async, [this, &consumer] {
+      return consumer.waitForTextureSourceUnlessStalled(registered_, kSourceStallBound);
+    });
+  }
+
+  /// Releases the producer's work, so the waiting thread ends on every path out of a test.
+  ~SteppedSourceWait() { producer_.releaseCompletion(); }
+
+  SteppedSourceWait(const SteppedSourceWait&) = delete;
+  SteppedSourceWait& operator=(const SteppedSourceWait&) = delete;
+
+  /// Makes \p count progress steps, \ref kSourceProgressInterval apart. The wait observes each one
+  /// before the clock moves again. @return Failure if the wait ended or stopped observing.
+  testing::AssertionResult continuesThroughProgress(int count) {
+    if (!remainsActiveUntil([this] { return producer_.progressReads() >= 1; })) {
+      return testing::AssertionFailure()
+             << "source wait did not begin observing progress: " << release();
+    }
+    for (int step = 1; step <= count; ++step) {
+      clock_->advance(kSourceProgressInterval);
+      const int generation = producer_.noteProgress();
+      if (!remainsActiveUntil([this, generation] {
+            return producer_.observedProgressGeneration() >= generation;
+          })) {
+        return testing::AssertionFailure()
+               << "source wait returned or stopped observing at progress generation " << generation
+               << ": " << release();
+      }
+    }
+    return testing::AssertionSuccess();
+  }
+
+  /// Moves the clock by \p quiet without progress. @return Failure if the wait ends at that time.
+  testing::AssertionResult continuesWithoutProgressFor(std::chrono::milliseconds quiet) {
+    clock_->advance(quiet);
+    // The next read is judged at the new time, and the one after it shows that the wait went on.
+    const int reads = producer_.progressReads() + 2;
+    if (!remainsActiveUntil([this, reads] { return producer_.progressReads() >= reads; })) {
+      return testing::AssertionFailure() << "source wait returned or stopped observing after "
+                                         << quiet.count() << " ms without progress: " << release();
+    }
+    return testing::AssertionSuccess();
+  }
+
+  /// Moves the clock by \p quiet without progress and lets the wait end by itself.
+  /// @return How it ended; completed if it had to be released.
+  SerialWaitResult endsWithoutProgressAfter(std::chrono::milliseconds quiet) {
+    clock_->advance(quiet);
+    waiting_.wait_for(donner::tests::kHangGuard);
+    return release();
+  }
+
+  /// Completes the producer's work. @return How the wait ended.
+  SerialWaitResult release() {
+    producer_.releaseCompletion();
+    return waiting_.get();
+  }
+
+  /// @return Whether the producer was declared lost.
+  bool producerLost() const { return producer_.isLost(); }
+
+private:
+  /// Waits for \p observed. @return Whether it came true before the source wait ended.
+  template <typename Observed>
+  bool remainsActiveUntil(const Observed& observed) {
+    const donner::tests::HangGuard guard;
+    while (!observed() &&
+           waiting_.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready &&
+           guard.active()) {
+      std::this_thread::yield();
+    }
+    return observed();
+  }
+
+  std::shared_ptr<FakeProgressClock> clock_ = std::make_shared<FakeProgressClock>();
+  SharingDevice producer_;
+  Texture owned_;
+  Texture registered_;
+  std::future<SerialWaitResult> waiting_;  //!< Declared last, so it ends before what it uses.
+};
+
 /// A source wait that gives up only on a stall judges it by the producer's progress: work ahead of
 /// the source that keeps finishing is waited out, although the source itself completes nothing
 /// for longer than the bound.
 TEST_F(TextureRegistrationTest, AStallBoundedSourceWaitOutlastsItsBoundWhileTheProducerProgresses) {
   constexpr int kProgressSteps = 12;  // Twice the bound.
-  const auto clock = std::make_shared<FakeProgressClock>();
-  producer_ = std::make_unique<SharingDevice>(native_, SharingOptions{.progressClock = clock});
-  const Texture owned = MakeSharedTexture(*producer_);
-  producer_->holdCompletion();
-  ASSERT_THAT(SubmitSharedTextureRead(*producer_, owned), HasResult());
-  producer_->noteProgress();
-  const Texture registered =
-      GetResultOrFail(consumer_->registerTexture(GetResultOrFail(producer_->exportTexture(owned))));
-
-  auto waiting = std::async(std::launch::async, [this, &registered] {
-    return consumer_->waitForTextureSourceUnlessStalled(registered, kSourceStallBound);
-  });
-
-  const auto waitRemainsActiveUntil = [&](const auto& observed) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!observed() &&
-           waiting.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready &&
-           std::chrono::steady_clock::now() < deadline) {
-      std::this_thread::yield();
-    }
-    return observed();
-  };
-  if (!waitRemainsActiveUntil([&] { return producer_->progressReads() >= 1; })) {
-    producer_->releaseCompletion();
-    const SerialWaitResult early = waiting.get();
-    FAIL() << "source wait did not begin observing progress: " << early;
-    return;
-  }
-
-  const auto waitUntilProgressObserved = [&](int generation) {
-    return waitRemainsActiveUntil(
-        [&] { return producer_->observedProgressGeneration() >= generation; });
-  };
-
-  // Stand in for twelve producer queue completions. Each is observed before the clock advances
-  // again, so this exercises distinct progress intervals without asking a loaded host to pace
-  // them in wall time.
-  for (int step = 1; step <= kProgressSteps; ++step) {
-    clock->advance(kSourceProgressInterval);
-    const int generation = producer_->noteProgress();
-    if (!waitUntilProgressObserved(generation)) {
-      producer_->releaseCompletion();
-      const SerialWaitResult early = waiting.get();
-      FAIL() << "source wait returned or stopped observing at progress generation " << generation
-             << ": " << early;
-      return;
-    }
-  }
-  producer_->releaseCompletion();
-  const SerialWaitResult waited = waiting.get();
+  SteppedSourceWait wait(native_, *consumer_);
+  ASSERT_TRUE(wait.continuesThroughProgress(kProgressSteps));
+  const SerialWaitResult waited = wait.release();
 
   EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Completed))
       << "the producer kept making progress, yet the wait gave up: " << waited;
@@ -745,33 +793,18 @@ TEST_F(TextureRegistrationTest, AStallBoundedSourceWaitOutlastsItsBoundWhileTheP
 /// caller's decision.
 TEST_F(TextureRegistrationTest, AStallBoundedSourceWaitEndsWithinItsBoundOnceTheProducerStops) {
   constexpr int kProgressSteps = 3;
-  const Texture owned = MakeSharedTexture(*producer_);
-  producer_->holdCompletion();
-  ASSERT_THAT(SubmitSharedTextureRead(*producer_, owned), HasResult());
-  producer_->noteProgress();
-  const Texture registered =
-      GetResultOrFail(consumer_->registerTexture(GetResultOrFail(producer_->exportTexture(owned))));
+  constexpr std::chrono::milliseconds kLastStretch{1};
+  SteppedSourceWait wait(native_, *consumer_);
+  ASSERT_TRUE(wait.continuesThroughProgress(kProgressSteps));
+  ASSERT_TRUE(wait.continuesWithoutProgressFor(kSourceStallBound - kLastStretch));
+  const SerialWaitResult waited = wait.endsWithoutProgressAfter(kLastStretch);
 
-  PacedSteps producerQueue(kProgressSteps, kSourceProgressInterval,
-                           [this](int) { producer_->noteProgress(); });
-  const SerialWaitResult waited =
-      consumer_->waitForTextureSourceUnlessStalled(registered, kSourceStallBound);
-  const auto endedAt = std::chrono::steady_clock::now();
-  producerQueue.join();
-  ASSERT_THAT(producerQueue, KeptPaceWithin(kSourceStallBound));
-
-  // The wait cannot have seen the last progress before it was noted, so the lower bound is
-  // measured from before the note and the upper bound from after it.
-  EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Stalled)) << waited;
-  EXPECT_THAT(MillisecondsBetween(producerQueue.lastStepStart(), endedAt),
-              Ge(kSourceStallBound.count()))
-      << "the wait gave up while the producer was still making progress";
-  EXPECT_THAT(MillisecondsBetween(producerQueue.lastStepEnd(), endedAt),
-              Lt(kSourceStallBound.count() + 1000))
-      << "the wait outlived its bound after the producer stopped";
-  EXPECT_THAT(producer_->isLost(), IsFalse());
+  EXPECT_THAT(waited,
+              Eq(SerialWaitResult{SerialWaitEnd::Stalled,
+                                  kProgressSteps * kSourceProgressInterval + kSourceStallBound}))
+      << "the wait must end exactly one bound after the last progress";
+  EXPECT_THAT(wait.producerLost(), IsFalse());
   EXPECT_THAT(consumer_->isLost(), IsFalse());
-  producer_->releaseCompletion();
 }
 
 /// A surface of \p device whose frames can be sampled and copied from.
