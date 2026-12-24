@@ -855,8 +855,7 @@ TEST_F(GeodeDocumentResidencyTest, ImageTexturesGoWhenTheDocumentHasNothingElseT
 /// A concurrent-DOM document drawn through `RendererGeode::draw` is captured into a snapshot and
 /// replayed, and replay must not touch the live document, so its frames leave the document's
 /// residence alone: a texture parked before the draw is still parked, and charged, after it. A
-/// later live draw takes it back. The caller holds write access, as `RendererGeode::draw` requires
-/// for a concurrent-DOM document.
+/// later live draw takes it back.
 TEST_F(GeodeDocumentResidencyTest, ConcurrentDomReplayLeavesTheDocumentsResidenceAlone) {
   constexpr uint64_t kTextureBytes = 3u * 2u * 4u;
   RendererGeode renderer(first_);
@@ -872,16 +871,62 @@ TEST_F(GeodeDocumentResidencyTest, ConcurrentDomReplayLeavesTheDocumentsResidenc
   }
 
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  {
-    const DocumentWriteAccess access = document.writeAccess();
-    renderer.draw(document);
-  }
+  renderer.draw(document);
   EXPECT_THAT(budget->imageBytes(), Eq(kTextureBytes))
       << "a snapshot replay settled the live document's residence";
 
   document.setThreadingMode(ThreadingMode::SingleThreaded);
   renderer.draw(document);
   EXPECT_THAT(budget->imageBytes(), Eq(0u)) << "the next live draw must take the texture back";
+}
+
+/// Records whether the drawing thread holds document access when a frame starts. If it does not,
+/// changes the document from another thread there and waits for that change.
+class MutateAtFrameStartGeode : public RendererGeode {
+public:
+  MutateAtFrameStartGeode(std::shared_ptr<geode::GeodeDevice> device, SVGDocument& document,
+                          SVGElement element)
+      : RendererGeode(std::move(device)), document_(document), element_(std::move(element)) {}
+
+  void beginFrame(const RenderViewport& viewport) override {
+    ++frames;
+    heldAccess = document_.handle()->currentThreadHasAccess();
+    if (!heldAccess) {
+      std::thread([this] { element_.setAttribute("fill", "blue"); }).join();
+    }
+    RendererGeode::beginFrame(viewport);
+  }
+
+  int frames = 0;           ///< Frames begun.
+  bool heldAccess = false;  ///< Whether the drawing thread held document access at frame start.
+
+private:
+  SVGDocument& document_;
+  SVGElement element_;
+};
+
+/// `RendererGeode::draw` takes the access it needs and has released it when the frame is replayed:
+/// another thread changes the document at that point, and the frame keeps what it captured.
+TEST_F(GeodeDocumentResidencyTest, ConcurrentDomDrawReplaysWithoutDocumentAccess) {
+  constexpr std::string_view kRed =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="9" height="9" fill="red"/></svg>)";
+  SVGDocument expectedDocument = ParseShapes(kRed);
+  RendererGeode reference(second_);
+  reference.draw(expectedDocument);
+
+  SVGDocument document = ParseShapes(kRed);
+  std::optional<SVGElement> rect = document.querySelector("rect");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  MutateAtFrameStartGeode renderer(first_, document, *rect);
+  renderer.draw(document);
+
+  EXPECT_THAT(renderer.frames, Eq(1));
+  EXPECT_THAT(renderer.heldAccess, IsFalse());
+  EXPECT_THAT(rect->getAttribute("fill"), testing::Optional(RcString("blue")));
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference.takeSnapshot(),
+                                       "concurrent_dom_draw_replays_without_access",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// A document whose path is stroked through `<use>` instances with the given stroke widths, one

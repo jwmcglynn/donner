@@ -636,6 +636,28 @@ donner_cc_test(
     ],
 )
 
+# What `draw()` needs from its caller: which document access it takes, and for how long.
+donner_cc_test(
+    name = "renderer_draw_access_tests",
+    srcs = ["RendererDrawAccess_tests.cc"],
+    opens_gpu_device = True,
+    target_compatible_with = select({
+        "//donner/base:threading_disabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    variants = ["geode"],
+    deps = [
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_tiny_skia",
+        "//donner/svg/tests:parser_test_utils",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
 donner_cc_test(
     name = "renderer_retained_spans_tests",
     size = "medium",

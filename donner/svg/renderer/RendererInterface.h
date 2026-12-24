@@ -1331,6 +1331,13 @@ public:
    *
    * Warnings found while preparing the document are discarded, or printed to stderr by a backend
    * created in verbose mode. Use the overload taking a \ref ParseWarningSink to receive them.
+   *
+   * The caller needs no document access: a draw takes write access itself. For a document in
+   * \ref ThreadingMode::ConcurrentDom it normally holds that access only while it prepares and
+   * captures the frame, so other threads can change the document while the frame is drawn. A
+   * caller that already holds access keeps it for the whole draw. Avoid calling this with only
+   * read access: the draw has to upgrade it, and aborts if another thread holds access to the
+   * document or waits for write access.
    */
   virtual void draw(SVGDocument& document) = 0;
 
