@@ -10181,8 +10181,8 @@ TEST_F(RendererRegressionTests, PaintServerTemplateTransformInheritanceAndHrefPr
 enum class TemplatedPaintServer { Linear, Radial, Pattern };
 
 /// An 80x80 rect painted by `#derived`, which has \p derivedAttributes and \p derivedChildren. Its
-/// template `#base` has a transform that is visible in the result. Colors change only at pixel
-/// edges or in one step, so that plain shapes can draw the same picture.
+/// template `#base` has a transform that is visible in the result. Colors change in one step, so
+/// that content without a template and a transform can draw exactly the same picture.
 std::string TemplatedPaintServerDocument(TemplatedPaintServer kind,
                                          std::string_view derivedAttributes,
                                          std::string_view siblings = "") {
@@ -10348,57 +10348,53 @@ TEST_F(RendererRegressionTests, PaintServerTransformBecomesEmptyAtRuntime) {
 }
 
 TEST_F(RendererRegressionTests, PaintServerTransformAnimationReplacesTheTemplateWhileActive) {
-  constexpr std::string_view kAnimation =
-      R"svg(<animateTransform href="#derived" attributeName="gradientTransform" type="scale"
-                              from="0.5" to="0.5" begin="1s" dur="1s"/>)svg";
   for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
-    const auto render = [&](std::string_view attributes) {
+    for (const TemplatedPaintServerKind& server : kTemplatedPaintServers) {
+      SCOPED_TRACE(server.name);
+      const std::string attribute = server.attribute;
+      const std::string name = server.name;
+      const std::string half = attribute + R"svg(="scale(0.5)")svg";
+      const std::string target =
+          R"svg( href="#derived" begin="1s" dur="1s" attributeName=")svg" + attribute + "\" ";
+      const auto parse = [&](std::string_view attributes, std::string_view animation = "") {
+        return ParseSvg(TemplatedPaintServerDocument(server.kind, attributes, animation));
+      };
+      SVGDocument inheritedDocument = parse("");
+      const RendererBitmap inherited = RenderDocumentWithBackend(inheritedDocument, backend);
+      SVGDocument halfDocument = parse(half);
+      const RendererBitmap animated = RenderDocumentWithBackend(halfDocument, backend);
+      editor::tests::CompareBitmapToBitmap(inherited, Render80(server.fromTemplate, backend),
+                                           name + "_animation_inherited",
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(animated, Render80(server.halfScale, backend),
+                                           name + "_animation_active",
+                                           editor::tests::PixelmatchIdentityParams());
+
       SVGDocument document =
-          ParseSvg(TemplatedPaintServerDocument(TemplatedPaintServer::Linear, attributes));
-      return RenderDocumentWithBackend(document, backend);
-    };
-    const RendererBitmap inherited = render("");
-    const RendererBitmap animated = render(R"svg(gradientTransform="scale(0.5)")svg");
-    const TemplatedPaintServerKind& linear = kTemplatedPaintServers[0];
-    editor::tests::CompareBitmapToBitmap(inherited, Render80(linear.fromTemplate, backend),
-                                         "animation_inherited",
-                                         editor::tests::PixelmatchIdentityParams());
-    editor::tests::CompareBitmapToBitmap(animated, Render80(linear.halfScale, backend),
-                                         "animation_active",
-                                         editor::tests::PixelmatchIdentityParams());
+          parse(attribute + "=\"\"",
+                "<animateTransform" + target + R"svg(type="scale" from="0.5" to="0.5"/>)svg");
+      SVGDocument emptied = parse(half, "<set" + target + R"svg(to=""/>)svg");
+      for (const double time : {0.0, 1.5, 2.5}) {
+        const bool active = time == 1.5;
+        document.setTime(time);
+        editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend),
+                                             active ? animated : inherited,
+                                             name + "_animated_at_" + std::to_string(time),
+                                             editor::tests::PixelmatchIdentityParams());
+        emptied.setTime(time);
+        editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(emptied, backend),
+                                             active ? inherited : animated,
+                                             name + "_animated_empty_at_" + std::to_string(time),
+                                             editor::tests::PixelmatchIdentityParams());
+      }
 
-    SVGDocument document = ParseSvg(TemplatedPaintServerDocument(
-        TemplatedPaintServer::Linear, R"svg(gradientTransform="")svg", kAnimation));
-    for (const double time : {0.0, 1.5, 2.5}) {
-      document.setTime(time);
-      const bool active = time == 1.5;
-      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend),
-                                           active ? animated : inherited,
-                                           "animated_transform_at_" + std::to_string(time),
+      SVGDocument unusable = parse(
+          half, "<animateTransform" + target + R"svg(type="scale" from="none" to="none"/>)svg");
+      unusable.setTime(1.5);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(unusable, backend), animated,
+                                           name + "_unusable_animation",
                                            editor::tests::PixelmatchIdentityParams());
     }
-
-    SVGDocument emptied = ParseSvg(TemplatedPaintServerDocument(
-        TemplatedPaintServer::Linear, R"svg(gradientTransform="scale(0.5)")svg",
-        R"svg(<set href="#derived" attributeName="gradientTransform" to=""
-                   begin="1s" dur="1s"/>)svg"));
-    for (const double time : {0.0, 1.5, 2.5}) {
-      emptied.setTime(time);
-      const bool active = time == 1.5;
-      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(emptied, backend),
-                                           active ? inherited : animated,
-                                           "animated_empty_transform_at_" + std::to_string(time),
-                                           editor::tests::PixelmatchIdentityParams());
-    }
-
-    SVGDocument unusable = ParseSvg(TemplatedPaintServerDocument(
-        TemplatedPaintServer::Linear, R"svg(gradientTransform="scale(0.5)")svg",
-        R"svg(<animateTransform href="#derived" attributeName="gradientTransform" type="scale"
-                                from="none" to="none" begin="1s" dur="1s"/>)svg"));
-    unusable.setTime(1.5);
-    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(unusable, backend), animated,
-                                         "unusable_animated_transform",
-                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
