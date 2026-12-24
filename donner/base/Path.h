@@ -656,10 +656,12 @@ private:
   friend class PathBuilder;
 
   /// Append the flattened path to \p builder. A stroke outline passes its \p strokeHalfWidth, which
-  /// reduces the tolerance for curves smaller than that; other callers pass zero. Returns false
-  /// when the builder's point budget is exhausted.
-  [[nodiscard]] bool flattenInto(PathBuilder& builder, double tolerance,
-                                 double strokeHalfWidth) const;
+  /// reduces the tolerance for curves smaller than that; other callers pass zero. If
+  /// \p endsInsideCurve is not null, it gets an entry for each appended LineTo: whether that line
+  /// ends inside a curve, not at the end of a command. Returns false when the builder's point
+  /// budget is exhausted.
+  [[nodiscard]] bool flattenInto(PathBuilder& builder, double tolerance, double strokeHalfWidth,
+                                 std::vector<bool>* endsInsideCurve) const;
 
   /// Whether the path has a curve whose control polygon is shorter than \p length.
   bool hasCurveShorterThan(double length) const;
