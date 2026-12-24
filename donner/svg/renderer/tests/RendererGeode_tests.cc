@@ -2022,6 +2022,24 @@ TEST_F(RendererGeodeTest, FractionalClipKeepsTheBatch) {
   EXPECT_EQ(fractional.textureCreates, whole.textureCreates);
 }
 
+// A clip on whole pixels stays with the scissor and never reaches the shader's coverage code.
+TEST_F(RendererGeodeTest, OnlyClipEdgesBetweenPixelsNeedCoverage) {
+  const auto fractionalClips = [this](std::string_view size, std::string_view transform) {
+    std::optional<SVGDocument> document = ParseFilterDocument(ShapesInViewportSvg(size, transform));
+    EXPECT_TRUE(document.has_value());
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    return renderer.lastFrameTimings().counters.fractionalClips;
+  };
+  EXPECT_EQ(fractionalClips("40", ""), 0u);
+  EXPECT_EQ(fractionalClips("40", "scale(0.5)"), 0u);
+  EXPECT_EQ(fractionalClips("40", "translate(50 0) rotate(90)"), 0u);
+  // The edges are at 5 and 38, except for rounding.
+  EXPECT_EQ(fractionalClips("30", "translate(0.6 0.6) scale(1.1)"), 0u);
+  EXPECT_EQ(fractionalClips("40.5", ""), 1u);
+  EXPECT_EQ(fractionalClips("41", "scale(0.5)"), 1u);
+}
+
 TEST_F(RendererGeodeTest, FractionalClipWithoutAntialiasingKeepsPixelsWithTheirCenterInside) {
   RendererGeode renderer = createRenderer();
   renderer.setAntialias(false);

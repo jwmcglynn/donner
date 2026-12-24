@@ -169,6 +169,13 @@ Uniforms BuildQuadUniforms(const float mvp[16], uint32_t targetWidth, uint32_t t
   u.maskBounds[3] = static_cast<float>(params.maskBounds.bottomRight.y);
   u.blendMode = params.blendMode;
   u.hasClipMask = params.clipMaskView != nullptr ? 1u : 0u;
+  if (params.fractionalClip.has_value()) {
+    u.hasFractionalClip = 1u;
+    u.clipRect[0] = static_cast<float>(params.fractionalClip->topLeft.x);
+    u.clipRect[1] = static_cast<float>(params.fractionalClip->topLeft.y);
+    u.clipRect[2] = static_cast<float>(params.fractionalClip->bottomRight.x);
+    u.clipRect[3] = static_cast<float>(params.fractionalClip->bottomRight.y);
+  }
   static_assert(static_cast<uint32_t>(GeodeTextureEncoder::Filter::Linear) == 0u &&
                     static_cast<uint32_t>(GeodeTextureEncoder::Filter::Nearest) == 1u &&
                     static_cast<uint32_t>(GeodeTextureEncoder::Filter::Pixelated) == 2u &&

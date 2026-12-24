@@ -66,8 +66,8 @@ consteval bool ValidateImageBlitArtifact() {
       "uniforms", "samplingMode", offsetof(ImageBlitParams, samplingMode),
       sizeof(ImageBlitParams::samplingMode), ShaderScalarType::U32, 1, 0, 0, 0, 0));
   static_assert(shader.matchesMember(
-      "uniforms", "_blendPad1", offsetof(ImageBlitParams, blendPadding),
-      sizeof(ImageBlitParams::blendPadding), ShaderScalarType::U32, 1, 0, 0, 0, 0));
+      "uniforms", "hasFractionalClip", offsetof(ImageBlitParams, hasFractionalClip),
+      sizeof(ImageBlitParams::hasFractionalClip), ShaderScalarType::U32, 1, 0, 0, 0, 0));
   static_assert(shader.matchesMember(
       "uniforms", "pixelatedScale", offsetof(ImageBlitParams, pixelatedScale),
       sizeof(ImageBlitParams::pixelatedScale), ShaderScalarType::F32, 2, 0, 0, 0, 0));
@@ -92,6 +92,9 @@ consteval bool ValidateImageBlitArtifact() {
   static_assert(shader.matchesMember(
       "uniforms", "_anchorPad", offsetof(ImageBlitParams, anchorPadding),
       sizeof(ImageBlitParams::anchorPadding), ShaderScalarType::U32, 2, 0, 0, 0, 0));
+  static_assert(shader.matchesMember("uniforms", "clipRect", offsetof(ImageBlitParams, clipRect),
+                                     sizeof(ImageBlitParams::clipRect), ShaderScalarType::F32, 4, 0,
+                                     0, 0, 0));
   return true;
 }
 }  // namespace donner::gpu::shader::programs

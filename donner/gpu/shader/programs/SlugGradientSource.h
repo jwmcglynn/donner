@@ -46,7 +46,9 @@ struct GradientUniforms {
   hasClipPolygon: u32,
   hasClipMask: u32,
   antialias: u32,
-  _clipPad2: u32,
+  // Nonzero when an edge of the rectangular clip lies between pixels; `clipRect`
+  // then holds its exact edges. The scissor applies a clip on whole pixels.
+  hasFractionalClip: u32,
   // Band-grid parameters occupy two vec4-aligned rows.
   yBase: f32,
   hStride: f32,
@@ -68,6 +70,7 @@ struct GradientUniforms {
   pathFromPixel: vec4f,
   pixelOrigin: vec2f,
   pathOffset: vec2f,
+  clipRect: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: GradientUniforms;
@@ -796,6 +799,24 @@ fn gradient_t(path_pos: vec2f) -> f32 {
 // Fragment stage
 // ============================================================================
 
+// The part of a pixel inside a rectangular clip whose edges lie between pixels. Coverage of the path
+// is taken over this part, so a path edge on the clip edge fades once and not twice.
+struct PixelPart {
+  // From the pixel center to the center of the part, in pixels.
+  offset: vec2f,
+  // Width and height of the part, in pixels; not positive when the clip misses the pixel.
+  size: vec2f,
+};
+
+fn pixel_part_in_clip(pixel_center: vec2f, clip: vec4f) -> PixelPart {
+  let low = max(pixel_center - vec2f(0.5), clip.xy);
+  let high = min(pixel_center + vec2f(0.5), clip.zw);
+  var part: PixelPart;
+  part.offset = (low - pixel_center + (high - pixel_center)) * 0.5;
+  part.size = high - low;
+  return part;
+}
+
 fn sample_in_clip_polygon(pixel_pos: vec2f) -> bool {
   if (uniforms.hasClipPolygon == 0u) {
     return true;
@@ -822,22 +843,35 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     discard;
   }
   let sample = path_position_of_pixel(pixel_center);
+  // Paint is taken at the pixel center, coverage over the part of the pixel inside the clip.
+  var coverage_sample = sample;
+  var mapping = uniforms.pathFromPixel;
+  var part_area: f32 = 1.0;
+  if (uniforms.hasFractionalClip != 0u) {
+    let part = pixel_part_in_clip(pixel_center, uniforms.clipRect);
+    if (part.size.x <= 0.0 || part.size.y <= 0.0) {
+      discard;
+    }
+    coverage_sample = sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
+    mapping = vec4f(mapping.xy * part.size.x, mapping.zw * part.size.y);
+    part_area = part.size.x * part.size.y;
+  }
   // Pixels per path unit, per axis: the reciprocal of the mapping's `fwidth`.
-  let ppem = 1.0 / (abs(uniforms.pathFromPixel.xy) + abs(uniforms.pathFromPixel.zw));
+  let ppem = 1.0 / (abs(mapping.xy) + abs(mapping.zw));
 
   var hCov = empty_ray();
   if (uniforms.hBandCount > 0u) {
-    let hi = clamp(i32((sample.y - uniforms.yBase) / uniforms.hStride),
+    let hi = clamp(i32((coverage_sample.y - uniforms.yBase) / uniforms.hStride),
                    0, i32(uniforms.hBandCount) - 1);
-    hCov = accumulateHoriz(hBandGrid[hi], sample, ppem.x,
+    hCov = accumulateHoriz(hBandGrid[hi], coverage_sample, ppem.x,
                            uniforms.fillRule == 0u && uniforms.antialias != 0u);
   }
 
   var vCov = empty_ray();
   if (uniforms.vBandCount > 0u) {
-    let vj = clamp(i32((sample.x - uniforms.xBase) / uniforms.vStride),
+    let vj = clamp(i32((coverage_sample.x - uniforms.xBase) / uniforms.vStride),
                    0, i32(uniforms.vBandCount) - 1);
-    vCov = accumulateVert(vBandGrid[vj], sample, ppem.y,
+    vCov = accumulateVert(vBandGrid[vj], coverage_sample, ppem.y,
                            uniforms.fillRule == 0u && uniforms.antialias != 0u);
   }
 
@@ -851,7 +885,7 @@ fn fs_main(in: VertexOutput) -> FragOutput {
   if (uniforms.hasClipMask != 0u) {
     clipCoverage = clip_mask_coverage(pixel_center);
   }
-  coverage = coverage * clipCoverage;
+  coverage = coverage * part_area * clipCoverage;
 
   if (coverage <= 0.0) {
     discard;

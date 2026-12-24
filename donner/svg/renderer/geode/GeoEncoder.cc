@@ -1400,6 +1400,9 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   uint32_t scissorY = 0;
   uint32_t scissorW = 0;
   uint32_t scissorH = 0;
+  /// Exact edges of the active clip when one lies between pixels; the scissor then holds them
+  /// rounded outward.
+  std::optional<Box2d> fractionalClip;
 
   /// Convex polygon clipping state. When `clipPolygonActive` is true,
   /// the 4 planes in `clipPolygonPlanes` describe the inside half-plane
@@ -1470,6 +1473,25 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
     outRect[2] = static_cast<float>(x + w);
     outRect[3] = static_cast<float>(y + h);
     outActive = 1u;
+    if (fractionalClip.has_value()) {
+      copyFractionalClip(outRect);
+      outActive = 2u;
+    }
+  }
+
+  void copyFractionalClip(float (&outRect)[4]) const {
+    outRect[0] = static_cast<float>(fractionalClip->topLeft.x);
+    outRect[1] = static_cast<float>(fractionalClip->topLeft.y);
+    outRect[2] = static_cast<float>(fractionalClip->bottomRight.x);
+    outRect[3] = static_cast<float>(fractionalClip->bottomRight.y);
+  }
+
+  /// Fill the fractional clip of a gradient draw, which the scissor clips on whole pixels.
+  void writeFractionalClip(GradientUniforms& u) const {
+    if (fractionalClip.has_value()) {
+      copyFractionalClip(u.clipRect);
+      u.hasFractionalClip = 1u;
+    }
   }
 
   /// Apply the current scissor to the open render pass. No-op if the
@@ -1735,6 +1757,7 @@ void GeoEncoder::setScissorRect(int32_t x, int32_t y, int32_t w, int32_t h) {
   const uint32_t clampedH =
       static_cast<uint32_t>(std::min(std::max<int64_t>(0, y1 - clampedY), kMaxScissor));
   impl_->scissorActive = true;
+  impl_->fractionalClip.reset();
   ++impl_->clipStateVersion;
   impl_->scissorX = clampedX;
   impl_->scissorY = clampedY;
@@ -1762,8 +1785,50 @@ void GeoEncoder::setScissorRect(const Box2d& pixelRect) {
   setScissorRect(x0, y0, std::max<int32_t>(0, x1 - x0), std::max<int32_t>(0, y1 - y0));
 }
 
+namespace {
+
+/// \p edge, or the whole pixel next to it when 8-bit color cannot show the difference.
+double SnapToWholePixel(double edge) {
+  constexpr double kInvisible = 1.0 / 1024.0;
+  const double whole = std::round(edge);
+  return std::abs(edge - whole) < kInvisible ? whole : edge;
+}
+
+}  // namespace
+
+void GeoEncoder::setClipRect(const Box2d& pixelRect) {
+  // Without anti-aliasing a pixel is inside when its center is: the first center at or after an
+  // edge belongs to pixel ceil(edge - 0.5).
+  const auto place = [antialias = impl_->antialias](double edge) {
+    return antialias ? SnapToWholePixel(edge) : std::ceil(edge - 0.5);
+  };
+  const Box2d placed(Vector2d(place(pixelRect.topLeft.x), place(pixelRect.topLeft.y)),
+                     Vector2d(place(pixelRect.bottomRight.x), place(pixelRect.bottomRight.y)));
+  setScissorRect(placed);
+
+  // Edges outside the target cut no pixel of it.
+  const double width = impl_->targetWidth;
+  const double height = impl_->targetHeight;
+  const Box2d visible(
+      Vector2d(std::clamp(placed.topLeft.x, 0.0, width), std::clamp(placed.topLeft.y, 0.0, height)),
+      Vector2d(std::clamp(placed.bottomRight.x, 0.0, width),
+               std::clamp(placed.bottomRight.y, 0.0, height)));
+  const auto isWhole = [](double edge) { return std::trunc(edge) == edge; };
+  if (impl_->scissorW == 0 || impl_->scissorH == 0 ||
+      (isWhole(visible.topLeft.x) && isWhole(visible.topLeft.y) && isWhole(visible.bottomRight.x) &&
+       isWhole(visible.bottomRight.y))) {
+    return;
+  }
+  impl_->fractionalClip = visible;
+}
+
+bool GeoEncoder::hasFractionalClip() const {
+  return impl_->fractionalClip.has_value();
+}
+
 void GeoEncoder::clearScissorRect() {
   impl_->scissorActive = false;
+  impl_->fractionalClip.reset();
   ++impl_->clipStateVersion;
   impl_->applyScissorIfPassOpen();
 }
@@ -3561,6 +3626,7 @@ void GeoEncoder::Impl::buildLinearGradientUniforms(GradientUniforms& u,
   populateSharedGradientUniforms<LinearGradientParams::Stop>(
       u, params.gradientFromPath, params.spreadMode, params.stops, rule, rampStops);
   u.gradientKind = kGradientKindLinear;
+  writeFractionalClip(u);
   writeClipPolygonUniforms(u.hasClipPolygon, u.clipPolygonPlanes);
   u.hasClipMask = activeClipMaskView != nullptr ? 1u : 0u;
   u.antialias = antialias ? 1u : 0u;
@@ -3580,6 +3646,7 @@ void GeoEncoder::Impl::buildRadialGradientUniforms(GradientUniforms& u,
   populateSharedGradientUniforms<RadialGradientParams::Stop>(
       u, params.gradientFromPath, params.spreadMode, params.stops, rule, rampStops);
   u.gradientKind = kGradientKindRadial;
+  writeFractionalClip(u);
   writeClipPolygonUniforms(u.hasClipPolygon, u.clipPolygonPlanes);
   u.hasClipMask = activeClipMaskView != nullptr ? 1u : 0u;
   u.antialias = antialias ? 1u : 0u;
@@ -3981,7 +4048,8 @@ void GeoEncoder::fillPathRadialGradientResident(GeodeResidentGradientSlot& slot,
 }
 
 void GeoEncoder::blitFullTarget(const gpu::Texture& src, double opacity,
-                                GeodeTextureEncoder::RetainedQuadBinding* retained) {
+                                GeodeTextureEncoder::RetainedQuadBinding* retained,
+                                ClipEdges clipEdges) {
   if (!src.isValid()) {
     return;
   }
@@ -4018,6 +4086,9 @@ void GeoEncoder::blitFullTarget(const gpu::Texture& src, double opacity,
   // rect opacity=0.5 and should composite to 0.25).
   qp.sourceIsPremultiplied = true;
   qp.clipMaskView = impl_->activeClipMaskView;
+  if (clipEdges == ClipEdges::Cover) {
+    qp.fractionalClip = impl_->fractionalClip;
+  }
 
   impl_->drawRetainableQuad(src, mvp, qp, retained);
 }
@@ -4061,6 +4132,7 @@ void GeoEncoder::blitFullTargetMasked(const gpu::Texture& content, const gpu::Te
                 : colorInterpolation == svg::ColorInterpolation::LinearRGB ? 3u
                                                                            : 1u;
   qp.clipMaskView = impl_->activeClipMaskView;
+  qp.fractionalClip = impl_->fractionalClip;
   if (maskBounds.has_value()) {
     qp.applyMaskBounds = true;
     qp.maskBounds = *maskBounds;
@@ -4151,7 +4223,8 @@ GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
                                                     const Box2d& destRect, double opacity,
                                                     svg::ImageRendering imageRendering,
                                                     const Transform2d& deviceFromLocalTransform,
-                                                    const gpu::TextureView* clipMaskView) {
+                                                    const gpu::TextureView* clipMaskView,
+                                                    const std::optional<Box2d>& fractionalClip) {
   GeodeTextureEncoder::QuadParams params;
   params.destRect = destRect;
   params.srcRect = Box2d({0.0, 0.0}, {1.0, 1.0});
@@ -4167,6 +4240,7 @@ GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
   params.pixelatedScaleX = deviceFromImage.transformVector(Vector2d(1.0, 0.0)).length();
   params.pixelatedScaleY = deviceFromImage.transformVector(Vector2d(0.0, 1.0)).length();
   params.clipMaskView = clipMaskView;
+  params.fractionalClip = fractionalClip;
   return params;
 }
 
@@ -4234,8 +4308,9 @@ void GeoEncoder::drawImageTexture(const gpu::Texture& texture, const Vector2i& i
   float mvp[16];
   impl_->buildMvp(mvp);
 
-  const GeodeTextureEncoder::QuadParams qp = MakeImageQuadParams(
-      imageSize, destRect, opacity, imageRendering, impl_->transform, impl_->activeClipMaskView);
+  const GeodeTextureEncoder::QuadParams qp =
+      MakeImageQuadParams(imageSize, destRect, opacity, imageRendering, impl_->transform,
+                          impl_->activeClipMaskView, impl_->fractionalClip);
 
   impl_->drawRetainableQuad(texture, mvp, qp, retained);
 }
@@ -4287,6 +4362,7 @@ void GeoEncoder::drawTextureWithFilter(const gpu::Texture& texture, const Box2d&
   // straight-alpha and need the shader's straight-to-premultiplied conversion instead.
   qp.sourceIsPremultiplied = sourceIsPremultiplied;
   qp.clipMaskView = impl_->activeClipMaskView;
+  qp.fractionalClip = impl_->fractionalClip;
 
   impl_->drawRetainableQuad(texture, mvp, qp, retained);
 }

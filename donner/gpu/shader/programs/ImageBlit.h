@@ -21,10 +21,10 @@ struct alignas(16) ImageBlitParams {
   uint32_t blendMode;                   //!< Zero source-over, one through sixteen CSS blend modes.
   uint32_t hasClipMask;                 //!< Nonzero enables the path-clip texture.
   uint32_t samplingMode;  //!< Zero linear, one nearest, two pixelated, three cubic, four anchored.
-  uint32_t blendPadding;  //!< Reserved shader padding.
-  float pixelatedScale[2];  //!< Device pixels per source texel.
-  int32_t texelWholeX;      //!< Anchored sampling: whole texel x of the anchor pixel.
-  int32_t texelWholeY;      //!< Anchored sampling: whole texel y of the anchor pixel.
+  uint32_t hasFractionalClip;  //!< Nonzero scales by the pixel area inside `clipRect`.
+  float pixelatedScale[2];     //!< Device pixels per source texel.
+  int32_t texelWholeX;         //!< Anchored sampling: whole texel x of the anchor pixel.
+  int32_t texelWholeY;         //!< Anchored sampling: whole texel y of the anchor pixel.
   /// Linear, nearest, and cubic sampling: x, y and constant terms of the texel x. Anchored
   /// sampling: x and y terms and the anchor's fractional texel x.
   float texelFromTargetX[4];
@@ -33,8 +33,9 @@ struct alignas(16) ImageBlitParams {
   int32_t anchorX;            //!< Anchored sampling: the anchor pixel's x.
   int32_t anchorY;            //!< Anchored sampling: the anchor pixel's y.
   uint32_t anchorPadding[2];  //!< Reserved shader padding.
+  float clipRect[4];          //!< Exact edges of a clip between pixels, in target pixels.
 };
-static_assert(sizeof(ImageBlitParams) == 224);
+static_assert(sizeof(ImageBlitParams) == 240);
 /// Returns authored WGSL and reflected image-blit interfaces.
 /// @return Stable view into a process-lifetime artifact.
 const CompiledShaderView& ImageBlitShader();

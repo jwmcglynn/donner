@@ -180,6 +180,9 @@ public:
     /// it in target-pixel space and gates the source content before any
     /// blend/mask compositing. Borrowed.
     const gpu::TextureView* clipMaskView = nullptr;
+    /// Exact edges, in target pixels, of a rectangular clip with an edge between pixels. The source
+    /// content is scaled by the part of each pixel inside. The scissor applies any other clip.
+    std::optional<Box2d> fractionalClip;
   };
 
   /**
