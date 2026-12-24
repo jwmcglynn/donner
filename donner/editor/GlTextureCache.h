@@ -305,6 +305,9 @@ public:
     }
     /// Owned paint-order active tile views, valid for this resource manifest's lifetime.
     [[nodiscard]] const std::vector<TileView>& tiles() const UTILS_LIFETIME_BOUND { return tiles_; }
+    /// Whether an active tile set is installed. An installed set without tiles is a complete frame
+    /// of a document that paints nothing there.
+    [[nodiscard]] bool hasActiveTileSet() const { return hasActiveTileSet_; }
     /// Owned overview tile views, valid for this resource manifest's lifetime.
     [[nodiscard]] const std::vector<TileView>& overviewTiles() const UTILS_LIFETIME_BOUND {
       return overviewTiles_;
@@ -334,6 +337,7 @@ public:
     std::shared_ptr<const CapturedPresentation> overviewCapture_;
     std::vector<TileView> tiles_;
     std::vector<TileView> overviewTiles_;
+    bool hasActiveTileSet_ = false;
     PresentationCoverageDiagnostics coverage_;
   };
 
@@ -344,8 +348,11 @@ public:
 
   /// Paint-order tile view; metadata-only direct-surface entries have a zero texture handle.
   /// Empty when no composited preview has been uploaded yet (or the preview was cleared via
-  /// `resetComposited`).
+  /// `resetComposited`), and when the uploaded preview is complete without tiles;
+  /// \ref hasActiveTileSet tells those apart.
   [[nodiscard]] const std::vector<TileView>& tiles() const { return tiles_; }
+  /// Whether \ref uploadComposited installed an active tile set that is still current.
+  [[nodiscard]] bool hasActiveTileSet() const { return hasActiveTileSet_; }
   /// Last retained unbounded full-document tile set, drawn underneath
   /// viewport-bounded tiles as a coherent zoom-out fallback.
   [[nodiscard]] const std::vector<TileView>& overviewTiles() const { return overviewTiles_; }
@@ -561,6 +568,7 @@ private:
   std::vector<TileView> tiles_;
   /// Paint-order view of `overviewTileTextures_`.
   std::vector<TileView> overviewTiles_;
+  bool hasActiveTileSet_ = false;
   bool activeTilesViewportBounded_ = false;
   Box2d activeRasterDocumentRect_;
   Box2d overviewRasterDocumentRect_;

@@ -357,12 +357,12 @@ bool CompatibleOverview(const GlTextureCache::PresentationResources& resources) 
 std::optional<bool> ChooseOverview(
     const std::shared_ptr<const GlTextureCache::PresentationResources>& resources,
     const FramePresentationInput& input) {
-  const bool needsOverview =
-      resources->tiles().empty() || !FramePresentation::ActiveRasterCoversPane(
-                                        resources->coverage(), input.viewport, input.paneClipRect);
+  const bool needsOverview = !resources->hasActiveTileSet() ||
+                             !FramePresentation::ActiveRasterCoversPane(
+                                 resources->coverage(), input.viewport, input.paneClipRect);
   const bool compatibleOverview = CompatibleOverview(*resources);
   if (needsOverview && !compatibleOverview &&
-      (!resources->tiles().empty() || !resources->overviewTiles().empty())) {
+      (resources->hasActiveTileSet() || !resources->overviewTiles().empty())) {
     return std::nullopt;
   }
   const bool useOverview = needsOverview && compatibleOverview;

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <format>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -429,6 +430,180 @@ TEST_P(GeodeSplashReplacementTest, PublishesTilesAfterDocumentReplacement) {
 
 INSTANTIATE_TEST_SUITE_P(WithoutAndWithCancelledPreview, GeodeSplashReplacementTest,
                          ::testing::Values(false, true));
+
+/// Renders a 64x64 document through one worker, one version per call.
+class EmptyFrameWorker {
+public:
+  EmptyFrameWorker(std::string_view contents, RenderWorkerOptions options)
+      : document_(svg::instantiateSubtree(contents, {}, Vector2i(64, 64))), worker_(options) {}
+
+  svg::SVGElement element(std::string_view selector) {
+    return document_.querySelector(selector).value();
+  }
+
+  RenderResult render(Entity selectedEntity = entt::null) {
+    RenderRequest request(renderer_, document_);
+    request.version = ++version_;
+    request.documentGeneration = 1;
+    request.selectedEntity = selectedEntity;
+    return finish(request);
+  }
+
+  /// Renders a step of an active drag that moved \p entity by \p x. Such a frame composes the
+  /// renderer's main frame only if \p capture asks for its pixels.
+  RenderResult renderDrag(Entity entity, double x, bool capture) {
+    RenderRequest request(renderer_, document_);
+    request.version = ++version_;
+    request.documentGeneration = 1;
+    request.selectedEntity = entity;
+    request.dragPreview = RenderRequest::DragPreview{
+        .entity = entity,
+        .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
+        .translation = Vector2d(x, 0.0),
+        .dragGeneration = 1u,
+    };
+    request.captureCpuSnapshot = capture;
+    return finish(request);
+  }
+
+private:
+  RenderResult finish(const RenderRequest& request) {
+    worker_.requestRender(request);
+    std::optional<RenderResult> result = WaitForRenderResult(worker_);
+    EXPECT_TRUE(result.has_value()) << "the worker must finish the render";
+    return std::move(result).value_or(RenderResult());
+  }
+
+  svg::SVGDocument document_;
+  svg::Renderer renderer_;
+  RenderWorker worker_;
+  std::uint64_t version_ = 0;
+};
+
+/// Describes the preview of \p result for a matcher's failure message.
+std::string DescribePreview(const RenderResult& result) {
+  if (!result.compositedPreview) {
+    return "which has no preview";
+  }
+  std::string description = std::format("whose preview has completeWithoutTiles={} and tiles",
+                                        result.compositedPreview->completeWithoutTiles);
+  for (const auto& tile : result.compositedPreview->tiles) {
+    description += std::format(" {} ({}x{} px, payload={})", tile.id, tile.bitmapDimsPx.x,
+                               tile.bitmapDimsPx.y, HasPresentationPayload(tile));
+  }
+  return description;
+}
+
+/// Matches a result that presents tiles, at least one of which carries its pixels.
+MATCHER(PresentsTilesWithPixels, "") {
+  *result_listener << DescribePreview(arg);
+  return arg.compositedPreview && !arg.compositedPreview->completeWithoutTiles &&
+         std::ranges::any_of(arg.compositedPreview->tiles,
+                             [](const auto& tile) { return HasPresentationPayload(tile); });
+}
+
+/// Matches a result that presents a complete frame in which nothing is painted.
+MATCHER(PresentsEmptyFrame, "") {
+  *result_listener << DescribePreview(arg);
+  return arg.compositedPreview && arg.compositedPreview->completeWithoutTiles &&
+         arg.compositedPreview->tiles.empty() && arg.compositedPreview->valid() &&
+         !arg.workerTiming.nothingToPresent;
+}
+
+TEST_P(RenderWorkerModeTest, DocumentThatPaintsNothingIsACompleteFrameWithoutTiles) {
+  // The rectangle is painted alone, or in a compositor layer of its own. Artwork outside the canvas
+  // before the layer keeps the root element from getting a transparent tile.
+  constexpr std::string_view kDocuments[] = {
+      R"(<rect id="target" width="24" height="20" fill="red"/>)",
+      R"(<rect x="-900" width="10" height="10"/>
+          <rect id="target" width="24" height="20" fill="red" opacity="0.5"/>)",
+      R"svg(<filter id="f"><feOffset dx="0"/></filter><rect x="-900" width="10" height="10"/>
+          <rect id="target" width="24" height="20" fill="red" filter="url(#f)"/>)svg",
+      R"(<rect x="-900" width="10" height="10"/><g style="isolation: isolate">
+          <rect id="target" width="24" height="20" fill="red"/></g>)",
+  };
+  for (const std::string_view contents : kDocuments) {
+    SCOPED_TRACE(contents);
+    EmptyFrameWorker worker(contents, workerOptions());
+    svg::SVGElement target = worker.element("#target");
+    EXPECT_THAT(worker.render(), PresentsTilesWithPixels());
+
+    target.setAttribute("x", "5000");
+    EXPECT_THAT(worker.render(), PresentsEmptyFrame());
+
+    // The presenter dropped its textures, so the tiles must carry their pixels again.
+    target.setAttribute("x", "8");
+    EXPECT_THAT(worker.render(), PresentsTilesWithPixels());
+  }
+}
+
+// A drag step may skip the main compose, which leaves the old artwork in the main frame. An empty
+// step must not use that frame, and a later capture must compose it again. The child of a group
+// with opacity has no layer of its own during the drag, so nothing is left to draw once it is
+// outside.
+TEST_P(RenderWorkerModeTest, EmptyDragStepWithoutMainComposeDoesNotUseTheOldMainFrame) {
+  EmptyFrameWorker worker(
+      R"(<rect x="-900" width="10" height="10"/>
+          <g opacity="0.6"><rect id="target" width="24" height="20" fill="red"/></g>)",
+      workerOptions());
+  svg::SVGElement target = worker.element("#target");
+  const auto dragTo = [&](double x, bool capture) {
+    SetGraphicsElementTranslation(target, Vector2d(x, 0.0));
+    return worker.renderDrag(target.entity(), x, capture);
+  };
+  ASSERT_THAT(dragTo(0.0, false), PresentsTilesWithPixels());
+  const RenderResult visible = dragTo(0.0, true);
+  ASSERT_THAT(visible, PresentsTilesWithPixels());
+  ASSERT_THAT(visible.bitmap.dimensions, ::testing::Eq(Vector2i(64, 64)));
+  svg::RendererBitmap transparent = visible.bitmap;
+  std::ranges::fill(transparent.pixels, std::uint8_t{0});
+  svg::RendererBitmap artwork = transparent;
+  const bool premultiplied = artwork.alphaType == svg::AlphaType::Premultiplied;
+  for (std::size_t y = 0; y < 20; ++y) {
+    for (std::size_t x = 0; x < 24; ++x) {
+      const std::size_t pixel = y * artwork.rowBytes + x * 4;
+      artwork.pixels[pixel] = premultiplied ? 153 : 255;  // Red with opacity 0.6.
+      artwork.pixels[pixel + 3] = 153;
+    }
+  }
+  tests::CompareBitmapToBitmap(visible.bitmap, artwork, "drag_capture_with_artwork",
+                               tests::PixelmatchIdentityParams());
+
+  const RenderResult empty = dragTo(5000.0, false);
+  ASSERT_THAT(empty, PresentsEmptyFrame());
+  EXPECT_EQ(empty.compositorFrameStats.mainComposeCount, 0);
+  EXPECT_TRUE(empty.bitmap.empty());
+
+  const RenderResult captured = dragTo(5000.0, true);
+  ASSERT_THAT(captured, PresentsEmptyFrame());
+  EXPECT_EQ(captured.compositorFrameStats.mainComposeCount, 1);
+  tests::CompareBitmapToBitmap(captured.bitmap, transparent, "drag_capture_without_artwork",
+                               tests::PixelmatchIdentityParams());
+}
+
+TEST_P(RenderWorkerModeTest, SelectedGroupWithoutChildrenIsACompleteFrameWithoutTiles) {
+  EmptyFrameWorker worker(
+      R"(<rect x="-900" width="10" height="10"/>
+          <g id="group"><rect id="target" width="24" height="20" fill="red"/></g>)",
+      workerOptions());
+  svg::SVGElement group = worker.element("#group");
+  EXPECT_THAT(worker.render(group.entity()), PresentsTilesWithPixels());
+
+  worker.element("#target").remove();
+  EXPECT_THAT(worker.render(group.entity()), PresentsEmptyFrame());
+}
+
+TEST(RenderWorkerPresentationPolicyTest, OnlyTilesWithoutSizePaintNothing) {
+  using svg::compositor::CompositorTile;
+  const CompositorTile offCanvasLayer{.tileId = 1};
+  // A tile whose payload was not handed over keeps the dimensions of its raster.
+  const CompositorTile lostPayload{.tileId = 2, .bitmapDims = Vector2i(40, 24)};
+
+  EXPECT_TRUE(CompositorTilesPaintNothing({}));
+  EXPECT_TRUE(CompositorTilesPaintNothing(std::vector{offCanvasLayer, offCanvasLayer}));
+  EXPECT_FALSE(CompositorTilesPaintNothing(std::vector{lostPayload}));
+  EXPECT_FALSE(CompositorTilesPaintNothing(std::vector{offCanvasLayer, lostPayload}));
+}
 
 TEST(RenderWorkerPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanvasIsForbidden) {
   for (const bool requiresTexture : {false, true}) {

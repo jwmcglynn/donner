@@ -368,7 +368,7 @@ std::optional<GlTextureCache::CachedTextureEntry> GlTextureCache::prepareTileEnt
 std::optional<GlTextureCache::PreparedTileSet> GlTextureCache::prepareTileSet(
     const RenderResult::CompositedPreview& preview, const TextureEntries& prior,
     const TextureEntries* fallback) {
-  if (preview.tiles.empty()) {
+  if (!preview.valid()) {
     return std::nullopt;
   }
   PreparedTileSet prepared;
@@ -489,6 +489,7 @@ bool GlTextureCache::uploadComposited(const RenderResult::CompositedPreview& pre
     return false;
   }
   commitTileSet(std::move(*active), tileTextures_, tiles_);
+  hasActiveTileSet_ = true;
   if (nextOverview.has_value()) {
     commitTileSet(std::move(*nextOverview), overviewTileTextures_, overviewTiles_);
     const auto& coverage = retainAsOverview ? *rasterViewport : overview->rasterViewport;
@@ -517,7 +518,7 @@ bool GlTextureCache::uploadCompositedOverview(const RenderResult::CompositedPrev
   overviewRasterDocumentRect_ = rasterViewport.documentRect;
   overviewOutputSizePx_ = rasterViewport.outputSizePx;
   const auto activeCapture =
-      presentationResources_ && !tiles_.empty() ? presentationResources_->capture() : capture;
+      presentationResources_ && hasActiveTileSet_ ? presentationResources_->capture() : capture;
   publishResources(activeCapture, std::move(capture));
   lastCompositedUploadCost_.uploadMs = MillisecondsSince(uploadStart);
   return true;
@@ -583,6 +584,7 @@ void GlTextureCache::publishResources(std::shared_ptr<const CapturedPresentation
   resources->overviewCapture_ = std::move(overviewCapture);
   resources->tiles_ = tiles_;
   resources->overviewTiles_ = overviewTiles_;
+  resources->hasActiveTileSet_ = hasActiveTileSet_;
   resources->coverage_ = coverageDiagnostics();
   resources->indexCoverage();
   presentationResources_ = std::move(resources);
@@ -644,6 +646,7 @@ void GlTextureCache::resetComposited() {
   overviewTileTextures_.clear();
   tiles_.clear();
   overviewTiles_.clear();
+  hasActiveTileSet_ = false;
   activeTilesViewportBounded_ = false;
   activeRasterDocumentRect_ = Box2d();
   overviewRasterDocumentRect_ = Box2d();

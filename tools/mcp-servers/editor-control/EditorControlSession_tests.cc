@@ -1748,6 +1748,35 @@ TEST(EditorControlSessionTest, PreDragRenderUsesLayeredCompositedTiles) {
       display["tiles"], [](const json& tile) { return tile.value("id", "") == "full-canvas"; }));
 }
 
+TEST(EditorControlSessionTest, MovingTheOnlyShapeOffTheCanvasClearsTheDisplayedTiles) {
+  constexpr std::string_view kScene =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+  <rect id="target" x="10" y="4" width="8" height="8" fill="red"/>
+</svg>)svg";
+  EditorControlSession session;
+  const ToolCallResult load =
+      session.handleToolCall("load_svg", json{{"svg_source", std::string(kScene)},
+                                              {"canvas_width", 40},
+                                              {"canvas_height", 20},
+                                              {"render_after_load", true}});
+  ASSERT_FALSE(load.isError) << load.body.dump(2);
+  ASSERT_FALSE(load.body["render_stages"].empty()) << load.body.dump(2);
+  ASSERT_GT(load.body["render_stages"].back()["display_preview"].value("tile_count", 0), 0)
+      << load.body.dump(2);
+
+  const ToolCallResult edit = session.handleToolCall(
+      "edit_svg_source", json{{"dispatch", "source_pane"},
+                              {"edits", json::array({json{{"offset", kScene.find("10\" y")},
+                                                          {"delete_count", 2},
+                                                          {"insert", "5000"}}})},
+                              {"render_after_edit", true}});
+  ASSERT_FALSE(edit.isError) << edit.body.dump(2);
+  ASSERT_FALSE(edit.body["render_stages"].empty()) << edit.body.dump(2);
+  const json& display = edit.body["render_stages"].back()["display_preview"];
+  EXPECT_EQ(display.value("path", ""), "empty") << edit.body.dump(2);
+  EXPECT_EQ(display.value("tile_count", -1), 0) << edit.body.dump(2);
+}
+
 TEST(EditorControlSessionTest, SelectsBySelectorAndDragsThroughCompositedPreview) {
   EditorControlSession session;
 

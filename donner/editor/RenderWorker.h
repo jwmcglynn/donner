@@ -262,6 +262,17 @@ struct PresentationSnapshotPlan {
     bool hasCompositedPreview, bool fullCanvasPresentationAllowed,
     bool requiresTextureSnapshotPresentation, bool captureCpuSnapshot);
 
+/**
+ * Whether the tiles of a complete tile set paint nothing on the current raster: there are none, or
+ * each one stands for a layer without pixels on the canvas. Such a layer keeps its tile, with zero
+ * dimensions. A tile that lost its payload keeps the dimensions of its raster, so it does not
+ * count as painting nothing.
+ *
+ * @param tiles Snapshot of a compositor whose tile set is complete.
+ */
+[[nodiscard]] bool CompositorTilesPaintNothing(
+    std::span<const svg::compositor::CompositorTile> tiles);
+
 /** Combine the frame statistics of one worker iteration's compositor renders, so they cover the
  * same renders as \ref RenderResult::compositorFastPathDelta. Per-render costs and tile counts are
  * summed; the controller-lifetime totals and the pixel-identity outcome come from the last render.
@@ -475,8 +486,9 @@ struct RenderResult {
     int timedOutWaitMs = 0;
     /// Failed full-canvas GPU captures. The previous usable presentation is retained.
     int fullCanvasTextureAllocationFailureCount = 0;
-    /// True when the iteration produced nothing to present: no compositor tile, and no
-    /// full-canvas payload where one is permitted. The result then carries neither a preview nor a
+    /// True when the iteration produced nothing to present: no complete compositor tile set, and no
+    /// full-canvas payload where one is permitted. A complete frame of a document that paints
+    /// nothing is presentable and does not count. The result then carries neither a preview nor a
     /// bitmap, and the UI keeps presenting its previous frame.
     bool nothingToPresent = false;
   };
@@ -547,9 +559,14 @@ struct RenderResult {
     svg::compositor::InteractionHint interactionKind = svg::compositor::InteractionHint::Selection;
     /// Drag preview state represented by the tile transforms in this result.
     std::optional<RenderRequest::DragPreview> representedDragPreview;
+    /// True when the render completed and nothing in the document paints on this raster, so the
+    /// complete tile set has no tiles to draw. Presenting it clears the previous artwork. A render
+    /// that failed or was not ready publishes no preview instead.
+    bool completeWithoutTiles = false;
 
-    /// True when the tile list is nonempty; presentation validates payloads later.
-    [[nodiscard]] bool valid() const { return !tiles.empty(); }
+    /// True when the preview can replace the presented frame: it has tiles, whose payloads
+    /// presentation validates later, or it is complete without any.
+    [[nodiscard]] bool valid() const { return !tiles.empty() || completeWithoutTiles; }
   };
 
   /// Geometry captured under the same document guard as the raster payload.

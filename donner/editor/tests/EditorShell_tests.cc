@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -4079,6 +4080,451 @@ TEST(EditorShellTest, NewShellInvalidatesPriorProducerPresentationAck) {
   EXPECT_THAT(EditorShellTestAccess::ForegroundPresentationAcknowledged(second), testing::IsTrue());
 }
 #endif
+
+/// Drives one shell whose only artwork is `#target`, a magenta rectangle, and compares the
+/// presented document area with the same document before the rectangle was ever visible, or with
+/// that page and the rectangle drawn at its place.
+class EditorShellEmptyFrameTest : public testing::Test {
+protected:
+  static constexpr std::string_view kNoRendering = R"(display="none")";
+  static constexpr std::string_view kVisible = R"(class="shown")";
+
+  void open(std::string_view source) {
+    window_.emplace(TestWindowOptions({.title = "Empty frame",
+                                       .initialWidth = 800,
+                                       .initialHeight = 600,
+                                       .forceOffscreenRenderTarget = true,
+                                       .enableFramebufferReadback = true}));
+    if (!window_->valid()) {
+      GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
+    }
+    shell_ = std::make_unique<EditorShell>(*window_, OptionsWithSource(source));
+    ASSERT_TRUE(shell_->valid());
+    RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator());
+    // INVARIANT: Only the document may use the render worker, so every counted render is its own.
+    EditorShellTestAccess::DropBackgroundFontPreviews(*shell_);
+    EditorShellTestAccess::SetSourcePaneVisible(*shell_, true);
+    settle();
+  }
+
+  /// Opens the document without visible artwork, records it, then shows the rectangle.
+  /// @param targetBody Ends the rectangle's start tag, which may get more attributes.
+  /// @param beforeTarget Goes before the rectangle, such as the start tag of a group.
+  /// @param opacity Opacity that these attributes and groups give the rectangle.
+  void openThenShow(std::string_view targetBody = "/>", std::string_view beforeTarget = "",
+                    double opacity = 1.0) {
+    open(std::format(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+  <clipPath id="away"><rect x="100" y="60" width="10" height="10"/></clipPath>
+  <filter id="shift"><feOffset dx="0" dy="0"/></filter>
+  {}<rect id="target" x="10" y="12" width="40" height="24" fill="#ff00ff" {}{}
+</svg>
+)svg",
+                     beforeTarget, kNoRendering, targetBody));
+    if (IsSkipped() || HasFatalFailure()) {
+      return;
+    }
+    // The source edits below may outline the rectangle, so only its inside has a known color.
+    const Box2d inside = Box2d::FromXYWH(14.0, 16.0, 32.0, 16.0);
+    blankFrame_ = CaptureShellFrame(*window_, *shell_);
+    blank_ = crop(blankFrame_, canvas_);
+    ASSERT_FALSE(blank_.empty());
+    replaceSource(kNoRendering, kVisible);
+    settle();
+    const svg::RendererBitmap shownFrame = CaptureShellFrame(*window_, *shell_);
+    shown_ = crop(shownFrame, canvas_);
+    tests::CompareBitmapToBitmap(crop(shownFrame, inside),
+                                 paintedWithTarget(crop(blankFrame_, inside), opacity),
+                                 "rectangle_is_shown", tests::PixelmatchIdentityParams());
+  }
+
+  RenderCoordinator& coordinator() { return EditorShellTestAccess::Coordinator(*shell_); }
+  EditorApp& app() { return EditorShellTestAccess::App(*shell_); }
+
+  void settle() {
+    RunIdleFramesToQuiescence(*window_, *shell_, 5);
+    RenderCoordinatorTestAccess::makeCanvasCommitDue(coordinator());
+    RenderCoordinatorTestAccess::makeRasterViewportSettled(coordinator());
+    RunIdleFramesToQuiescence(*window_, *shell_, 5);
+  }
+
+  /// Replaces text through the source pane, as typing does, and waits for the document to change.
+  void replaceSource(std::string_view from, std::string_view to) {
+    SCOPED_TRACE(from);
+    TextEditor& source = EditorShellTestAccess::Source(*shell_);
+    source.resetTextChanged();
+    const std::size_t begin = source.getText().find(from);
+    ASSERT_NE(begin, std::string::npos);
+    source.setSelection(source.getCoordinatesAtByteOffset(begin),
+                        source.getCoordinatesAtByteOffset(begin + from.size()));
+    const std::uint64_t versionBefore = app().document().currentFrameVersion();
+    source.insertText(to);
+    for (const tests::HangGuard guard;
+         guard.active() && app().document().currentFrameVersion() == versionBefore;) {
+      RunShellFrame(*window_, *shell_);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_NE(app().document().currentFrameVersion(), versionBefore);
+  }
+
+  /// Cuts a document area out of a captured frame, at the current view.
+  svg::RendererBitmap crop(const svg::RendererBitmap& framebuffer, const Box2d& documentRect) {
+    return CropDocumentRect(framebuffer, shell_->viewportForReadback(), window_->displayScale(),
+                            documentRect);
+  }
+
+  /// Captures the next frame's document area.
+  svg::RendererBitmap documentPixels() {
+    return crop(CaptureShellFrame(*window_, *shell_), canvas_);
+  }
+
+  /// Returns the opaque picture \p page after the rectangle's color was painted over all of it.
+  static svg::RendererBitmap paintedWithTarget(svg::RendererBitmap page, double opacity) {
+    constexpr std::array<double, 4> kMagenta = {255.0, 0.0, 255.0, 255.0};
+    for (std::size_t i = 0; i < page.pixels.size(); ++i) {
+      page.pixels[i] = static_cast<std::uint8_t>(
+          std::lround(std::lerp(static_cast<double>(page.pixels[i]), kMagenta[i % 4], opacity)));
+    }
+    return page;
+  }
+
+  void expectCurrentVersionPresented() {
+    EXPECT_EQ(EditorShellTestAccess::DisplayedDocVersion(*shell_),
+              app().document().currentFrameVersion());
+  }
+
+  /// The presented frame is final: no result counted as a failure, and no later render follows.
+  void expectNoRetries() {
+    EXPECT_EQ(coordinator().nothingToPresentResultTotalForDiagnostics(), 0u);
+    EXPECT_THAT(coordinator().nextNothingToPresentRetryWakeSeconds(), testing::Eq(std::nullopt));
+    int posted = 0;
+    const auto countPosts = [&] {
+      for (int frame = 0; frame < 3; ++frame) {
+        RunIdleFramesToQuiescence(*window_, *shell_, 0);
+        posted += EditorShellTestAccess::RenderRequestsPosted(*shell_);
+      }
+    };
+    for (const std::chrono::milliseconds delay : NothingToPresentRetry::kRetryDelays) {
+      RenderCoordinatorTestAccess::advanceFakeSchedulingClock(delay);
+      countPosts();
+    }
+    EXPECT_EQ(posted, 0) << "a settled document must not be rendered again";
+  }
+
+  std::optional<gui::EditorWindow> window_;
+  std::unique_ptr<EditorShell> shell_;
+  const Box2d canvas_ = Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0);
+  svg::RendererBitmap blankFrame_;  //!< Whole frame without artwork.
+  svg::RendererBitmap blank_;       //!< Document area without artwork: the page background alone.
+  svg::RendererBitmap shown_;       //!< Document area with the rectangle.
+};
+
+/// A source edit that hides the rectangle. The views always refer to string literals.
+struct HidingEdit {
+  std::string_view name;
+  std::string_view from;
+  std::string_view to;
+
+  friend std::ostream& operator<<(std::ostream& os, const HidingEdit& edit) {
+    return os << edit.name;
+  }
+};
+
+class EditorShellHidingEditTest : public EditorShellEmptyFrameTest,
+                                  public testing::WithParamInterface<HidingEdit> {};
+
+TEST_P(EditorShellHidingEditTest, ClearsTheOldFrameAndRestoresIt) {
+  openThenShow();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(replaceSource(GetParam().from, GetParam().to));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "hidden",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+  expectNoRetries();
+
+  ASSERT_NO_FATAL_FAILURE(replaceSource(GetParam().to, GetParam().from));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), shown_, "restored",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+}
+
+constexpr std::string_view kShownTarget =
+    R"(<rect id="target" x="10" y="12" width="40" height="24" fill="#ff00ff" class="shown"/>)";
+
+constexpr HidingEdit kHidingEdits[] = {
+    {"MoveLeft", R"(x="10" y="12")", R"(x="-500" y="12")"},
+    {"MoveRight", R"(x="10" y="12")", R"(x="5000" y="12")"},
+    {"MoveUp", R"(x="10" y="12")", R"(x="10" y="-500")"},
+    {"MoveDown", R"(x="10" y="12")", R"(x="10" y="5000")"},
+    {"DisplayNone", R"(class="shown")", R"(display="none")"},
+    {"Opacity", R"(class="shown")", R"(opacity="0")"},
+    {"Visibility", R"(class="shown")", R"(visibility="hidden")"},
+    {"ClippedAway", R"(class="shown")", R"attr(clip-path="url(#away)")attr"},
+    {"DeleteLastElement", kShownTarget, "<!-- -->"},
+};
+
+INSTANTIATE_TEST_SUITE_P(Edits, EditorShellHidingEditTest, testing::ValuesIn(kHidingEdits),
+                         [](const testing::TestParamInfo<HidingEdit>& testInfo) {
+                           return std::string(testInfo.param.name);
+                         });
+
+TEST_F(EditorShellEmptyFrameTest, DocumentWithoutElementsPresentsItsPage) {
+  open("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\">\n</svg>\n");
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NE(coordinator().framePresentation(), nullptr);
+  const svg::RendererBitmap empty = documentPixels();
+  expectNoRetries();
+
+  ASSERT_NO_FATAL_FAILURE(replaceSource(
+      "\n</svg>", "\n<rect width=\"120\" height=\"80\" fill=\"red\" display=\"none\"/></svg>"));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), empty, "undisplayed_element",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+}
+
+/// Ordinary artwork outside the canvas. Drawn before a layer, it leaves the compositor without any
+/// tile to draw once the layer is outside too. The root element alone would get a transparent tile.
+constexpr std::string_view kArtworkOutside = R"(<rect x="-900" width="10" height="10"/>)";
+
+/// How the rectangle is painted: alone, or in a compositor layer of its own. The views always refer
+/// to string literals.
+struct TargetLayer {
+  std::string_view name;
+  std::string_view targetBody = "/>";
+  std::string_view beforeTarget = "";
+  double opacity = 1.0;
+
+  friend std::ostream& operator<<(std::ostream& os, const TargetLayer& layer) {
+    return os << layer.name;
+  }
+};
+
+class EditorShellLayeredEmptyFrameTest : public EditorShellEmptyFrameTest,
+                                         public testing::WithParamInterface<TargetLayer> {
+protected:
+  void openThenShowLayer() {
+    openThenShow(GetParam().targetBody, GetParam().beforeTarget, GetParam().opacity);
+  }
+};
+
+// With opacity 0.6 the exact blend of two 8-bit colors is never halfway between two values, so its
+// rounding is certain.
+constexpr TargetLayer kTargetLayers[] = {
+    {"NoLayer"},
+    {"Opacity", R"(opacity="0.6"/>)", kArtworkOutside, 0.6},
+    {"Filter", R"attr(filter="url(#shift)"/>)attr", kArtworkOutside},
+    {"IsolatedGroup", "/></g>",
+     R"(<rect x="-900" width="10" height="10"/><g style="isolation: isolate">)"},
+    // The layer is the only drawn content.
+    {"OnlyAnOpacityGroup", "/></g>", R"(<g opacity="0.6">)", 0.6},
+};
+
+INSTANTIATE_TEST_SUITE_P(Layers, EditorShellLayeredEmptyFrameTest, testing::ValuesIn(kTargetLayers),
+                         [](const testing::TestParamInfo<TargetLayer>& testInfo) {
+                           return std::string(testInfo.param.name);
+                         });
+
+TEST_P(EditorShellLayeredEmptyFrameTest, MoveOffTheCanvasClearsTheOldFrame) {
+  openThenShowLayer();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="10" y="12")", R"(x="5000" y="12")"));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "moved_away",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+  expectNoRetries();
+
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="5000" y="12")", R"(x="10" y="12")"));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), shown_, "moved_back",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+}
+
+TEST_F(EditorShellEmptyFrameTest, DeletingTheLastChildOfASelectedGroupClearsTheOldFrame) {
+  openThenShow("/></g>", std::format(R"({}<g id="group">)", kArtworkOutside));
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  app().setSelection(app().document().document().querySelector("#group").value());
+  settle();
+  ASSERT_NO_FATAL_FAILURE(replaceSource(kShownTarget, "<!-- -->"));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "group_without_children",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+  expectNoRetries();
+}
+
+TEST_P(EditorShellLayeredEmptyFrameTest, ZoomedViewWithoutArtworkPresentsItsPage) {
+  openThenShowLayer();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ViewportState view = shell_->viewportForReadback();
+  view.zoom = 30.0;
+  view.panDocPoint = Vector2d(90.0, 60.0);
+  view.panScreenPoint = view.paneOrigin + view.paneSize * 0.5;
+  shell_->overrideViewportForReplay(view);
+  settle();
+  ASSERT_TRUE(shell_->viewportForReadback().rasterViewport().viewportBounded);
+  const auto visiblePixels = [&] {
+    return crop(CaptureShellFrame(*window_, *shell_), Box2d::FromXYWH(89.0, 59.0, 2.0, 2.0));
+  };
+  const svg::RendererBitmap page = visiblePixels();
+  ASSERT_FALSE(page.empty());
+  expectNoRetries();
+
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="10" y="12")", R"(x="70" y="50")"));
+  settle();
+  tests::CompareBitmapToBitmap(visiblePixels(), paintedWithTarget(page, GetParam().opacity),
+                               "artwork_entered_the_view", tests::PixelmatchIdentityParams());
+
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="70" y="50")", R"(x="10" y="12")"));
+  settle();
+  tests::CompareBitmapToBitmap(visiblePixels(), page, "artwork_left_the_view",
+                               tests::PixelmatchIdentityParams());
+  expectNoRetries();
+}
+
+TEST_F(EditorShellEmptyFrameTest, FailedRenderKeepsTheOldFrameAndRetries) {
+  openThenShow();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  RenderWorker& worker = coordinator().renderWorker();
+  worker.setWithholdCompositorTilesForTesting(true);
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="10" y="12")", R"(x="5000" y="12")"));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), shown_, "failed_render_keeps_frame",
+                               tests::PixelmatchIdentityParams());
+  const std::uint64_t failures = coordinator().nothingToPresentResultTotalForDiagnostics();
+  EXPECT_GE(failures, 1u);
+  EXPECT_THAT(coordinator().nextNothingToPresentRetryWakeSeconds(), testing::Optional(testing::_));
+
+  worker.setWithholdCompositorTilesForTesting(false);
+  RenderCoordinatorTestAccess::advanceFakeSchedulingClock(NothingToPresentRetry::kRetryDelays[0]);
+  RunIdleFramesToQuiescence(*window_, *shell_, 3);
+  EXPECT_EQ(coordinator().nothingToPresentResultTotalForDiagnostics(), failures);
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "retry_presents_empty_frame",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+
+  worker.setWithholdCompositorTilesForTesting(true);
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="5000" y="12")", R"(x="10" y="12")"));
+  settle();
+  EXPECT_GT(coordinator().nothingToPresentResultTotalForDiagnostics(), failures);
+  EXPECT_THAT(coordinator().nextNothingToPresentRetryWakeSeconds(), testing::Optional(testing::_));
+  worker.setWithholdCompositorTilesForTesting(false);
+  RenderCoordinatorTestAccess::advanceFakeSchedulingClock(NothingToPresentRetry::kRetryDelays[0]);
+  RunIdleFramesToQuiescence(*window_, *shell_, 3);
+  tests::CompareBitmapToBitmap(documentPixels(), shown_, "retry_presents_artwork",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+}
+
+TEST_F(EditorShellEmptyFrameTest, DragOffTheCanvasAndBackFollowsThePointer) {
+  openThenShow();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  const ViewportState viewport = shell_->viewportForReadback();
+  const auto pointerFrame = [&](const Vector2d& documentPoint, bool down) {
+    gui::EditorWindowInputOverride input{.mousePosition = viewport.documentToScreen(documentPoint)};
+    input.mouseDown[0] = down;
+    ExpectPresentationSlot(*window_);
+    window_->beginFrameWithInput(input);
+    shell_->runFrame();
+    window_->endFrame();
+    const tests::HangGuard guard;
+    ASSERT_TRUE(coordinator().renderWorker().waitUntilNoRenderInFlightForTesting(guard.deadline()));
+  };
+  const auto dragTo = [&](const Vector2d& documentPoint) {
+    for (int frame = 0; frame < 4; ++frame) {
+      ASSERT_NO_FATAL_FAILURE(pointerFrame(documentPoint, true));
+    }
+  };
+  // INVARIANT: The selection outline and the size chip are drawn over the document while dragging,
+  // so held poses compare a strip inside the rectangle's top edge that neither covers.
+  const auto rectangleStrip = [&](const svg::RendererBitmap& framebuffer) {
+    return CropDocumentRect(framebuffer, viewport, window_->displayScale(),
+                            Box2d::FromXYWH(14.0, 13.0, 20.0, 2.0));
+  };
+  const auto heldCapture = [&](const Vector2d& documentPoint) {
+    gui::EditorWindowInputOverride input{.mousePosition = viewport.documentToScreen(documentPoint)};
+    input.mouseDown[0] = true;
+    ExpectPresentationSlot(*window_);
+    window_->beginFrameWithInput(input);
+    shell_->runFrame();
+    return window_->endFrameAndReadPixels();
+  };
+  const svg::RendererBitmap shownStrip = rectangleStrip(CaptureShellFrame(*window_, *shell_));
+
+  constexpr Vector2d kGrab(40.0, 24.0);
+  constexpr Vector2d kAway(40.0, 124.0);
+  ASSERT_NO_FATAL_FAILURE(pointerFrame(kGrab, false));
+  ASSERT_NO_FATAL_FAILURE(pointerFrame(kGrab, true));
+  ASSERT_NO_FATAL_FAILURE(dragTo(Vector2d(40.0, 60.0)));
+  ASSERT_TRUE(EditorShellTestAccess::SelectToolIsDragging(*shell_));
+  ASSERT_NO_FATAL_FAILURE(dragTo(kAway));
+  tests::CompareBitmapToBitmap(rectangleStrip(heldCapture(kAway)), rectangleStrip(blankFrame_),
+                               "held_off_canvas", tests::PixelmatchIdentityParams());
+  ASSERT_NO_FATAL_FAILURE(dragTo(kGrab));
+  tests::CompareBitmapToBitmap(rectangleStrip(heldCapture(kGrab)), shownStrip, "held_on_canvas",
+                               tests::PixelmatchIdentityParams());
+  ASSERT_NO_FATAL_FAILURE(dragTo(kAway));
+  ASSERT_NO_FATAL_FAILURE(pointerFrame(kAway, false));
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "released_off_canvas",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+
+  app().clearSelection();
+  settle();
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "deselected_off_canvas",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+  expectNoRetries();
+}
+
+TEST_F(EditorShellEmptyFrameTest, AnimationThatLeavesAndReturnsPresentsEachPose) {
+  openThenShow(
+      R"(><animate attributeName="x" values="10;5000;10" dur="3s" calcMode="discrete"/></rect>)");
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  EditorShellTestAccess::SetAnimationPreview(*shell_, true);
+  settle();
+  const auto seek = [&](double seconds) {
+    EditorShellTestAccess::SeekPausedPreview(*shell_, seconds);
+    for (const tests::HangGuard guard;
+         guard.active() && app().document().document().currentTime() != seconds;) {
+      RunIdleFramesToQuiescence(*window_, *shell_, 0);
+    }
+    ASSERT_DOUBLE_EQ(app().document().document().currentTime(), seconds);
+    settle();
+  };
+  ASSERT_NO_FATAL_FAILURE(seek(0.5));
+  tests::CompareBitmapToBitmap(documentPixels(), shown_, "animated_on_canvas",
+                               tests::PixelmatchIdentityParams());
+  ASSERT_NO_FATAL_FAILURE(seek(1.5));
+  tests::CompareBitmapToBitmap(documentPixels(), blank_, "animated_away",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+  ASSERT_NO_FATAL_FAILURE(seek(2.5));
+  tests::CompareBitmapToBitmap(documentPixels(), shown_, "animated_back",
+                               tests::PixelmatchIdentityParams());
+  expectCurrentVersionPresented();
+  EXPECT_EQ(coordinator().nothingToPresentResultTotalForDiagnostics(), 0u);
+}
 
 TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
   gui::EditorWindow window = MakeHiddenWindow();
