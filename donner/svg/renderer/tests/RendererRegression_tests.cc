@@ -10149,6 +10149,52 @@ TEST_F(RendererRegressionTests, LargePatternTilesAreDrawn) {
   }
 }
 
+TEST_F(RendererRegressionTests, LargePatternTilesLeaveRoomForTheRestOfTheFrame) {
+  const auto draw = [](std::string_view large, std::string_view small, RendererBackend backend) {
+    const std::string largeRect =
+        "<rect width='30' height='30' fill='" + std::string(large) + "'/>";
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<pattern id='large' patternUnits='userSpaceOnUse' width='3000' height='3000'>"
+        "<rect width='3000' height='3000' fill='green'/></pattern>"
+        "<pattern id='small' patternUnits='userSpaceOnUse' width='10' height='10'>"
+        "<rect width='10' height='10' fill='blue'/></pattern>"
+        "<clipPath id='c'><path d='M30 0h30v15z'/></clipPath>" +
+        largeRect + largeRect + largeRect + largeRect +
+        "<rect y='30' width='30' height='30' fill='" + std::string(small) +
+        "'/><g clip-path='url(#c)'><rect x='30' width='30' height='30' fill='purple'/></g>"
+        "<g opacity='0.5'><rect x='30' y='30' width='30' height='30'/></g></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("green", "blue", backend);
+    AssertVisibleFixture(expected, "large_pattern_tiles_frame_expected");
+    editor::tests::CompareBitmapToBitmap(draw("url(#large) red", "url(#small) red", backend),
+                                         expected, "large_pattern_tiles_frame",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, LargePatternTileKeepsItsFirstPixels) {
+  const auto draw = [](std::string_view shape, RendererBackend backend) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<pattern id='p' patternUnits='userSpaceOnUse' width='100000' height='100000'>"
+        "<rect width='30' height='60' fill='green'/></pattern>" +
+        std::string(shape) + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("<rect width='30' height='60' fill='green'/>", backend);
+    AssertVisibleFixture(expected, "large_pattern_tile_edge_expected");
+    editor::tests::CompareBitmapToBitmap(
+        draw("<rect width='60' height='60' fill='url(#p) red'/>", backend), expected,
+        "large_pattern_tile_edge", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // SVG 2 section 9.6.2: `path-length` CSS property overrides `pathLength` by cascade (including
 // `none`), percentage dash lengths are unaffected by pathLength, `pathLength="0"` stays distinct
 // from `none`, and `<textPath>` calibrates non-percentage `startOffset` against `path-length`.
