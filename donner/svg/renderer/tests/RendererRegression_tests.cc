@@ -1320,6 +1320,7 @@ TEST_F(RendererRegressionTests, MarkerWithZeroSizeViewBoxDrawsNothing) {
 struct ViewBoxHost {
   const char* name;
   /// 64x64 document that draws blue content through `#target`, with `$` in place of its viewBox.
+  /// Always a string literal, so the view never dangles.
   std::string_view svg;
 };
 
