@@ -36,6 +36,18 @@ def _compiles_own_sources_impl(ctx):
     asserts.true(env, len(_compiles(env)) > 0, "expected the library to compile its own sources")
     return analysistest.end(env)
 
+def _no_module_map_impl(ctx):
+    env = analysistest.begin(ctx)
+    mnemonics = [action.mnemonic for action in analysistest.target_actions(env)]
+    asserts.true(env, "CppCompile" in mnemonics, "expected the library to compile its own sources")
+    asserts.false(
+        env,
+        "CppModuleMap" in mnemonics,
+        "Module maps are compile inputs that differ per product variant; keep " +
+        "--features=-module_maps in .bazelrc.",
+    )
+    return analysistest.end(env)
+
 def _rejected_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, ctx.attr.expected_message)
@@ -64,6 +76,10 @@ _links_neutral_objects_by_default_test = analysistest.make(
 _compiles_own_sources_when_off_test = analysistest.make(
     _compiles_own_sources_impl,
     config_settings = {_SHARE: False, _TEXT_FULL: True},
+)
+_no_module_map_test = analysistest.make(
+    _no_module_map_impl,
+    config_settings = {_SHARE: False},
 )
 _rejected_text_full_test = analysistest.make(
     _rejected_impl,
@@ -222,6 +238,7 @@ def variant_neutral_test_suite(name):
             _compiles_own_sources_when_off_test,
             "//donner/base:base",
         ),
+        "variant_neutral_no_module_maps_test": (_no_module_map_test, "//donner/base:base"),
     }
     rejected = {
         "variant_neutral_rejects_dep_define_test": (
