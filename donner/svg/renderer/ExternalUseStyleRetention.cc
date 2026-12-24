@@ -75,6 +75,8 @@ struct RetainedSubtree {
   /// The viewport the `<use>` established when the subtree was last laid out, if it was. Rebuilds
   /// for other occurrences lay the subtree out in it too, see \ref InstallOtherViewports.
   std::optional<Box2d> viewport;
+  /// The `viewBox` of \ref root when the subtree was last laid out, if it had one.
+  std::optional<Box2d> viewBox;
 };
 
 /// The occurrence the rendering instances were last built for.
@@ -314,7 +316,7 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
 /**
  * Lay out \p occurrence's subtree again if its retained layout is not for \p viewport, which
  * percentages in it refer to. A target with a `viewBox` has its own coordinate system, so its
- * content does not depend on the viewport.
+ * content depends on that instead of the viewport.
  */
 void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
                                       const RenderTreeState& renderState,
@@ -327,8 +329,9 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
     return;
   }
   const std::optional<Box2d> laidOutIn = std::exchange(entry->viewport, viewport);
-  if (!laidOutIn || !viewport || laidOutIn == viewport ||
-      PresentedViewBox(registry, occurrence.root)) {
+  const std::optional<Box2d> viewBox = PresentedViewBox(registry, occurrence.root);
+  const bool sameViewBox = std::exchange(entry->viewBox, viewBox) == viewBox;
+  if (!laidOutIn || !viewport || (sameViewBox && (viewBox || laidOutIn == viewport))) {
     return;
   }
   const auto sized = registry.get<ComputedShadowSizedElementComponent>(occurrence.root);
