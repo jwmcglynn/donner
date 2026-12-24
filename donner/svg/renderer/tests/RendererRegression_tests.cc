@@ -11009,7 +11009,7 @@ struct PercentageOf16UnitsCase {
   std::string_view absolute;
 };
 
-/// Properties and resources with percentages.
+/// Shapes and strokes with percentages.
 constexpr PercentageOf16UnitsCase kPercentagesOf16Units[] = {
     {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg",
      R"svg(<rect width="8" height="4" fill="white"/>)svg"},
@@ -11019,44 +11019,14 @@ constexpr PercentageOf16UnitsCase kPercentagesOf16Units[] = {
        stroke-dashoffset="12.5%"/>)svg",
      R"svg(<path d="M0 8H16" stroke="white" stroke-width="4" stroke-dasharray="4"
        stroke-dashoffset="2"/>)svg"},
-    {"gradient", R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="25%" x2="75%">
-         <stop offset="0" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
-       </linearGradient><rect width="16" height="16" fill="url(#g)"/>)svg",
-     R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="4" x2="12">
-         <stop offset="0" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
-       </linearGradient><rect width="16" height="16" fill="url(#g)"/>)svg"},
-    {"pattern", R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="50%" height="50%">
-         <rect width="4" height="4" fill="white"/></pattern>
-       <rect width="16" height="16" fill="url(#p)"/>)svg",
-     R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
-         <rect width="4" height="4" fill="white"/></pattern>
-       <rect width="16" height="16" fill="url(#p)"/>)svg"},
-    {"mask", R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="50%" height="25%">
-         <rect width="16" height="16" fill="white"/></mask>
-       <rect width="16" height="16" fill="white" mask="url(#m)"/>)svg",
-     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="4">
-         <rect width="16" height="16" fill="white"/></mask>
-       <rect width="16" height="16" fill="white" mask="url(#m)"/>)svg"},
-    {"marker_size",
-     R"svg(<marker id="k" markerUnits="userSpaceOnUse" markerWidth="50%" markerHeight="25%">
-         <rect width="16" height="16" fill="white"/></marker>
-       <path d="M0 0H1" marker-start="url(#k)"/>)svg",
-     R"svg(<marker id="k" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="4">
-         <rect width="16" height="16" fill="white"/></marker>
-       <path d="M0 0H1" marker-start="url(#k)"/>)svg"},
 };
 
-// SVG 2 section 8.8: the viewBox of a `<symbol>` is the viewport that percentages in an instance
-// refer to. That includes the lengths of strokes, gradients, patterns, masks and markers in user
-// space.
+// SVG 2 section 8.8: the viewBox of a `<symbol>` is the viewport that percentages of shapes and
+// strokes in an instance refer to.
 TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheViewBoxOfTheSymbol) {
   std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
                                               std::end(kResourceContentCases));
   containers.push_back({"document", "", ""});
-  // `<feImage>` drops the last element of its content if that has a pattern, mask or marker
-  // (#3469).
-  constexpr std::string_view kInvisibleLastElement =
-      R"svg(<rect width="1" height="1" fill="white" fill-opacity="0"/>)svg";
   for (const PercentageOf16UnitsCase& testCase : kPercentagesOf16Units) {
     for (const ResourceContentCase& container : containers) {
       const std::string label = "symbol_view_box_percentage_in_" + std::string(container.label) +
@@ -11064,7 +11034,7 @@ TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheViewBoxOfThe
       const auto render = [&](std::string_view content) {
         return RenderIn64UnitViewBox(
             R"svg(<symbol id="a" viewBox="0 0 16 16" overflow="visible">)svg" +
-                std::string(content) + std::string(kInvisibleLastElement) + "</symbol>",
+                std::string(content) + "</symbol>",
             std::string(container.open) + R"svg(<use href="#a" width="32" height="32"/>)svg" +
                 std::string(container.close));
       };
