@@ -17,6 +17,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/RendererUtils.h"
 
 using testing::DoubleNear;
 using testing::Eq;
@@ -221,6 +222,33 @@ TEST(SVGLengthTests, SizesInFontUnitsUseTheFontInTheFirstQuery) {
     ASSERT_THAT(ex, testing::Ne(std::nullopt));
     EXPECT_THAT(value, Optional(Near(4 * *ex)));
   }
+}
+
+/// The rendered document keeps its animated values, and percentages refer to them.
+TEST(SVGLengthTests, QueriesKeepAnimatedValues) {
+  ParseWarningSink warnings;
+  auto result = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" font-size="20">
+      <set attributeName="width" to="100"/>
+      <g id="moved">
+        <animateTransform attributeName="transform" type="translate" from="10" to="10" dur="5s"/>
+      </g>
+    </svg>
+  )svg",
+                                            warnings);
+  ASSERT_THAT(result, NoParseError());
+  SVGDocument document = std::move(result.result());
+  document.setTime(1);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+
+  const SVGGraphicsElement moved = Query(document, "#moved").cast<SVGGraphicsElement>();
+  ASSERT_THAT(moved.transform(), TransformEq(Transform2d::Translate(10, 0)));
+  EXPECT_THAT(LengthToUserUnits(moved, Lengthd(1, Unit::Em), Extent::X), Optional(Near(20)));
+  EXPECT_THAT(moved.transform(), TransformEq(Transform2d::Translate(10, 0)));
+
+  const Lengthd half(50, Unit::Percent);
+  EXPECT_THAT(LengthToUserUnits(moved, half, Extent::X), Optional(Near(50)));
+  EXPECT_THAT(LengthToUserUnits(document.svgElement(), half, Extent::X), Optional(Near(50)));
 }
 
 }  // namespace
