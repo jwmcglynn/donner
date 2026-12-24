@@ -1055,6 +1055,7 @@ TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolUseTheirOwnVariables) {
 // SVG 2 section 5.5: an instance holds a copy of an inner `<use>`, so that `<use>` still gives the
 // external symbol its viewport.
 TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceKeepsItsSize) {
+  /// All views refer to string literals.
   struct Case {
     std::string_view description;
     std::string_view host;
@@ -1119,6 +1120,7 @@ TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceKeepsItsSize) {
 // A percentage on an external `<use>` refers to the viewport of that `<use>`, also in content that
 // is drawn in an offscreen branch.
 TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheNestedViewport) {
+  /// All views refer to string literals.
   struct Case {
     std::string_view description;
     std::string_view content;

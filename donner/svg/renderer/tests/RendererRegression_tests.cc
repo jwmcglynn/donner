@@ -10342,7 +10342,8 @@ TEST_F(RendererRegressionTests, NestedMarkerReferencingParentRendersParentConten
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-// Content that a pattern, mask, marker or `<feImage>` references.
+/// Content that a pattern, mask, marker or `<feImage>` references.
+/// All views refer to string literals.
 struct ResourceContentCase {
   std::string_view label;
   std::string_view open;
@@ -10369,6 +10370,7 @@ constexpr ResourceContentCase kResourceContentCases[] = {
 // it references, also when the `<use>` is content of a pattern, mask, marker or `<feImage>`.
 // Without them a `<symbol>` that has no size of its own fills the viewport.
 TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
+  /// All views refer to string literals.
   struct Target {
     std::string_view label;
     std::string_view markup;
@@ -10406,6 +10408,7 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
 // The size and position of an instance can depend on its styles: CSS `x` and `y` of an `<svg>`,
 // font-relative lengths and `var()`.
 TEST_F(RendererRegressionTests, StyledUseInsideResourceContentKeepsItsPlaceAndSize) {
+  /// All views refer to string literals.
   struct Case {
     std::string_view label;
     std::string_view target;
@@ -10475,6 +10478,7 @@ TEST_F(RendererRegressionTests, FeImageTargetIgnoresTheSizeOfTheFilteredElement)
         <symbol id="s"><rect width="4" height="4"/></symbol>
         <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
           color-interpolation-filters="sRGB"><feImage href="#t"/></filter></defs>)svg";
+  /// All views refer to string literals.
   struct Host {
     std::string_view label;
     std::string markup;
@@ -10499,6 +10503,7 @@ TEST_F(RendererRegressionTests, FeImageTargetIgnoresTheSizeOfTheFilteredElement)
 // Percentages of `<image>` and `<use>` in `<feImage>` content refer to the viewport of the
 // referenced element, in user units.
 TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) {
+  /// All views refer to string literals.
   struct Case {
     std::string_view label;
     std::string relative;
@@ -10514,6 +10519,7 @@ TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) 
       {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
        R"svg(<rect width="50" height="25" fill="white"/>)svg"},
   };
+  /// All views refer to string literals.
   struct Viewport {
     std::string_view label;
     std::string_view open;
@@ -10609,6 +10615,7 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentFollowsEdits) {
 
 // A cycle that passes through a sized `<use>` drops the same link as one through a nested `<svg>`.
 TEST_F(RendererRegressionTests, RecursiveResourceThroughSizedUseDropsOnlyClosingLink) {
+  /// All views refer to string literals.
   struct Case {
     std::string_view label;
     std::string_view content;  ///< Content of the sized element, which refers back to `#c`.
