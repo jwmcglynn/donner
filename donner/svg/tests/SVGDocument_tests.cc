@@ -4546,29 +4546,105 @@ TEST(SVGDocument, SourceEditAtTheStartOfAStylesheetReachesTheDocument) {
               Optional(Lengthd(3)));
 }
 
-// The element does not reach the document, because its parent has text.
-TEST(SVGDocument, SourceEditThatAddsAnElementToWhitespaceIsReported) {
+TEST(SVGDocument, ElementTypedIntoWhitespaceAppearsWhenItIsComplete) {
   /// All views refer to string literals.
   struct TestCase {
     std::string_view before;
     std::string_view after;
   };
   for (const TestCase& test : {
-           TestCase{"<g>", "\n  </g>"},
-           TestCase{"<g>\n  ", "</g>"},
+           TestCase{"<g id='g'>", "\n  </g>"},
+           TestCase{"<g id='g'>\n  ", "</g>"},
+           TestCase{"<g id='g'>\n  ", "\n</g>"},
        }) {
     SCOPED_TRACE(std::string(test.before) + "^" + std::string(test.after));
-    const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'>" + std::string(test.before);
-    auto document = ParseSVG(start + std::string(test.after) + "</svg>");
+    std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>" + std::string(test.before);
+    auto document = ParseSVG(source + std::string(test.after) + "</svg>");
+    const SVGElement group = document.querySelector("#g").value();
+    const std::string_view typed = "<rect id='t' width='4' height='4'/>";
 
-    const auto result = document.applySourceEdit(xml::XMLEditIntent{
-        .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
-        .replacement = "<rect/>",
-        .sourceVersion = document.sourceVersion()});
+    for (std::size_t i = 0; i < typed.size(); ++i) {
+      const auto result = document.applySourceEdit(xml::XMLEditIntent{
+          .range =
+              SourceRange{FileOffset::Offset(source.size()), FileOffset::Offset(source.size())},
+          .replacement = std::string(typed.substr(i, 1)),
+          .sourceVersion = document.sourceVersion()});
+      source += typed[i];
 
-    EXPECT_THAT(result.applied, testing::IsTrue());
-    EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
+      const bool complete = i + 1 == typed.size();
+      EXPECT_THAT(result.applied, testing::IsTrue());
+      EXPECT_THAT(result.diagnostic.has_value(), Eq(!complete)) << source;
+      EXPECT_THAT(document.querySelector("rect").has_value(), Eq(complete)) << source;
+      EXPECT_THAT(document.querySelector("#g"), Optional(group));
+    }
+    EXPECT_THAT(document.querySelector("#t")->parentElement(), Optional(group));
   }
+}
+
+TEST(SVGDocument, DeletedTextReachesTheDocumentAndCanBeTypedAgain) {
+  const auto textOf = [](const SVGElement& element) {
+    return element.type() == ElementType::Text ? element.cast<SVGTextElement>().textContent()
+                                               : DescriptiveText(element);
+  };
+  for (const std::string_view tag : {"text", "title", "desc", "metadata"}) {
+    SCOPED_TRACE(tag);
+    const std::string start =
+        "<svg xmlns='http://www.w3.org/2000/svg'><" + std::string(tag) + " id='t'>";
+    auto document = ParseSVG(start + "old</" + std::string(tag) + "></svg>");
+    const SVGElement element = document.querySelector("#t").value();
+    const auto replace = [&document](std::size_t offset, std::size_t length,
+                                     std::string_view text) {
+      return document.applySourceEdit(xml::XMLEditIntent{
+          .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + length)},
+          .replacement = std::string(text),
+          .sourceVersion = document.sourceVersion()});
+    };
+
+    EXPECT_THAT(replace(start.size(), 3, "").diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(textOf(element), Eq(""));
+    EXPECT_THAT(replace(start.size(), 0, "n").diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(textOf(element), Eq("n"));
+    EXPECT_THAT(replace(start.size() + 1, 0, "ew").diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(textOf(element), Eq("new"));
+    EXPECT_THAT(document.querySelector("#t"), Optional(element));
+  }
+}
+
+TEST(SVGDocument, DeletedStylesheetNoLongerApplies) {
+  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><rect/><style>";
+  const std::string_view rule = "rect { stroke-width: 3 }";
+  auto document = ParseSVG(start + std::string(rule) + "</style></svg>");
+  const SVGElement rect = document.querySelector("rect").value();
+  ASSERT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
+  const auto replace = [&document, &start](std::size_t length, std::string_view text) {
+    return document.applySourceEdit(
+        xml::XMLEditIntent{.range = SourceRange{FileOffset::Offset(start.size()),
+                                                FileOffset::Offset(start.size() + length)},
+                           .replacement = std::string(text),
+                           .sourceVersion = document.sourceVersion()});
+  };
+
+  EXPECT_THAT(replace(rule.size(), "").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(1)));
+  EXPECT_THAT(replace(0, rule).diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
+}
+
+TEST(SVGDocument, SpanTypedIntoTextReachesTheDocument) {
+  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><text>a";
+  auto document = ParseSVG(start + "b</text></svg>");
+  const SVGElement text = document.querySelector("text").value();
+
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
+      .replacement = "<tspan>c</tspan>",
+      .sourceVersion = document.sourceVersion()});
+
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(text.cast<SVGTextElement>().textContent(), Eq("ab"));
+  const SVGElement span = document.querySelector("tspan").value();
+  EXPECT_THAT(span.parentElement(), Optional(text));
+  EXPECT_THAT(span.cast<SVGTSpanElement>().textContent(), Eq("c"));
 }
 
 // One edit can rebind a prefix on a parent and leave a child that uses it untouched. The child

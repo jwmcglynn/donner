@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseResult.h"
 #include "donner/base/RcString.h"
@@ -1729,7 +1730,7 @@ TEST_F(XMLParserTests, ApplySourceEditUpdatesProcessingInstructionValueLocally) 
   EXPECT_EQ(SourceText(document, *processingInstruction.getValueLocation()), "world");
 }
 
-TEST_F(XMLParserTests, ApplySourceEditKeepsTextValueWhenTextEditChangesStructure) {
+TEST_F(XMLParserTests, ApplySourceEditAppliesTextEditThatChangesStructure) {
   constexpr std::string_view kXml = R"(<svg><text>Hello world</text></svg>)";
 
   ParseResult<XMLDocument> maybeDocument = XMLParser::Parse(kXml);
@@ -1749,13 +1750,29 @@ TEST_F(XMLParserTests, ApplySourceEditKeepsTextValueWhenTextEditChangesStructure
   });
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, ReparseScope::TextNode);
-  ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.mutations, ElementsAre(SourceDiagnosticMutationIs(data, Eq(result.diagnostic),
-                                                                       ReparseScope::TextNode)));
+  EXPECT_EQ(result.scope, ReparseScope::ElementSubtree);
+  EXPECT_THAT(result.diagnostic, testing::Eq(std::nullopt));
   EXPECT_EQ(document.source(), R"(<svg><text>Hello <tspan/></text></svg>)");
-  EXPECT_THAT(data.value(), testing::Optional(RcString("Hello world")));
-  EXPECT_THAT(text.value(), testing::Optional(RcString("Hello world")));
+  EXPECT_THAT(data.parentElement(), testing::Eq(std::nullopt));
+
+  // The whole tree matches a fresh parse of the source.
+  std::vector<std::string> nodes;
+  const auto describe = [&nodes](auto& self, const XMLNode& parent) -> void {
+    for (std::optional<XMLNode> child = parent.firstChild(); child; child = child->nextSibling()) {
+      nodes.push_back(testing::PrintToString(child->type()) + " " + child->tagName().toString() +
+                      " " + testing::PrintToString(child->value()) + " " +
+                      testing::PrintToString(child->getNodeLocation()->start.offset) + "-" +
+                      testing::PrintToString(child->getNodeLocation()->end.offset));
+      self(self, *child);
+      nodes.push_back("end");
+    }
+  };
+  describe(describe, document.root());
+  const std::vector<std::string> edited = std::exchange(nodes, {});
+  ParseResult<XMLDocument> fresh = XMLParser::Parse(document.source());
+  ASSERT_THAT(fresh, NoParseError());
+  describe(describe, fresh.result().root());
+  EXPECT_THAT(edited, testing::ElementsAreArray(nodes));
 }
 
 TEST_F(XMLParserTests, ProgrammaticDocumentDoesNotRequireSourceStore) {

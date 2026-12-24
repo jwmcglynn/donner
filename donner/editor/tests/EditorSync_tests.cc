@@ -1427,6 +1427,89 @@ TEST(EditorSyncTest, StructuredSourceEditInsertsChildElementIncrementally) {
             secondRectEntity);
 }
 
+TEST(EditorSyncTest, TypedElementAndDeletedTextReachTheDocumentWithoutReplacingIt) {
+  for (const bool preciseIntent : {true, false}) {
+    SCOPED_TRACE(preciseIntent);
+    EditorApp app;
+    std::string source =
+        "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'>\n  \n</g><text id='t'>old</text></svg>";
+    ASSERT_TRUE(app.loadFromString(source));
+    const svg::SVGElement group = GetElementByIdOrDie(app.document().document(), "#g");
+    const svg::SVGElement text = GetElementByIdOrDie(app.document().document(), "#t");
+    app.setSelection(group);
+    std::string previousSourceText = source;
+    const auto generation = app.document().documentGeneration();
+    const auto edit = [&](std::size_t offset, std::size_t removedLength,
+                          std::string_view replacement) {
+      source.replace(offset, removedLength, replacement);
+      (void)DispatchSourceEdit(app, preciseIntent,
+                               SourceEditIntent{.offset = offset,
+                                                .removedLength = removedLength,
+                                                .replacement = std::string(replacement)},
+                               source, &previousSourceText);
+      EXPECT_TRUE(app.document().queue().empty()) << source;
+      EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+      EXPECT_THAT(app.selectedElement(), testing::Optional(group));
+    };
+
+    std::size_t cursor = source.find("\n</g>");
+    for (const char character : std::string_view("<rect id='r'/>")) {
+      EXPECT_THAT(app.document().document().querySelector("#r"), testing::Eq(std::nullopt));
+      edit(cursor++, 0, std::string(1, character));
+    }
+    EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+    EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#r").parentElement(),
+                testing::Optional(group));
+
+    edit(source.find("old"), 3, "");
+    EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+    EXPECT_THAT(text.cast<svg::SVGTextElement>().textContent(), testing::Eq(""));
+    edit(source.find("</text>"), 0, "n");
+    EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+    EXPECT_THAT(text.cast<svg::SVGTextElement>().textContent(), testing::Eq("n"));
+    EXPECT_FALSE(app.flushFrame());
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  }
+}
+
+TEST(EditorSyncTest, RefusedMarkupInTextDoesNotReadTheDocumentAgain) {
+  /// All views refer to string literals.
+  struct TestCase {
+    std::string_view name;
+    std::string_view replacement;
+    std::optional<std::size_t> maximumTreeDepth;
+  };
+  for (const TestCase& test : {
+           TestCase{"half-typed element", "a<tspa", std::nullopt},
+           TestCase{"element below the depth limit", "a<tspan>b</tspan>", 2},
+       }) {
+    SCOPED_TRACE(test.name);
+    EditorApp app;
+    std::string source =
+        "<svg xmlns='http://www.w3.org/2000/svg'><text id='t'>old</text><rect id='r'/></svg>";
+    ASSERT_TRUE(app.loadFromString(source));
+    if (test.maximumTreeDepth) {
+      app.document().document().xmlDocument().setSourceEditTreeLimits(1000, *test.maximumTreeDepth);
+    }
+    const svg::SVGElement text = GetElementByIdOrDie(app.document().document(), "#t");
+    app.setSelection(text);
+    std::string previousSourceText = source;
+    const SourceEditIntent intent = ReplaceFirstOrFail(&source, "old", test.replacement);
+    const auto generation = app.document().documentGeneration();
+
+    (void)DispatchSourceEdit(app, /*preciseIntent=*/true, intent, source, &previousSourceText);
+
+    EXPECT_TRUE(app.document().queue().empty());
+    EXPECT_FALSE(app.flushFrame());
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+    EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt));
+    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.document().document().querySelector("tspan"), testing::Eq(std::nullopt));
+    EXPECT_THAT(text.cast<svg::SVGTextElement>().textContent(), testing::Eq("old"));
+    EXPECT_THAT(app.selectedElement(), testing::Optional(text));
+  }
+}
+
 TEST(EditorSyncTest, StructuredSourceEditDeletesChildElementIncrementally) {
   // Deleting a whole element by selecting its source span and pressing delete is a
   // structural edit; same incremental + identity-preserving contract as the insert.

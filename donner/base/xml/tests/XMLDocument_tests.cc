@@ -1338,27 +1338,27 @@ TEST_F(XMLDocumentTests, ParsedLimitsRejectRepeatedOpeningTagAttributeGrowthTran
   EXPECT_FALSE(child.hasAttribute("d"));
 }
 
-/// The nodes below \p node with their values, attributes and source ranges, one line for each.
-void AppendTree(const XMLNode& node, std::string& out) {
+/// The nodes below \p node with their values and attributes, one line for each.
+void AppendTree(const XMLNode& node, bool withRanges, std::string& out) {
   for (auto child = node.firstChild(); child; child = child->nextSibling()) {
     out += testing::PrintToString(child->type()) + " " + child->tagName().toString() + " " +
            testing::PrintToString(child->value());
     for (const XMLQualifiedNameRef& name : child->attributes()) {
       out += " " + name.toString() + "=" + testing::PrintToString(child->getAttribute(name));
     }
-    if (const std::optional<SourceRange> range = child->getNodeLocation()) {
+    if (const std::optional<SourceRange> range = child->getNodeLocation(); range && withRanges) {
       out += " " + testing::PrintToString(range->start.offset) + "-" +
              testing::PrintToString(range->end.offset);
     }
     out += "\n";
-    AppendTree(*child, out);
+    AppendTree(*child, withRanges, out);
     out += "end\n";
   }
 }
 
-std::string DescribeTree(const XMLDocument& document) {
+std::string DescribeTree(const XMLDocument& document, bool withRanges = true) {
   std::string result;
-  AppendTree(document.root(), result);
+  AppendTree(document.root(), withRanges, result);
   return result;
 }
 
@@ -1367,14 +1367,13 @@ struct InsertionBehindOpeningTagCase {
   std::string_view before;    ///< Source in front of the insertion.
   std::string_view inserted;  ///< Inserted source.
   std::string_view after;     ///< Source behind the insertion.
-  bool canBeUndone = true;    ///< False for text: deleting all text of an element is refused.
 };
 
 class XMLDocumentInsertionBehindOpeningTagTest
     : public testing::TestWithParam<InsertionBehindOpeningTagCase> {};
 
 TEST_P(XMLDocumentInsertionBehindOpeningTagTest, MatchesFreshParseAndCanBeUndone) {
-  const auto [before, inserted, after, canBeUndone] = GetParam();
+  const auto [before, inserted, after] = GetParam();
   const std::string source = std::string(before) + std::string(after);
   XMLDocument doc = ParseDocument(source);
   const auto replace = [&doc](std::size_t start, std::size_t end, std::string_view text) {
@@ -1393,23 +1392,20 @@ TEST_P(XMLDocumentInsertionBehindOpeningTagTest, MatchesFreshParseAndCanBeUndone
 
   const ApplySourceEditResult undo = replace(before.size(), before.size() + inserted.size(), "");
   EXPECT_THAT(doc.source(), Eq(source));
-  EXPECT_THAT(undo.diagnostic.has_value(), Eq(!canBeUndone));
-  if (!canBeUndone) {
-    return;
-  }
+  EXPECT_THAT(undo.diagnostic, Eq(std::nullopt));
   EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(source))));
 }
 
 INSTANTIATE_TEST_SUITE_P(
     Contents, XMLDocumentInsertionBehindOpeningTagTest,
     testing::Values(InsertionBehindOpeningTagCase{"<svg>", "<a x='1'/>", "</svg>"},
-                    InsertionBehindOpeningTagCase{"<svg>", "a", "</svg>", false},
-                    InsertionBehindOpeningTagCase{"<svg>", " ", "</svg>", false},
+                    InsertionBehindOpeningTagCase{"<svg>", "a", "</svg>"},
+                    InsertionBehindOpeningTagCase{"<svg>", " ", "</svg>"},
                     InsertionBehindOpeningTagCase{"<svg>", "a<b/>c", "</svg>"},
                     InsertionBehindOpeningTagCase{"<svg>", "<![CDATA[a]]>", "</svg>"},
                     InsertionBehindOpeningTagCase{"<svg><g i='1'>", "<a><b/></a>",
                                                   "</g><h/></svg>"},
-                    InsertionBehindOpeningTagCase{"<svg><g i='1'>", "a", "</g><h/></svg>", false},
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'>", "a", "</g><h/></svg>"},
                     InsertionBehindOpeningTagCase{"<svg><g i='>'>", "<a/>", "</g></svg>"},
                     InsertionBehindOpeningTagCase{"<svg><g i='1'>", "<a/>", "<b/></g></svg>"},
                     InsertionBehindOpeningTagCase{"<svg><g i='1'/>", "<a/>", "</svg>"},
@@ -2873,7 +2869,7 @@ TEST_F(XMLDocumentTests, ApplySourceEditParsedCommentRejectsSplitCommentStructur
   EXPECT_EQ(doc.source(), R"(<svg><!--goodbye--><!--again--></svg>)");
 }
 
-TEST_F(XMLDocumentTests, ApplySourceEditTextNodeRejectsInsertedMarkup) {
+TEST_F(XMLDocumentTests, ApplySourceEditTextNodeAcceptsInsertedMarkup) {
   XMLDocument doc = ParseDocument(R"(<svg><text>hello</text></svg>)");
   XMLNode text = doc.root().firstChild()->firstChild().value();
   XMLNode textNode = text.firstChild().value();
@@ -2887,12 +2883,13 @@ TEST_F(XMLDocumentTests, ApplySourceEditTextNodeRejectsInsertedMarkup) {
   });
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, ReparseScope::TextNode);
-  EXPECT_THAT(result, DiagnosticReasonContains("changed the local XML structure"));
-  EXPECT_THAT(textNode.value(), Optional(Eq("hello")));
+  EXPECT_EQ(result.scope, ReparseScope::ElementSubtree);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(textNode.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(doc.source()))));
 }
 
-TEST_F(XMLDocumentTests, ApplySourceEditTextNodeRejectsEmptyReplacement) {
+TEST_F(XMLDocumentTests, ApplySourceEditTextNodeAcceptsEmptyReplacement) {
   XMLDocument doc = ParseDocument(R"(<svg><text>hello</text></svg>)");
   XMLNode text = doc.root().firstChild()->firstChild().value();
   XMLNode textNode = text.firstChild().value();
@@ -2906,9 +2903,165 @@ TEST_F(XMLDocumentTests, ApplySourceEditTextNodeRejectsEmptyReplacement) {
   });
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, ReparseScope::TextNode);
-  EXPECT_THAT(result, DiagnosticReasonContains("changed the local XML structure"));
-  EXPECT_THAT(textNode.value(), Optional(Eq("hello")));
+  EXPECT_EQ(result.scope, ReparseScope::ElementSubtree);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(textNode.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(text.firstChild(), Eq(std::nullopt));
+  EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(doc.source()))));
+}
+
+ApplySourceEditResult ReplaceSource(XMLDocument& document, std::size_t start, std::size_t end,
+                                    std::string_view replacement) {
+  return document.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
+      .replacement = std::string(replacement),
+      .sourceVersion = document.sourceVersion(),
+  });
+}
+
+/// Replaces source and expects that the document then matches it. If the source is not well formed,
+/// the edit is reported and the document stays as it was.
+void ReplaceAndCompare(XMLDocument& document, std::size_t start, std::size_t end,
+                       std::string_view replacement) {
+  const std::string treeBefore = DescribeTree(document, /*withRanges=*/false);
+  const ApplySourceEditResult edit = ReplaceSource(document, start, end, replacement);
+  SCOPED_TRACE(std::string(document.source()));
+  EXPECT_THAT(edit.applied, testing::IsTrue());
+  ParseResult<XMLDocument> fresh =
+      XMLParser::Parse(document.source(), XMLParser::Options::ParseAll());
+  if (fresh.hasError()) {
+    EXPECT_THAT(edit.diagnostic, testing::Ne(std::nullopt));
+    EXPECT_THAT(DescribeTree(document, /*withRanges=*/false), Eq(treeBefore));
+    return;
+  }
+  EXPECT_THAT(edit.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.sourceDiagnostic(), Eq(std::nullopt));
+  EXPECT_THAT(DescribeTree(document), Eq(DescribeTree(fresh.result())));
+}
+
+/// All views refer to string literals.
+struct TypedInTextCase {
+  std::string_view before;  ///< Source in front of the cursor.
+  std::string_view typed;   ///< Source that is typed, one character at a time.
+  std::string_view after;   ///< Source behind the cursor.
+};
+
+class XMLDocumentTypedInTextTest : public testing::TestWithParam<TypedInTextCase> {};
+
+TEST_P(XMLDocumentTypedInTextTest, FollowsTheSourceWhileTypingAndDeleting) {
+  const auto [before, typed, after] = GetParam();
+  XMLDocument doc =
+      ParseDocument(std::string(before) + std::string(after), XMLParser::Options::ParseAll());
+  const auto type = [&doc, &before, &typed](std::size_t from) {
+    for (std::size_t i = from; i < typed.size(); ++i) {
+      ReplaceAndCompare(doc, before.size() + i, before.size() + i, typed.substr(i, 1));
+    }
+  };
+
+  type(0);
+  for (std::size_t kept = typed.size(); kept > 0; --kept) {
+    SCOPED_TRACE(kept - 1);
+    for (std::size_t i = typed.size(); i >= kept; --i) {
+      ReplaceAndCompare(doc, before.size() + i - 1, before.size() + i, "");
+    }
+    type(kept - 1);
+  }
+  EXPECT_THAT(doc.source(), Eq(std::string(before) + std::string(typed) + std::string(after)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Contents, XMLDocumentTypedInTextTest,
+    testing::Values(TypedInTextCase{"<svg><g>", "<rect/>", "\n  </g></svg>"},
+                    TypedInTextCase{"<svg><g>\n  ", "<rect x='1'/>", "\n</g></svg>"},
+                    TypedInTextCase{"<svg><g>\n  ", "<rect/>", "</g></svg>"},
+                    TypedInTextCase{"<svg><text>a", "<b i='>'>c</b>", "d</text></svg>"},
+                    TypedInTextCase{"<svg><text>a", "<![CDATA[<b/>]]>", "d</text></svg>"},
+                    TypedInTextCase{"<svg><text>a", "<!--c-->", "d</text></svg>"},
+                    TypedInTextCase{"<svg><text>a", "&amp;<b/>&lt;", "d</text></svg>"},
+                    TypedInTextCase{"<svg><text>a<b/>", "c<d/>", "<e/>f</text></svg>"},
+                    TypedInTextCase{"<svg>\n", "<rect/>", "\n<g/>\n</svg>"},
+                    TypedInTextCase{"<svg><text>", "hello", "</text></svg>"}));
+
+TEST_F(XMLDocumentTests, DeletedTextCanBeTypedAgain) {
+  for (const std::string_view after : {"</text></svg>", "<b/></text></svg>"}) {
+    XMLDocument doc = ParseDocument("<svg><text>hello" + std::string(after));
+
+    ReplaceAndCompare(doc, 11, 16, "");
+    EXPECT_THAT(doc.source(), Eq("<svg><text>" + std::string(after)));
+    for (const std::string_view character : {"o", "l", "l", "e", "h"}) {
+      ReplaceAndCompare(doc, 11, 11, character);
+    }
+    EXPECT_THAT(doc.source(), Eq("<svg><text>hello" + std::string(after)));
+  }
+}
+
+TEST_F(XMLDocumentTests, TagsTypedInTwoTextsWrapTheElementBetweenThem) {
+  XMLDocument doc = ParseDocument("<svg><g>a<b/>c</g></svg>");
+  const std::string_view source = doc.source();
+  ASSERT_THAT(source.substr(9, 4), Eq("<b/>"));
+
+  EXPECT_THAT(ReplaceSource(doc, 9, 9, "<w>").diagnostic, testing::Ne(std::nullopt));
+  ReplaceAndCompare(doc, 16, 16, "</w>");
+
+  EXPECT_THAT(doc.source(), Eq("<svg><g>a<w><b/></w>c</g></svg>"));
+  EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, TextThatDoesNotParseClearsItsDiagnosticWhenFixed) {
+  XMLDocument doc = ParseDocument("<svg><g>ab</g></svg>");
+
+  EXPECT_THAT(ReplaceSource(doc, 8, 8, "&#;").diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(ReplaceSource(doc, 13, 13, "<").diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(ReplaceSource(doc, 13, 14, "").diagnostic, testing::Ne(std::nullopt));
+  ReplaceAndCompare(doc, 8, 11, "");
+
+  EXPECT_THAT(doc.source(), Eq("<svg><g>ab</g></svg>"));
+  EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, TextNextToABrokenTagCanBeEdited) {
+  XMLDocument doc = ParseDocument("<svg><g>a<b x='1'/>ce</g></svg>");
+
+  EXPECT_THAT(ReplaceSource(doc, 16, 17, "").diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(ReplaceSource(doc, 8, 8, "z").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(ReplaceSource(doc, 20, 20, "d").diagnostic, Eq(std::nullopt));
+  ReplaceAndCompare(doc, 17, 17, "'");
+
+  EXPECT_THAT(doc.source(), Eq("<svg><g>za<b x='1'/>cde</g></svg>"));
+}
+
+TEST_F(XMLDocumentTests, MarkupTypedInTextMovesTheValueOfTheElement) {
+  XMLDocument doc = ParseDocument("<svg><text>ab</text></svg>");
+  const XMLNode text = doc.root().firstChild()->firstChild().value();
+
+  ReplaceAndCompare(doc, 12, 12, "<c/>");
+
+  const XMLDocument fresh = ParseDocument(doc.source());
+  const XMLNode freshText = fresh.root().firstChild()->firstChild().value();
+  EXPECT_THAT(text.value(), Eq(freshText.value()));
+  EXPECT_THAT(text.getValueLocation(), Eq(freshText.getValueLocation()));
+}
+
+TEST_F(XMLDocumentTests, MarkupTypedInTextKeepsTheOtherNodes) {
+  XMLDocument doc = ParseDocument("<svg><g i='1'>a<b/>c<d/></g></svg>");
+  const XMLNode element = doc.root().firstChild()->firstChild().value();
+  std::vector<XMLNode> children;
+  for (auto child = element.firstChild(); child; child = child->nextSibling()) {
+    children.push_back(*child);
+  }
+  ASSERT_THAT(children, testing::SizeIs(4));
+  const std::size_t offset = doc.source().find("c<d/>");
+
+  ReplaceAndCompare(doc, offset, offset + 1, "c<e/>f");
+
+  EXPECT_THAT(doc.root().firstChild()->firstChild(), Eq(element));
+  EXPECT_THAT(element.getAttribute("i"), Optional(Eq("1")));
+  EXPECT_THAT(element.firstChild(), Eq(children[0]));
+  EXPECT_THAT(children[0].nextSibling(), Eq(children[1]));
+  EXPECT_THAT(element.lastChild(), Eq(children[3]));
+  // The text that the edit changed is a new node. The old one is out of the tree.
+  EXPECT_THAT(children[2].parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(children[2].value(), Optional(Eq("c")));
 }
 
 TEST_F(XMLDocumentTests, ApplySourceEditTextNodePreservesLiteralAmpersand) {
@@ -5501,7 +5654,7 @@ TEST_F(XMLDocumentTests, ApplySourceEditTextNodeUnclosedMarkupReportsParseError)
   });
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, ReparseScope::TextNode);
+  EXPECT_EQ(result.scope, ReparseScope::ElementSubtree);
   ASSERT_TRUE(result.diagnostic.has_value());
   EXPECT_THAT(textNode.value(), Optional(Eq("hello")));
   EXPECT_EQ(doc.source(), R"(<text><a></text>)");
