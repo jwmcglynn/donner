@@ -3411,5 +3411,25 @@ TEST_F(LayersPanelImGuiTest, RowContextMenuStaysOpenWithTheEditingItems) {
   EXPECT_FALSE(panel.consumeQueuedMutation()) << "opening the menu edits nothing";
 }
 
+TEST(LayersPanelTest, ThumbnailsOfAnUndrawnConcurrentDocumentWithAnInlineSvgImage) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(
+                  R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+  <image width="9" height="9" href="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'/%3E"/>
+  <rect y="20" width="9" height="9"/>
+</svg>)svg"),
+              testing::IsTrue());
+  app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  svg::Renderer renderer;
+  LayersPanel panel;
+  std::size_t rendered = 0;
+  for (int pass = 0; pass < 4; ++pass) {
+    panel.refreshSnapshot(app, &renderer, LayersPanel::ThumbnailRefreshMode::RenderIncremental,
+                          /*canvasPresentationCurrent=*/true);
+    rendered += panel.thumbnailRefreshStats().renderedCount;
+  }
+  EXPECT_THAT(rendered, testing::Ge(1u));
+}
+
 }  // namespace
 }  // namespace donner::editor

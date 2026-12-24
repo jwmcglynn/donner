@@ -185,8 +185,8 @@ TEST(AsyncSVGDocumentTest, NextAnimationFrameScheduleReportsBoundariesAndContent
   reader.join();
   EXPECT_TRUE(gifDoc.nextAnimationFrameSchedule().available);
 
-  // Unloaded inline data:image/svg+xml must not invoke svgParseCallback under ConcurrentDom
-  // write access and must still render cleanly afterward.
+  // The schedule query does not load an inline data:image/svg+xml, which is static. The image
+  // must still render cleanly afterward.
   AsyncSVGDocument svgImageDoc;
   ASSERT_TRUE(svgImageDoc.loadFromString(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">

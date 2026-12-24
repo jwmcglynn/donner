@@ -14,6 +14,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/svg",
         "//donner/svg/components/resources:resource_manager_context",
