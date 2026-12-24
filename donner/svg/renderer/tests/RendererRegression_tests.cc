@@ -11709,7 +11709,7 @@ TEST_F(RendererRegressionTests, UrlReferencesIgnoreSurroundingSpaceAndDecodeTheF
       const RendererBitmap resolved = RenderAtTimeZero(WithUrlReference(host, "t", "#t"), backend);
       const RendererBitmap unresolved =
           RenderAtTimeZero(WithUrlReference(host, "t", "#missing"), backend);
-      ExpectBitmapsDiffer(resolved, unresolved, host.name);
+      EXPECT_THAT(IdentityMismatchCount(resolved, unresolved, host.name), testing::Gt(0));
       for (const UrlCase& testCase : kCases) {
         const std::string label = std::string(host.name) + "_" + testCase.name;
         SCOPED_TRACE(label);
