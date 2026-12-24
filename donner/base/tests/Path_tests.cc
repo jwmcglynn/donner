@@ -3666,6 +3666,27 @@ TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidth) {
   }
 }
 
+TEST(Path, StrokeToFillOfSmallCircleIsADisc) {
+  // The stroke edge has to follow the circle however small the circle is.
+  for (const double radius : {0.001, 0.1, 0.6, 1.0, 3.0}) {
+    SCOPED_TRACE(testing::Message() << "radius " << radius);
+    StrokeStyle style;
+    style.width = 40.0;
+    const Path filled =
+        PathBuilder().addCircle({0, 0}, radius).build().strokeToFill(style, kFlattenTolerance);
+
+    const double edge = radius + 20.0;
+    for (int degrees = 5; degrees < 360; degrees += 10) {
+      SCOPED_TRACE(testing::Message() << degrees << " degrees");
+      const double angle = degrees * MathConstants<double>::kPi / 180.0;
+      const Vector2d direction(std::cos(angle), std::sin(angle));
+      EXPECT_TRUE(filled.isInside(direction * (edge - 0.5)));
+      EXPECT_FALSE(filled.isInside(direction * (edge + 0.5)));
+      EXPECT_TRUE(filled.isInside(direction * (edge * 0.5)));
+    }
+  }
+}
+
 TEST(Path, StrokeToFillClosedCurveKeepsCornerAtStart) {
   // One curve that leaves its start point to the right and comes back to it upward.
   const Path path =

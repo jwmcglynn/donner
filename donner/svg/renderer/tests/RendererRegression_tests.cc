@@ -13318,6 +13318,11 @@ TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathClo
     // which is a defect of its own.
     if (ActiveRendererBackend() == RendererBackend::Geode) {
       EXPECT_THAT(CountOpaqueInRow(bitmap, 32), testing::Eq(42));
+      // The corners of the square around the stroke stay empty.
+      for (const Vector2i& corner :
+           {Vector2i(15, 15), Vector2i(48, 15), Vector2i(48, 48), Vector2i(15, 48)}) {
+        EXPECT_THAT(PixelAt(bitmap, corner.x, corner.y), testing::ElementsAre(0, 0, 0, 0));
+      }
     }
   }
 }
