@@ -889,4 +889,17 @@ TEST(TransformParserCss, TryComputeDistinguishesOverflowFromAuthoredZeroScale) {
   }
 }
 
+TEST(TransformParserCss, IsConstantUnlessLengthsAreDeferred) {
+  const auto isConstant = [](std::string_view str) {
+    auto parsed = CssTransformParser::Parse(css::parser::ValueParser::Parse(str));
+    EXPECT_THAT(parsed, NoParseError()) << str;
+    return parsed.hasResult() && parsed.result().isConstant();
+  };
+  EXPECT_THAT(CssTransform().isConstant(), testing::IsTrue());
+  EXPECT_THAT(isConstant("none"), testing::IsTrue());
+  EXPECT_THAT(isConstant("scale(2) rotate(45deg) matrix(1, 0, 0, 1, 2, 3)"), testing::IsTrue());
+  EXPECT_THAT(isConstant("translate(50%, 0)"), testing::IsFalse());
+  EXPECT_THAT(isConstant("scale(2) translate(1em)"), testing::IsFalse());
+}
+
 }  // namespace donner::svg::parser
