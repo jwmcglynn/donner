@@ -914,7 +914,8 @@ build:ci-local --config=re
 build:ci-local --config=ci-test-lane
 build:ci-local --config=interface-shared-libs
 build:ci-local --config=ci-platforms
-# The lane trusts what is in the cache, so a result from a developer's machine must not enter it.
+# Keeps results of actions that ran on a developer's machine out of the lane's cache. This prevents
+# accidents only: a later option can undo it, and the cache service decides who may write.
 build:ci-local --noremote_upload_local_results
 # Only macOS actions read this, and the Darwin transition sets it for them.
 build:ci-local --action_env==DEVELOPER_DIR --host_action_env==DEVELOPER_DIR

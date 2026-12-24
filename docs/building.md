@@ -566,7 +566,9 @@ variants run on the remote macOS workers for both sides and can be shared.
 
 The config includes `--config=re`, so the executor and cache endpoints and their credentials come
 from an untracked rc file, and the executor must be the lane's. It does not upload the results of
-actions that ran on your machine. Put your own options after it:
+actions that ran on your machine. Pass it on the command line and do not turn uploads back on: as a
+default in an rc file, a later `--remote_upload_local_results` there overrides it. Put your own
+options after it:
 
 - `--config=ci-local --config=asan`: a sanitizer config must come after `ci-local`. Sanitizer
   builds, and builds with options such as `--copt` or `-c dbg`, have their own cache entries. Under
