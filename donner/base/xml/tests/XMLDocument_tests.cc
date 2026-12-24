@@ -5620,6 +5620,49 @@ TEST_F(XMLDocumentTests, SetElementTextOnSourcelessElementInSourceDocumentFails)
   EXPECT_FALSE(text.value().has_value());
 }
 
+TEST_F(XMLDocumentTests, ReplaceElementContentReplacesEveryNode) {
+  for (const std::string_view content :
+       {"", "one", "<e/>", "one<e><f/></e>two", "<!--c--><e/>", "<?p d?><![CDATA[one]]><e/>"}) {
+    for (const std::string_view value : {"new & <text>", ""}) {
+      SCOPED_TRACE(content);
+      SCOPED_TRACE(value);
+      XMLDocument doc = ParseDocument("<svg><q>" + std::string(content) + "</q><r/></svg>");
+      XMLNode parent = doc.root().firstChild()->firstChild().value();
+
+      EXPECT_THAT(doc.replaceElementContent(parent, value).diagnostic, Eq(std::nullopt));
+
+      EXPECT_THAT(NodeType(parent.firstChild()), Eq(std::nullopt));
+      EXPECT_THAT(doc.source(), Eq(value.empty() ? "<svg><q></q><r/></svg>"
+                                                 : "<svg><q>new &amp; &lt;text&gt;</q><r/></svg>"));
+    }
+  }
+}
+
+TEST_F(XMLDocumentTests, ReplaceElementContentLeavesRemovedNodesWithoutASourceRange) {
+  XMLDocument doc = ParseDocument("<svg><q>one<e><f/></e></q></svg>");
+  XMLNode parent = doc.root().firstChild()->firstChild().value();
+  XMLNode child = ElementChild(parent, 0);
+  XMLNode grandchild = child.firstChild().value();
+
+  EXPECT_THAT(doc.replaceElementContent(parent, "new").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(child.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(child.getNodeLocation(), Eq(std::nullopt));
+  EXPECT_THAT(grandchild.parentElement(), testing::Optional(Eq(child)));
+  EXPECT_THAT(grandchild.getNodeLocation(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, ReplaceElementContentRefusesTextThatXmlCannotHold) {
+  XMLDocument doc = ParseDocument("<svg><q>one<e/></q></svg>");
+  XMLNode parent = doc.root().firstChild()->firstChild().value();
+
+  EXPECT_THAT(doc.replaceElementContent(parent, "\x01"),
+              DiagnosticReasonContains("cannot be represented"));
+
+  EXPECT_THAT(doc.source(), Eq("<svg><q>one<e/></q></svg>"));
+  EXPECT_THAT(NodeType(parent.firstChild()), testing::Ne(std::nullopt));
+}
+
 //
 // applySourceEdit - scope-detection edge cases and reparse error paths.
 //

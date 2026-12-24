@@ -731,6 +731,36 @@ public:
   void remove();
 
   /**
+   * Get the text of this element and all its descendants in document order, as the DOM's
+   * `textContent` does. CDATA sections count, comments and processing instructions do not.
+   *
+   * Text directly inside elements that do not use it, such as `<g>`, `<svg>`, unknown elements or a
+   * `<style>` that is not CSS, is not included. This also applies to the white space between child
+   * elements there.
+   */
+  RcString textContent() const;
+
+  /**
+   * Replace all children of this element with \p text, as the DOM's `textContent` does. This
+   * removes child elements, comments, processing instructions and CDATA sections. Removed elements
+   * that have a handle stay valid, as after \ref removeChild. An empty \p text leaves no children.
+   *
+   * If this element is in the source text of the document, the source is updated too. Nothing
+   * changes if \p text is already the only content of this element.
+   *
+   * The text cannot be set in these cases. The DOM accepts the text in the first two:
+   * - \p text is not empty, and this element is not a `<text>`, `<tspan>`, `<textPath>`, `<a>`,
+   *   `<title>`, `<desc>`, `<metadata>` or CSS `<style>` element.
+   * - The source is updated, and \p text has characters that XML cannot hold, such as U+0000.
+   * - \p text exceeds a limit of the document.
+   *
+   * @param text New text, not escaped.
+   * @return `OperationError` if the text cannot be set. The element, its children and the source
+   * are then unchanged.
+   */
+  Expected<void, DomError> setTextContent(std::string_view text);
+
+  /**
    * Returns true if the two SVGElement handles reference the same underlying element.
    */
   bool operator==(const SVGElement& other) const { return handle_ == other.handle_; }

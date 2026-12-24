@@ -19,6 +19,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/ElementText.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -200,6 +201,26 @@ bool IsDescriptiveElement(EntityHandle handle) {
   }
 }
 
+/// Drop the XML text nodes of \p handle after \p result replaced all of its content with one text,
+/// or with nothing if \p emptied.
+/// @return Whether the mutations of \p result still have to be applied.
+bool DropReplacedText(EntityHandle handle, const xml::ApplySourceEditResult& result, bool emptied) {
+  const bool storesText =
+      handle.all_of<components::TextComponent>() || IsDescriptiveElement(handle) ||
+      handle.get<components::ElementTypeComponent>().type() == ElementType::Style;
+  if (storesText) {
+    if (result.applied && !result.diagnostic) {
+      components::ResetSelectorTextContent(handle);
+    }
+    return true;
+  }
+  if (emptied && result.applied) {
+    components::ResetSelectorTextContent(handle);
+    components::TreeMutation::InvalidateTextContentStyles(handle);
+  }
+  return !emptied;
+}
+
 /// Whether \p node is a `<title>`, `<desc>` or `<metadata>` element whose text the parser that
 /// built the document can parse again.
 bool CanReparseDescriptiveText(const xml::XMLNode& node) {
@@ -269,6 +290,16 @@ std::optional<ParseDiagnostic> ApplyTextValueChanged(EntityHandle handle, std::s
   return std::nullopt;
 }
 
+/// Whether \p handle has a stylesheet. A `<style>` that has none yet gets one, because the parser
+/// stores nothing for an empty `<style>`. An `<svg>` has the user agent stylesheet.
+bool EnsureStylesheet(EntityHandle handle) {
+  const auto* type = handle.try_get<components::ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::Style) {
+    (void)components::GetOrCreateStylesheet(handle);
+  }
+  return handle.all_of<components::StylesheetComponent>();
+}
+
 std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
                                                      const xml::XMLMutation& mutation,
                                                      std::span<const xml::XMLSourceDelta> deltas) {
@@ -296,7 +327,7 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
     return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
 
-  if (targetHandle->all_of<components::StylesheetComponent>() && targetNode.has_value()) {
+  if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
     return ApplyStylesheetValueChanged(*targetHandle, *targetNode, deltas);
   }
 
@@ -2831,7 +2862,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
   // `EntityHandle` conversions of `element.handle_` below don't fire the scoped-access assert
   // under ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
   result.scope = xml::ReparseScope::TextNode;
   if (!hasSourceStore()) {
@@ -2839,32 +2870,38 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   }
 
   std::optional<xml::XMLNode> elementNode = xml::XMLNode::TryCast(element.handle_);
-  if (!elementNode.has_value()) {
+  if (!elementNode.has_value() || !IsInSource(element.handle_)) {
     result.diagnostic = ParseDiagnostic::Error(
         "Cannot set text content on an element without XML source identity", FallbackRange());
     return result;
   }
 
-  // Text-only content: replacing the tracked text range under an element with
-  // element children (`<tspan>`) would splice only the leading chunk while the
-  // component mirror carries the full text. Callers that need the source
-  // mirrored clear element children first (the editor's SetTextContent flows
-  // do); otherwise the edit stays component-only, matching the pre-structured
-  // behavior, and is reported as unapplied without a diagnostic.
-  if (element.firstChild().has_value()) {
-    return result;
+  const EntityHandle handle = elementNode->entityHandle();
+  const bool hasChildElements = element.firstChild().has_value();
+  if (hasChildElements) {
+    // The edit removes the children, so refuse text that cannot take their place.
+    if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(handle, text.size())) {
+      result.diagnostic = ParseDiagnostic::Error(
+          std::move(*refusal), elementNode->getNodeLocation().value_or(FallbackRange()));
+      return result;
+    }
   }
 
-  result = xmlDocument().setElementText(*elementNode, text);
-  const EntityHandle handle = elementNode->entityHandle();
-  const bool typedText =
-      handle.all_of<components::TextComponent>() || IsDescriptiveElement(handle) ||
-      handle.get<components::ElementTypeComponent>().type() == ElementType::Style;
-  // This setter replaces all text; its parent-value receipt supersedes any old raw snapshot.
-  if (result.applied && !result.diagnostic && typedText) {
-    components::ResetSelectorTextContent(handle);
+  {
+    DetachedNodeCollectionDeferral collectionDeferral =
+        documentState_->deferDetachedNodeCollection();
+    result = xmlDocument().replaceElementContent(*elementNode, text);
+    if (DropReplacedText(handle, result, text.empty())) {
+      applyXMLMutations(result);
+    }
+    if (result.applied && hasChildElements) {
+      MarkChildRemoved(handle);
+    }
+    if (result.applied) {
+      mutation.access().bumpMutationRevision();
+    }
   }
-  applyXMLMutations(result);
+  components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;
 }
 

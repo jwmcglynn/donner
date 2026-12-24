@@ -256,6 +256,12 @@ To create an element from a tag name that is known only at run time, use
 element type as the parser, or an \ref donner::svg::SVGUnknownElement "SVGUnknownElement" for
 other names.
 
+#### Reading and changing text
+
+\ref donner::svg::SVGElement::textContent "SVGElement::textContent()" returns the text of an element
+and its descendants. \ref donner::svg::SVGElement::setTextContent "SVGElement::setTextContent()"
+replaces all children with text and updates the source of a parsed document.
+
 #### Changing classes
 
 To change individual names in the `class` attribute, use:

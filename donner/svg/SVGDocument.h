@@ -358,8 +358,8 @@ public:
    * the tree. Inserting it with \ref SVGElement::insertBefore, \ref SVGElement::appendChild or
    * \ref SVGElement::replaceChild below an element that is in the source writes it to the source.
    * Until then, a source edit that reads its parent's contents again removes it. Text that was set
-   * with \ref SVGTextContentElement::setTextContent before that is written too. For text that was
-   * appended, see \ref SVGTextContentElement::appendText.
+   * with \ref SVGElement::setTextContent before that is written too, unless it has characters that
+   * XML cannot hold. For appended text, see \ref SVGTextContentElement::appendText.
    *
    * Moving an element directly does not change \ref source either. If it is moved into an inserted
    * element that is written later, its text is in the source twice.
@@ -469,9 +469,12 @@ public:
    *
    * This is the DOM-side structured editing entry point for text-content writes: it replaces the
    * element's text through \ref donner::xml::XMLSourceStore so source deltas are emitted, then
-   * updates the parsed text of text-content and `<style>` elements to match. Only text-only
-   * content is edited: if the element has child elements (e.g. `<tspan>`), or the document has no
-   * source text, nothing changes and the result is unapplied without a diagnostic.
+   * updates the parsed text of text-content and `<style>` elements to match. It replaces everything
+   * between the tags of the element, including child elements such as `<tspan>`. If the document
+   * has no source text, nothing changes and the result is unapplied without a diagnostic. If only
+   * the element is not in the source, nothing changes either, and the result has a diagnostic.
+   *
+   * Use \ref SVGElement::setTextContent unless the source deltas are needed.
    *
    * @param element Element whose text content to replace.
    * @param text New text content (raw, unescaped). An empty string clears the content.

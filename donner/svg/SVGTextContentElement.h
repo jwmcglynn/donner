@@ -234,34 +234,11 @@ public:
   void appendText(std::string_view text);
 
   /**
-   * Replace this element's direct text content with @p text, discarding any
-   * existing direct text and intervening text chunks.
-   *
-   * This does not modify the source text; for a source-backed edit, use
-   * \ref SVGDocument::setElementTextContent. Text nodes that the XML tree has for this element are
-   * removed from the tree, and changing them afterwards has no effect on this element.
-   *
-   * If the element is removed and inserted again, the source gets the text that was changed last,
-   * here or in the XML tree. The later change replaces the text as a whole.
-   *
-   * @param text New text content.
-   */
-  void setTextContent(std::string_view text);
-
-  /**
    * Make sure that there is a direct-text chunk after the last child element.
    *
    * Inserting a child element already does this, so \ref appendText does not need a call to it.
    */
   void advanceTextChunk();
-
-  /**
-   * Get the raw text content concatenated from all direct child text nodes. Text inside child
-   * elements such as `<tspan>` is not included.
-   *
-   * @return Text content string.
-   */
-  RcString textContent() const;
 };
 
 }  // namespace donner::svg

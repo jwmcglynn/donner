@@ -165,6 +165,12 @@ bool TreeHoldsText(EntityHandle element) {
   return element.all_of<TextInTreeTag>() || HasRawTextChildren(element);
 }
 
+bool HasOnlyStoredText(EntityHandle element) {
+  return element.get<donner::components::TreeComponent>().firstChild() == entt::null &&
+         !element.any_of<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
+                         SelectorRejectedTextTag, TextInTreeTag>();
+}
+
 bool IsSelectorEmpty(const Registry& registry, Entity dataEntity,
                      css::SelectorTraversalBudget* budget) {
   if (!registry.valid(dataEntity)) {

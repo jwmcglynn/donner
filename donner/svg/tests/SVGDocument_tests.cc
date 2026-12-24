@@ -1536,6 +1536,19 @@ TEST(SVGDocument, StyleProjectionHandlesEmptyCssStyleElement) {
   EXPECT_EQ(style.cast<SVGStyleElement>().textContent(), "");
 }
 
+TEST(SVGDocument, WhitespaceInSvgElementCanBeEditedInTheSource) {
+  auto document =
+      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>\n<rect/><svg>\t<rect/></svg></svg>");
+
+  for (const std::string_view space : {"\n", "\t"}) {
+    SCOPED_TRACE(space == "\n" ? "root" : "nested");
+    const auto result = ReplaceInSource(document, space, "  ");
+
+    EXPECT_TRUE(result.applied);
+    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  }
+}
+
 TEST(SVGDocument, StyleProjectionRejectsElementChildren) {
   parser::SVGParser::Options options;
   options.disableUserAttributes = false;
@@ -2329,18 +2342,21 @@ TEST(SVGDocument, SourceBackedSetElementTextContentEmptyRemovesExistingTextNode)
   EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("")));
 }
 
-TEST(SVGDocument, SourceBackedSetElementTextContentWithElementChildrenStaysComponentOnly) {
+TEST(SVGDocument, SourceBackedSetElementTextContentReplacesChildElements) {
   auto document = ParseSVG(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label"><tspan>child</tspan></text></svg>)");
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">a<tspan>child</tspan>b</text></svg>)");
   SVGElement text = document.querySelector("#label").value();
 
   xml::ApplySourceEditResult result = document.setElementTextContent(text, "replacement");
 
-  EXPECT_FALSE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
+  EXPECT_TRUE(result.applied);
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(document.source(), testing::HasSubstr("<tspan>child</tspan>"));
-  EXPECT_EQ(text.entityHandle().get<components::TextComponent>().text, "");
+  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
+  EXPECT_THAT(result.sourceDeltas, testing::SizeIs(1));
+  EXPECT_THAT(
+      document.source(),
+      Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="label">replacement</text></svg>)"));
+  EXPECT_EQ(text.entityHandle().get<components::TextComponent>().text, "replacement");
 }
 
 TEST(SVGDocument, SourceBackedSetElementTextContentRejectsElementWithoutXmlIdentity) {
@@ -4659,7 +4675,7 @@ TEST(SVGDocument, SpanTypedIntoTextReachesTheDocument) {
       .sourceVersion = document.sourceVersion()});
 
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
-  EXPECT_THAT(text.cast<SVGTextElement>().textContent(), Eq("ab"));
+  EXPECT_THAT(text.cast<SVGTextElement>().textContent(), Eq("acb"));
   const SVGElement span = document.querySelector("tspan").value();
   EXPECT_THAT(span.parentElement(), Optional(text));
   EXPECT_THAT(span.cast<SVGTSpanElement>().textContent(), Eq("c"));
@@ -4718,6 +4734,16 @@ struct KeptTextCase {
 
 SVGElement ElementById(SVGDocument& document, std::string_view id) {
   return document.querySelector("#" + std::string(id)).value();
+}
+
+/// Change the text that a `<text>` or `<style>` element stores, but not its source.
+void SetStoredText(SVGDocument& document, std::string_view id) {
+  SVGElement element = ElementById(document, id);
+  if (element.isa<SVGStyleElement>()) {
+    element.cast<SVGStyleElement>().setContents("dom");
+  } else {
+    element.cast<SVGTextElement>().appendText("dom");
+  }
 }
 
 /// Remove `#e` and insert it into `#to`.
@@ -4795,8 +4821,7 @@ INSTANTIATE_TEST_SUITE_P(
                        element.cast<SVGTextElement>().appendText("!");
                        ElementById(document, "to").appendChild(element);
                      }},
-        KeptTextCase{"changed_before_removal", kMixedText,
-                     R"(<text id="e">new<tspan id="s"/><tspan/></text>)",
+        KeptTextCase{"changed_before_removal", kMixedText, R"(<text id="e">new</text>)",
                      [](SVGDocument& document) {
                        SVGElement element = ElementById(document, "e");
                        for (SVGElement span : element.querySelectorAll("tspan")) {
@@ -4853,8 +4878,26 @@ INSTANTIATE_TEST_SUITE_P(
                      R"(<g id="e"><rect fill="%"/><text id="s">new</text></g>)",
                      [](SVGDocument& document) {
                        ElementById(document, "s").cast<SVGTextElement>().setTextContent("dom");
+                       (void)ReplaceInSource(document, R"(<rect/><text id="s">dom</text>)",
+                                             R"(<rect fill="%"/><text id="s">new</text>)");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"appended_and_replaced_after_invalid_sibling",
+                     R"(<g id="e"><rect/><text id="s">old</text></g>)",
+                     R"(<g id="e"><rect fill="%"/><text id="s">new</text></g>)",
+                     [](SVGDocument& document) {
+                       SetStoredText(document, "s");
                        (void)ReplaceInSource(document, R"(<rect/><text id="s">old</text>)",
                                              R"(<rect fill="%"/><text id="s">new</text>)");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"style_replaced_after_invalid_sibling",
+                     R"(<g id="e"><rect/><style id="s">old</style></g>)",
+                     R"(<g id="e"><rect fill="%"/><style id="s">new</style></g>)",
+                     [](SVGDocument& document) {
+                       SetStoredText(document, "s");
+                       (void)ReplaceInSource(document, R"(<rect/><style id="s">old</style>)",
+                                             R"(<rect fill="%"/><style id="s">new</style>)");
                        RemoveAndInsert(document);
                      }},
         KeptTextCase{"text_deleted_in_source", R"(<text id="e">old</text>)", R"(<text id="e"/>)",
@@ -4866,7 +4909,7 @@ INSTANTIATE_TEST_SUITE_P(
                      R"(<text id="e"/>)",
                      [](SVGDocument& document) {
                        ElementById(document, "e").cast<SVGTextElement>().setTextContent("dom");
-                       (void)ReplaceInSource(document, "old", "");
+                       (void)ReplaceInSource(document, "dom", "");
                        RemoveAndInsert(document);
                      }},
         KeptTextCase{"changed_text_deleted_with_span_edit", R"(<text id="e">old</text>)",
@@ -4921,8 +4964,8 @@ struct CreatedContentCase {
 };
 
 /// Returns a \ref CreatedContentCase::insert function for \p T, which uses \p setter.
-template <typename T>
-auto InsertCreated(void (T::*setter)(std::string_view)) {
+template <typename T, typename Setter>
+auto InsertCreated(Setter setter) {
   return [setter](SVGDocument& document, std::string_view content, CreatedContentOrder order) {
     T element = T::Create(document);
     if (order != CreatedContentOrder::InsertThenSet) {
@@ -4952,8 +4995,8 @@ TEST_P(SVGDocumentCreatedContentTest, ContentIsKept) {
 
   EXPECT_THAT(testCase.insert(document, testCase.content, order), Eq(testCase.content));
 
-  // Content that is set after the insertion is not written to the source.
-  if (order != CreatedContentOrder::InsertThenSet) {
+  // `setContents` does not write to the source.
+  if (order != CreatedContentOrder::InsertThenSet || testCase.name != "style_contents") {
     EXPECT_THAT(document.source(), testing::HasSubstr(testCase.source));
   }
   const bool isStyle = testCase.source.starts_with("<style>");
@@ -4973,21 +5016,22 @@ std::string CreatedContentTestName(
 INSTANTIATE_TEST_SUITE_P(
     NewElements, SVGDocumentCreatedContentTest,
     testing::Combine(
-        testing::Values(CreatedContentCase{"style_contents", "rect { fill: lime }",
-                                           "<style>rect { fill: lime }</style>",
-                                           InsertCreated(&SVGStyleElement::setContents)},
-                        CreatedContentCase{"style_text_content", "rect { fill: lime }",
-                                           "<style>rect { fill: lime }</style>",
-                                           InsertCreated(&SVGStyleElement::setTextContent)},
-                        CreatedContentCase{
-                            "text", "hello", "<text>hello</text>",
-                            InsertCreated<SVGTextElement>(&SVGTextElement::setTextContent)},
-                        CreatedContentCase{"title", "hello", "<title>hello</title>",
-                                           InsertCreated(&SVGTitleElement::setTextContent)},
-                        CreatedContentCase{"desc", "hello", "<desc>hello</desc>",
-                                           InsertCreated(&SVGDescElement::setTextContent)},
-                        CreatedContentCase{"metadata", "hello", "<metadata>hello</metadata>",
-                                           InsertCreated(&SVGMetadataElement::setTextContent)}),
+        testing::Values(
+            CreatedContentCase{"style_contents", "rect { fill: lime }",
+                               "<style>rect { fill: lime }</style>",
+                               InsertCreated<SVGStyleElement>(&SVGStyleElement::setContents)},
+            CreatedContentCase{"style_text_content", "rect { fill: lime }",
+                               "<style>rect { fill: lime }</style>",
+                               InsertCreated<SVGStyleElement>(&SVGStyleElement::setTextContent)},
+            CreatedContentCase{"text", "hello", "<text>hello</text>",
+                               InsertCreated<SVGTextElement>(&SVGTextElement::setTextContent)},
+            CreatedContentCase{"title", "hello", "<title>hello</title>",
+                               InsertCreated<SVGTitleElement>(&SVGTitleElement::setTextContent)},
+            CreatedContentCase{"desc", "hello", "<desc>hello</desc>",
+                               InsertCreated<SVGDescElement>(&SVGDescElement::setTextContent)},
+            CreatedContentCase{
+                "metadata", "hello", "<metadata>hello</metadata>",
+                InsertCreated<SVGMetadataElement>(&SVGMetadataElement::setTextContent)}),
         testing::Values(CreatedContentOrder::SetThenInsert, CreatedContentOrder::InsertThenSet,
                         CreatedContentOrder::SetThenInsertInNewGroup)),
     CreatedContentTestName);
@@ -5126,7 +5170,7 @@ INSTANTIATE_TEST_SUITE_P(
             TextStateCase{"dom_then_source",
                           [](SVGDocument& document) {
                             SetText(document, "dom");
-                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
+                            ASSERT_THAT(ReplaceInSource(document, "dom", "new"), WasApplied());
                           },
                           "new"},
             TextStateCase{"source_then_dom",
@@ -5146,10 +5190,65 @@ INSTANTIATE_TEST_SUITE_P(
                             AddTreeText(document, "tree");
                             SetText(document, "dom");
                           },
-                          "dom"}),
+                          "dom"},
+            TextStateCase{"tree_then_old_text_in_dom",
+                          [](SVGDocument& document) {
+                            AddTreeText(document, "tree");
+                            SetText(document, "old");
+                          },
+                          "old"}),
         testing::Values("text", "title", "desc", "metadata", "style"),
         testing::Values(TextPlace::Parsed, TextPlace::Inserted, TextPlace::EditedInSource)),
     TextStateTestName);
+
+// The element stores text that the source does not have.
+INSTANTIATE_TEST_SUITE_P(
+    StoredStyle, SVGDocumentTextStateTest,
+    testing::Combine(
+        testing::Values(
+            TextStateCase{"stored", [](SVGDocument& document) { SetStoredText(document, "e"); },
+                          "dom"},
+            TextStateCase{"source_then_stored",
+                          [](SVGDocument& document) {
+                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
+                            SetStoredText(document, "e");
+                          },
+                          "dom"},
+            TextStateCase{"stored_then_source",
+                          [](SVGDocument& document) {
+                            SetStoredText(document, "e");
+                            ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
+                          },
+                          "new"}),
+        testing::Values("style"),
+        testing::Values(TextPlace::Parsed, TextPlace::Inserted, TextPlace::EditedInSource)),
+    TextStateTestName);
+
+INSTANTIATE_TEST_SUITE_P(StoredText, SVGDocumentTextStateTest,
+                         testing::Combine(testing::Values(TextStateCase{
+                                              "stored_then_source",
+                                              [](SVGDocument& document) {
+                                                SetStoredText(document, "e");
+                                                ASSERT_THAT(ReplaceInSource(document, "old", "new"),
+                                                            WasApplied());
+                                              },
+                                              "new"}),
+                                          testing::Values("text"),
+                                          testing::Values(TextPlace::Parsed, TextPlace::Inserted)),
+                         TextStateTestName);
+
+INSTANTIATE_TEST_SUITE_P(StoredThenEmptied, SVGDocumentTextStateTest,
+                         testing::Combine(testing::Values(TextStateCase{
+                                              "stored_then_source_emptied",
+                                              [](SVGDocument& document) {
+                                                SetStoredText(document, "e");
+                                                ASSERT_THAT(ReplaceInSource(document, "old", ""),
+                                                            WasApplied());
+                                              },
+                                              ""}),
+                                          testing::Values("text", "style"),
+                                          testing::Values(TextPlace::Inserted)),
+                         TextStateTestName);
 
 /// Changes to a `<text>` whose XML tree has the text "old", and the text that is written.
 class SVGDocumentTextInTreeTest : public testing::TestWithParam<TextStateCase> {};
@@ -5177,6 +5276,12 @@ INSTANTIATE_TEST_SUITE_P(
         TextStateCase{"dom_then_markup_in_source",
                       [](SVGDocument& document) {
                         SetText(document, "dom");
+                        ASSERT_THAT(ReplaceInSource(document, "dom", "a<tspan/>b"), WasApplied());
+                      },
+                      ">a<tspan/>b</text>"},
+        TextStateCase{"stored_then_markup_in_source",
+                      [](SVGDocument& document) {
+                        SetStoredText(document, "e");
                         ASSERT_THAT(ReplaceInSource(document, "old", "a<tspan/>b"), WasApplied());
                       },
                       ">a<tspan/>b</text>"},
@@ -5186,10 +5291,23 @@ INSTANTIATE_TEST_SUITE_P(
                         ASSERT_THAT(ReplaceInSource(document, "\"e\">", "\"e\">new "),
                                     WasApplied());
                       },
+                      ">new dom</text>"},
+        TextStateCase{"stored_then_text_added_with_tag_end",
+                      [](SVGDocument& document) {
+                        SetStoredText(document, "e");
+                        ASSERT_THAT(ReplaceInSource(document, "\"e\">", "\"e\">new "),
+                                    WasApplied());
+                      },
                       ">new old</text>"},
         TextStateCase{"tree_removal",
                       [](SVGDocument& document) { XmlElement(document).firstChild()->remove(); },
                       "/>"},
+        TextStateCase{"tree_removal_then_old_text_in_dom",
+                      [](SVGDocument& document) {
+                        XmlElement(document).firstChild()->remove();
+                        SetText(document, "old");
+                      },
+                      ">old</text>"},
         TextStateCase{"append_nothing_then_value_of_held_node",
                       [](SVGDocument& document) {
                         xml::XMLNode held = XmlElement(document).firstChild().value();
@@ -5210,7 +5328,7 @@ TEST(SVGDocument, RemovedElementHasNoTextAfterItsDeletionInTheSource) {
       if (changedInDom) {
         SetText(document, "dom");
       }
-      (void)ReplaceInSource(document, "old", "");
+      (void)ReplaceInSource(document, changedInDom ? "dom" : "old", "");
 
       RemoveAndInsert(document);
 
@@ -5292,8 +5410,8 @@ TEST(SVGDocument, AppendedTextKeepsTextNodesOfTheTree) {
   }
 }
 
-// The XML tree has no text after setTextContent, so it does not match the source. The move keeps
-// the children anyway. Elements that were created behave like parsed ones.
+// setTextContent takes the text out of the tree, so the move has to match the children by their
+// source ranges. Elements that were created behave like parsed ones.
 TEST(SVGDocument, MoveAfterSetTextContentKeepsChildrenWithoutId) {
   for (const bool created : {false, true}) {
     SCOPED_TRACE(created ? "created" : "parsed");
@@ -5314,7 +5432,7 @@ TEST(SVGDocument, MoveAfterSetTextContentKeepsChildrenWithoutId) {
     ElementById(document, "to").appendChild(rect.parentElement().value());
 
     EXPECT_THAT(document.source(),
-                testing::HasSubstr("<g id='to'><g><rect/><text>a</text></g></g>"));
+                testing::HasSubstr("<g id='to'><g><rect/><text>b</text></g></g>"));
     EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
   }
 }
@@ -5399,7 +5517,7 @@ TEST(SVGDocument, TextDeletedInDocumentWithEntitiesDoesNotComeBack) {
 TEST(SVGDocument, RefusedEditsOfElementWithoutSourceTextKeepDomText) {
   auto document = ParseSVG(
       "<svg xmlns='http://www.w3.org/2000/svg'><text id='e' x='1'></text><g id='to'/></svg>");
-  SetText(document, "dom");
+  SetStoredText(document, "e");
   (void)ReplaceInSource(document, "='1'", "");
   (void)document.replaceElementTextSpans(
       ElementById(document, "e"),

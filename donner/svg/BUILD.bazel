@@ -45,6 +45,8 @@ donner_cc_library(
         "ComputedGeometryQuery.h",
         "DonnerController.cc",
         "ElementFactory.cc",
+        "ElementText.cc",
+        "ElementText.h",
         "FilterAttributes.cc",
         "FilterAttributes.h",
         "SVGAElement.cc",

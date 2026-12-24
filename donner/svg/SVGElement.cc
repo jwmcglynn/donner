@@ -19,6 +19,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/ElementText.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/UseReference.h"
@@ -1671,6 +1672,77 @@ void SVGElement::remove() {
   }
 
   components::TreeMutation::Remove(handle_);
+}
+
+namespace {
+
+/// Whether the source between the tags of \p node is \p text and nothing else.
+bool SourceContentIsText(const xml::XMLNode& node, std::string_view source, std::string_view text) {
+  const std::optional<SourceRange> opening = node.getOpeningTagLocation();
+  const std::optional<SourceRange> closing = node.getClosingTagLocation();
+  if (!closing.has_value()) {
+    return text.empty();
+  }
+  if (!opening.has_value() || !opening->end.offset.has_value() ||
+      !closing->start.offset.has_value() || *opening->end.offset > *closing->start.offset ||
+      *closing->start.offset > source.size()) {
+    return false;
+  }
+  const std::size_t start = *opening->end.offset;
+  const std::optional<RcString> escaped = xml::EscapeTextContent(text);
+  return escaped.has_value() &&
+         source.substr(start, *closing->start.offset - start) == std::string_view(*escaped);
+}
+
+/// Whether an insertion of \p element would write \p text and nothing else, if the element stores
+/// \p text. The parser takes text out of the tree, so an empty tree does not mean that the text was
+/// removed there.
+bool TreeContentIsText(EntityHandle element, const RcString& text) {
+  const Entity child = element.get<donner::components::TreeComponent>().firstChild();
+  if (child == entt::null) {
+    return text.empty() || !components::TreeHoldsText(element);
+  }
+  const auto node = xml::XMLNode::TryCast(EntityHandle(*element.registry(), child));
+  return node.has_value() && node->type() == xml::XMLNode::Type::Data && node->value() == text &&
+         !node->nextSibling().has_value();
+}
+
+}  // namespace
+
+RcString SVGElement::textContent() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  return RcString(details::ReadTextContent(handle_.resolve()));
+}
+
+Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
+  SVGDocument document = ownerDocument();
+  // Combines the source edit and the tree change into one revision.
+  DocumentMutationBatch batch(*document.handle());
+  const EntityHandle element = handle_.resolve();
+  if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(element, text.size())) {
+    return Unexpected(DomError{DomErrorType::OperationError, std::move(*refusal)});
+  }
+
+  // The text can refer to the source or to text that this call replaces.
+  const RcString newText(text);
+  const bool inSource = document.hasSourceStore() && SVGDocument::IsInSource(handle_);
+  if (inSource) {
+    const xml::XMLNode node = xml::XMLNode::TryCast(handle_).value();
+    if (!SourceContentIsText(node, document.source(), newText)) {
+      const xml::ApplySourceEditResult result = document.setElementTextContent(*this, newText);
+      if (result.diagnostic.has_value()) {
+        return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
+      }
+    }
+  }
+  if ((inSource ? TreeContentIsText(element, newText) : components::HasOnlyStoredText(element)) &&
+      textContent() == newText) {
+    return {};
+  }
+
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  details::ReplaceContentWithText(element, newText);
+  return {};
 }
 
 std::optional<SVGElement> SVGElement::querySelector(std::string_view str) {
