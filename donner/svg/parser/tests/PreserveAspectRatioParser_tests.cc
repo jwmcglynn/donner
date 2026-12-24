@@ -32,6 +32,20 @@ TEST(PreserveAspectRatioParser, SurroundingWhitespace) {
               ParseErrorIs("End of attribute expected"));
 }
 
+TEST(PreserveAspectRatioParser, CommentsAndEscapes) {
+  const auto isNoneSlice = ParseResultIs(PreserveAspectRatio{Align::None, MeetOrSlice::Slice});
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("/* a */none/**/slice/**/"), isNoneSlice);
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("none slice /* open"), isNoneSlice);
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("n\\6f ne \\73 lice"), isNoneSlice);
+
+  // The escape is a space inside one identifier.
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("none\\20slice"),
+              ParseErrorIs("Invalid align: 'none\\20slice'"));
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("none, slice"),
+              ParseErrorIs("Invalid meetOrSlice: ','"));
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("/**/invalid"), ParseErrorRange(4, 11));
+}
+
 TEST(PreserveAspectRatioParser, BadToken) {
   EXPECT_THAT(PreserveAspectRatioParser::Parse("noneslice"),
               ParseErrorIs("Invalid align: 'noneslice'"));

@@ -47,6 +47,16 @@ TEST(ViewBoxParser, SurroundingWhitespace) {
   EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1\v"), ParseErrorIs("Expected end of string"));
 }
 
+TEST(ViewBoxParser, Comments) {
+  const auto isUnitBox = ParseResultIs(Box2d({0, 0}, {1, 1}));
+  EXPECT_THAT(ViewBoxParser::Parse("/* a */0/**/0/* , */1,/**/1/**/"), isUnitBox);
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1 /* open"), isUnitBox);
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1 /*/ 2 */"), isUnitBox);
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1 / 2"), ParseErrorIs("Expected end of string"));
+  // Offsets count the comment.
+  EXPECT_THAT(ViewBoxParser::Parse("/**/0 0 1 1 more"), ParseErrorRange(11, 12));
+}
+
 TEST(ViewBoxParser, ExtraData) {
   EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1 more"), ParseErrorIs("Expected end of string"));
 }

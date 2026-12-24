@@ -409,6 +409,16 @@ TEST(RendererAnimation, PolygonPointAnimationRendersAndReverts) {
               testing::StartsWith("@@@@............"));
 }
 
+TEST(RendererAnimation, AnimatedPointsAcceptComments) {
+  auto document = parseAnimated(R"svg(
+    <polygon points="0 0 4 0 4 16 0 16" fill="black">
+      <set attributeName="points" to="0/**/0 8 0 8 16 0 16/**/" dur="2s"/>
+    </polygon>)svg");
+  document.setTime(1);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@@@@@........"));
+}
+
 TEST(RendererAnimation, SecureStaticDoesNotEvaluateAnimation) {
   parser::SVGParser::Options options;
   SVGDocument::Settings settings;
