@@ -31,7 +31,7 @@ concept ListParserItemCallback =
  * An item is one CSS component value (https://www.w3.org/TR/css-syntax-3/#component-value), so:
  * - A function such as `calc(1px + 2px)` is one item.
  * - Items need no separator when CSS reads them as separate tokens, as in `10-5`.
- * - Comments are ignored. An unterminated comment between two items runs to the end of the list.
+ * - Comments are ignored. An unclosed comment runs to the end of the list.
  *
  * Invalid syntax (returns an error):
  * - Empty items (e.g., `item1,,item2`)
@@ -71,12 +71,8 @@ public:
 
     while (!tokenizer.isEOF()) {
       css::Token token = tokenizer.next();
-      if (token.is<css::Token::Whitespace>() || token.is<css::Token::EofToken>()) {
+      if (token.is<css::Token::Whitespace>() || css::parser::details::isEndOfInput(token)) {
         continue;
-      }
-
-      if (IsUnterminatedComment(token)) {
-        break;
       }
 
       const FileOffset offset = token.offset();
@@ -109,13 +105,6 @@ public:
       return ParseDiagnostic::Error("Unexpected trailing comma", *pendingComma);
     }
     return std::nullopt;
-  }
-
-private:
-  /// Whether \p token is a comment that runs to the end of the input.
-  static bool IsUnterminatedComment(const css::Token& token) {
-    const auto* error = token.tryGet<css::Token::ErrorToken>();
-    return error && error->type == css::Token::ErrorToken::Type::EofInComment;
   }
 };
 

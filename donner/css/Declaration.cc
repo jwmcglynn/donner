@@ -185,7 +185,7 @@ bool CloseRecoveredToken(std::span<const ComponentValue> values, const Declarati
     return repaired;
   }
   switch (error->type) {
-    case Token::ErrorToken::Type::EofInComment: result.suffix += "*/"; return true;
+    case Token::ErrorToken::Type::EofInComment: return false;  // See AuthoredLayout::endsInComment.
     case Token::ErrorToken::Type::EofInUrl:
       if (HasDanglingEscape(spelling)) {
         result.suffix += "fffd";
@@ -209,7 +209,9 @@ bool CloseRecoveredConstructs(std::span<const ComponentValue> values,
   }
   const auto& value = values.back().value;
   if (std::holds_alternative<Token>(value)) {
-    return CloseRecoveredToken(values, declaration, spelling, result);
+    // A token before a comment is complete.
+    return !declaration.authored.endsInComment &&
+           CloseRecoveredToken(values, declaration, spelling, result);
   }
   if (const auto* function = std::get_if<Function>(&value)) {
     bool repaired = CloseRecoveredConstructs(function->values, declaration, spelling, result);
@@ -239,6 +241,9 @@ bool CloseRecoveredConstructs(std::span<const ComponentValue> values,
 StyleDeclarationEofClosure closeStyleDeclarationAtEof(const Declaration& declaration,
                                                       std::string_view spelling) {
   StyleDeclarationEofClosure closure;
+  if (declaration.authored.endsInComment) {
+    closure.suffix = "*/";
+  }
   CloseRecoveredConstructs(declaration.values, declaration, spelling, closure);
   return closure;
 }

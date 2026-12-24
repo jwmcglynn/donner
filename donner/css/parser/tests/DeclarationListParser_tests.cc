@@ -192,6 +192,24 @@ TEST(DeclarationListParser, BoundsAggregateInlineComponentValuesAndAtRules) {
   EXPECT_EQ(atRuleStats.componentValues, DeclarationListParser::kMaximumComponentValues);
 }
 
+/// The end of the input closes a comment, which changes neither the declaration nor the list.
+TEST(DeclarationListParser, EndOfInputClosesComments) {
+  for (const std::string_view comment : {"/* x", "/* x */"}) {
+    SCOPED_TRACE(comment);
+    const auto parse = [&](std::string_view text) {
+      return DeclarationListParser::Parse(std::string(text) + std::string(comment));
+    };
+    EXPECT_THAT(parse("name: value "),
+                ElementsAre(DeclarationIs("name", ElementsAre(TokenIsIdent("value")))));
+    EXPECT_THAT(parse("name: value; "),
+                ElementsAre(DeclarationIs("name", ElementsAre(TokenIsIdent("value")))));
+    EXPECT_THAT(parse("name: value !important "),
+                ElementsAre(DeclarationIs("name", ElementsAre(TokenIsIdent("value")), true)));
+    EXPECT_THAT(parse("@rule "),
+                ElementsAre(AtRuleIs("rule", ElementsAre(TokenIsWhitespace(" ")))));
+  }
+}
+
 TEST(DeclarationListParser, IncompleteTokensHaveNoEditableValueOrDeclarationRange) {
   for (const std::string_view source :
        {"--x: red /* unfinished", "--x: url(#paint", "--x: \"unfinished", "--x: var(--o, red"}) {

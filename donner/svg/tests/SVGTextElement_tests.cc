@@ -230,16 +230,16 @@ TEST_P(PositioningListTokensTest, SplitsLikeCss) {
 
 INSTANTIATE_TEST_SUITE_P(
     Values, PositioningListTokensTest,
-    testing::Values(PositioningListCase{"10-5", {10, -5}},
-                    PositioningListCase{"30 10-5", {30, 10, -5}},
-                    PositioningListCase{"10+5", {10, 5}}, PositioningListCase{"1.5.5", {1.5, 0.5}},
-                    PositioningListCase{"1e1-5", {10, -5}},
-                    PositioningListCase{"calc(1)-5", {1, -5}},
-                    PositioningListCase{"1/**/2 /* ) , */ 3", {1, 2, 3}},
-                    PositioningListCase{"calc(1 /* ) */ + 2) 4", {3, 4}},
-                    PositioningListCase{"10 /* note", {10}}, PositioningListCase{"/* note", {}},
-                    PositioningListCase{"10--5", {}}, PositioningListCase{"10-5x", {}},
-                    PositioningListCase{"10-", {}}, PositioningListCase{"1) 2", {}}));
+    testing::Values(
+        PositioningListCase{"10-5", {10, -5}}, PositioningListCase{"30 10-5", {30, 10, -5}},
+        PositioningListCase{"10+5", {10, 5}}, PositioningListCase{"1.5.5", {1.5, 0.5}},
+        PositioningListCase{"1e1-5", {10, -5}}, PositioningListCase{"calc(1)-5", {1, -5}},
+        PositioningListCase{"1/**/2 /* ) , */ 3", {1, 2, 3}},
+        PositioningListCase{"calc(1 /* ) */ + 2) 4", {3, 4}},
+        PositioningListCase{"10 /* note", {10}}, PositioningListCase{"calc(1 + 2 /* note", {3}},
+        PositioningListCase{"/* note", {}}, PositioningListCase{"10--5", {}},
+        PositioningListCase{"10-5x", {}}, PositioningListCase{"10-", {}},
+        PositioningListCase{"1) 2", {}}));
 
 /// @test A unit can contain an escape, and a number out of range becomes the largest one.
 TEST(SVGTextElementTests, EscapesAndLargeNumbersInPositioningLists) {

@@ -268,6 +268,7 @@ Token Tokenizer::next() {
   }
 
   if (auto errorToken = consumeComments()) {
+    endedInComment_ = true;
     return token<Token::ErrorToken>(remaining_.size(), errorToken.value());
   }
 

@@ -242,6 +242,28 @@ TEST(SVGRectElementTests, InvalidWidthHeightPreservesEarlierValidCssLength) {
   EXPECT_THAT(fragment->computedHeight(), LengthIs(60, Lengthd::Unit::Px));
 }
 
+/// CSS Syntax 3 section 4.3.2: the end of the input closes a comment, and the value before it
+/// applies.
+TEST(SVGRectElementTests, EndOfInputClosesComments) {
+  for (const auto& [value, expected] : {
+           std::pair<std::string, double>{"10px /* x", 10},
+           std::pair<std::string, double>{"calc(1px + 2px /* x", 3},
+           std::pair<std::string, double>{"calc(1px /* a */", 1},
+           std::pair<std::string, double>{"min(4px, 2px /* x", 2},
+       }) {
+    for (const std::string& rect : {
+             "<rect width=\"7\" style=\"width: " + value + "\"/>",
+             "<rect width=\"" + value + "\"/>",
+             "<rect width=\"7\"/><style>rect { width: " + value + "</style>",
+         }) {
+      SCOPED_TRACE(rect);
+      SVGDocument document = instantiateSubtree(rect);
+      EXPECT_THAT(document.querySelector("rect")->cast<SVGRectElement>().computedWidth(),
+                  LengthIs(expected, Lengthd::Unit::Px));
+    }
+  }
+}
+
 TEST(SVGRectElementTests, CssAutoWidthAndHeightResolveToZeroAndDoNotRender) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(R"svg(

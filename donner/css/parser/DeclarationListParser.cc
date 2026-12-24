@@ -73,15 +73,23 @@ struct ParseUntilSemicolonOrEOF {
   }
 
   bool isEOF() const {
-    return eof_ || next_.template isToken<Token::Semicolon>() ||
-           next_.template isToken<Token::EofToken>();
+    return eof_ || next_.template isToken<Token::Semicolon>() || nextEndsInput();
   }
 
   std::optional<std::size_t> terminatorOffset() const {
-    return !eof_ && isEOF() ? next_.offset().offset : std::nullopt;
+    return !eof_ && next_.template isToken<Token::Semicolon>() ? next_.offset().offset
+                                                               : std::nullopt;
   }
 
 private:
+  bool nextEndsInput() const {
+    if constexpr (std::is_same_v<ItemType, Token>) {
+      return details::isEndOfInput(next_.value);
+    } else {
+      return false;  // Component values do not hold the end of the input.
+    }
+  }
+
   T& tokenizer_;
   Item next_;
   bool eof_ = false;
@@ -142,6 +150,11 @@ std::optional<Declaration> parseDeclarationGeneric(
   }
 }
 
+bool IsBetweenDeclarations(const Token& token) {
+  return token.is<Token::Whitespace>() || token.is<Token::Semicolon>() ||
+         details::isEndOfInput(token);
+}
+
 class DeclarationListParserImpl {
 public:
   DeclarationListParserImpl(std::string_view str,
@@ -168,7 +181,7 @@ public:
         if (!aggregateBudget_.resourceLimitExceeded()) {
           result.emplace_back(std::move(atRule));
         }
-      } else if (token.is<Token::Whitespace>() || token.is<Token::Semicolon>()) {
+      } else if (IsBetweenDeclarations(token)) {
         // Skip.
       } else {
         details::DeclarationTokenTokenizer declarationTokenizer(tokenizer_, &aggregateBudget_);
@@ -218,7 +231,7 @@ public:
         // In this case we ignore the result since only declarations are desired.
         std::ignore = consumeAtRule(tokenizer_, std::move(token.get<Token::AtKeyword>()),
                                     ParseMode::Discard, &aggregateBudget_);
-      } else if (token.is<Token::Whitespace>() || token.is<Token::Semicolon>()) {
+      } else if (IsBetweenDeclarations(token)) {
         // Skip.
       } else {
         appendAuthoredDeclaration(std::move(token), source, spellings, result);
@@ -249,6 +262,10 @@ private:
         parseDeclarationGeneric(declarationTokenizer, std::move(token), &aggregateBudget_,
                                 spellings ? &terminator : nullptr);
     if (maybeDeclaration.has_value()) {
+      if (tokenizer_.endedInComment()) {
+        maybeDeclaration->authored.endsInComment = true;
+        maybeDeclaration->authored.end = 0;  // An incomplete declaration has no editable range.
+      }
       if (spellings) {
         const auto start = *maybeDeclaration->sourceOffset.offset;
         spellings->push_back(source.substr(start, terminator.value_or(source.size()) - start));

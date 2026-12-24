@@ -40,6 +40,22 @@ TEST(ValueParser, SupportsComments) {
   EXPECT_THAT(ValueParser::Parse("/*comment*/red"), ElementsAre(TokenIsIdent("red")));
 }
 
+/// The end of the input closes a comment and every function and block around it, and leaves no
+/// value.
+TEST(ValueParser, EndOfInputClosesComments) {
+  EXPECT_THAT(ValueParser::Parse("/* x"), ElementsAre());
+  EXPECT_THAT(ValueParser::Parse("red /* x"), ElementsAre(TokenIsIdent("red")));
+  EXPECT_THAT(ValueParser::Parse("f(red/* x"),
+              ElementsAre(FunctionIs("f", ElementsAre(TokenIsIdent("red")))));
+  EXPECT_THAT(ValueParser::Parse("f(red/* x */"),
+              ElementsAre(FunctionIs("f", ElementsAre(TokenIsIdent("red")))));
+  EXPECT_THAT(ValueParser::Parse("[red/* x"),
+              ElementsAre(SimpleBlockIsSquare(ElementsAre(TokenIsIdent("red")))));
+  EXPECT_THAT(ValueParser::Parse("[f(red/* x */"),
+              ElementsAre(SimpleBlockIsSquare(
+                  ElementsAre(FunctionIs("f", ElementsAre(TokenIsIdent("red")))))));
+}
+
 TEST(ValueParser, Selector) {
   // Due to a quirk of CSS error handling, this is valid. If we reach the EOF before we reach an end
   // token when parsing a simple block, it is a parser error but the block is returned.

@@ -31,22 +31,6 @@ std::vector<ComponentValue> consumeComponentValueList(std::string_view css) {
   return details::parseListOfComponentValues(tokenizer);
 }
 
-std::vector<ComponentValue> removeUntestedTokens(const std::vector<ComponentValue>& vec) {
-  std::vector<ComponentValue> result;
-  for (const auto& cv : vec) {
-    if (const Token* token = std::get_if<Token>(&cv.value)) {
-      if (token->is<Token::ErrorToken>() &&
-          token->get<Token::ErrorToken>().type == Token::ErrorToken::Type::EofInComment) {
-        continue;
-      }
-    }
-
-    result.push_back(cv);
-  }
-
-  return result;
-}
-
 // Forward declaration.
 nlohmann::json componentValueToJson(const ComponentValue& value);
 
@@ -301,7 +285,7 @@ TEST(CssParsingTests, ComponentValueList) {
     SCOPED_TRACE(testing::Message() << "CSS: " << css);
 
     nlohmann::json componentValueList = nlohmann::json::array();
-    for (const auto& componentValue : removeUntestedTokens(consumeComponentValueList(css))) {
+    for (const auto& componentValue : consumeComponentValueList(css)) {
       componentValueList.push_back(componentValueToJson(componentValue));
     }
 
