@@ -997,6 +997,18 @@ INSTANTIATE_TEST_SUITE_P(
     Combine(ValuesIn(getTestsInCategory(
                 "painting/stroke",
                 {
+                    // Each curve ends in a very tight bend. The bend belongs to the curve, so the
+                    // stroke-linejoin does not apply there and the outside is round. At 10, 45 and
+                    // 80 degrees, the edge of the widest stroke is 10.0, 9.9 and 10.0 units from
+                    // the end of the curve in Chromium 159, with any join, and on Geode. In the
+                    // vendored image it is 8.7, 7.1 and 8.7, like the bevel of a real corner.
+                    // TinySkia draws that bevel too (#3589); see the golden README.
+                    {"control-points-clamping-1.svg",
+                     Params().withGeodeGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/geode/"
+                         "painting_stroke_control-points-clamping-1.png",
+                         "Reference disagreement: the outside of a tight bend inside a curve is "
+                         "round, as in Chromium, and has no bevel join")},
                     // SVG uses glyph cells for a text element's object bounding box. The
                     // vendored images use ink extents; the Firefox references use glyph cells.
                     {"linear-gradient-on-text.svg",
