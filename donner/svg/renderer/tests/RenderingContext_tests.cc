@@ -1674,6 +1674,55 @@ TEST_F(RenderingContextTest, StrokeHitAreaOfZeroLengthSubpathsIsTheirCaps) {
   }
 }
 
+TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
+  struct TestCase {
+    std::string_view shape;
+    Vector2d inside;
+    Vector2d outside;
+  };
+  const TestCase kCases[] = {
+      // A wide stroke.
+      {R"svg(<path d="M 60 100 H 140" stroke-width="60"/>)svg", {100, 129.5}, {100, 130.5}},
+      // A long miter, whose tip is at y = 39.75, and the same corner beveled at its limit.
+      {R"svg(<path d="M 90 190 L 100 90 L 110 190" stroke-width="10" stroke-miterlimit="20"/>)svg",
+       {100, 42},
+       {100, 39}},
+      {R"svg(<path d="M 90 190 L 100 90 L 110 190" stroke-width="10" stroke-miterlimit="4"/>)svg",
+       {100, 90},
+       {100, 85}},
+      // Subpaths without length.
+      {R"svg(<path d="M 100 100 L 100 100" stroke-width="60" stroke-linecap="square"/>)svg",
+       {129.5, 129.5},
+       {130.5, 100}},
+      {R"svg(<path d="M 100 100 L 100 100" stroke-width="60" stroke-linecap="round"/>)svg",
+       {129, 100},
+       {129, 129}},
+      // Strokes that a transform scales.
+      {R"svg(<path d="M 6 10 H 14" stroke-width="4" transform="scale(10)"/>)svg",
+       {100, 119.5},
+       {100, 120.5}},
+      {R"svg(<path d="M 2 2 L 2 2" stroke-width="1.2" stroke-linecap="round" transform="scale(50)"/>)svg",
+       {129, 100},
+       {131, 100}},
+  };
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.shape);
+    auto document = ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="none" stroke="black">)" +
+        std::string(testCase.shape) + "</svg>");
+    RenderingContext ctx(document.registry());
+    const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
+    const auto rectangleHits = [&](const Vector2d& point) {
+      return ctx.matchesRect(path, Box2d(point, point + Vector2d(1e-3, 1e-3)), Transform2d(),
+                             RectMatch::Intersects);
+    };
+    EXPECT_THAT(ctx.findIntersecting(testCase.inside), Eq(path));
+    EXPECT_THAT(rectangleHits(testCase.inside), testing::IsTrue());
+    EXPECT_THAT(ctx.findIntersecting(testCase.outside), Eq(Entity(entt::null)));
+    EXPECT_THAT(rectangleHits(testCase.outside), testing::IsFalse());
+  }
+}
+
 TEST_F(RenderingContextTest, PointerEventsHitUnpaintedStrokeUnlessPaintIsRequired) {
   const auto hitsAt = [this](std::string_view pointerEvents, const Vector2d& point) {
     auto document = ParseSVG(R"svg(
