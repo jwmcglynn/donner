@@ -151,10 +151,10 @@ bool ParsesValue(AttributeReader reader, std::string_view value) {
 
 /// Visit the ids one attribute names. @return false if @p visit stopped the walk.
 bool VisitAttributeFragments(AttributeReader reader, const xml::XMLQualifiedNameRef& name,
-                             std::string_view value, const FragmentVisitor& visit,
+                             const RcString& value, const FragmentVisitor& visit,
                              ScanBudget& budget) {
   switch (reader) {
-    case AttributeReader::Href: return VisitReference(RcString(value), visit);
+    case AttributeReader::Href: return VisitReference(value, visit);
     case AttributeReader::Timing: return VisitTimingFragments(value, visit);
     case AttributeReader::Css: return VisitCssAttributeFragments(name, value, visit, budget);
     case AttributeReader::None: return true;
@@ -180,7 +180,7 @@ bool VisitElementAttributeFragments(const svg::SVGElement& element, const Fragme
     if (!budget.chargeBytes(value->size())) {
       return true;  // The exhausted budget reports the scan incomplete.
     }
-    if (!VisitAttributeFragments(reader, name, value->str(), visit, budget)) {
+    if (!VisitAttributeFragments(reader, name, *value, visit, budget)) {
       return false;
     }
   }

@@ -58,9 +58,9 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
  *   adds references that come from stylesheet rules. An inherited value counts once, on the
  *   element where it differs from its parent.
  *
- * Each dependent element counts once, however many references it holds. Animation value lists
- * (`values`, `from`, `to`, `by`) that hold `url(#id)` are not read: the engine keeps them as
- * unparsed text, and this scan does not search raw text.
+ * Each dependent element counts once, however many references it holds. Animation values
+ * (`values`, `from`, `to`, `by`) that hold `url(#id)`, or a plain `#id` for an animated `href`, are
+ * not read: the engine keeps them as unparsed text, and this scan does not search raw text.
  *
  * @param document Document that owns every element in @p removed.
  * @param removed Roots of the subtrees that would be removed.
