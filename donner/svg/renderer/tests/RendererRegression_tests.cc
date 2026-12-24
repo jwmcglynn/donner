@@ -67,22 +67,6 @@ using test::PixelAt;
 
 using Params = ImageComparisonParams;
 
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
-/// cannot be compared, for example because their sizes differ.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 std::filesystem::path ResvgResourceRoot() {
   return Runfiles::instance().Rlocation("third_party/resvg-test-suite/");
 }
@@ -1320,51 +1304,79 @@ TEST_F(RendererRegressionTests, MarkerWithZeroSizeViewBoxDrawsNothing) {
 struct ViewBoxHost {
   const char* name;
   /// 64x64 document that draws blue content through `#target`, with `$` in place of its viewBox.
-  /// Always a string literal, so the view never dangles.
+  /// Like the other views here, always a string literal.
   std::string_view svg;
+  /// Content of a 64x64 document that draws the same without a viewBox on `#target`.
+  std::string_view unscaled;
+  /// Content of a 64x64 document that draws the same with `viewBox="0 0 10 10"` on `#target`.
+  std::string_view scaled;
 };
 
 constexpr ViewBoxHost kViewBoxHosts[] = {
     {"root", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" id="target" $
                         style="background-color: yellow">
-                     <rect width="10" height="10" fill="blue"/></svg>)svg"},
+                     <rect width="10" height="10" fill="blue"/></svg>)svg",
+     R"svg(<rect width="64" height="64" fill="yellow"/>
+             <rect width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect width="64" height="64" fill="blue"/>)svg"},
     {"nested_svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
                            <svg id="target" width="40" height="40" $>
                              <rect width="10" height="10" fill="blue"/>
-                             <text y="8" font-size="8">x</text></svg></svg>)svg"},
+                             <text y="8" font-size="8">x</text></svg></svg>)svg",
+     R"svg(<rect width="10" height="10" fill="blue"/><text y="8" font-size="8">x</text>)svg",
+     R"svg(<g transform="scale(4)"><rect width="10" height="10" fill="blue"/>
+             <text y="8" font-size="8">x</text></g>)svg"},
     {"used_svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
                          <defs><svg id="target" width="40" height="40" $>
                            <rect width="10" height="10" fill="blue"/></svg></defs>
-                         <use href="#target"/></svg>)svg"},
+                         <use href="#target"/></svg>)svg",
+     R"svg(<rect width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect width="40" height="40" fill="blue"/>)svg"},
     {"symbol", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
                        <symbol id="target" $><rect width="10" height="10" fill="blue"/></symbol>
-                       <use href="#target" width="40" height="40"/></svg>)svg"},
+                       <use href="#target" width="40" height="40"/></svg>)svg",
+     R"svg(<rect width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect width="40" height="40" fill="blue"/>)svg"},
     {"pattern", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
                         <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
                           <rect width="10" height="10" fill="blue"/></pattern>
-                        <rect width="64" height="64" fill="url(#target)"/></svg>)svg"},
+                        <rect width="64" height="64" fill="url(#target)"/></svg>)svg",
+     R"svg(<path d="M0 0h10v10H0zM40 0h10v10H40zM0 40h10v10H0zM40 40h10v10H40z" fill="blue"/>)svg",
+     R"svg(<rect width="64" height="64" fill="blue"/>)svg"},
     {"pattern_stroke",
      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
              <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
                <rect width="10" height="10" fill="blue"/></pattern>
-             <path d="M0 32H64" stroke-width="20" stroke="url(#target)"/></svg>)svg"},
+             <path d="M0 32H64" stroke-width="20" stroke="url(#target)"/></svg>)svg",
+     R"svg(<path d="M0 40h10v2H0zM40 40h10v2H40z" fill="blue"/>)svg",
+     R"svg(<rect y="22" width="64" height="20" fill="blue"/>)svg"},
     {"pattern_template",
      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
              <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
                <rect width="10" height="10" fill="blue"/></pattern>
              <pattern id="derived" href="#target"/>
-             <rect width="64" height="64" fill="url(#derived)"/></svg>)svg"},
+             <rect width="64" height="64" fill="url(#derived)"/></svg>)svg",
+     R"svg(<path d="M0 0h10v10H0zM40 0h10v10H40zM0 40h10v10H0zM40 40h10v10H40z" fill="blue"/>)svg",
+     R"svg(<rect width="64" height="64" fill="blue"/>)svg"},
     {"marker", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
                        <marker id="target" markerUnits="userSpaceOnUse" markerWidth="40"
                                markerHeight="40" $>
                          <rect width="10" height="10" fill="blue"/></marker>
-                       <path d="M10 10H60" fill="none" marker-start="url(#target)"/></svg>)svg"},
+                       <path d="M10 10H60" fill="none" marker-start="url(#target)"/></svg>)svg",
+     R"svg(<rect x="10" y="10" width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect x="10" y="10" width="40" height="40" fill="blue"/>)svg"},
 };
 
 /// \p host with \p attribute, such as `viewBox="0 0 10 10"`, on `#target`.
 std::string WithViewBox(const ViewBoxHost& host, std::string_view attribute) {
   std::string result(host.svg);
   return result.replace(result.find('$'), 1, attribute);
+}
+
+/// A 64x64 document with \p content.
+std::string Document64(std::string_view content) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+         std::string(content) + "</svg>";
 }
 
 constexpr std::string_view kBlank64 =
@@ -1382,9 +1394,13 @@ TEST_F(RendererRegressionTests, ZeroSizeViewBoxDisablesRendering) {
     for (const ViewBoxHost& host : kViewBoxHosts) {
       SCOPED_TRACE(host.name);
       const RendererBitmap unset = render(WithViewBox(host, ""));
-      EXPECT_THAT(IdentityMismatchCount(unset, blank, "without_view_box"), testing::Gt(0));
+      editor::tests::CompareBitmapToBitmap(unset, render(Document64(host.unscaled)),
+                                           std::string(host.name) + "_without_view_box",
+                                           editor::tests::PixelmatchIdentityParams());
       const RendererBitmap usable = render(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
-      EXPECT_THAT(IdentityMismatchCount(usable, blank, "with_view_box"), testing::Gt(0));
+      editor::tests::CompareBitmapToBitmap(usable, render(Document64(host.scaled)),
+                                           std::string(host.name) + "_with_view_box",
+                                           editor::tests::PixelmatchIdentityParams());
       for (std::string_view viewBox : {"0 0 0 10", "0 0 10 0", "5 5 0 0"}) {
         editor::tests::CompareBitmapToBitmap(
             render(WithViewBox(host, "viewBox=\"" + std::string(viewBox) + "\"")), blank,
@@ -1432,7 +1448,9 @@ TEST_F(RendererRegressionTests, ZeroSizeViewBoxAppliesAndEndsAtRuntime) {
       SCOPED_TRACE(host.name);
       SVGDocument document = ParseSvg(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
       const RendererBitmap initial = RenderDocumentWithBackend(document, backend);
-      EXPECT_THAT(IdentityMismatchCount(initial, blank, "initial"), testing::Gt(0));
+      editor::tests::CompareBitmapToBitmap(initial, render(Document64(host.scaled)),
+                                           std::string(host.name) + "_initial",
+                                           editor::tests::PixelmatchIdentityParams());
 
       // The search of a document does not match its root element.
       SVGElement target = document.querySelector("#target").value_or(document.svgElement());
@@ -1465,7 +1483,10 @@ TEST_F(RendererRegressionTests, AnimatedZeroSizeViewBoxDisablesRenderingWhileAct
                             begin="1s" dur="1s"/>)svg");
       SVGDocument authoredDocument = ParseSvg(authored);
       const RendererBitmap visible = RenderDocumentWithBackend(authoredDocument, backend);
-      EXPECT_THAT(IdentityMismatchCount(visible, blank, "authored"), testing::Gt(0));
+      SVGDocument scaledDocument = ParseSvg(Document64(host.scaled));
+      const RendererBitmap scaled = RenderDocumentWithBackend(scaledDocument, backend);
+      editor::tests::CompareBitmapToBitmap(visible, scaled, std::string(host.name) + "_authored",
+                                           editor::tests::PixelmatchIdentityParams());
 
       SVGDocument document = ParseSvg(svg);
       for (const double time : {0.0, 1.5, 2.5}) {
@@ -8307,6 +8328,22 @@ std::string UserSpaceClipOnMiddleOf(const Box2d& box) {
            << box.topLeft.y + 0.2 * box.height() << R"svg(" width=")svg" << 0.6 * box.width()
            << R"svg(" height=")svg" << 0.6 * box.height() << R"svg("/></clipPath>)svg";
   return clipPath.str();
+}
+
+/// Counts the pixels where \p actual differs from \p expected under the canonical identity
+/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
+/// cannot be compared, for example because their sizes differ.
+int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
+                          std::string_view label) {
+  int mismatchedPixels = -1;
+  testing::TestPartResultArray differences;
+  {
+    testing::ScopedFakeTestPartResultReporter capture(
+        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
+  }
+  return mismatchedPixels;
 }
 
 // An objectBoundingBox clip on text with a `transform` maps the unit square onto the text's
