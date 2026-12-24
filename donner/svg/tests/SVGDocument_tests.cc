@@ -4389,6 +4389,91 @@ TEST(SVGDocument, SourceInsertionBeforeStylesheetKeepsCascadeOrder) {
   EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
 }
 
+TEST(SVGDocument, SourceEditAddsTheFirstChildOfAnElement) {
+  /// All views refer to string literals.
+  struct TestCase {
+    std::string_view before;
+    std::string_view after;
+  };
+  for (const TestCase& test : {
+           TestCase{"", ""},
+           TestCase{"<g id='g'>", "</g>"},
+           TestCase{"<rect/>", ""},
+           TestCase{"<!--c-->", ""},
+       }) {
+    SCOPED_TRACE(std::string(test.before) + "^" + std::string(test.after));
+    const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'>" + std::string(test.before);
+    const std::string_view added = "<rect id='t' width='4' height='4' fill='lime'/>";
+    auto document = ParseSVG(start + std::string(test.after) + "</svg>");
+    const auto replace = [&document, &start](std::size_t length, std::string_view text) {
+      return document.applySourceEdit(
+          xml::XMLEditIntent{.range = SourceRange{FileOffset::Offset(start.size()),
+                                                  FileOffset::Offset(start.size() + length)},
+                             .replacement = std::string(text),
+                             .sourceVersion = document.sourceVersion()});
+    };
+
+    EXPECT_THAT(replace(0, added).diagnostic, Eq(std::nullopt));
+    ASSERT_THAT(document.querySelector("#t"), testing::Ne(std::nullopt));
+    EXPECT_THAT(document.querySelector("#t")->type(), Eq(ElementType::Rect));
+
+    EXPECT_THAT(replace(added.size(), "").diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(document.querySelector("#t"), Eq(std::nullopt));
+  }
+}
+
+TEST(SVGDocument, SourceEditAtTheStartOfTextReachesTheDocument) {
+  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><text>";
+  auto document = ParseSVG(start + "ab</text></svg>");
+
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
+      .replacement = "c",
+      .sourceVersion = document.sourceVersion()});
+
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("text")->cast<SVGTextElement>().textContent(), Eq("cab"));
+}
+
+TEST(SVGDocument, SourceEditAtTheStartOfAStylesheetReachesTheDocument) {
+  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><rect/><style>";
+  auto document = ParseSVG(start + "circle { fill: red }</style></svg>");
+
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
+      .replacement = "rect { stroke-width: 3 } ",
+      .sourceVersion = document.sourceVersion()});
+
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("rect")->getComputedStyle().strokeWidth.get(),
+              Optional(Lengthd(3)));
+}
+
+// The element does not reach the document, because its parent has text.
+TEST(SVGDocument, SourceEditThatAddsAnElementToWhitespaceIsReported) {
+  /// All views refer to string literals.
+  struct TestCase {
+    std::string_view before;
+    std::string_view after;
+  };
+  for (const TestCase& test : {
+           TestCase{"<g>", "\n  </g>"},
+           TestCase{"<g>\n  ", "</g>"},
+       }) {
+    SCOPED_TRACE(std::string(test.before) + "^" + std::string(test.after));
+    const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'>" + std::string(test.before);
+    auto document = ParseSVG(start + std::string(test.after) + "</svg>");
+
+    const auto result = document.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size())},
+        .replacement = "<rect/>",
+        .sourceVersion = document.sourceVersion()});
+
+    EXPECT_THAT(result.applied, testing::IsTrue());
+    EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
+  }
+}
+
 // One edit can rebind a prefix on a parent and leave a child that uses it untouched. The child
 // keeps its node but is matched and rendered by its new namespace.
 TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {

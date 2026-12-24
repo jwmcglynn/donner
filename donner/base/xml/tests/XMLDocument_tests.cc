@@ -1338,6 +1338,102 @@ TEST_F(XMLDocumentTests, ParsedLimitsRejectRepeatedOpeningTagAttributeGrowthTran
   EXPECT_FALSE(child.hasAttribute("d"));
 }
 
+/// The nodes below \p node with their values, attributes and source ranges, one line for each.
+void AppendTree(const XMLNode& node, std::string& out) {
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    out += testing::PrintToString(child->type()) + " " + child->tagName().toString() + " " +
+           testing::PrintToString(child->value());
+    for (const XMLQualifiedNameRef& name : child->attributes()) {
+      out += " " + name.toString() + "=" + testing::PrintToString(child->getAttribute(name));
+    }
+    if (const std::optional<SourceRange> range = child->getNodeLocation()) {
+      out += " " + testing::PrintToString(range->start.offset) + "-" +
+             testing::PrintToString(range->end.offset);
+    }
+    out += "\n";
+    AppendTree(*child, out);
+    out += "end\n";
+  }
+}
+
+std::string DescribeTree(const XMLDocument& document) {
+  std::string result;
+  AppendTree(document.root(), result);
+  return result;
+}
+
+/// All views refer to string literals.
+struct InsertionBehindOpeningTagCase {
+  std::string_view before;    ///< Source in front of the insertion.
+  std::string_view inserted;  ///< Inserted source.
+  std::string_view after;     ///< Source behind the insertion.
+  bool canBeUndone = true;    ///< False for text: deleting all text of an element is refused.
+};
+
+class XMLDocumentInsertionBehindOpeningTagTest
+    : public testing::TestWithParam<InsertionBehindOpeningTagCase> {};
+
+TEST_P(XMLDocumentInsertionBehindOpeningTagTest, MatchesFreshParseAndCanBeUndone) {
+  const auto [before, inserted, after, canBeUndone] = GetParam();
+  const std::string source = std::string(before) + std::string(after);
+  XMLDocument doc = ParseDocument(source);
+  const auto replace = [&doc](std::size_t start, std::size_t end, std::string_view text) {
+    return doc.applySourceEdit(XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
+        .replacement = std::string(text),
+        .sourceVersion = doc.sourceVersion(),
+    });
+  };
+
+  const ApplySourceEditResult insertion = replace(before.size(), before.size(), inserted);
+  EXPECT_THAT(insertion.applied, testing::IsTrue());
+  EXPECT_THAT(insertion.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(doc.source(), Eq(std::string(before) + std::string(inserted) + std::string(after)));
+  EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(doc.source()))));
+
+  const ApplySourceEditResult undo = replace(before.size(), before.size() + inserted.size(), "");
+  EXPECT_THAT(doc.source(), Eq(source));
+  EXPECT_THAT(undo.diagnostic.has_value(), Eq(!canBeUndone));
+  if (!canBeUndone) {
+    return;
+  }
+  EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(source))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Contents, XMLDocumentInsertionBehindOpeningTagTest,
+    testing::Values(InsertionBehindOpeningTagCase{"<svg>", "<a x='1'/>", "</svg>"},
+                    InsertionBehindOpeningTagCase{"<svg>", "a", "</svg>", false},
+                    InsertionBehindOpeningTagCase{"<svg>", " ", "</svg>", false},
+                    InsertionBehindOpeningTagCase{"<svg>", "a<b/>c", "</svg>"},
+                    InsertionBehindOpeningTagCase{"<svg>", "<![CDATA[a]]>", "</svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'>", "<a><b/></a>",
+                                                  "</g><h/></svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'>", "a", "</g><h/></svg>", false},
+                    InsertionBehindOpeningTagCase{"<svg><g i='>'>", "<a/>", "</g></svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'>", "<a/>", "<b/></g></svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'/>", "<a/>", "</svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'/>", "<a/>", "<h/></svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g>", "a", " </g></svg>"},
+                    // In front of the `>`, the insertion belongs to the tag.
+                    InsertionBehindOpeningTagCase{"<svg><g i='1'", " j='2'", "></g></svg>"},
+                    InsertionBehindOpeningTagCase{"<svg", " j='2'", "></svg>"},
+                    InsertionBehindOpeningTagCase{"<svg><g", " j='2'", "/></svg>"}));
+
+TEST_F(XMLDocumentTests, InsertionsBehindOpeningTagFollowEachOther) {
+  XMLDocument doc = ParseDocument("<svg></svg>");
+  for (const std::string_view text : {"<b/>", "<a/>"}) {
+    const ApplySourceEditResult result = doc.applySourceEdit(XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(5), FileOffset::Offset(5)},
+        .replacement = std::string(text),
+        .sourceVersion = doc.sourceVersion(),
+    });
+    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(doc.source()))));
+  }
+  EXPECT_THAT(doc.source(), Eq("<svg><a/><b/></svg>"));
+}
+
 TEST_F(XMLDocumentTests, ParsedNodeLimitRejectsSubtreeGrowthTransactionally) {
   XMLParser::Options options;
   options.maxElements = 4;
