@@ -18,7 +18,10 @@ Two things are left out:
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["LICENSE.md"])
+exports_files([
+    "LICENSE.md",
+    "fonts/Ahem.ttf",
+])
 
 filegroup(
     name = "svg_reftests",

@@ -12146,6 +12146,22 @@ TEST_F(RendererRegressionTests, ExternalUrlsAreLoadedWithoutSurroundingWhiteSpac
                                        expected, "data_url_with_surrounding_space",
                                        editor::tests::PixelmatchIdentityParams());
   EXPECT_THAT(requests, testing::IsEmpty());
+
+  // The comment makes the URL longer than an external URL may be.
+  const std::string longData =
+      EncodePercentSvgDataUrl(std::string(kInner) + "<!--" + std::string(5000, 'x') + "-->");
+  int index = 0;
+  for (const auto& [before, after] : std::initializer_list<std::pair<const char*, const char*>>{
+           {" ", ""}, {"&#9;", ""}, {"&#10;", ""}, {"", " "}, {"", "&#9;"}, {"", "&#10;"}}) {
+    SCOPED_TRACE(testing::Message() << "before '" << before << "', after '" << after << "'");
+    editor::tests::CompareBitmapToBitmap(
+        render(R"svg(<image width="30" height="30" href=")svg" + std::string(before) + longData +
+                   after + "\"/>",
+               ProcessingMode::SecureStatic, requests),
+        expected, "long_data_url_with_white_space_" + std::to_string(index++),
+        editor::tests::PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(requests, testing::IsEmpty());
 }
 
 }  // namespace

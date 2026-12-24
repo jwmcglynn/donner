@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -1195,6 +1196,56 @@ TEST(StylesheetParser, FontFaceSrcSkipsInvalidDataUrls) {
   EXPECT_THAT(
       sheet.fontFaces(),
       ElementsAre(FontFaceIs("DataUrlFallback", ElementsAre(LocalFontSourceIs("Fallback")))));
+}
+
+/// The URL Standard removes C0 controls and spaces at the ends, and tabs and newlines anywhere.
+TEST(StylesheetParser, FontFaceUrlIgnoresWhiteSpace) {
+  for (const std::string_view url :
+       {" data:font/woff;base64,dGVzdA==", "\\9 data:font/woff;base64,dGVzdA==",
+        "\\a data:font/woff;base64,dGVzdA==", "\\d data:font/woff;base64,dGVzdA==",
+        "\\1 data:font/woff;base64,dGVzdA==", "data:font/woff;base64,dGVzdA== ",
+        "data:font/woff;base64,dGVzdA==\\9 ", "data:font/woff;base64,dGVzdA==\\a ",
+        "da\\a ta:font/woff;base64,dGVzdA==", "data:font/woff;base64,dGVz\\a dA=="}) {
+    SCOPED_TRACE(url);
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const Stylesheet sheet = StylesheetParser::Parse(
+        "@font-face { font-family: datafont; src: url(\"" + std::string(url) + "\"); }", disabled);
+    EXPECT_THAT(
+        sheet.fontFaces(),
+        ElementsAre(FontFaceIs("datafont", ElementsAre(DataFontSourceIs(
+                                               "font/woff", ElementsAre('t', 'e', 's', 't'))))));
+  }
+}
+
+TEST(StylesheetParser, FontFaceLongDataUrlIgnoresWhiteSpace) {
+  // Longer than the limit of 4096 bytes for an external URL.
+  const std::string data = "data:font/woff,test" + std::string(5000, 'A');
+  for (const auto& [before, after] :
+       std::initializer_list<std::pair<const char*, const char*>>{{"", ""},
+                                                                  {" ", ""},
+                                                                  {"\\9 ", ""},
+                                                                  {"\\a ", ""},
+                                                                  {"", " "},
+                                                                  {"", "\\9 "},
+                                                                  {"", "\\a "}}) {
+    SCOPED_TRACE(testing::Message() << "before '" << before << "', after '" << after << "'");
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const Stylesheet sheet =
+        StylesheetParser::Parse("@font-face { font-family: datafont; src: url(\"" +
+                                    std::string(before) + data + after + "\"); }",
+                                disabled);
+    EXPECT_THAT(sheet.fontFaces(),
+                ElementsAre(FontFaceIs("datafont", ElementsAre(DataFontSourceIs(
+                                                       "font/woff", testing::SizeIs(5004))))));
+  }
+}
+
+TEST(StylesheetParser, FontFaceUrlOfOnlyWhiteSpaceIsNoSource) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(
+      R"(@font-face { font-family: blank; src: local(Fallback),url(" \9 "); })", disabled);
+  EXPECT_THAT(sheet.fontFaces(),
+              ElementsAre(FontFaceIs("blank", ElementsAre(LocalFontSourceIs("Fallback")))));
 }
 
 TEST(StylesheetParser, FontFaceSrcKeepsStringUrlAndIdentFormat) {
