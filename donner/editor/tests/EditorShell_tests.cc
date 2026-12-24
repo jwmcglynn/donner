@@ -4215,6 +4215,7 @@ protected:
   svg::RendererBitmap shown_;  //!< Document area with the rectangle.
 };
 
+/// A source edit that hides the rectangle. The views always refer to string literals.
 struct HidingEdit {
   std::string_view name;
   std::string_view from;
@@ -4282,7 +4283,8 @@ TEST_F(EditorShellEmptyFrameTest, DocumentWithoutElementsPresentsItsPage) {
 /// tile to draw once the layer is outside too. The root element alone would get a transparent tile.
 constexpr std::string_view kArtworkOutside = R"(<rect x="-900" width="10" height="10"/>)";
 
-/// How the rectangle is painted: alone, or in a compositor layer of its own.
+/// How the rectangle is painted: alone, or in a compositor layer of its own. The views always refer
+/// to string literals.
 struct TargetLayer {
   std::string_view name;
   std::string_view targetBody = "/>";
