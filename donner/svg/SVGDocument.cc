@@ -854,14 +854,12 @@ struct RetainedNodes {
 };
 
 void FreeRemovedNodes(DocumentState& state) {
-  // A thread that only holds read access may not be able to get write access. A later edit frees
-  // the nodes.
-  if (state.detachedNodeState().detachedRoots.empty() ||
-      (state.currentThreadHasAccess() && !state.currentThreadHasWriteAccess())) {
-    return;
+  // This never waits. If another thread uses the document now, a later edit frees the nodes.
+  if (const std::optional<DocumentWriteAccess> access = state.tryWrite()) {
+    if (!state.detachedNodeState().detachedRoots.empty()) {
+      components::NodeLifetimeCollector::Collect(state.registry());
+    }
   }
-  [[maybe_unused]] DocumentWriteAccess access = state.write();
-  components::NodeLifetimeCollector::Collect(state.registry());
 }
 
 void InstallRemovedNodeCallbacks(donner::components::TreeMutationContext& treeMutations,
