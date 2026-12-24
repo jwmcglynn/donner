@@ -591,7 +591,6 @@ donner_cc_test(
     srcs = ["CssSourceReference_tests.cc"],
     deps = [
         "//donner/css",
-        "//donner/css/parser",
         "//donner/editor:css_source_reference",
         "@com_google_gtest//:gtest_main",
     ],

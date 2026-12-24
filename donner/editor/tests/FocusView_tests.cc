@@ -2170,9 +2170,13 @@ TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
     EXPECT_THAT(
         FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements),
         ElementsAre(id));
+    // A link from an href ends after the tag of the element, one from CSS at its id.
+    const SourcePoint to =
+        target->hasAttribute("href")
+            ? PointForOpeningTagEnd(source, "<linearGradient id=\"" + std::string(id) + "\"")
+            : PointForAuthoredId(source, id);
     EXPECT_THAT(ComputeFocusPartition(document, *target).referenceLinks,
-                testing::Contains(Field("to", &FocusReferenceLink::to,
-                                        SourcePointIs(PointForAuthoredId(source, id)))));
+                testing::Contains(Field("to", &FocusReferenceLink::to, SourcePointIs(to))));
   }
 
   const std::array spaced{*document.querySelector("linearGradient")};
@@ -2182,8 +2186,9 @@ TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
 
   // The link starts at the reference as it is written.
   EXPECT_THAT(ComputeFocusPartition(document, *document.querySelector("#href")).referenceLinks,
-              testing::Contains(ReferenceLinkIs(PointForNeedleAfter(source, "#a%20b", "href=\""),
-                                                PointForAuthoredId(source, "a b"))));
+              testing::Contains(
+                  ReferenceLinkIs(PointForNeedleAfter(source, "#a%20b", "href=\""),
+                                  PointForOpeningTagEnd(source, "<linearGradient id=\"a b\""))));
 }
 
 TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {

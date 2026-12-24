@@ -779,7 +779,6 @@ _XML_SCAN_ALLOWLIST: Dict[str, int] = {
     "donner/editor/FocusView.cc": 2,
     "donner/editor/FontPreviewCache.cc": 3,
     "donner/editor/SidebarPresenter.cc": 1,
-    "donner/editor/StrokeMarkerPrefabs.cc": 1,
     "donner/editor/XmlAutocomplete.cc": 1,
     "tools/svg_suite/Provenance.cc": 3,
 }

@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "donner/css/CSS.h"
-#include "donner/css/parser/ValueParser.h"
 
 namespace donner::editor {
 namespace {
@@ -39,10 +38,14 @@ TEST(CssSourceReferences, RetainsSpellingAndVisitsOnlyTheSelectedFallback) {
 
 TEST(CssSourceReferences, NamesTheElementThatTheRendererFollows) {
   constexpr std::string_view source =
-      R"CSS(url(#a%20b) url( "#a%2520b" ) url(' #c ') url(#%00) url(other.svg#d))CSS";
+      R"CSS(.test { fill: url(#a%20b) url( "#a%2520b" ) url(' #c ') url(#%00) url(other.svg#d); })CSS";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const auto sheet = css::CSS::ParseStylesheet(source, warnings);
+  ASSERT_THAT(sheet.rules(), testing::SizeIs(1));
+  ASSERT_THAT(sheet.rules()[0].declarations, testing::SizeIs(1));
   std::vector<std::pair<std::string, std::string>> found;
   EXPECT_TRUE(VisitCssSourceReferences(
-      css::parser::ValueParser::Parse(source), source, [&](const CssSourceReference& ref) {
+      sheet.rules()[0].declarations[0].values, source, [&](const CssSourceReference& ref) {
         const auto begin = *ref.spelling.start.offset;
         found.emplace_back(ref.name, source.substr(begin, *ref.spelling.end.offset - begin));
         return true;
