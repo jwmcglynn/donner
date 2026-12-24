@@ -9,11 +9,8 @@ Actions API payloads, and the workflow wiring that feeds it is pinned here too.
 
 from datetime import datetime, timezone
 import importlib.util
-import io
-import os
 from pathlib import Path
 import re
-import sys
 import unittest
 from unittest import mock
 
@@ -288,11 +285,12 @@ class ClassifyTests(unittest.TestCase):
 
     def test_a_new_suite_is_heavy_until_it_is_classified(self):
         verdict = admission.classify("false", "//a:b", {"NEW_SUITE": "true"})
-        self.assertEqual((admission.HEAVY, "the added suite NEW_SUITE has no class yet"), verdict)
-        self.assertEqual(admission.HEAVY, self._classify_command("//a:b", "SUITE_NEW_SUITE"))
-        self.assertEqual(admission.LIGHT, self._classify_command("//a:b", SUITE_NEW_SUITE="false"))
+        self.assertEqual((admission.HEAVY, "the added suite NEW_SUITE has no class yet", False),
+                         verdict)
+        self.assertEqual(admission.HEAVY, self._classify_flags("//a:b", "SUITE_NEW_SUITE"))
+        self.assertEqual(admission.LIGHT, self._classify_flags("//a:b", SUITE_NEW_SUITE="false"))
         with mock.patch.dict(admission.SUITE_CLASSES, NEW_SUITE=admission.LIGHT):
-            self.assertEqual(admission.LIGHT, self._classify_command("//a:b", "SUITE_NEW_SUITE"))
+            self.assertEqual(admission.LIGHT, self._classify_flags("//a:b", "SUITE_NEW_SUITE"))
 
     def test_a_suite_flag_that_is_missing_or_unreadable_is_heavy(self):
         for flag in admission.SUITE_CLASSES:
@@ -307,18 +305,10 @@ class ClassifyTests(unittest.TestCase):
                 self.assertEqual(admission.HEAVY, verdict.cls)
                 self.assertIn(flag, verdict.reason)
 
-    def test_the_classify_command_reads_every_suite_flag(self):
+    def test_the_classify_flags_reads_every_suite_flag(self):
         for flag, expected in admission.SUITE_CLASSES.items():
             with self.subTest(flag=flag):
-                self.assertEqual(expected, self._classify_command("//a:b", "SUITE_" + flag))
-
-    def test_the_classify_command_prints_the_reason_for_the_log_only(self):
-        # The workflow captures stdout as the class, so the reason must not be on it.
-        with mock.patch("sys.stderr", new_callable=io.StringIO) as log:
-            self.assertEqual(admission.HEAVY,
-                             self._classify_command("//a:b", "SUITE_BROWSER_DIAGNOSTIC"))
-        self.assertEqual("turnstile: this run is heavy: the added suite BROWSER_DIAGNOSTIC is "
-                         "heavy\n", log.getvalue())
+                self.assertEqual(expected, self._classify_flags("//a:b", "SUITE_" + flag))
 
     def test_a_browser_change_is_classed_by_the_size_of_its_selection(self):
         # The planner sets browser_affected when the selection holds a browser test, so the
@@ -327,21 +317,28 @@ class ClassifyTests(unittest.TestCase):
         for count, expected in ((14, admission.LIGHT), (64, admission.LIGHT),
                                 (65, admission.HEAVY)):
             with self.subTest(count=count):
-                self.assertEqual(expected, self._classify_command(" ".join(browser[:count]),
+                self.assertEqual(expected, self._classify_flags(" ".join(browser[:count]),
                                                                   "BROWSER_AFFECTED"))
-        self.assertEqual(admission.HEAVY, self._classify_command(
+        self.assertEqual(admission.HEAVY, self._classify_flags(
             browser[0], "BROWSER_AFFECTED", PLANNER_FALLBACK="true"))
 
-    def _classify_command(self, affected, *true_flags, **environ):
-        """What `admission.py classify` prints for a selection with these flags true."""
-        environ = {"PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": affected,
-                   **{"SUITE_" + flag: "false" for flag in admission.SUITE_CLASSES},
-                   **{flag: "true" for flag in true_flags}, **environ}
-        with mock.patch.dict(os.environ, environ, clear=True), \
-                mock.patch.object(sys, "argv", ["admission.py", "classify"]), \
-                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            self.assertEqual(0, admission.main())
-        return out.getvalue().strip()
+    def _classify_flags(self, affected, *true_flags, **environ):
+        """The class for a selection when the classify step passes these flags as true."""
+        return admission.classify_environment({
+            "PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": affected,
+            **{"SUITE_" + flag: "false" for flag in admission.SUITE_CLASSES},
+            **{flag: "true" for flag in true_flags}, **environ}).cls
+
+    def test_only_the_size_of_a_selection_is_marked_as_only_large(self):
+        # retest.py may make such a run light; every other reason for heavy stays.
+        large = " ".join("//donner/base:t%d" % index for index in range(65))
+        self.assertTrue(admission.classify("false", large, {"WGPU_REFERENCE": "true"}).only_large)
+        for fallback, affected, suites in (
+                ("true", large, {}), ("false", large, {"BROWSER_DIAGNOSTIC": "true"}),
+                ("false", large, {"NEW_SUITE": "true"}), ("false", "//...", {}),
+                ("false", "", {}), ("false", "//a:b", {})):
+            with self.subTest(fallback=fallback, affected=affected[:20], suites=suites):
+                self.assertFalse(admission.classify(fallback, affected, suites).only_large)
 
     def test_an_invalid_threshold_takes_the_default(self):
         for value in (None, "", "many", "-1"):
@@ -1149,7 +1146,7 @@ class TurnstileWiringTests(unittest.TestCase):
         marked = [name for name in names if admission.CLASS_MARKER in name]
         self.assertEqual(['"Wait for Linux self-hosted lane (' + admission.CLASS_MARKER +
                           ' ${{ steps.classify.outputs.class }})"'], marked)
-        classify = body.split("      - name: Classify remote-execution demand\n", 1)[1]
+        classify = body.split("      - name: \"Classify remote-execution demand (", 1)[1]
         classify = classify.split("\n\n", 1)[0]
         self.assertIn("id: classify", classify)
         for line in ("PLANNER_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}",
@@ -1167,7 +1164,7 @@ class TurnstileWiringTests(unittest.TestCase):
         # The planner's outputs reach the script through the environment, never the script text.
         run = re.search(r"(?m)^        run: (.*)$", classify).group(1)
         self.assertNotIn("${{", run)
-        self.assertIn("admission.py classify", run)
+        self.assertIn("$(python3 .github/actions/re-turnstile/retest.py)", run)
         # A rendered, light marker reads as light.
         rendered = marked[0].strip('"').replace("${{ steps.classify.outputs.class }}", "light")
         payload = {"jobs": [_turnstile("in_progress", steps=[{"name": rendered,

@@ -119,6 +119,7 @@ jobs:
       metal_affected: ${{ steps.determine.outputs.metal_affected }}
       wgpu_reference: ${{ steps.select_wgpu_resvg.outputs.run }}
       docs_only_skip: ${{ steps.docs_only_skip.outputs.skip }}
+      base_sha: ${{ steps.pr-meta.outputs.base_sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -312,9 +313,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # Light or heavy, from the planner's selection; other runs read it from
-      # the name of the wait step below.
-      - name: Classify remote-execution demand
+      # Light or heavy, from the planner's selection and the previous push; other
+      # runs read it from the name of the wait step below. This step's own name
+      # records the tested base commit for the next push (see retest.py).
+      - name: "Classify remote-execution demand (tested base commit: ${{ needs.determine-targets.outputs.base_sha }})"
         id: classify
         shell: bash
         env:
@@ -324,7 +326,11 @@ jobs:
           SUITE_METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}
           SUITE_WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name, 'ci:vm-qualification') }}
           SUITE_BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name, 'ci:browser-context-probe') }}
-        run: echo "class=$(python3 .github/actions/re-turnstile/admission.py classify)" >> "$GITHUB_OUTPUT"
+          TESTED_BASE: ${{ needs.determine-targets.outputs.base_sha }}
+          PREVIOUS_HEAD: ${{ github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          TURNSTILE_TOKEN: ${{ github.token }}
+        run: echo "class=$(python3 .github/actions/re-turnstile/retest.py)" >> "$GITHUB_OUTPUT"
 
       - name: "Wait for Linux self-hosted lane (RE admission class: ${{ steps.classify.outputs.class }})"
         uses: ./.github/actions/re-turnstile

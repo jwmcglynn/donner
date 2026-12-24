@@ -40,15 +40,14 @@ see decide_by_class. It adds:
 and its output adds "heavy" (heavy slots held) and "deficit" (slot releases
 needed before this run fits).
 
-`admission.py classify` prints this run's class from the planner's selection,
-read from the environment, and the reason for it on stderr, for the job log (see
-classify).
+classify_environment gives this run's class from the planner's selection, read
+from the environment, with the reason for it; retest.py applies the retest rule
+to it and prints both.
 """
 
 from collections import namedtuple
 from datetime import datetime, timezone
 import json
-import os
 import re
 import sys
 
@@ -326,10 +325,11 @@ SUITE_CLASSES = {
 }
 
 # How the classify step passes the flags: SUITE_<flag>, "true" when the suite is added. The prefix
-# is what lets the command notice a flag that SUITE_CLASSES does not list.
+# is what lets classify_environment notice a flag that SUITE_CLASSES does not list.
 SUITE_PREFIX = "SUITE_"
 
-Verdict = namedtuple("Verdict", "cls reason")
+# `only_large`: heavy for the size of its selection and for nothing else (see retest.py).
+Verdict = namedtuple("Verdict", "cls reason only_large", defaults=(False,))
 
 
 def _suite_problem(suites):
@@ -369,7 +369,7 @@ def classify(fallback, affected, suites=None, light_max_targets=LIGHT_MAX_TARGET
         return Verdict(HEAVY, "the selection is empty or holds a pattern")
     if count > light_max_targets:
         return Verdict(HEAVY, "{0} targets are selected, more than {1}".format(
-            count, light_max_targets))
+            count, light_max_targets), only_large=True)
     return Verdict(LIGHT, "{0} targets are selected, at most {1}".format(count, light_max_targets))
 
 
@@ -689,11 +689,6 @@ def decide_by_class(request):
 
 
 def main():
-    if sys.argv[1:] == ["classify"]:
-        verdict = classify_environment(os.environ)
-        print(verdict.cls)
-        print("turnstile: this run is {0}: {1}".format(*verdict), file=sys.stderr)
-        return 0
     if sys.argv[1:] == ["workflow-ids"]:
         request = json.load(sys.stdin)
         for workflow_id in workflow_ids(request, request.get("wanted") or []):

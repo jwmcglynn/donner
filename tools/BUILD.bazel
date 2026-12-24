@@ -1208,6 +1208,21 @@ py_test(
     deps = ["@rules_python//python/runfiles"],
 )
 
+# When a push after a finished run of the same base commit counts as a light retest.
+py_test(
+    name = "turnstile_retest_tests",
+    size = "small",
+    srcs = ["turnstile_retest_tests.py"],
+    data = [
+        "//:.github/actions/re-turnstile/admission.py",
+        "//:.github/actions/re-turnstile/retest.py",
+        "//:.github/actions/re-turnstile/turnstile.py",
+        "//:.github/workflows/main.yml",
+        "//tools/ci:github_rate_limit.py",
+    ],
+    deps = ["@rules_python//python/runfiles"],
+)
+
 # The turnstile's wait loop: its API cost per poll, poll spacing and rate-limit behavior.
 py_test(
     name = "turnstile_wait_tests",
