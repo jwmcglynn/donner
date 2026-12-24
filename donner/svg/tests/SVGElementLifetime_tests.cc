@@ -792,8 +792,8 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeRefusesParentThatAnEditRemoved) {
   EXPECT_THAT(GroupChildren(document), ElementsAre(R"(<rect id="b"/>)"));
 }
 
-// A move that rebuilds its children drops the old ones. They must not add up over many moves.
-TEST(SVGElementLifetimeTests, XmlInsertNodeFreesTheChildrenThatItReplaces) {
+// A move drops the children that the source does not have. They must not add up over many moves.
+TEST(SVGElementLifetimeTests, XmlInsertNodeFreesTheChildrenThatItDrops) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   SVGDocument document = parser::SVGParser::ParseSVG(
                              "<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"target\"/>"
@@ -802,12 +802,18 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeFreesTheChildrenThatItReplaces) {
                              .result();
   xml::XMLDocument xmlDocument = document.xmlDocument();
   const xml::XMLNode target = xmlDocument.root().firstChild()->firstChild().value();
-  const Entity replaced = document.querySelector("rect")->unsafeEntityHandle().entity();
+  xml::XMLNode moved = target.nextSibling().value();
+  const Entity kept = document.querySelector("rect")->unsafeEntityHandle().entity();
+  const xml::XMLNode treeOnly = xml::XMLNode::CreateElementNode(xmlDocument, "path");
+  moved.appendChild(treeOnly);
+  const Entity dropped = treeOnly.entityHandle().entity();
 
-  EXPECT_TRUE(xmlDocument.insertNode(target, target.nextSibling().value()).applied);
+  EXPECT_TRUE(xmlDocument.insertNode(target, moved).applied);
 
-  EXPECT_FALSE(document.registry().valid(replaced));
+  EXPECT_FALSE(document.registry().valid(dropped));
   EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  ASSERT_THAT(document.querySelector("#target > #moved > rect"), Ne(std::nullopt));
+  EXPECT_THAT(document.querySelector("rect")->unsafeEntityHandle().entity(), Eq(kept));
 }
 
 // The only reader can get write access, so nodes do not add up over the edits of one read scope.
@@ -848,6 +854,50 @@ TEST(SVGElementLifetimeTests, XmlAttributeEditUnderSharedReadAccessKeepsRemovedN
   });
   done.set_value();
   otherReader.join();
+}
+
+SVGDocument ParseSource(std::string_view source, const parser::SVGParser::Options& options = {}) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  return parser::SVGParser::ParseSVG(source, warnings, options).result();
+}
+
+Entity FindEntity(SVGDocument& document, std::string_view selector) {
+  return document.querySelector(selector)->unsafeEntityHandle().entity();
+}
+
+// The move removes the child before it puts it back, because the reparse adds the whitespace.
+TEST(SVGElementLifetimeTests, XmlInsertNodeMovesElementAndKeepsItsChildWithoutId) {
+  SVGDocument document = ParseSource(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/><g id="moved"> <rect/> </g></svg>)");
+  const Entity child = FindEntity(document, "rect");
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const xml::XMLNode target = xmlDocument.root().firstChild()->firstChild().value();
+
+  EXPECT_TRUE(xmlDocument.insertNode(target, target.nextSibling().value()).applied);
+
+  ASSERT_THAT(document.querySelector("#target > #moved > rect"), Ne(std::nullopt));
+  EXPECT_THAT(FindEntity(document, "rect"), Eq(child));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+}
+
+TEST(SVGElementLifetimeTests, XmlSourceEditRenamesElementAndKeepsItsChildWithoutId) {
+  SVGDocument document =
+      ParseSource(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="e"> <rect/> </g></svg>)");
+  const Entity child = FindEntity(document, "rect");
+  const Entity renamed = FindEntity(document, "#e");
+
+  // The closing tag alone does not parse, so only the second edit renames the element.
+  (void)EditThroughXml(document, "/g", "/a");
+  const xml::ApplySourceEditResult result = EditThroughXml(document, "g id", "a id");
+
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  ASSERT_THAT(document.querySelector("a > rect"), Ne(std::nullopt));
+  EXPECT_THAT(FindEntity(document, "rect"), Eq(child));
+  EXPECT_TRUE(document.registry().valid(renamed)) << "The result names the removed element";
+
+  EXPECT_TRUE(EditThroughXml(document, R"("e")", R"("f")").applied);
+  EXPECT_FALSE(document.registry().valid(renamed));
+  EXPECT_THAT(FindEntity(document, "rect"), Eq(child));
 }
 
 }  // namespace
