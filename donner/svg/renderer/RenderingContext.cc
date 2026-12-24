@@ -3924,7 +3924,7 @@ bool ComputeFrameStyles(Registry& registry, ParseWarningSink& warningSink,
   }
 
   // Advance SMIL before computing clone styles, layout, and geometry.
-  ApplyAnimationPresentation(registry);
+  ApplyAnimationPresentation(registry, AnimationPass::BeforeResources);
   PaintSystem().createShadowTrees(registry, warningSink);
   InstantiateMainShadowTrees(registry, warningSink);
   styleSystem.computeAllStyles(registry, warningSink, Restyle::ComputeMissing, scheduler);
@@ -3955,7 +3955,7 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     registry.ctx().get<AnimationStyleContext>().enabled = false;
     StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
                                    scheduler);
-    ApplyAnimationPresentation(registry);
+    ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   }
 }
 

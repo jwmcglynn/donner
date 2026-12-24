@@ -3551,6 +3551,28 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "secure_animated_image_tests",
+    srcs = ["SecureAnimatedImage_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/resources:resource_loader_interface",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "retained_render_tree_update_tests",
     srcs = ["RetainedRenderTreeUpdate_tests.cc"],
     data = ["//third_party/public-sans:public-sans_resource_files"],
