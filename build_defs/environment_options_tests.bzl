@@ -1,7 +1,7 @@
 """Tests for environment_options.bzl."""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
-load("//build_defs:environment_options.bzl", "effective_environment")
+load("//build_defs:environment_options.bzl", "LINUX_GRAPHICS_ENVIRONMENT", "effective_environment", "without_linux_graphics")
 
 def _effective_environment_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -26,3 +26,30 @@ def _effective_environment_test_impl(ctx):
     return unittest.end(env)
 
 effective_environment_test = unittest.make(_effective_environment_test_impl)
+
+def _without_linux_graphics_test_impl(ctx):
+    env = unittest.begin(ctx)
+
+    # Written out, so that a change of the list is a change here.
+    graphics = [
+        "EGL_PLATFORM=surfaceless",
+        "GALLIUM_DRIVER=llvmpipe",
+        "LIBGL_ALWAYS_SOFTWARE=1",
+        "LIBGL_DRIVERS_PATH=/drivers",
+        "MESA_LOADER_DRIVER_OVERRIDE=llvmpipe",
+        "MESA_VK_IGNORE_CONFORMANCE_WARNING=1",
+        "VK_DRIVER_FILES=/driver.json",
+        "VK_ICD_FILENAMES=/driver.json",
+        "WGPU_BACKEND=vulkan",
+        "XDG_RUNTIME_DIR=/tmp",
+        "__EGL_VENDOR_LIBRARY_FILENAMES=/vendor.json",
+        "__GLX_VENDOR_LIBRARY_NAME=mesa",
+    ]
+    names = [value.split("=", 1)[0] for value in graphics]
+    asserts.equals(env, names, LINUX_GRAPHICS_ENVIRONMENT)
+    kept = ["PATH=/bin", "LLM", "LD_LIBRARY_PATH=/lib", "NIX_LD=/ld", "XDG_RUNTIME_DIRECTORY=1", "=OTHER"]
+    asserts.equals(env, kept, without_linux_graphics(kept[:3] + graphics + kept[3:]))
+    asserts.equals(env, [], without_linux_graphics(["VK_DRIVER_FILES", "=VK_ICD_FILENAMES"]))
+    return unittest.end(env)
+
+without_linux_graphics_test = unittest.make(_without_linux_graphics_test_impl)

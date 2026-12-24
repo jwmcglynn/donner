@@ -1,4 +1,35 @@
-"""The value of an environment option after every rc file and config has added to it."""
+"""The entries of an environment option that a transition passes on."""
+
+# Graphics settings for tests on Linux. They name Linux drivers, their files and their windowing.
+LINUX_GRAPHICS_ENVIRONMENT = [
+    "EGL_PLATFORM",
+    "GALLIUM_DRIVER",
+    "LIBGL_ALWAYS_SOFTWARE",
+    "LIBGL_DRIVERS_PATH",
+    "MESA_LOADER_DRIVER_OVERRIDE",
+    "MESA_VK_IGNORE_CONFORMANCE_WARNING",
+    "VK_DRIVER_FILES",
+    "VK_ICD_FILENAMES",
+    "WGPU_BACKEND",
+    "XDG_RUNTIME_DIR",
+    "__EGL_VENDOR_LIBRARY_FILENAMES",
+    "__GLX_VENDOR_LIBRARY_NAME",
+]
+
+def _name(value):
+    """The variable of a `NAME=VALUE`, `NAME` or `=NAME` entry."""
+    return value[1:] if value.startswith("=") else value.split("=", 1)[0]
+
+def without_linux_graphics(values):
+    """Drops the graphics settings of Linux tests, for tests that run on macOS.
+
+    Args:
+      values: `--test_env` entries, in option order.
+
+    Returns:
+      The other entries, in the same order.
+    """
+    return [value for value in values if _name(value) not in LINUX_GRAPHICS_ENVIRONMENT]
 
 def effective_environment(values):
     """Resolves the entries of `--action_env` or `--host_action_env`.
@@ -18,11 +49,9 @@ def effective_environment(values):
     seen = {}
     effective = []
     for value in reversed(values):
-        unset = value.startswith("=")
-        name = value[1:] if unset else value.split("=", 1)[0]
-        if name in seen:
+        if _name(value) in seen:
             continue
-        seen[name] = True
-        if not unset:
+        seen[_name(value)] = True
+        if not value.startswith("="):
             effective.append(value)
     return sorted(effective)

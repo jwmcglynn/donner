@@ -9,7 +9,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG", "declare_darwin_test_variant", "declare_darwin_variants")
 load("//build_defs:ci_linux_gpu.bzl", "linux_gpu_variant")
 load("//build_defs:ci_xcode.bzl", "ci_xcode_environment")
-load("//build_defs:environment_options.bzl", "effective_environment")
+load("//build_defs:environment_options.bzl", "effective_environment", "without_linux_graphics")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
@@ -1731,6 +1731,12 @@ def _ci_test_platform(settings, attr):
         platforms = "//command_line_option:extra_execution_platforms"
         options[platforms] = [darwin] + [p for p in settings[platforms] if str(p).lstrip("@") != darwin.lstrip("@")]
         options["//build_defs:llvm_latest"] = "0"
+
+        # The coordinator is a Linux host. Its graphics settings mean nothing to a macOS test, but
+        # they would name the output directory, and so every action key, after that host. One given by
+        # hand, such as --test_env=WGPU_BACKEND=metal, is dropped as well.
+        test_env = "//command_line_option:test_env"
+        options[test_env] = without_linux_graphics(settings[test_env])
         if xcode_version:
             selected_environment = ci_xcode_environment(str(xcode_version))
             xcode_environment = [
@@ -1743,7 +1749,6 @@ def _ci_test_platform(settings, attr):
                     settings[key],
                     [_CI_DARWIN_PATH] + xcode_environment,
                 )
-            test_env = "//command_line_option:test_env"
             options[test_env] = _replace_environment(options[test_env], selected_environment)
         else:
             for key in _CI_ACTION_ENVS:
