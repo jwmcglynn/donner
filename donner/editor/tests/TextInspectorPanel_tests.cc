@@ -1,5 +1,6 @@
 #include "donner/editor/TextInspectorPanel.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <array>
@@ -10,6 +11,7 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/svg/DocumentState.h"
+#include "donner/svg/SVGTextElement.h"
 
 namespace donner::editor {
 
@@ -123,6 +125,162 @@ TEST_F(TextInspectorPanelTest, RendersSelectedTextUnderConcurrentDomWithoutCrash
 
   // Reaching here means the access-assert did not abort the process.
   EXPECT_EQ(app.selectedElements().size(), 1u);
+}
+
+/// Edits a field of the panel through the keyboard, for the text element of a document.
+class TextInspectorPanelEditTest : public TextInspectorPanelTest {
+protected:
+  /// Distance from the first field of the panel, in the order of keyboard focus.
+  enum class Field { Content = 0, FontFamily = 1, FontSize = 2, StrokeWidth };
+
+  static std::string TextSource(std::string_view attributes, std::string_view content) {
+    std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t")";
+    source.append(attributes).append(">").append(content).append("</text></svg>");
+    return source;
+  }
+
+  void load(const std::string& source) {
+    ASSERT_TRUE(app_.loadFromString(source));
+    const std::optional<svg::SVGElement> text = app_.document().document().querySelector("#t");
+    ASSERT_THAT(text, testing::Ne(std::nullopt));
+    app_.setSelection(*text);
+    frame();
+  }
+
+  void frame(std::optional<Field> focus = std::nullopt) {
+    ImGui::NewFrame();
+    ImGui::Begin("##text_inspector_edit", nullptr, ImGuiWindowFlags_NoSavedSettings);
+    if (focus.has_value() && *focus != Field::StrokeWidth) {
+      ImGui::SetKeyboardFocusHere(static_cast<int>(*focus));
+    }
+    panel_.render(&app_, nowSeconds_);
+    if (focus == Field::StrokeWidth) {
+      ImGui::SetKeyboardFocusHere(-1);  // It is the last field.
+    }
+    ImGui::End();
+    ImGui::Render();
+  }
+
+  void focusField(Field field) {
+    frame(field);
+    frame();
+    frame();
+  }
+
+  void press(ImGuiKey key) {
+    ImGui::GetIO().AddKeyEvent(key, true);
+    frame();
+    ImGui::GetIO().AddKeyEvent(key, false);
+    frame();
+  }
+
+  void type(std::string_view text) {
+    for (const char character : text) {
+      ImGui::GetIO().AddInputCharacter(static_cast<unsigned char>(character));
+      frame();
+    }
+  }
+
+  /// Wait until the panel writes the content, and apply it.
+  void commitContent() {
+    nowSeconds_ += 2.0 * TextInspectorPanel::kContentCommitIdleSeconds;
+    frame();
+    app_.flushFrame();
+  }
+
+  std::string source() { return std::string(app_.document().document().source()); }
+
+  std::string elementText() {
+    return app_.document()
+        .document()
+        .querySelector("#t")
+        ->cast<svg::SVGTextElement>()
+        .textContent()
+        .str();
+  }
+
+  EditorApp app_;
+  TextInspectorPanel panel_;
+  double nowSeconds_ = 0.0;
+};
+
+class TextInspectorPanelContentTest : public TextInspectorPanelEditTest,
+                                      public testing::WithParamInterface<std::string> {};
+
+TEST_P(TextInspectorPanelContentTest, DeletingTheFirstCharacterKeepsTheRest) {
+  const std::string content = GetParam();
+  load(TextSource("", content));
+
+  focusField(Field::Content);
+  press(ImGuiKey_Home);
+  press(ImGuiKey_Delete);
+  commitContent();
+
+  EXPECT_EQ(source(), TextSource("", content.substr(1)));
+  EXPECT_EQ(elementText(), content.substr(1));
+}
+
+INSTANTIATE_TEST_SUITE_P(Lengths, TextInspectorPanelContentTest,
+                         testing::Values("short text", std::string(600, 'a') + " end",
+                                         std::string(510, 'a') + "\xC3\xA9 end"),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           return "Bytes" + std::to_string(info.param.size());
+                         });
+
+TEST_F(TextInspectorPanelEditTest, ContentGrowsWhileTyping) {
+  const std::string content(500, 'a');
+  const std::string typed = "typed past the size of the text";
+  load(TextSource("", content));
+
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type(typed);
+  commitContent();
+
+  EXPECT_EQ(source(), TextSource("", content + typed));
+  EXPECT_EQ(elementText(), content + typed);
+}
+
+TEST_F(TextInspectorPanelEditTest, UndoRestoresLongContent) {
+  const std::string content = std::string(600, 'a') + " end";
+  load(TextSource("", content));
+
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  commitContent();
+  ASSERT_EQ(source(), TextSource("", content + "!"));
+
+  app_.undo();
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource("", content));
+  EXPECT_EQ(elementText(), content);
+}
+
+TEST_F(TextInspectorPanelEditTest, LongAttributesKeepTheirValueWhenEdited) {
+  const std::string family = std::string(300, 'a') + ", serif";
+  const std::string number = "16." + std::string(80, '0');
+  const auto attributes = [](std::string_view fontFamily, std::string_view fontSize,
+                             std::string_view strokeWidth) {
+    std::string result = " font-family=\"";
+    result.append(fontFamily).append("\" font-size=\"").append(fontSize);
+    result.append("\" stroke-width=\"").append(strokeWidth).append("\"");
+    return result;
+  };
+  load(TextSource(attributes(family, number, number), "Text"));
+
+  for (const Field field : {Field::FontFamily, Field::FontSize, Field::StrokeWidth}) {
+    focusField(field);
+    press(ImGuiKey_End);
+    press(ImGuiKey_Backspace);
+    press(ImGuiKey_Enter);
+    app_.flushFrame();
+  }
+
+  const std::string shorterNumber = number.substr(0, number.size() - 1);
+  EXPECT_EQ(source(), TextSource(attributes(family.substr(0, family.size() - 1), shorterNumber,
+                                            shorterNumber),
+                                 "Text"));
 }
 
 TEST_F(TextInspectorPanelTest, RenderWithNoLiveAppIsNoOp) {

@@ -58,10 +58,11 @@ private:
   /// change instead of clobbering an in-progress edit.
   std::optional<svg::SVGElement> trackedElement_;
 
-  std::array<char, 512> contentBuffer_{};
-  std::array<char, 256> fontFamilyBuffer_{};
-  std::array<char, 64> fontSizeBuffer_{};
-  std::array<char, 64> strokeWidthBuffer_{};
+  /// Text in the fields. An edit writes the whole value back, so these are never shortened.
+  std::string contentText_;
+  std::string fontFamilyText_;
+  std::string fontSizeText_;
+  std::string strokeWidthText_;
 
   std::array<float, 4> fillColor_{0.0f, 0.0f, 0.0f, 1.0f};
   std::array<float, 4> strokeColor_{0.0f, 0.0f, 0.0f, 1.0f};
