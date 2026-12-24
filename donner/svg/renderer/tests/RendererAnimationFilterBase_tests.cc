@@ -2,6 +2,7 @@
 /// An animated filter value is presented without replacing the authored one: getters and typed
 /// state keep the authored value, edits during playback change it, and it returns afterwards.
 #include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <functional>
@@ -12,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/Utils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGFEBlendElement.h"
@@ -20,7 +22,6 @@
 #include "donner/svg/SVGFEMergeNodeElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
-#include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -78,6 +79,18 @@ RendererBitmap RenderAuthored(std::string_view primitives) {
   return RenderDocumentWithActiveBackend(document);
 }
 
+/// Requires \p actual and \p expected to be comparable and to differ in at least one pixel.
+void ExpectPixelsDiffer(const RendererBitmap& actual, const RendererBitmap& expected,
+                        std::string_view label) {
+  SCOPED_TRACE(label);
+  int mismatchedPixels = -1;
+  EXPECT_NONFATAL_FAILURE(
+      editor::tests::CompareBitmapToBitmap(
+          actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
+      "pixels differ");
+  EXPECT_GT(mismatchedPixels, 0);
+}
+
 /// The element `#p` of \p document.
 SVGElement Target(SVGDocument& document) {
   std::optional<SVGElement> target = document.querySelector("#p");
@@ -87,7 +100,7 @@ SVGElement Target(SVGDocument& document) {
 
 /// The typed component \p T of `#p`.
 template <typename T>
-const T& TargetComponent(SVGDocument& document) {
+const T& TargetComponent(SVGDocument& document UTILS_LIFETIME_BOUND) {
   return Target(document).entityHandle().get<T>();
 }
 
@@ -118,7 +131,7 @@ TEST_P(RendererAnimationFilterBase, PresentsTheAnimatedValueAndKeepsTheAuthoredO
   const RendererBitmap base = RenderAuthored(basePrimitives);
   const RendererBitmap animated =
       RenderAuthored(WithAttribute(item.primitives, item.attribute, item.animated));
-  ExpectBitmapsDiffer(base, animated, item.name + "_base_differs_from_animated");
+  ExpectPixelsDiffer(base, animated, item.name + "_base_differs_from_animated");
 
   SVGDocument document = FilterDocument(basePrimitives, SetFor1s(item.attribute, item.animated));
   const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
@@ -145,8 +158,8 @@ TEST_P(RendererAnimationFilterBase, EditDuringPlaybackMatchesTheAuthoredMarkup) 
       RenderAuthored(WithAttribute(item.primitives, item.attribute, item.animated));
   const RendererBitmap edited =
       RenderAuthored(WithAttribute(item.primitives, item.attribute, item.edited));
-  ExpectBitmapsDiffer(RenderAuthored(basePrimitives), edited,
-                      item.name + "_base_differs_from_edited");
+  ExpectPixelsDiffer(RenderAuthored(basePrimitives), edited,
+                     item.name + "_base_differs_from_edited");
 
   SVGDocument document = FilterDocument(basePrimitives, SetFor1s(item.attribute, item.animated));
   const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
@@ -319,7 +332,7 @@ TEST_P(RendererAnimationFilterFrames, EachFrameUsesItsOwnSampledValue) {
     const RendererBitmap expected =
         RenderAuthored(WithAttribute(item.primitives, item.attribute, std::to_string(time)));
     if (!previous.empty()) {
-      ExpectBitmapsDiffer(previous, expected, item.name + "_frames_differ");
+      ExpectPixelsDiffer(previous, expected, item.name + "_frames_differ");
     }
     editor::tests::CompareBitmapToBitmap(DrawAt(*renderer, document, time), expected,
                                          item.name + "_at_" + std::to_string(time),
@@ -411,8 +424,8 @@ TEST_P(RendererAnimationFilterSetter, ChangesTheAuthoredValueDuringPlayback) {
     return WithAttribute(item.primitives, item.attribute, value);
   };
   const RendererBitmap edited = RenderAuthored(authored(item.edited));
-  ExpectBitmapsDiffer(RenderAuthored(authored(item.base)), edited,
-                      item.name + "_base_differs_from_edited");
+  ExpectPixelsDiffer(RenderAuthored(authored(item.base)), edited,
+                     item.name + "_base_differs_from_edited");
 
   SVGDocument document =
       FilterDocument(authored(item.base), SetFor1s(item.attribute, item.animated));

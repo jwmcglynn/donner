@@ -9,6 +9,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/filter/FilterGraph.h"
@@ -56,16 +57,17 @@ inline void OverlayAnimatedPair(double& x, double& y, const std::optional<Vector
  * @param field Override of \p authored within \p animated.
  */
 template <typename Field, typename Animated>
-const Field& PresentedField(const Field& authored, const Animated* animated,
+const Field& PresentedField(const Field& authored UTILS_LIFETIME_BOUND,
+                            const Animated* animated UTILS_LIFETIME_BOUND,
                             std::optional<Field> Animated::* field) {
   return animated && animated->*field ? *(animated->*field) : authored;
 }
 
 /// \overload For a field that is itself optional.
 template <typename Value, typename Animated>
-const std::optional<Value>& PresentedField(const std::optional<Value>& authored,
-                                           const Animated* animated,
-                                           std::optional<Value> Animated::* field) {
+const std::optional<Value>& PresentedField(
+    const std::optional<Value>& authored UTILS_LIFETIME_BOUND,
+    const Animated* animated UTILS_LIFETIME_BOUND, std::optional<Value> Animated::* field) {
   return animated && animated->*field ? animated->*field : authored;
 }
 

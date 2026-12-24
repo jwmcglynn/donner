@@ -1195,7 +1195,6 @@ donner_cc_test(
         "geode",
     ],
     deps = [
-        ":image_comparison_test_fixture",
         ":renderer_test_utils",
         "//donner/base",
         "//donner/editor/tests:bitmap_golden_compare",

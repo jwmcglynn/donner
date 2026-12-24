@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
@@ -414,10 +415,10 @@ TEST(AnimatedFilterLimits, PresentedFieldRefersToTheFieldInUse) {
   authored.kernelMatrix = {1, 2};
   authored.divisor = 3;
   using Animated = AnimatedFEConvolveMatrixComponent;
-  const auto kernel = [&](const Animated* animated) {
+  const auto kernel = [&](const Animated* animated UTILS_LIFETIME_BOUND) {
     return &PresentedField(authored.kernelMatrix, animated, &Animated::kernelMatrix);
   };
-  const auto divisor = [&](const Animated* animated) {
+  const auto divisor = [&](const Animated* animated UTILS_LIFETIME_BOUND) {
     return &PresentedField(authored.divisor, animated, &Animated::divisor);
   };
   EXPECT_EQ(kernel(nullptr), &authored.kernelMatrix);
