@@ -486,6 +486,67 @@ void ExpectSettledFrames(ExternalUseDocument& host, Renderer& renderer, int fram
   }
 }
 
+// Symbols whose layout is not kept between frames are laid out again: more of them than the file
+// retains, a symbol that holds a `<use>`, and one that is used in several sizes.
+TEST(ExternalUseRetentionTest, SymbolsWithoutViewBoxDrawCorrectlyWhenLaidOutAgain) {
+  struct Case {
+    std::string label;
+    std::string uses;
+    std::string expected;
+  };
+  std::string symbols = R"svg(<defs><rect id="half" width="50%" height="100%"/></defs>
+      <symbol id="nested"><use href="#half"/></symbol>
+      <symbol id="absolute"><rect width="2" height="8"/></symbol>)svg";
+  Case manySymbols{.label = "more-symbols-than-retained", .uses = "", .expected = ""};
+  constexpr int kSymbols = 40;  // The file retains 32.
+  for (int i = 0; i < kSymbols; ++i) {
+    const std::string id = std::to_string(i);
+    const int width = i % 2 == 0 ? 8 : 4;
+    const std::string position = " x=\"" + std::to_string((i % 8) * 8) + "\" y=\"" +
+                                 std::to_string((i / 8) * 8) + "\" height=\"8\" fill=\"red\"";
+    symbols += "<symbol id=\"s" + id + "\"><rect width=\"50%\" height=\"100%\"/></symbol>";
+    manySymbols.uses += "<use href=\"sprites.svg#s" + id + "\"" + position + " width=\"" +
+                        std::to_string(width) + "\"/>";
+    manySymbols.expected += "<rect" + position + " width=\"" + std::to_string(width / 2) + "\"/>";
+  }
+  const Case cases[] = {
+      manySymbols,
+      {"nested-use-among-symbols",
+       R"svg(<use href="sprites.svg#s0" width="4" height="8" fill="red"/>
+         <use href="sprites.svg#nested" x="8" width="8" height="8" fill="blue"/>
+         <use href="sprites.svg#s1" x="16" width="8" height="8" fill="red"/>)svg",
+       R"svg(<rect width="2" height="8" fill="red"/>
+         <rect x="8" width="4" height="8" fill="blue"/>
+         <rect x="16" width="4" height="8" fill="red"/>)svg"},
+      {"alternating-sizes",
+       R"svg(<use href="sprites.svg#s0" width="8" height="8" fill="red"/>
+         <use href="sprites.svg#s0" x="8" width="4" height="8" fill="red"/>
+         <use href="sprites.svg#s0" x="16" width="8" height="8" fill="red"/>
+         <use href="sprites.svg#s1" x="24" width="8" height="8" fill="blue"/>
+         <use href="sprites.svg#s0" x="32" width="4" height="8" fill="red"/>
+         <use href="sprites.svg#absolute" x="40" width="8" height="8" fill="blue"/>
+         <use href="sprites.svg#absolute" x="48" width="4" height="8" fill="blue"/>)svg",
+       R"svg(<rect width="4" height="8" fill="red"/>
+         <rect x="8" width="2" height="8" fill="red"/>
+         <rect x="16" width="4" height="8" fill="red"/>
+         <rect x="24" width="4" height="8" fill="blue"/>
+         <rect x="32" width="2" height="8" fill="red"/>
+         <rect x="40" width="2" height="8" fill="blue"/>
+         <rect x="48" width="2" height="8" fill="blue"/>)svg"},
+  };
+  const auto document = [](const std::string& content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+           "</svg>";
+  };
+  for (const Case& testCase : cases) {
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(document(testCase.uses), document(symbols));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectFrames(host->document, renderer, 3, document(testCase.expected), testCase.label);
+  }
+}
+
 // Percentages in a symbol without a `viewBox` refer to the size of its `<use>`. The file keeps the
 // layout of each symbol between frames, up to the number of subtrees it retains.
 TEST(ExternalUseRetentionTest, SymbolsWithoutViewBoxKeepTheirLayoutBetweenFrames) {
