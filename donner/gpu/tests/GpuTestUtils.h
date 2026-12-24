@@ -148,7 +148,7 @@ public:
     int releases = 0;                  //!< Command buffers that finish.
     std::chrono::milliseconds gap{0};  //!< Time on the clock before each of them finishes.
     /// When set, the work then stops, and this much time passes: all but the last millisecond
-    /// first, so a wait that gives up early ends at an earlier time than one that keeps the bound.
+    /// first, and the wait looks at that time twice, so one that gives up early ends there.
     std::optional<std::chrono::milliseconds> stopsFor;
   };
 
@@ -179,6 +179,9 @@ public:
       return true;
     }
     if (script_.stopsFor.has_value() && step == 2 * script_.releases + 1) {
+      return true;
+    }
+    if (script_.stopsFor.has_value() && step == 2 * script_.releases + 2) {
       advance_(kLast);
       return true;
     }
