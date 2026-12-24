@@ -72,7 +72,8 @@ struct Reference {
   /**
    * Returns the URL of a same-document reference to the element with \p id, for writing it into an
    * attribute or a `url()` value. Percent-encodes the characters that would otherwise be decoded or
-   * dropped, so that \ref decodedFragment of the result is \p id. Other characters stay as they are.
+   * dropped, so that \ref decodedFragment of the result is \p id. Other characters stay as they
+   * are.
    *
    * @param id Element id, valid UTF-8 without NUL.
    */

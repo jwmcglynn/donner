@@ -62,8 +62,8 @@ std::string EncodeUrlFragment(std::string_view text) {
   result.reserve(text.size());
   for (size_t i = 0; i < text.size(); ++i) {
     const auto byte = static_cast<unsigned char>(text[i]);
-    const bool startsEscape = byte == '%' && i + 2 < text.size() && IsHexDigit(text[i + 1]) &&
-                              IsHexDigit(text[i + 2]);
+    const bool startsEscape =
+        byte == '%' && i + 2 < text.size() && IsHexDigit(text[i + 1]) && IsHexDigit(text[i + 2]);
     const bool isDropped = byte < 0x20 || (byte == ' ' && i + 1 == text.size());
     if (startsEscape || isDropped) {
       result += {'%', kHexDigits[byte >> 4], kHexDigits[byte & 0xF]};
