@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//build_defs:performance.bzl", "native_speed_copts")
 load("//build_defs:rules.bzl", "donner_perf_sensitive_cc_library")
 
@@ -73,6 +74,30 @@ _debug_edge_test = analysistest.make(
     },
     extra_target_under_test_aspects = [_compile_graph_aspect],
 )
+
+def _implementation_deps_test_impl(ctx):
+    env = analysistest.begin(ctx)
+    compiles = [a for a in analysistest.target_actions(env) if a.mnemonic == "CppCompile"]
+    asserts.equals(env, 1, len(compiles))
+    for action in compiles:
+        asserts.true(env, "-DPUBLIC_DEP=1" in action.argv)
+        asserts.true(env, "-DIMPLEMENTATION_DEP=1" in action.argv)
+
+    info = analysistest.target_under_test(env)[CcInfo]
+    defines = info.compilation_context.defines.to_list()
+    asserts.true(env, "OWN=1" in defines)
+    asserts.true(env, "PUBLIC_DEP=1" in defines)
+    asserts.false(env, "IMPLEMENTATION_DEP=1" in defines, "dependents must not see implementation deps")
+
+    linked = [
+        library.owner.name
+        for library in info.linking_context.linker_inputs.to_list()
+    ]
+    for name in ["speed_implementation_fixture", "speed_public_dep_fixture", "speed_implementation_dep_fixture"]:
+        asserts.true(env, name in linked, name + " must be linked")
+    return analysistest.end(env)
+
+_implementation_deps_test = analysistest.make(_implementation_deps_test_impl)
 
 def _selection_test_impl(ctx):
     env = analysistest.begin(ctx)
@@ -146,6 +171,23 @@ def performance_tests():
         allow_debug_builds_config = ":debug_compilation",
         testonly = True,
     )
+    for name in ["public_dep", "implementation_dep"]:
+        cc_library(
+            name = "speed_{}_fixture".format(name),
+            srcs = ["performance_fixture.cc"],
+            defines = [name.upper() + "=1"],
+            testonly = True,
+            tags = ["manual"],
+        )
+    donner_perf_sensitive_cc_library(
+        name = "speed_implementation_fixture",
+        srcs = ["performance_fixture.cc"],
+        defines = ["OWN=1"],
+        implementation_deps = [":speed_implementation_dep_fixture"],
+        deps = [":speed_public_dep_fixture"],
+        testonly = True,
+    )
+    _implementation_deps_test(name = "speed_implementation_deps_test", target_under_test = ":speed_implementation_fixture")
     _speed_options_probe(
         name = "speed_selection_fixture",
         options = native_speed_copts(),

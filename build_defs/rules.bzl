@@ -1537,6 +1537,7 @@ def _donner_perf_sensitive_cc_library_impl(ctx):
     )
 
     compilation_contexts = [dep[CcInfo].compilation_context for dep in ctx.attr.deps]
+    implementation_contexts = [dep[CcInfo].compilation_context for dep in ctx.attr.implementation_deps]
     compilation_context, compilation_outputs = cc_common.compile(
         name = ctx.label.name,
         actions = ctx.actions,
@@ -1553,10 +1554,27 @@ def _donner_perf_sensitive_cc_library_impl(ctx):
         local_defines = ctx.attr.local_defines,
         public_hdrs = ctx.files.hdrs,
         user_compile_flags = ctx.attr.copts,
-        compilation_contexts = compilation_contexts,
+        compilation_contexts = compilation_contexts + implementation_contexts,
     )
+    if implementation_contexts:
+        # Dependents see the headers and defines of `deps` only. The parameter of
+        # `cc_common.compile` that separates the two is private to rules_cc, so describe the public
+        # headers once more without the implementation deps. No sources means no compile actions.
+        compilation_context, _ = cc_common.compile(
+            name = ctx.label.name + "_public",
+            actions = ctx.actions,
+            feature_configuration = feature_configuration,
+            cc_toolchain = cc_toolchain,
+            includes = ctx.attr.includes,
+            defines = ctx.attr.defines,
+            public_hdrs = ctx.files.hdrs,
+            compilation_contexts = compilation_contexts,
+        )
 
-    linking_contexts = [dep[CcInfo].linking_context for dep in ctx.attr.deps]
+    linking_contexts = [
+        dep[CcInfo].linking_context
+        for dep in ctx.attr.deps + ctx.attr.implementation_deps
+    ]
 
     # Only create linking context if there are compiled artifacts
     if not _is_compilation_outputs_empty(compilation_outputs):
@@ -1601,6 +1619,7 @@ _donner_perf_sensitive_cc_library = rule(
         "srcs": attr.label_list(allow_files = [".c", ".cc", ".cpp", ".h"]),
         "hdrs": attr.label_list(allow_files = [".h"]),
         "deps": attr.label_list(),
+        "implementation_deps": attr.label_list(providers = [CcInfo]),  # Hidden from dependents' compiles
         "includes": attr.string_list(default = []),  # Optional includes
         "defines": attr.string_list(default = []),  # Optional defines
         "local_defines": attr.string_list(default = []),  # Optional defines
