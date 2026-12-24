@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include "donner/base/Utils.h"
 #include "donner/base/encoding/UrlDecode.h"
 
 namespace donner::svg {
@@ -195,7 +196,8 @@ bool IsOpaque(const UrlComponents& url) {
 
 /// Drop the fragment of \p base. If that leaves a space at the end, percent-encode it, so that it
 /// stays a part of the URL. Uses \p storage for a result that is not a part of \p base.
-std::string_view WithoutFragment(std::string_view base, std::string& storage) {
+std::string_view WithoutFragment(std::string_view base UTILS_LIFETIME_BOUND,
+                                 std::string& storage UTILS_LIFETIME_BOUND) {
   const std::string_view url = base.substr(0, base.find('#'));
   if (url.empty() || !IsStrippedAtUrlEnds(url.back())) {
     return url;

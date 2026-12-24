@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 
 namespace donner {
 
@@ -58,6 +59,7 @@ RcString StripUrlWhitespace(const RcString& url);
  * @param storage Holds the result if characters inside \p url were removed, and is empty otherwise.
  * @return The URL without the removed characters, as a view of \p url or of all of \p storage.
  */
-std::string_view StripUrlWhitespace(std::string_view url, std::string& storage);
+std::string_view StripUrlWhitespace(std::string_view url UTILS_LIFETIME_BOUND,
+                                    std::string& storage UTILS_LIFETIME_BOUND);
 
 }  // namespace donner
