@@ -1,7 +1,6 @@
 #include "donner/editor/RenderWorker.h"
 
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 
 #include <algorithm>
 #include <array>
@@ -545,7 +544,7 @@ TEST_P(RenderWorkerModeTest, DocumentThatPaintsNothingIsACompleteFrameWithoutTil
 TEST_P(RenderWorkerModeTest, EmptyDragStepWithoutMainComposeDoesNotUseTheOldMainFrame) {
   EmptyFrameWorker worker(
       R"(<rect x="-900" width="10" height="10"/>
-          <g opacity="0.5"><rect id="target" width="24" height="20" fill="red"/></g>)",
+          <g opacity="0.6"><rect id="target" width="24" height="20" fill="red"/></g>)",
       workerOptions());
   svg::SVGElement target = worker.element("#target");
   const auto dragTo = [&](double x, bool capture) {
@@ -558,16 +557,17 @@ TEST_P(RenderWorkerModeTest, EmptyDragStepWithoutMainComposeDoesNotUseTheOldMain
   ASSERT_THAT(visible.bitmap.dimensions, ::testing::Eq(Vector2i(64, 64)));
   svg::RendererBitmap transparent = visible.bitmap;
   std::ranges::fill(transparent.pixels, std::uint8_t{0});
-  int visiblePixels = -1;
-  {
-    // The main frame holds the artwork, so this comparison is expected to fail.
-    ::testing::TestPartResultArray differences;
-    ::testing::ScopedFakeTestPartResultReporter capture(
-        ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    tests::CompareBitmapToBitmap(visible.bitmap, transparent, "drag_capture_with_artwork",
-                                 tests::PixelmatchIdentityParams(), &visiblePixels);
+  svg::RendererBitmap artwork = transparent;
+  const bool premultiplied = artwork.alphaType == svg::AlphaType::Premultiplied;
+  for (std::size_t y = 0; y < 20; ++y) {
+    for (std::size_t x = 0; x < 24; ++x) {
+      const std::size_t pixel = y * artwork.rowBytes + x * 4;
+      artwork.pixels[pixel] = premultiplied ? 153 : 255;  // Red with opacity 0.6.
+      artwork.pixels[pixel + 3] = 153;
+    }
   }
-  ASSERT_GT(visiblePixels, 0);
+  tests::CompareBitmapToBitmap(visible.bitmap, artwork, "drag_capture_with_artwork",
+                               tests::PixelmatchIdentityParams());
 
   const RenderResult empty = dragTo(5000.0, false);
   ASSERT_THAT(empty, PresentsEmptyFrame());
