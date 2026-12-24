@@ -792,10 +792,29 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeFreesTheChildrenThatItReplaces) {
                              .result();
   xml::XMLDocument xmlDocument = document.xmlDocument();
   const xml::XMLNode target = xmlDocument.root().firstChild()->firstChild().value();
+  const Entity replaced = document.querySelector("rect")->unsafeEntityHandle().entity();
 
   EXPECT_TRUE(xmlDocument.insertNode(target, target.nextSibling().value()).applied);
 
+  EXPECT_FALSE(document.registry().valid(replaced));
   EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+}
+
+// The only reader can get write access, so nodes do not add up over the edits of one read scope.
+TEST(SVGElementLifetimeTests, XmlSourceEditInsideTheOnlyReadAccessFreesRemovedNodes) {
+  SVGDocument document = DocumentWithTwoRects();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const Entity removed = document.querySelector("#a")->unsafeEntityHandle().entity();
+
+  document.withReadAccess([&](DocumentReadAccess& access) {
+    EXPECT_TRUE(EditThroughXml(document, R"(<rect id="a"/>)", "").applied);
+    EXPECT_TRUE(EditThroughXml(document, R"(<rect id="b"/>)", "").applied);
+
+    EXPECT_FALSE(access.registry().valid(removed));
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, SizeIs(1));
+    EXPECT_TRUE(document.handle()->currentThreadHasAccess());
+    EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
+  });
 }
 
 // A thread that holds read access beside another reader cannot get write access.
