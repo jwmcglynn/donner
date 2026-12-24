@@ -1306,7 +1306,9 @@ donner_cc_test(
     srcs = ["EditablePath_tests.cc"],
     deps = [
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/editor:editable_path",
+        "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",
     ],
 )

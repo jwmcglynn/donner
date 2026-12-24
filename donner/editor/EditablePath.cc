@@ -50,10 +50,13 @@ void AppendSegmentData(const EditableAnchor& from, const EditableAnchor& to, std
          FormatPoint(to.inHandle.value_or(to.point)) + " " + FormatPoint(to.point);
 }
 
-/// Appends one subpath as `M ...` followed by its segments and a closing `Z` when closed.
-void AppendSubpathData(const EditableSubpath& subpath, std::string& out) {
+/// Appends one subpath as `M ...`, unless \p writeMoveTo is false, followed by its segments and a
+/// closing `Z` when closed.
+void AppendSubpathData(const EditableSubpath& subpath, bool writeMoveTo, std::string& out) {
   const std::vector<EditableAnchor>& anchors = subpath.anchors;
-  out += "M " + FormatPoint(anchors.front().point);
+  if (writeMoveTo) {
+    out += "M " + FormatPoint(anchors.front().point);
+  }
   for (std::size_t i = 1; i < anchors.size(); ++i) {
     AppendSegmentData(anchors[i - 1u], anchors[i], out);
   }
@@ -117,10 +120,10 @@ Vector2d SubpathEndPoint(const EditableSubpath& subpath) {
   return subpath.closed ? subpath.anchors.front().point : subpath.anchors.back().point;
 }
 
-/// \p subpath alone in canonical path data.
-std::string CanonicalSubpathData(const EditableSubpath& subpath) {
+/// \p subpath alone in canonical path data. Without the moveto, the data starts with a space.
+std::string CanonicalSubpathData(const EditableSubpath& subpath, bool writeMoveTo) {
   std::string data;
-  AppendSubpathData(subpath, data);
+  AppendSubpathData(subpath, writeMoveTo, data);
   return data;
 }
 
@@ -184,13 +187,22 @@ void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath
 }
 
 /// Whether \p subpath can be written as its original text: it is unchanged, and a relative moveto
-/// at its start still resolves against the same \p previousEnd.
-bool CanReuseSource(const EditableSubpath& subpath, const std::optional<Vector2d>& previousEnd) {
+/// at its start still resolves against the end of the same \p previous subpath, which is null for
+/// the first one.
+bool CanReuseSource(const EditableSubpath& subpath, const EditableSubpath* previous) {
   if (!subpath.source.has_value() || !MatchesSource(subpath, *subpath.source)) {
     return false;
   }
   const std::optional<Vector2d>& relativeTo = subpath.source->relativeTo;
-  return !relativeTo.has_value() || SameOptionalPoint(relativeTo, previousEnd);
+  return !relativeTo.has_value() ||
+         (previous != nullptr && SamePoint(*relativeTo, SubpathEndPoint(*previous)));
+}
+
+/// Whether \p subpath can be written without a moveto after the \p previous subpath, which is null
+/// for the first one: its path data had none, and it still starts where \p previous closed.
+bool CanOmitMoveTo(const EditableSubpath& subpath, const EditableSubpath* previous) {
+  return subpath.implicitMoveTo && subpath.anchors.size() > 1u && previous != nullptr &&
+         previous->closed && SamePoint(subpath.anchors.front().point, SubpathEndPoint(*previous));
 }
 
 /// Whether \p c separates path data tokens.
@@ -198,8 +210,8 @@ bool IsPathDataWhitespace(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
-/// Appends one subpath's data to \p out. Every piece starts with a moveto letter, so no
-/// separator is needed; a space still sets a canonical piece apart from its neighbors, while
+/// Appends one subpath's data to \p out. Every piece starts with a moveto letter or a space,
+/// so no separator is needed; a space still sets a canonical piece apart from its neighbors, while
 /// consecutive authored pieces are joined exactly as they were written.
 void AppendSubpathPiece(std::string_view data, bool separate, std::string& out) {
   if (separate && !out.empty() && !IsPathDataWhitespace(out.back())) {
@@ -309,7 +321,8 @@ std::optional<EditablePath> EditablePath::FromPath(const Path& path) {
   for (const Path::Command& command : path.commands()) {
     if (command.verb == Path::Verb::MoveTo) {
       subpaths.push_back(
-          EditableSubpath{.anchors = {EditableAnchor{.point = path.points()[command.pointIndex]}}});
+          EditableSubpath{.anchors = {EditableAnchor{.point = path.points()[command.pointIndex]}},
+                          .implicitMoveTo = command.isInternal});
     } else if (!AppendDrawCommand(path, command, subpaths)) {
       return std::nullopt;
     }
@@ -338,23 +351,25 @@ std::optional<EditablePath> EditablePath::Parse(std::string_view pathData) {
 
 std::string EditablePath::toPathData() const {
   std::string result;
-  std::optional<Vector2d> previousEnd;
+  const EditableSubpath* previous = nullptr;
   bool previousCanonical = false;
   bool keepTrailingWhitespace = false;
   for (const EditableSubpath& subpath : subpaths_) {
     if (subpath.anchors.empty()) {
       continue;
     }
-    if (CanReuseSource(subpath, previousEnd)) {
+    if (CanReuseSource(subpath, previous)) {
       AppendSubpathPiece(subpath.source->text, previousCanonical, result);
       previousCanonical = false;
       keepTrailingWhitespace = subpath.source->endsData;
     } else {
-      AppendSubpathPiece(CanonicalSubpathData(subpath), /*separate=*/true, result);
+      const bool writeMoveTo = !CanOmitMoveTo(subpath, previous);
+      AppendSubpathPiece(CanonicalSubpathData(subpath, writeMoveTo), /*separate=*/writeMoveTo,
+                         result);
       previousCanonical = true;
       keepTrailingWhitespace = false;
     }
-    previousEnd = SubpathEndPoint(subpath);
+    previous = &subpath;
   }
   // A reused piece that no longer ends the data carries a separator meant for what followed it.
   while (!keepTrailingWhitespace && !result.empty() && IsPathDataWhitespace(result.back())) {

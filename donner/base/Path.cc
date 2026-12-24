@@ -1893,80 +1893,47 @@ Path Path::toMonotonic(MonotonicAxis axis) const {
   return builder.build();
 }
 
-RcString Path::toSVGPathData() const {
-  if (commands_.empty()) {
-    return RcString("");
-  }
+namespace {
 
+/// The path data command letter of \p verb, with absolute coordinates.
+char SVGCommandLetter(Path::Verb verb) {
+  switch (verb) {
+    case Path::Verb::MoveTo: return 'M';
+    case Path::Verb::LineTo: return 'L';
+    case Path::Verb::QuadTo: return 'Q';
+    case Path::Verb::CurveTo: return 'C';
+    case Path::Verb::ClosePath: return 'Z';
+  }
+  UTILS_UNREACHABLE();  // LCOV_EXCL_LINE
+}
+
+}  // namespace
+
+RcString Path::toSVGPathData() const {
   std::string out;
   out.reserve(commands_.size() * 12);  // Rough estimate: ~12 chars per command.
 
-  bool first = true;
   for (const auto& cmd : commands_) {
-    if (!first) {
+    if (cmd.verb == Verb::MoveTo && cmd.isInternal) {
+      continue;  // Not in the path data, and written out it would add a vertex.
+    }
+    if (!out.empty()) {
       out += ' ';
     }
-    first = false;
 
-    switch (cmd.verb) {
-      case Verb::MoveTo: {
-        const Vector2d& p = points_[cmd.pointIndex];
-        out += 'M';
-        out += ' ';
-        out += detail::FormatNumberForSVG(p.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(p.y);
-        break;
+    out += SVGCommandLetter(cmd.verb);
+    if (cmd.verb == Verb::ClosePath) {
+      for (uint16_t i = 0; i < cmd.repeatedCloses; ++i) {
+        out += " Z";
       }
-      case Verb::LineTo: {
-        const Vector2d& p = points_[cmd.pointIndex];
-        out += 'L';
-        out += ' ';
-        out += detail::FormatNumberForSVG(p.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(p.y);
-        break;
-      }
-      case Verb::QuadTo: {
-        const Vector2d& ctrl = points_[cmd.pointIndex];
-        const Vector2d& end = points_[cmd.pointIndex + 1];
-        out += 'Q';
-        out += ' ';
-        out += detail::FormatNumberForSVG(ctrl.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(ctrl.y);
-        out += ' ';
-        out += detail::FormatNumberForSVG(end.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(end.y);
-        break;
-      }
-      case Verb::CurveTo: {
-        const Vector2d& c1 = points_[cmd.pointIndex];
-        const Vector2d& c2 = points_[cmd.pointIndex + 1];
-        const Vector2d& end = points_[cmd.pointIndex + 2];
-        out += 'C';
-        out += ' ';
-        out += detail::FormatNumberForSVG(c1.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(c1.y);
-        out += ' ';
-        out += detail::FormatNumberForSVG(c2.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(c2.y);
-        out += ' ';
-        out += detail::FormatNumberForSVG(end.x);
-        out += ' ';
-        out += detail::FormatNumberForSVG(end.y);
-        break;
-      }
-      case Verb::ClosePath: {
-        out += 'Z';
-        for (uint16_t i = 0; i < cmd.repeatedCloses; ++i) {
-          out += " Z";
-        }
-        break;
-      }
+      continue;
+    }
+    for (size_t i = 0; i < pointsPerVerb(cmd.verb); ++i) {
+      const Vector2d& point = points_[cmd.pointIndex + i];
+      out += ' ';
+      out += detail::FormatNumberForSVG(point.x);
+      out += ' ';
+      out += detail::FormatNumberForSVG(point.y);
     }
   }
 

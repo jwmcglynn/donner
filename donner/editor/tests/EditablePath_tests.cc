@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "donner/base/BezierUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/parser/PathParser.h"
 
 namespace donner::editor {
 namespace {
@@ -208,9 +210,59 @@ TEST(EditablePathTest, RemovingASubpathRewritesARelativeMoveToAfterIt) {
 
 TEST(EditablePathTest, ImplicitSubpathAfterCloseSerializesCanonically) {
   // Drawing after `Z` without a moveto starts a subpath with no text of its own, so the data is
-  // written in canonical form rather than split by guesswork.
+  // written in canonical form rather than split by guesswork. No moveto is added for it.
   EXPECT_THAT(RoundTrip("M 10 10 L 20 10 L 20 20 Z L 0 0 M 5 5 l 1 0"),
-              Eq("M 10 10 L 20 10 L 20 20 Z M 10 10 L 0 0 M 5 5 L 6 5"));
+              Eq("M 10 10 L 20 10 L 20 20 Z L 0 0 M 5 5 L 6 5"));
+}
+
+// An added moveto would be one more vertex, with one more marker on it.
+TEST(EditablePathTest, EditingAnAnchorKeepsTheNumberOfVerticesAfterClose) {
+  for (const std::string_view pathData : {
+           "M50 50 H150 V150 Z L50 150",
+           "M50 50 H150 V150 Z L50 150 Z",
+           "M50 50 H150 V150 Z C30 80 30 120 50 150",
+           "M50 50 H150 V150 Z M50 50 L50 150",
+       }) {
+    SCOPED_TRACE(pathData);
+    EditablePath path;
+    ASSERT_NO_FATAL_FAILURE(ParseInto(pathData, path));
+    path.anchor(Ref(0, 1)).point = Vector2d(160, 50);
+    path.anchor(Ref(1, 1)).point = Vector2d(50, 160);
+
+    const ParseResult<Path> before = svg::parser::PathParser::Parse(pathData);
+    ASSERT_THAT(before, NoParseError());
+    const ParseResult<Path> after = svg::parser::PathParser::Parse(path.toPathData());
+    ASSERT_THAT(after, NoParseError());
+    EXPECT_THAT(after.result().vertices(), SizeIs(before.result().vertices().size()));
+  }
+}
+
+TEST(EditablePathTest, SubpathAfterCloseGetsAMoveToOnlyWhenItNeedsOne) {
+  const auto edited = [](auto&& edit) {
+    EditablePath path;
+    ParseInto("M 0 0 L 10 0 L 10 10 Z L 0 20 L 5 20", path);
+    edit(path);
+    return path.toPathData();
+  };
+
+  EXPECT_THAT(edited([](EditablePath& path) { path.anchor(Ref(0, 1)).point = Vector2d(12, 0); }),
+              Eq("M 0 0 L 12 0 L 10 10 Z L 0 20 L 5 20"));
+  // The two subpaths no longer start at the same point.
+  EXPECT_THAT(edited([](EditablePath& path) { path.anchor(Ref(0, 0)).point = Vector2d(1, 0); }),
+              Eq("M 1 0 L 10 0 L 10 10 Z M 0 0 L 0 20 L 5 20"));
+  EXPECT_THAT(edited([](EditablePath& path) { path.removeAnchor(Ref(1, 0)); }),
+              Eq("M 0 0 L 10 0 L 10 10 Z M 0 20 L 5 20"));
+  // The first subpath no longer ends at its start.
+  EXPECT_THAT(edited([](EditablePath& path) { path.subpaths()[0].closed = false; }),
+              Eq("M 0 0 L 10 0 L 10 10 M 0 0 L 0 20 L 5 20"));
+  EXPECT_THAT(edited([](EditablePath& path) { path.subpaths().erase(path.subpaths().begin()); }),
+              Eq("M 0 0 L 0 20 L 5 20"));
+  // A subpath of one point has nothing but its moveto.
+  EXPECT_THAT(edited([](EditablePath& path) {
+                path.removeAnchor(Ref(1, 2));
+                path.removeAnchor(Ref(1, 1));
+              }),
+              Eq("M 0 0 L 10 0 L 10 10 Z M 0 0"));
 }
 
 TEST(EditablePathTest, DrawingAfterCloseStartsSubpathAtCloseStart) {

@@ -3382,7 +3382,7 @@ TEST(Path, VerticesOfSegmentAfterRepeatedClosePath) {
 }
 
 // A moveto in the path data after a closepath has a vertex of its own. Its path has the same
-// geometry as one without the moveto, but compares different. Copies keep the difference.
+// geometry as one without the moveto, but compares different. Copies and text keep the difference.
 TEST(Path, MoveToAfterClosePathChangesOnlyTheVertices) {
   const auto build = [](bool withMoveTo) {
     PathBuilder builder;
@@ -3402,7 +3402,8 @@ TEST(Path, MoveToAfterClosePathChangesOnlyTheVertices) {
 
   EXPECT_THAT(without.commands(), testing::ElementsAreArray(with.commands()));
   EXPECT_THAT(without.points(), testing::ElementsAreArray(with.points()));
-  EXPECT_THAT(without.toSVGPathData(), testing::Eq(with.toSVGPathData()));
+  EXPECT_THAT(without.toSVGPathData(), testing::Eq("M 0 0 L 30 0 L 30 30 Z L 0 40"));
+  EXPECT_THAT(with.toSVGPathData(), testing::Eq("M 0 0 L 30 0 L 30 30 Z M 0 0 L 0 40"));
   const StrokeStyle style{.width = 10.0, .cap = LineCap::Square};
   EXPECT_THAT(without.strokeToFill(style, Path::kLocalFlattenTolerance),
               testing::Eq(with.strokeToFill(style, Path::kLocalFlattenTolerance)));

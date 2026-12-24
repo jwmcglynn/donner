@@ -798,6 +798,27 @@ void ExpectRoundTrip(std::string_view d) {
 
 }  // namespace
 
+// A moveto after a closepath has a vertex, and drawing on without one does not. The text keeps this
+// difference.
+TEST(PathToSVGPathDataRoundTrip, DrawingAfterClosePath) {
+  for (const std::string_view d : {
+           "M 50 50 L 150 50 L 150 150 Z L 50 150",
+           "M 50 50 L 150 50 L 150 150 Z M 50 50 L 50 150",
+           "M 50 50 L 150 50 L 150 150 Z Z C 30 80 30 120 50 150 Z Q 1 2 3 4",
+       }) {
+    SCOPED_TRACE(d);
+    const ParseResult<Path> path = PathParser::Parse(d);
+    ASSERT_THAT(path, NoParseError());
+    const RcString text = path.result().toSVGPathData();
+    EXPECT_THAT(text, testing::Eq(d));
+
+    const ParseResult<Path> again = PathParser::Parse(text);
+    ASSERT_THAT(again, NoParseError());
+    EXPECT_THAT(again.result(), testing::Eq(path.result()));
+    EXPECT_THAT(again.result().vertices(), testing::SizeIs(path.result().vertices().size()));
+  }
+}
+
 TEST(PathToSVGPathDataRoundTrip, Empty) {
   ParseResult<Path> result = PathParser::Parse("");
   ASSERT_THAT(result, NoParseError());

@@ -580,7 +580,7 @@ public:
    * values use the shortest round-trippable decimal form (C++20 `{}` format).
    *
    * Supported verbs and output format:
-   * - MoveTo    → `M x y`
+   * - MoveTo    → `M x y`, or nothing for one that the builder added after a closepath
    * - LineTo    → `L x y`
    * - QuadTo    → `Q cx cy x y`
    * - CurveTo   → `C c1x c1y c2x c2y x y`

@@ -246,6 +246,25 @@ std::optional<parser::PathParser::Command> GeometryCommand(const Path::Command& 
   return parser::PathParser::Command{static_cast<uint32_t>(offset), count, letter};
 }
 
+/// Appends one command of \p path to \p value. Returns false if the command or a point is invalid.
+bool AppendGeometryCommand(const Path& path, const Path::Command& command, PathValue& value) {
+  const auto converted = GeometryCommand(command, value.parameters.size());
+  if (!converted || command.pointIndex > path.points().size() ||
+      converted->parameterCount / 2 > path.points().size() - command.pointIndex) {
+    return false;
+  }
+  value.commands.push_back(*converted);
+  for (std::size_t i = 0; i < converted->parameterCount / 2; ++i) {
+    const auto point = path.points()[command.pointIndex + i];
+    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+      return false;
+    }
+    value.parameters.push_back(point.x);
+    value.parameters.push_back(point.y);
+  }
+  return true;
+}
+
 }  // namespace
 
 std::optional<std::string> SerializeAnimationPathGeometry(const Path& path,
@@ -259,19 +278,11 @@ std::optional<std::string> SerializeAnimationPathGeometry(const Path& path,
   value.commands.reserve(count);
   value.parameters.reserve(count * 6);
   for (const auto& command : path.commands()) {
-    const auto converted = GeometryCommand(command, value.parameters.size());
-    if (!converted || command.pointIndex > path.points().size() ||
-        converted->parameterCount / 2 > path.points().size() - command.pointIndex) {
-      return std::nullopt;
+    if (command.verb == Path::Verb::MoveTo && command.isInternal) {
+      continue;  // Not in the path data, and written out it would add a vertex.
     }
-    value.commands.push_back(*converted);
-    for (std::size_t i = 0; i < converted->parameterCount / 2; ++i) {
-      const auto point = path.points()[command.pointIndex + i];
-      if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
-        return std::nullopt;
-      }
-      value.parameters.push_back(point.x);
-      value.parameters.push_back(point.y);
+    if (!AppendGeometryCommand(path, command, value)) {
+      return std::nullopt;
     }
   }
   auto result = SerializePath(value, budget);

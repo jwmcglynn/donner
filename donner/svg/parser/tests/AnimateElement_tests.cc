@@ -1928,6 +1928,20 @@ TEST(AnimationPathValue, TypedGeometryKeepsPrecisionAndEmptyValues) {
               testing::Optional(std::string{}));
 }
 
+// A moveto that is not in the path data would add a vertex, and so a marker.
+TEST(AnimationPathValue, TypedGeometryAddsNoMoveToAfterClosePath) {
+  using namespace components;
+  for (const std::string_view d :
+       {"M50 50L150 50L150 150ZL50 150", "M50 50L150 50L150 150ZM50 50L50 150"}) {
+    SCOPED_TRACE(d);
+    const ParseResult<Path> path = parser::PathParser::Parse(d);
+    ASSERT_THAT(path, NoParseError());
+    AnimationResourceBudget budget;
+    EXPECT_THAT(SerializeAnimationPathGeometry(path.result(), budget),
+                testing::Optional(std::string(d)));
+  }
+}
+
 TEST(AnimationPathValue, TypedGeometryRefusalDoesNotBecomeAnEmptyPath) {
   using namespace components;
   PathBuilder nonfinite;
@@ -1965,6 +1979,24 @@ TEST(SVGAnimateElement, ReplacementPathValuesDoNotReadAnUnusedTypedBase) {
   }
   document.querySelector("#p")->cast<SVGPathElement>().setSpline(oversized.build());
   EXPECT_THAT(getAnimatedValue(document, "#p", "d", 1), testing::Optional(std::string("M0 0L6 0")));
+}
+
+// A path set from geometry animates like the same path set from text.
+TEST(SVGAnimateElement, TypedBasePathDrawingAfterClosePathIsAnimated) {
+  constexpr std::string_view kBase = "M50 50L150 50L150 150ZL50 150";
+  const auto valueAt = [&](bool typedBase) {
+    auto document = parseSVGWithExperimental(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg"><path id="p" d="M50 50L150 50L150 150ZL50 150">
+        <animate attributeName="d" by="M0 0L10 0L0 0ZL0 20" dur="2s"/>
+      </path></svg>)svg");
+    if (typedBase) {
+      document.querySelector("#p")->cast<SVGPathElement>().setSpline(
+          parser::PathParser::Parse(kBase).result());
+    }
+    return getAnimatedValue(document, "#p", "d", 1);
+  };
+  EXPECT_THAT(valueAt(false), testing::Optional(std::string("M50 50L155 50L150 150ZL50 160")));
+  EXPECT_THAT(valueAt(true), testing::Optional(std::string("M50 50L155 50L150 150ZL50 160")));
 }
 
 // Interpolated number lists are serialized to text and parsed back, so the C++ global locale must
