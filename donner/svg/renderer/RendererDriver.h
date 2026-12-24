@@ -558,6 +558,12 @@ private:
                       Entity last);
   [[nodiscard]] bool skipOpaqueDamageMask(RenderingInstanceView& view, Registry& registry,
                                           const components::RenderingInstanceComponent& instance);
+  /// Clip \p instance and its subtree to the viewport it establishes. Returns whether a clip was
+  /// pushed. `overflow` clips the content that the instance's filter, clip path, mask and opacity
+  /// apply to, so push it after those layers and pop it before them. The document's root gets its
+  /// clip from \ref resolveElementClip instead.
+  [[nodiscard]] bool pushViewportClip(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance);
   void traverse(RenderingInstanceView& view, Registry& registry);
   void traverseRange(RenderingInstanceView& view, Registry& registry, Entity startEntity,
                      Entity endEntity);
@@ -780,6 +786,12 @@ private:
   /// elements in its subtree draw, which @p clip's own resolution cannot see.
   void applyExternalUseClipBounds(ResolvedClip& clip, Registry& registry,
                                   const components::RenderingInstanceComponent& instance);
+  /// Resolves the clip that applies to the filtered result of @p instance: its clip paths and, for
+  /// the document's root, its viewport. CSS Overflow 3 applies the root's `overflow` to
+  /// the viewport instead of the element.
+  [[nodiscard]] ResolvedClip resolveElementClip(
+      const components::RenderingInstanceComponent& instance,
+      const components::ComputedStyleComponent& style, Registry& registry);
   /**
    * Geometry of the fragment an external `<use>` draws, in the `<use>` element's user space, or
    * none when @p hostEntity is not an external fragment reference. Measured once per frame; its

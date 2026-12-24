@@ -12868,5 +12868,222 @@ TEST_F(RendererRegressionTests, ExternalUrlsAreLoadedWithoutSurroundingWhiteSpac
   EXPECT_THAT(requests, testing::IsEmpty());
 }
 
+/// Elements that draw their content through another element, for \ref DocumentWithContentIn.
+constexpr std::string_view kContentContainers[] = {
+    "pattern", "marker", "pattern in marker", "marker in pattern", "mask", "feImage"};
+
+/// A 64x64 document that draws @p content through @p container, or directly when that is empty.
+/// White content gives the same pixels either way.
+std::string DocumentWithContentIn(std::string_view container, std::string_view content) {
+  const std::string pattern = "patternUnits='userSpaceOnUse' width='64' height='64'>";
+  const std::string marker = "markerUnits='userSpaceOnUse' markerWidth='64' markerHeight='64'>";
+  const std::string filled = "<rect width='64' height='64' fill='url(#c)'/>";
+  const std::string marked = "<path d='M0 0H1' marker-start='url(#c)'/>";
+  const std::string body(content);
+  std::string document =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<clipPath id='clip'><rect x='2' y='2' width='14' height='17'/></clipPath>"
+      "<mask id='mask' maskUnits='userSpaceOnUse' x='0' y='0' width='64' height='64'>"
+      "<rect x='4' y='4' width='15' height='14' fill='white'/></mask>"
+      "<symbol id='symbol' width='16' height='16'><rect width='64' height='64' fill='white'/>"
+      "</symbol><defs><svg id='nested' x='6' y='8' width='16' height='16'>"
+      "<rect width='64' height='64' fill='white'/></svg></defs>";
+  if (container.empty()) {
+    document += body;
+  } else if (container == "pattern") {
+    document += "<pattern id='c' " + pattern + body + "</pattern>" + filled;
+  } else if (container == "marker") {
+    document += "<marker id='c' " + marker + body + "</marker>" + marked;
+  } else if (container == "pattern in marker") {
+    document += "<pattern id='d' " + pattern + body + "</pattern><marker id='c' " + marker +
+                "<rect width='64' height='64' fill='url(#d)'/></marker>" + marked;
+  } else if (container == "marker in pattern") {
+    document += "<marker id='d' " + marker + body + "</marker><pattern id='c' " + pattern +
+                "<path d='M0 0H1' marker-start='url(#d)'/></pattern>" + filled;
+  } else if (container == "mask") {
+    document += "<mask id='c' maskUnits='userSpaceOnUse' x='0' y='0' width='64' height='64'>" +
+                body + "</mask><rect width='64' height='64' fill='white' mask='url(#c)'/>";
+  } else {
+    document += "<defs><g id='d'>" + body +
+                "</g></defs><filter id='c' filterUnits='userSpaceOnUse' x='0' y='0' width='64' "
+                "height='64' color-interpolation-filters='sRGB'><feImage href='#d'/></filter>"
+                "<rect width='64' height='64' filter='url(#c)'/>";
+  }
+  return document + "</svg>";
+}
+
+/// Expects @p content drawn through every container to match @p expected drawn directly.
+void ExpectContentMatchesInContainers(std::string_view content, std::string_view expected) {
+  const RendererBitmap direct = RenderFullSvgDocument64(DocumentWithContentIn("", expected));
+  ExpectVisibleBitmap(direct, "content_in_container_expected_visible");
+  for (const std::string_view container : kContentContainers) {
+    if (container == "feImage" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    SCOPED_TRACE(testing::Message() << container << ": " << content);
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(DocumentWithContentIn(container, content)), direct,
+        "content_in_container", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, NestedViewportsClipInsideResourceContent) {
+  constexpr std::string_view kSquare = "<rect x='6' y='8' width='16' height='16' fill='white'/>";
+  for (const std::string_view content : {
+           "<svg x='6' y='8' width='16' height='16'><rect width='64' height='64' fill='white'/>"
+           "</svg>",
+           "<g><svg x='6' y='8' width='16' height='16' viewBox='0 0 8 8'>"
+           "<rect width='64' height='64' fill='white'/></svg></g>",
+           "<svg x='2' y='3' width='20' height='21'><svg x='4' y='5' width='40' height='40'>"
+           "<rect width='64' height='64' fill='white'/></svg></svg>",
+           "<use href='#nested'/>",
+           "<use href='#symbol' x='6' y='8'/>",
+           "<svg x='6' y='8' width='16' height='16' viewBox='0 0 8 4' "
+           "preserveAspectRatio='xMidYMid slice'>"
+           "<rect x='-8' y='-8' width='32' height='32' fill='white'/></svg>",
+       }) {
+    ExpectContentMatchesInContainers(content, kSquare);
+  }
+}
+
+TEST_F(RendererRegressionTests, NestedViewportsInResourceContentKeepOtherEffects) {
+  // The rect after each nested viewport shows a clip that is not removed.
+  for (const std::string_view attributes :
+       {"overflow='visible'", "opacity='0.5'", "clip-path='url(#clip)'", "mask='url(#mask)'",
+        "style='isolation:isolate'", "clip-path='url(#clip)' mask='url(#mask)'",
+        "style='isolation:isolate' clip-path='url(#clip)' mask='url(#mask)'"}) {
+    const std::string content = "<svg x='6' y='8' width='16' height='16' " +
+                                std::string(attributes) +
+                                "><rect width='30' height='30' fill='white'/></svg>"
+                                "<rect x='48' y='48' width='8' height='8' fill='white'/>";
+    ExpectContentMatchesInContainers(content, content);
+  }
+}
+
+TEST_F(RendererRegressionTests, NestedViewportsClipInsideTurnedMarkers) {
+  const RendererBitmap actual = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <marker id="c" markerUnits="userSpaceOnUse" markerWidth="40" markerHeight="40" orient="90">
+        <svg x="6" y="8" width="16" height="16"><rect width="64" height="64" fill="white"/></svg>
+      </marker>
+      <path d="M50 4H51" marker-start="url(#c)"/>
+    </svg>
+  )svg");
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="26" y="10" width="16" height="16" fill="white"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "nested_viewport_turned_marker",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // At 30 degrees the viewport edges are no longer aligned with the pixels.
+  const RendererBitmap slanted = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <marker id="c" markerUnits="userSpaceOnUse" markerWidth="60" markerHeight="60" orient="30">
+        <svg x="6" y="8" width="16" height="16"><rect width="64" height="64" fill="white"/></svg>
+      </marker>
+      <path d="M24 4H25" marker-start="url(#c)"/>
+    </svg>
+  )svg");
+  EXPECT_THAT(PixelAt(slanted, 28, 24), test::RgbaEq(255, 255, 255, 255)) << "center";
+  EXPECT_THAT(PixelAt(slanted, 30, 33), test::RgbaEq(255, 255, 255, 255)) << "near a corner";
+  EXPECT_THAT(PixelAt(slanted, 22, 35), test::RgbaEq(0, 0, 0, 0)) << "below the viewport";
+  EXPECT_THAT(PixelAt(slanted, 38, 30), test::RgbaEq(0, 0, 0, 0)) << "right of the viewport";
+}
+
+/// The viewport clips the content and the filter applies to the clipped result, so a blur reaches
+/// outside the viewport. The other effects apply after the filter.
+TEST_F(RendererRegressionTests, FiltersReachOutsideTheirNestedViewport) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  constexpr std::string_view kEffects =
+      "<filter id='blur' filterUnits='userSpaceOnUse' x='0' y='0' width='64' height='64'>"
+      "<feGaussianBlur stdDeviation='2'/></filter>"
+      "<clipPath id='edgeClip'><rect width='36' height='36'/></clipPath>"
+      "<mask id='edgeMask' maskUnits='userSpaceOnUse' x='0' y='0' width='36' height='36'>"
+      "<rect width='36' height='36' fill='white'/></mask>";
+  struct Case {
+    std::string_view attributes;
+    int outsideMin;
+    int outsideMax;
+  };
+  std::vector<std::string> containers = {""};
+  containers.insert(containers.end(), std::begin(kContentContainers), std::end(kContentContainers));
+  for (const std::string& container : containers) {
+    for (const Case& testCase : {
+             Case{"", 30, 90},
+             Case{"opacity='0.5'", 12, 48},
+             Case{"clip-path='url(#edgeClip)'", 0, 0},
+             Case{"mask='url(#edgeMask)'", 0, 0},
+         }) {
+      SCOPED_TRACE(testing::Message() << container << ": " << testCase.attributes);
+      // The content is larger than the viewport, which ends at 36.
+      const std::string content = std::string(kEffects) +
+                                  "<svg width='36' height='36' filter='url(#blur)' " +
+                                  std::string(testCase.attributes) +
+                                  "><rect x='20' y='20' width='40' height='40' fill='white'/></svg>"
+                                  "<rect x='56' y='4' width='4' height='4' fill='white'/>";
+      const RendererBitmap bitmap =
+          RenderFullSvgDocument64(DocumentWithContentIn(container, content));
+      const testing::Matcher<int> outside =
+          testing::AllOf(testing::Ge(testCase.outsideMin), testing::Le(testCase.outsideMax));
+      EXPECT_THAT(static_cast<int>(PixelAt(bitmap, 37, 28)[3]), outside) << "right of the viewport";
+      EXPECT_THAT(static_cast<int>(PixelAt(bitmap, 28, 37)[3]), outside) << "below the viewport";
+      EXPECT_THAT(PixelAt(bitmap, 50, 28)[3], testing::Eq(0)) << "clipped content";
+      EXPECT_THAT(PixelAt(bitmap, 57, 5)[3], testing::Eq(255)) << "content after the viewport";
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, FiltersOnNestedViewportsMatchFiltersOnAGroupAroundThem) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  constexpr std::string_view kBlur =
+      "<filter id='blur' filterUnits='userSpaceOnUse' x='-64' y='-64' width='192' height='192'>"
+      "<feGaussianBlur stdDeviation='2'/></filter>";
+  constexpr std::string_view kViewport = "x='20' y='20' width='16' height='16'";
+  constexpr std::string_view kContent = "<rect width='40' height='40' fill='white'/></svg>";
+  std::vector<std::string_view> containers = {""};
+  containers.insert(containers.end(), std::begin(kContentContainers), std::end(kContentContainers));
+  for (const std::string_view container : containers) {
+    SCOPED_TRACE(container);
+    const std::string onViewport = std::string(kBlur) + "<svg " + std::string(kViewport) +
+                                   " filter='url(#blur)'>" + std::string(kContent);
+    const std::string onGroup = std::string(kBlur) + "<g filter='url(#blur)'><svg " +
+                                std::string(kViewport) + ">" + std::string(kContent) + "</g>";
+    const RendererBitmap expected =
+        RenderFullSvgDocument64(DocumentWithContentIn(container, onGroup));
+    ExpectVisibleBitmap(expected, "filter_on_group_expected_visible");
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(DocumentWithContentIn(container, onViewport)), expected,
+        "filter_on_nested_viewport", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The root's `overflow` applies to the viewport, not to the element, so it does not clip what the
+/// root's filter gets.
+TEST_F(RendererRegressionTests, RootOverflowDoesNotClipTheInputOfTheRootFilter) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  for (const std::string_view overflow :
+       {"", "overflow='visible'", "overflow='hidden'", "overflow='scroll'"}) {
+    SCOPED_TRACE(overflow);
+    const RendererBitmap bitmap = RenderFullSvgDocument64(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' filter='url(#shift)' " +
+        std::string(overflow) +
+        "><filter id='shift' filterUnits='userSpaceOnUse' x='-32' y='0' width='96' height='64'>"
+        "<feOffset dx='20'/></filter>"
+        "<rect x='-16' y='8' width='16' height='16' fill='white'/></svg>");
+    EXPECT_THAT(PixelAt(bitmap, 12, 16), test::RgbaEq(255, 255, 255, 255)) << "moved into view";
+    EXPECT_THAT(PixelAt(bitmap, 2, 16), test::RgbaEq(0, 0, 0, 0)) << "left of the moved rect";
+    EXPECT_THAT(PixelAt(bitmap, 24, 16), test::RgbaEq(0, 0, 0, 0)) << "right of the moved rect";
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
