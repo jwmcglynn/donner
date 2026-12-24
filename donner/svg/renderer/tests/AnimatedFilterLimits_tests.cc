@@ -89,7 +89,7 @@ const T* OnlyPrimitive(const PreparedFrame& frame) {
 
 /// The component of type \p T on element `#p`.
 template <typename T>
-const T& TargetComponent(SVGDocument& document) {
+const T& TargetComponent(SVGDocument& document UTILS_LIFETIME_BOUND) {
   return document.querySelector("#p")->entityHandle().get<T>();
 }
 

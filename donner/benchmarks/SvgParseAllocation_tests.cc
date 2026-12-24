@@ -336,7 +336,7 @@ constexpr std::size_t kLongFilterList = 100'000;
 /// Number of primitives that fills a filter graph.
 constexpr std::size_t kFullFilterGraph = 32;
 
-/// A filter with an authored list, and optionally an animation.
+/// A filter with an authored list, and optionally an animation. The views refer to string literals.
 struct FilterListCase {
   std::string_view name;       //!< Label.
   std::string prefix;          //!< Primitives up to the list value.

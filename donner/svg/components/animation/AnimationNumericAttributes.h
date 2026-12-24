@@ -32,7 +32,7 @@ constexpr std::size_t AnimatedFilterListCapacity(std::string_view name) {
 /// A numeric attribute, the authored member that holds it and the member for its active override.
 template <typename Component, typename Animated, typename Value>
 struct AnimationNumberField {
-  std::string_view attribute;               //!< Attribute name.
+  std::string_view attribute;               //!< Attribute name. Refers to a string literal.
   Value Component::* base;                  //!< Authored value.
   std::optional<double> Animated::* value;  //!< Active animation override.
 };
