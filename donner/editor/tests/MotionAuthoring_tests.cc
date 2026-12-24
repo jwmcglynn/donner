@@ -34,5 +34,35 @@ TEST(MotionAuthoringTest, DrawingChoicesNameTheIdsOfTheirElements) {
   EXPECT_THAT(layers.front().availableDrawings, ElementsAre("#cel", "#a%2520b", "#a b"));
 }
 
+TEST(MotionAuthoringTest, DrawingReferencesMayHaveSpacesAround) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <defs><g id="cel"/></defs>
+      <use href=" #cel "/></svg>)svg";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kSource), IsTrue());
+  const auto target = app.document().document().querySelector("use");
+  ASSERT_THAT(target, Ne(std::nullopt));
+  EXPECT_THAT(SnapshotMotionLayer(*target).keys,
+              testing::Optional(ElementsAre(
+                  testing::Pair(0, testing::Field("ref", &MotionPose::ref, testing::Eq("#cel"))))));
+}
+
+TEST(MotionAuthoringTest, DrawingKeysMayHaveSpacesAround) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <defs><g id="cel"/><g id="other"/></defs>
+      <use href="#cel"><animate data-donner-motion="drawing" attributeName="href" dur="2s"
+          calcMode="discrete" fill="freeze" values="#cel; #other" keyTimes="0;0.5"/></use>
+      </svg>)svg";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kSource), IsTrue());
+  const auto target = app.document().document().querySelector("use");
+  ASSERT_THAT(target, Ne(std::nullopt));
+  const auto refIs = [](const char* ref) {
+    return testing::Pair(testing::_, testing::Field("ref", &MotionPose::ref, testing::Eq(ref)));
+  };
+  EXPECT_THAT(SnapshotMotionLayer(*target).keys,
+              testing::Optional(ElementsAre(refIs("#cel"), refIs("#other"))));
+}
+
 }  // namespace
 }  // namespace donner::editor

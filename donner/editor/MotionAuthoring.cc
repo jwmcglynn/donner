@@ -173,7 +173,7 @@ std::optional<Keys> DecodeDrawingKeys(const std::string& values, const std::stri
   Keys keys;
   for (std::size_t i = 0; i < refs.size(); ++i) {
     const auto frame = KeyFrame(offsets[i]);
-    const std::string ref(refs[i]);
+    const std::string ref = svg::Reference(RcString(refs[i])).url().str();
     if (!frame || ref.empty() || ref.front() != '#' ||
         (!keys.empty() && keys.rbegin()->first >= *frame)) {
       return std::nullopt;
@@ -238,7 +238,8 @@ std::string DefaultDrawingRef(const svg::SVGElement& target) {
     const auto xlink = target.getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
     href = xlink ? xlink->str() : std::string();
   }
-  return !href.empty() && href.front() == '#' ? href : std::string();
+  const std::string url = svg::Reference(RcString(href)).url().str();
+  return url.starts_with('#') ? url : std::string();
 }
 
 std::vector<std::string> CollectDefsDrawings(svg::SVGDocument& doc) {

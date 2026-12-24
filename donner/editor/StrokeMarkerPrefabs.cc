@@ -164,8 +164,8 @@ std::optional<svg::SVGElement> RootDefs(const svg::SVGElement& root) {
   return std::nullopt;
 }
 
-std::optional<svg::SVGElement> MarkerWithId(const svg::SVGElement& root, std::string_view id) {
-  const svg::Reference reference(RcString("#" + std::string(id)));
+std::optional<svg::SVGElement> ReferencedMarker(const svg::SVGElement& root,
+                                                const svg::Reference& reference) {
   const std::optional<svg::ResolvedReference> resolved = root.withReadAccess(
       [&reference](svg::DocumentReadAccess& access,
                    EntityHandle handle) -> std::optional<svg::ResolvedReference> {
@@ -183,9 +183,7 @@ std::optional<svg::SVGElement> MarkerWithId(const svg::SVGElement& root, std::st
     const svg::SVGElement element = pending.front();
     pending.pop_front();
     const RcString tag = element.tagName().name;
-    const RcString elementId = element.id();
-    if (std::string_view(tag) == "marker" && std::string_view(elementId) == id &&
-        element.entity() == resolved->handle.entity()) {
+    if (std::string_view(tag) == "marker" && element.entity() == resolved->handle.entity()) {
       return element;
     }
     for (auto child = element.firstChild(); child.has_value(); child = child->nextSibling()) {
@@ -272,11 +270,11 @@ bool ApplyStrokeMarkerPrefab(EditorApp& app, std::string_view property, StrokeMa
 
 std::optional<StrokeMarkerPrefab> StrokeMarkerPrefabForReference(svg::SVGDocument& document,
                                                                  std::string_view reference) {
-  if (!reference.starts_with("url(#") || !reference.ends_with(')')) {
+  if (!reference.starts_with("url(") || !reference.ends_with(')')) {
     return std::nullopt;
   }
-  const std::string id(reference.substr(5, reference.size() - 6));
-  const std::optional<svg::SVGElement> marker = MarkerWithId(document.svgElement(), id);
+  const std::optional<svg::SVGElement> marker =
+      ReferencedMarker(document.svgElement(), RcString(reference.substr(4, reference.size() - 5)));
   if (!marker.has_value()) {
     return std::nullopt;
   }
