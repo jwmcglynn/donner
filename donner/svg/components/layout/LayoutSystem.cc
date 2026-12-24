@@ -274,18 +274,31 @@ EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
              : useEntity;
 }
 
-/// Returns the element whose viewport the percentages on a `<use>` refer to. The branch of a
-/// pattern, mask, marker or `<feImage>` is detached from the document, so a copy inside one uses
-/// the viewport of the original.
-EntityHandle UseViewportElement(EntityHandle useEntity) {
-  using donner::components::TreeComponent;
-  const Registry& registry = *useEntity.registry();
-  Entity top = useEntity;
-  for (Entity parent = top; parent != entt::null;
-       parent = registry.get<TreeComponent>(parent).parent()) {
-    top = parent;
+/// Whether \p entity leaves the viewport of its content unchanged although it can have a `viewBox`.
+/// SVG 2 section 8.2: a `pattern` or `marker` does not create a viewport, and a `symbol` does so
+/// only where a `<use>` instantiates it.
+bool KeepsOuterViewport(const Registry& registry, Entity entity) {
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
+  const auto* type = registry.try_get<ElementTypeComponent>(shadow ? shadow->lightEntity : entity);
+  if (!type) {
+    return false;
   }
-  return registry.all_of<ShadowEntityComponent>(top) ? LightElement(useEntity) : useEntity;
+  if (type->type() == ElementType::Symbol) {
+    return !shadow && !registry.all_of<ComputedShadowSizedElementComponent>(entity);
+  }
+  return type->type() == ElementType::Pattern || type->type() == ElementType::Marker;
+}
+
+/// The nearest ancestor of \p entity whose view box applies to it, or \c entt::null. From the root
+/// of an offscreen branch this continues at the place where the branch stands in the document.
+Entity ViewportAncestor(const Registry& registry, Entity entity) {
+  do {
+    while (const auto* place = registry.try_get<OffscreenBranchPlaceComponent>(entity)) {
+      entity = place->element;
+    }
+    entity = registry.get<donner::components::TreeComponent>(entity).parent();
+  } while (entity != entt::null && KeepsOuterViewport(registry, entity));
+  return entity;
 }
 
 /// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value
@@ -930,8 +943,7 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
   std::optional<Box2d> parentViewBox;
 
   // Traverse up through the parent list until we find the root or a previously computed viewBox.
-  for (Entity parent = entity; parent != entt::null;
-       parent = registry.get<donner::components::TreeComponent>(parent).parent()) {
+  for (Entity parent = entity; parent != entt::null; parent = ViewportAncestor(registry, parent)) {
     if (const auto* computedViewBox = registry.try_get<ComputedViewBoxComponent>(parent)) {
       parentViewBox = computedViewBox->viewBox;
       break;
@@ -1666,7 +1678,9 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
 }
 
 /// Size the `<use>` instances again. They were first sized when their shadow trees were created,
-/// which can be before the fonts are loaded and is always before the instances have styles.
+/// which can be before the fonts are loaded and is always before the instances have styles. Instances
+/// inside another one or in an offscreen branch follow, because their percentages can refer to one of
+/// these.
 void ResizeInstances(LayoutSystem& layoutSystem, Registry& registry,
                      ParseWarningSink& warningSink) {
   for (const auto& [entity, root, shadow, sized] :
@@ -1678,6 +1692,17 @@ void ResizeInstances(LayoutSystem& layoutSystem, Registry& registry,
         registry, entity, EntityHandle(registry, root.sourceEntity), shadow.lightEntity,
         ShadowBranchType::Main, warningSink);
   }
+  for (const auto& [host, tree] : registry.view<ComputedShadowTreeComponent>().each()) {
+    if (tree.mainBranch) {
+      layoutSystem.sizeNestedUseInstances(registry, tree.mainBranch->shadowEntities, warningSink);
+    }
+    for (const auto& branch : tree.branches) {
+      // A `<feImage>` branch is sized when the renderer creates it.
+      if (branch.branchType != ShadowBranchType::OffscreenFeImage) {
+        layoutSystem.sizeNestedUseInstances(registry, branch.shadowEntities, warningSink);
+      }
+    }
+  }
 }
 
 }  // namespace
@@ -1686,7 +1711,8 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                     ParseWarningSink& warningSink) {
   OwnerMeasuredViewportScope measuredViewportScope(registry);
   registry.clear<ComputedAbsoluteTransformComponent>();
-  // A style edit limited to some elements can change a viewport without discarding it.
+  // Building the shadow trees looked up view boxes before the instances around them had a size, and
+  // a style edit limited to some elements can change a viewport without discarding it.
   registry.clear<ComputedViewBoxComponent>();
 
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
@@ -1743,11 +1769,14 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
         GetViewBoxInternal(registry, rootEntity, current.parentViewBox, current.entity);
     registry.emplace_or_replace<ComputedViewBoxComponent>(current.entity, currentViewBox);
 
+    const std::optional<Box2d> contentViewBox = KeepsOuterViewport(registry, current.entity)
+                                                    ? current.parentViewBox
+                                                    : std::optional(currentViewBox);
     for (Entity child =
              registry.get<donner::components::TreeComponent>(current.entity).firstChild();
          child != entt::null;
          child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-      stack.push_back(ElementContext{child, currentViewBox});
+      stack.push_back(ElementContext{child, contentViewBox});
     }
   }
 }
@@ -1809,13 +1838,13 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
     lightEntity = EntityHandle(*entity.registry(), shadow->lightEntity);
   }
   const Entity rootEntity = entity.registry()->ctx().get<SVGDocumentContext>().rootEntity;
-  const Entity parent = entity.get<donner::components::TreeComponent>().parent();
+  const Entity ancestor = ViewportAncestor(*entity.registry(), entity.entity());
   Box2d viewBox;
-  if (parent != entt::null) {
-    viewBox = getViewBox(EntityHandle(*entity.registry(), parent));
+  if (ancestor != entt::null) {
+    viewBox = getViewBox(EntityHandle(*entity.registry(), ancestor));
   } else if (entity.entity() != rootEntity) {
-    // Detached shadow roots (such as offscreen <feImage> branches) have no TreeComponent parent;
-    // resolve against the document viewport instead of recursing back into getViewBox(entity).
+    // An element outside the document tree resolves against the document viewport instead of
+    // recursing back into getViewBox(entity).
     viewBox = getViewBox(EntityHandle(*entity.registry(), rootEntity));
   } else {
     viewBox = getViewBox(entity);
@@ -2065,13 +2094,19 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
     return false;
   }
 
-  const Box2d parentViewBox = getViewBox(UseViewportElement(useEntity));
+  const EntityHandle instance(registry, shadowEntity);
+  const EntityHandle occurrence = UseOccurrence(useEntity, instance);
+  // The copies in a shadow tree get their styles after it is built. Until then, looking up the view
+  // box of the copy around this instance would compute the style of that copy before it is marked
+  // as an instance, and a `<symbol>` would keep `display: none`. So this first size refers to the
+  // original `<use>`; \ref sizeNestedUseInstances replaces it once the styles exist.
+  const auto* style = instance.try_get<ComputedStyleComponent>();
+  const bool hasNoStyleYet = style && !style->properties();
+  const Box2d parentViewBox = getViewBox(hasNoStyleYet ? useEntity : occurrence);
 
   // Override the width/height only when the use element resolves a concrete size.
-  const EntityHandle instance(registry, shadowEntity);
   SizedElementProperties properties =
       InstanceSizeProperties(EntityHandle(registry, symbolEntity), instance);
-  const EntityHandle occurrence = UseOccurrence(useEntity, instance);
   const SizedElementProperties parentProperties = InstanceSizeProperties(lightUse, occurrence);
 
   const FontMetrics fontMetrics =
@@ -2108,6 +2143,8 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
 void LayoutSystem::sizeNestedUseInstances(Registry& registry,
                                           std::span<const Entity> shadowEntities,
                                           ParseWarningSink& warningSink) {
+  registry.remove<ComputedViewBoxComponent>(shadowEntities.begin(), shadowEntities.end());
+  // An instance comes before the ones inside it, whose percentages refer to it.
   for (const Entity entity : shadowEntities) {
     const auto* root = registry.try_get<ShadowTreeRootComponent>(entity);
     // The source of the first entity is the host of the branch, whose size does not apply to it.

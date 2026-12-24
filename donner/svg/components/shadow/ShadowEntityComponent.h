@@ -24,4 +24,15 @@ struct ShadowTreeRootComponent {
   Entity sourceEntity;
 };
 
+/**
+ * On the root of an offscreen branch, which has no tree parent: the element at whose place in the
+ * document the branch stands. Percentages in the branch refer to the viewport around that element,
+ * unless an instance or an \ref xml_svg inside the branch creates a nearer one.
+ */
+struct OffscreenBranchPlaceComponent {
+  /// The filtered element for \ref xml_feImage, which renders its target like an \ref xml_use.
+  /// Otherwise the \ref xml_pattern, \ref xml_mask or \ref xml_marker that the branch copies.
+  Entity element;
+};
+
 }  // namespace donner::svg::components

@@ -390,12 +390,12 @@ public:
                                          ParseWarningSink& warningSink);
 
   /**
-   * Sizes the instances of the `<use>` elements inside an offscreen branch that is created after
-   * layout. Their styles must be computed first. The other elements of the branch keep the size of
-   * the elements they mirror.
+   * Sizes the instances of the `<use>` elements inside a shadow tree, from the outermost to the
+   * innermost, because the size of one can depend on that of the instance around it. Their styles
+   * must be computed first.
    *
    * @param registry ECS registry.
-   * @param shadowEntities Entities of the branch, starting with its root.
+   * @param shadowEntities Entities of the shadow tree in tree order, starting with its root.
    * @param warningSink Output vector of parse errors, if any.
    */
   void sizeNestedUseInstances(Registry& registry, std::span<const Entity> shadowEntities,
