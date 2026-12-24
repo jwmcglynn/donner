@@ -67,6 +67,22 @@ using test::PixelAt;
 
 using Params = ImageComparisonParams;
 
+/// Counts the pixels where \p actual differs from \p expected under the canonical identity
+/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
+/// cannot be compared, for example because their sizes differ.
+int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
+                          std::string_view label) {
+  int mismatchedPixels = -1;
+  testing::TestPartResultArray differences;
+  {
+    testing::ScopedFakeTestPartResultReporter capture(
+        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
+  }
+  return mismatchedPixels;
+}
+
 std::filesystem::path ResvgResourceRoot() {
   return Runfiles::instance().Rlocation("third_party/resvg-test-suite/");
 }
@@ -1365,9 +1381,9 @@ TEST_F(RendererRegressionTests, ZeroSizeViewBoxDisablesRendering) {
     for (const ViewBoxHost& host : kViewBoxHosts) {
       SCOPED_TRACE(host.name);
       const RendererBitmap unset = render(WithViewBox(host, ""));
-      ExpectBitmapsDiffer(unset, blank, "without_view_box");
-      ExpectBitmapsDiffer(render(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg")), blank,
-                          "with_view_box");
+      EXPECT_THAT(IdentityMismatchCount(unset, blank, "without_view_box"), testing::Gt(0));
+      const RendererBitmap usable = render(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
+      EXPECT_THAT(IdentityMismatchCount(usable, blank, "with_view_box"), testing::Gt(0));
       for (std::string_view viewBox : {"0 0 0 10", "0 0 10 0", "5 5 0 0"}) {
         editor::tests::CompareBitmapToBitmap(
             render(WithViewBox(host, "viewBox=\"" + std::string(viewBox) + "\"")), blank,
@@ -1415,7 +1431,7 @@ TEST_F(RendererRegressionTests, ZeroSizeViewBoxAppliesAndEndsAtRuntime) {
       SCOPED_TRACE(host.name);
       SVGDocument document = ParseSvg(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
       const RendererBitmap initial = RenderDocumentWithBackend(document, backend);
-      ExpectBitmapsDiffer(initial, blank, "initial");
+      EXPECT_THAT(IdentityMismatchCount(initial, blank, "initial"), testing::Gt(0));
 
       // The search of a document does not match its root element.
       SVGElement target = document.querySelector("#target").value_or(document.svgElement());
@@ -1448,7 +1464,7 @@ TEST_F(RendererRegressionTests, AnimatedZeroSizeViewBoxDisablesRenderingWhileAct
                             begin="1s" dur="1s"/>)svg");
       SVGDocument authoredDocument = ParseSvg(authored);
       const RendererBitmap visible = RenderDocumentWithBackend(authoredDocument, backend);
-      ExpectBitmapsDiffer(visible, blank, "authored");
+      EXPECT_THAT(IdentityMismatchCount(visible, blank, "authored"), testing::Gt(0));
 
       SVGDocument document = ParseSvg(svg);
       for (const double time : {0.0, 1.5, 2.5}) {
@@ -8290,22 +8306,6 @@ std::string UserSpaceClipOnMiddleOf(const Box2d& box) {
            << box.topLeft.y + 0.2 * box.height() << R"svg(" width=")svg" << 0.6 * box.width()
            << R"svg(" height=")svg" << 0.6 * box.height() << R"svg("/></clipPath>)svg";
   return clipPath.str();
-}
-
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
-/// cannot be compared, for example because their sizes differ.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
 }
 
 // An objectBoundingBox clip on text with a `transform` maps the unit square onto the text's
