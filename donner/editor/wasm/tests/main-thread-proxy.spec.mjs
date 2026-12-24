@@ -84,8 +84,7 @@ const kSyncEditorCalls = {
   "EditorShell.cc": {
     SampleThumbnailRendererCreationRequestForTesting: [1, "query-string read during editor setup"],
     SampleThumbnailRendererCreationDelayMsForTesting: [1, "query-string read during editor setup"],
-    BrowserOverlayControlEnabledForTesting: [1, "query-string read during editor setup"],
-    BrowserEyedropperControlEnabledForTesting: [
+    BrowserTestControlForTesting: [
       1,
       "cached query-string read, first taken during editor setup",
     ],
