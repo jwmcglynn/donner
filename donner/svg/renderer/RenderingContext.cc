@@ -426,6 +426,42 @@ public:
     return worldFromEntityTransform;
   }
 
+  /// Returns true if \p treeEntity is the instance of a `<pattern>` or `<marker>` that another
+  /// element references. SVG 2 keeps these available for referencing even when their `display` is
+  /// `none`.
+  bool isReferencedPatternOrMarker(Entity treeEntity) const {
+    const ElementType type = instanceType(treeEntity);
+    if (type == ElementType::Marker) {
+      return treeEntity == offscreenRoot_;
+    }
+    // The instance of a pattern's `href` template is a child of the pattern's own instance.
+    Entity pattern = treeEntity;
+    while (pattern != entt::null && instanceType(pattern) == ElementType::Pattern) {
+      if (pattern == offscreenRoot_) {
+        return true;
+      }
+      if (!IsInstanceRoot(registry_, pattern)) {
+        return false;
+      }
+      pattern = registry_.get<donner::components::TreeComponent>(pattern).parent();
+    }
+    return false;
+  }
+
+  /// Returns true if `display: none` keeps \p treeEntity and its content from being rendered.
+  bool isHiddenByDisplay(Entity treeEntity, const PropertyRegistry& properties) const {
+    return properties.display.get().value() == Display::None &&
+           !isReferencedPatternOrMarker(treeEntity);
+  }
+
+  /// Type of the element that \p treeEntity is or, in a shadow tree, is an instance of.
+  ElementType instanceType(Entity treeEntity) const {
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(treeEntity);
+    const auto* type =
+        registry_.try_get<ElementTypeComponent>(shadow ? shadow->lightEntity : treeEntity);
+    return type ? type->type() : ElementType::Unknown;
+  }
+
   /// Instantiate one tree entity and retain only the state needed while its
   /// children are traversed. Keeping this large operation out of the recursive
   /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
@@ -484,7 +520,7 @@ public:
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
 
-    if (properties.display.get().value() == Display::None) {
+    if (isHiddenByDisplay(treeEntity, properties)) {
       return std::nullopt;
     }
 
@@ -1714,10 +1750,12 @@ public:
       return SubtreeInfo{firstEntity, firstEntity, 0};
     }
 
+    const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     onIsolatedSpine_ = savedOnIsolatedSpine;
+    offscreenRoot_ = savedOffscreenRoot;
 
     if (lastEntity != entt::null) {
       offscreenSubtreeLastEntity_[firstEntity] = lastEntity;
@@ -2214,6 +2252,8 @@ private:
   /// by \ref prepareTraversalNode as soon as that span consumes it.
   Entity currentTextSpanRoot_ = entt::null;
   Entity lastRenderedEntity_ = entt::null;  //!< The last entity rendered.
+  /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
+  Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
   /// values.
   ContextPaintServers contextPaintServers_;

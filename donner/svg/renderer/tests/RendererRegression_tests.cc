@@ -5822,6 +5822,8 @@ TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElemen
       R"svg(<pattern id="shifted_x" href="#other" patternTransform="translate(-3 0)"/>)svg"
       R"svg(<pattern id="hidden_pat" display="none" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
       R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
+      R"svg(<pattern id="shown_pat" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
+      R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
       R"svg(<pattern id="zero" patternUnits="userSpaceOnUse" width="0" height="6">)svg"
       R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
       R"svg(<pattern id="empty" patternUnits="userSpaceOnUse" width="6" height="6"/>)svg";
@@ -5862,13 +5864,14 @@ TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElemen
        R"svg(transform="translate(3 0)" fill="url(#other)" stroke="none")svg",
        R"svg(fill="context-fill")svg", R"svg(fill="url(#other)")svg",
        R"svg(fill="url(#shifted_x)")svg", R"svg(url(#other))svg", "blue", "0 0", "translate(3 0)"},
-      {"use_span_context_fill_hidden_pattern_fallback_over_text_pattern", "use",
+      {"use_span_context_fill_display_none_pattern_with_fallback", "use",
        R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
-       R"svg(fill="url(#other)")svg", R"svg(fill="green")svg", R"svg(url(#hidden_pat) green)svg",
-       "blue"},
-      {"use_span_context_fill_hidden_pattern_none_over_text_pattern", "use",
+       R"svg(fill="url(#other)")svg", R"svg(fill="url(#shown_pat)")svg",
+       R"svg(url(#hidden_pat) green)svg", "blue"},
+      {"use_span_context_fill_display_none_pattern", "use",
        R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
-       R"svg(fill="url(#other)")svg", R"svg(fill="none")svg", R"svg(url(#hidden_pat))svg", "blue"},
+       R"svg(fill="url(#other)")svg", R"svg(fill="url(#shown_pat)")svg",
+       R"svg(url(#hidden_pat))svg", "blue"},
       {"use_span_context_fill_zero_pattern_fallback_over_text_pattern", "use",
        R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
        R"svg(fill="url(#other)")svg", R"svg(fill="green")svg", R"svg(url(#zero) green)svg", "blue"},
@@ -10374,6 +10377,101 @@ TEST_F(RendererRegressionTests, PartialDrawOfALargePatternTileMatchesAFullDraw) 
                                          editor::tests::CropBitmap(full, origin, size),
                                          "large_pattern_tile_partial_draw",
                                          editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A drawing whose `HIDDEN` places take an attribute that must have no effect.
+struct DisplayNoneReferenceCase {
+  std::string name;
+  std::string svg;
+};
+
+// SVG 2 sections 13.7.1 and 14.1: markers and paint servers can be referenced even when `display`
+// on the element or on an ancestor is `none`.
+TEST_F(RendererRegressionTests, DisplayNonePatternAndMarkerStayReferencable) {
+  const std::string pattern =
+      R"(<pattern id="p" HIDDEN patternUnits="userSpaceOnUse" width="10" height="10">)"
+      R"(<rect width="6" height="10" fill="green"/></pattern>)";
+  const std::string marker =
+      R"(<marker id="m" HIDDEN markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12")"
+      R"( refX="6" refY="6"><rect width="12" height="12" fill="green"/></marker>)";
+  const std::string line = R"(<path d="M10 30H50" fill="none" stroke="black" stroke-width="2")"
+                           R"svg( marker-start="url(#m)" marker-end="url(#m)"/>)svg";
+  const std::vector<DisplayNoneReferenceCase> cases = {
+      {"pattern_fill", pattern + R"(<rect width="60" height="60" fill="url(#p) red"/>)"},
+      {"pattern_stroke",
+       pattern + R"(<path d="M0 30H60" stroke="url(#p) red" stroke-width="20"/>)"},
+      {"pattern_template", pattern + R"(<pattern id="q" HIDDEN href="#p"/>)"
+                                     R"(<rect width="60" height="60" fill="url(#q) red"/>)"},
+      {"pattern_template_chain",
+       pattern + R"(<pattern id="q" HIDDEN href="#p"/><pattern id="r" href="#q"/>)"
+                 R"(<rect width="60" height="60" fill="url(#r) red"/>)"},
+      {"pattern_in_hidden_group",
+       "<g HIDDEN>" + pattern + R"(</g><rect width="60" height="60" fill="url(#p) red"/>)"},
+      {"pattern_in_group_opacity",
+       pattern +
+           R"svg(<g opacity="0.5"><rect x="5" y="5" width="50" height="50" fill="url(#p)"/>)svg"
+           R"(<rect width="20" height="20"/></g>)"},
+      {"marker", marker + line},
+      {"marker_in_hidden_group", "<g HIDDEN>" + marker + "</g>" + line},
+      {"marker_in_group_opacity", marker + R"(<g opacity="0.5">)" + line + line + "</g>"},
+      {"marker_with_pattern",
+       pattern +
+           R"(<marker id="m" HIDDEN markerUnits="userSpaceOnUse" markerWidth="20")"
+           R"( markerHeight="20"><rect width="20" height="20" fill="url(#p) red"/></marker>)" +
+           line},
+      {"gradient",
+       R"(<linearGradient id="g" HIDDEN><stop stop-color="green"/><stop offset="1")"
+       R"( stop-color="blue"/></linearGradient><rect width="60" height="60" fill="url(#g) red"/>)"},
+  };
+  const auto draw = [](std::string svg, std::string_view attribute, RendererBackend backend) {
+    constexpr std::string_view kPlace = "HIDDEN";
+    for (std::size_t at = svg.find(kPlace); at != std::string::npos; at = svg.find(kPlace)) {
+      svg.replace(at, kPlace.size(), attribute);
+    }
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)" + svg + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const DisplayNoneReferenceCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.svg, "", backend);
+      AssertVisibleFixture(expected, "display_none_reference_visible");
+      for (const std::string_view hidden :
+           {R"(display="none")", R"(style="display: none !important")"}) {
+        SCOPED_TRACE(hidden);
+        editor::tests::CompareBitmapToBitmap(draw(testCase.svg, hidden, backend), expected,
+                                             "display_none_reference_" + testCase.name,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// `display: none` still hides the content of a pattern or marker.
+TEST_F(RendererRegressionTests, DisplayNoneHidesContentOfPatternAndMarker) {
+  const auto draw = [](std::string_view content, RendererBackend backend) {
+    const std::string child(content);
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)"
+        R"(<pattern id="p" display="none" patternUnits="userSpaceOnUse" width="10" height="10">)"
+        R"(<rect width="5" height="10" fill="green"/>)" +
+        child +
+        R"(</pattern><marker id="m" display="none" markerUnits="userSpaceOnUse">)"
+        R"(<rect width="3" height="3" fill="blue"/>)" +
+        child +
+        R"svg(</marker><path d="M10 10H50V50H10Z" fill="url(#p)" marker-start="url(#m)"/></svg>)svg");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("", backend);
+    AssertVisibleFixture(expected, "display_none_content_visible");
+    editor::tests::CompareBitmapToBitmap(
+        draw(R"(<g display="none"><rect width="10" height="10" fill="red"/></g>)", backend),
+        expected, "display_none_content", editor::tests::PixelmatchIdentityParams());
   }
 }
 

@@ -697,7 +697,7 @@ paint_servers_markers_images	feat:svg2/pattern-display-none-child	conformant	-	-
 paint_servers_markers_images	feat:svg2/pattern-events-not-processed	not-applicable	-	-	no
 paint_servers_markers_images	feat:svg2/pserver-fallback-invalid-reference	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/pserver-never-rendered	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/pserver-referencable-when-display-none	partial	low	S	no
+paint_servers_markers_images	feat:svg2/pserver-referencable-when-display-none	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-viewport-size	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-clip	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-overflow-visible	conformant-untested	low	S	no
@@ -720,8 +720,8 @@ paint_servers_markers_images	feat:svg2/marker-vertex-selection	conformant	-	-	ye
 paint_servers_markers_images	feat:svg2/marker-no-inheritance-from-referencing-element	conformant-untested	low	S	no
 paint_servers_markers_images	feat:svg2/marker-context-paint	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-rendering-order	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/marker-display-none-on-marker	partial	low	S	no
-paint_servers_markers_images	feat:svg2/marker-display-none-on-ancestor	conformant-untested	low	S	no
+paint_servers_markers_images	feat:svg2/marker-display-none-on-marker	conformant	-	-	yes
+paint_servers_markers_images	feat:svg2/marker-display-none-on-ancestor	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-never-rendered-directly	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-with-use	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-invalid-reference	conformant-untested	low	S	no
@@ -2650,7 +2650,7 @@ styling_properties	feat:svg2/render-display-none-not-rendered	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-other-values-render-normally	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-not-inherited	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-none-no-effect-on-never-rendered	conformant	-	-	yes
-styling_properties	feat:svg2/render-display-none-on-mask-pattern-marker	divergent	low	S	no
+styling_properties	feat:svg2/render-display-none-on-mask-pattern-marker	partial	low	S	yes
 styling_properties	feat:svg2/render-display-none-still-referenceable	conformant-untested	-	-	no
 styling_properties	feat:svg2/render-display-none-child-of-effect	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-symbol-special-rule	conformant	-	-	yes
