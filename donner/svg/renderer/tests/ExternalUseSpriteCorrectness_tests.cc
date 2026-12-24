@@ -5,6 +5,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -664,6 +665,23 @@ void ApplySheetEdit(SVGDocument sheet, const SheetEdit& edit) {
   }
 }
 
+/// Draws \p size of `#s` from a new document, after \p edit, and expects it to show something.
+RendererBitmap DrawNewSheet(std::string_view element, std::string_view sizeAttribute,
+                            const SheetEdit& edit, int size, bool withOther) {
+  std::optional<ExternalUseDocument> fresh = MakeExternalUseDocument(
+      HostOfSheet(sizeAttribute, size, withOther), SheetWithEdit(element, edit, /*after=*/true));
+  if (!fresh) {
+    return {};
+  }
+  Renderer renderer;
+  renderer.draw(fresh->document);
+  RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_TRUE(std::any_of(bitmap.pixels.begin(), bitmap.pixels.end(),
+                          [](std::uint8_t value) { return value != 0; }))
+      << edit.label << " draws nothing at " << size;
+  return bitmap;
+}
+
 /// Changes \p sizeAttribute of a `<use>` of an \p element from \p from to \p to and applies \p edit
 /// at \p time, and expects the picture of a new document in the same state.
 void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_view sizeAttribute,
@@ -671,10 +689,10 @@ void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_v
                                          bool withOther) {
   std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
       HostOfSheet(sizeAttribute, from, withOther), SheetWithEdit(element, edit, /*after=*/false));
-  std::optional<ExternalUseDocument> fresh = MakeExternalUseDocument(
-      HostOfSheet(sizeAttribute, to, withOther), SheetWithEdit(element, edit, /*after=*/true));
   ASSERT_THAT(host, testing::Optional(testing::_));
-  ASSERT_THAT(fresh, testing::Optional(testing::_));
+  const std::string label = "edited-" + std::string(element) + "-" + std::string(edit.label) +
+                            "-time" + std::to_string(static_cast<int>(time)) + "-from-" +
+                            std::to_string(from) + (withOther ? "-with-other" : "-alone");
   Renderer renderer;
   renderer.draw(host->document);
   renderer.draw(host->document);
@@ -684,6 +702,9 @@ void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_v
   }
   if (time == EditTime::DrawnBeforeResize) {
     renderer.draw(host->document);
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(), DrawNewSheet(element, sizeAttribute, edit, from, withOther),
+        label + "-before-resize", editor::tests::PixelmatchIdentityParams());
   }
   host->document.querySelector("#u")->setAttribute(xml::XMLQualifiedNameRef(sizeAttribute),
                                                    std::to_string(to));
@@ -692,12 +713,7 @@ void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_v
     ApplySheetEdit(SpriteSheetOf(*host), edit);
   }
 
-  Renderer freshRenderer;
-  freshRenderer.draw(fresh->document);
-  const RendererBitmap expected = freshRenderer.takeSnapshot();
-  const std::string label = "edited-" + std::string(element) + "-" + std::string(edit.label) +
-                            "-time" + std::to_string(static_cast<int>(time)) + "-from-" +
-                            std::to_string(from) + (withOther ? "-with-other" : "-alone");
+  const RendererBitmap expected = DrawNewSheet(element, sizeAttribute, edit, to, withOther);
   for (int frame = 0; frame < 2; ++frame) {
     renderer.draw(host->document);
     editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
@@ -746,6 +762,8 @@ TEST(ExternalUseRetentionTest, SymbolFollowsAnEditOfItsViewBox) {
       {"view-box-added", "#s", "viewBox", "", "0 0 8 16"},
       {"view-box-removed", "#s", "viewBox", "0 0 8 16", ""},
       {"view-box-changed", "#s", "viewBox", "0 0 8 16", "0 0 4 8"},
+      {"view-box-invalid", "#s", "viewBox", "", "0 0 8"},
+      {"view-box-becomes-invalid", "#s", "viewBox", "0 0 8 16", "0 0 8"},
       {"view-box-added-with-aspect-ratio", "#s", "viewBox", "", "0 0 8 16", "none"},
       {"view-box-removed-with-aspect-ratio", "#s", "viewBox", "0 0 8 16", "", "none"},
       {"view-box-changed-with-aspect-ratio", "#s", "viewBox", "0 0 8 16", "0 0 4 8", "none"},
@@ -785,6 +803,43 @@ TEST(ExternalUseRetentionTest, ReferencedElementFollowsEditsAroundIt) {
   constexpr SheetEdit kWidthEdits[] = {{"sheet-width", "#sheet", "width", "64", "16"}};
   ExpectEditsMatchNewDocuments("symbol", "width", kWidthEdits);
   ExpectEditsMatchNewDocuments("svg", "height", kWidthEdits);
+}
+
+// A `<use>` without a fragment draws the whole file in its own size, one of its root in the size of
+// the `<use>`. Both show the same element.
+TEST(ExternalUseRetentionTest, WholeFileAndItsRootEachFollowTheirOwnSize) {
+  struct Case {
+    std::string_view label;   ///< Refers to a string literal.
+    std::vector<int> widths;  ///< Of a `<use>` of the root, or 0 for one of the whole file.
+  };
+  const Case kCases[] = {
+      {"file-then-root", {0, 16}},
+      {"root-then-file", {16, 0}},
+      {"root-file-root", {16, 0, 8}},
+  };
+  const auto document = [](std::string_view attributes, const std::string& content) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"" +
+           std::string(attributes) + ">" + content + "</svg>";
+  };
+  for (const Case& testCase : kCases) {
+    std::string uses;
+    std::string expected;
+    for (std::size_t i = 0; i < testCase.widths.size(); ++i) {
+      const int width = testCase.widths[i];
+      const std::string y = std::to_string(i * 16);
+      const std::string size = std::to_string(width);
+      uses += width == 0 ? "<use href=\"sprites.svg\" y=\"" + y + "\"/>"
+                         : "<use href=\"sprites.svg#sheet\" y=\"" + y + "\" width=\"" + size +
+                               "\" height=\"" + size + "\"/>";
+      expected += "<rect y=\"" + y + "\" width=\"" + std::to_string(width == 0 ? 32 : width / 2) +
+                  "\" height=\"4\"/>";
+    }
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        document("", uses), document(R"( id="sheet")", R"(<rect width="50%" height="4"/>)"));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectFrames(host->document, renderer, 2, document("", expected), std::string(testCase.label));
+  }
 }
 
 TEST(ExternalUseRetentionTest, OverlappingSubtrees) {
