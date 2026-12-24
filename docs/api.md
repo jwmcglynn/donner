@@ -268,6 +268,8 @@ To change individual names in the `class` attribute, use:
 \ref donner::svg::SVGElement::hasClass "SVGElement::hasClass()" looks for one. Styles and
 selectors see each change.
 
+As in the DOM, a name that is empty or contains whitespace is an error, and nothing is changed.
+
 #### Coordinate systems
 
 \ref donner::svg::SVGGraphicsElement::getCTM "SVGGraphicsElement::getCTM()" maps an element's

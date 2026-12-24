@@ -16,9 +16,13 @@ std::optional<SVGElement> SVGAnimationElement::targetElement() const {
              : std::nullopt;
 }
 
-std::optional<double> SVGAnimationElement::getStartTime() const {
+Expected<double, DomError> SVGAnimationElement::getStartTime() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return components::AnimationSystem().currentIntervalBegin(*handle_.registry(), handle_.entity());
+  if (const std::optional<double> begin = components::AnimationSystem().currentIntervalBegin(
+          *handle_.registry(), handle_.entity())) {
+    return *begin;
+  }
+  return Unexpected(DomError{DomErrorType::InvalidStateError, "No current interval"});
 }
 
 double SVGAnimationElement::getCurrentTime() const {
@@ -26,9 +30,13 @@ double SVGAnimationElement::getCurrentTime() const {
   return access.registry().ctx().get<components::SVGDocumentContext>().documentTime;
 }
 
-std::optional<double> SVGAnimationElement::getSimpleDuration() const {
+Expected<double, DomError> SVGAnimationElement::getSimpleDuration() const {
   DocumentReadAccess access = handle_.readAccess();
-  return components::AnimationSystem().definedSimpleDuration(access.registry(), handle_.entity());
+  if (const std::optional<double> duration = components::AnimationSystem().definedSimpleDuration(
+          access.registry(), handle_.entity())) {
+    return *duration;
+  }
+  return Unexpected(DomError{DomErrorType::NotSupportedError, "Simple duration is not defined"});
 }
 
 bool SVGAnimationElement::beginElement() {

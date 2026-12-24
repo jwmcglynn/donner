@@ -967,18 +967,25 @@ void SVGElement::setClassNameWithRouter(std::string_view name, StyleEditRouter r
 
 namespace {
 
-/// Whether \p name can be a single class name.
-bool IsClassName(std::string_view name) {
+/// The checks that https://dom.spec.whatwg.org/#dom-domtokenlist-add makes before any change.
+Expected<void, DomError> CheckClassName(std::string_view name) {
+  if (name.empty()) {
+    return Unexpected(DomError{DomErrorType::SyntaxError, "Empty class name"});
+  }
   const std::vector<std::string_view> names = StringUtils::SplitAsciiWhitespace(name);
-  return names.size() == 1 && names.front().size() == name.size();
+  if (names.size() != 1 || names.front().size() != name.size()) {
+    return Unexpected(
+        DomError{DomErrorType::InvalidCharacterError, "Class name contains whitespace"});
+  }
+  return {};
 }
 
 /// Write \p names to the "class" attribute, following the update steps of
 /// https://dom.spec.whatwg.org/#concept-dtl-update.
-void WriteClassNames(SVGElement& element, const std::vector<RcString>& names) {
+Expected<void, DomError> WriteClassNames(SVGElement& element, const std::vector<RcString>& names) {
   const std::optional<RcString> previous = element.getAttribute("class");
   if (names.empty() && !previous.has_value()) {
-    return;
+    return {};
   }
 
   std::string value;
@@ -988,9 +995,10 @@ void WriteClassNames(SVGElement& element, const std::vector<RcString>& names) {
     }
     value += name;
   }
-  if (previous != std::string_view(value)) {
-    element.setAttribute("class", value);
+  if (previous == std::string_view(value)) {
+    return {};
   }
+  return element.setAttribute("class", value);
 }
 
 }  // namespace
@@ -1012,9 +1020,9 @@ bool SVGElement::hasClass(std::string_view name) const {
   return std::ranges::find(names, name) != names.end();
 }
 
-bool SVGElement::addClass(std::string_view name) {
-  if (!IsClassName(name)) {
-    return false;
+Expected<void, DomError> SVGElement::addClass(std::string_view name) {
+  if (Expected<void, DomError> check = CheckClassName(name); !check) {
+    return check;
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch(false);
@@ -1022,32 +1030,34 @@ bool SVGElement::addClass(std::string_view name) {
   if (std::ranges::find(names, name) == names.end()) {
     names.emplace_back(name);
   }
-  WriteClassNames(*this, names);
-  return hasClass(name);
+  return WriteClassNames(*this, names);
 }
 
-void SVGElement::removeClass(std::string_view name) {
-  if (!IsClassName(name)) {
-    return;
+Expected<void, DomError> SVGElement::removeClass(std::string_view name) {
+  if (Expected<void, DomError> check = CheckClassName(name); !check) {
+    return check;
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch(false);
   std::vector<RcString> names = classList();
   std::erase(names, name);
-  WriteClassNames(*this, names);
+  return WriteClassNames(*this, names);
 }
 
-bool SVGElement::toggleClass(std::string_view name, std::optional<bool> force) {
+Expected<bool, DomError> SVGElement::toggleClass(std::string_view name, std::optional<bool> force) {
+  if (Expected<void, DomError> check = CheckClassName(name); !check) {
+    return Unexpected(check.error());
+  }
+
   DocumentMutationBatch mutation = handle_.mutationBatch(false);
   const bool present = hasClass(name);
   if (force.value_or(!present) == present) {
     return present;
   }
-  if (!present) {
-    return addClass(name);
+  if (Expected<void, DomError> change = present ? removeClass(name) : addClass(name); !change) {
+    return Unexpected(change.error());
   }
-  removeClass(name);
-  return hasClass(name);
+  return !present;
 }
 
 void SVGElement::setStyle(std::string_view style) {
@@ -1269,7 +1279,12 @@ Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef
   }
 
   SVGDocument document = ownerDocument();
-  (void)document.setElementAttribute(*this, name, value);
+  const xml::ApplySourceEditResult result = document.setElementAttribute(*this, name, value);
+  // Only an edit of the source text selects a smaller scope than the document. Without one, the
+  // value is stored, and a diagnostic means that it does not parse, which is not an error.
+  if (result.diagnostic && !result.applied && result.scope != xml::ReparseScope::Document) {
+    return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
+  }
   return {};
 }
 

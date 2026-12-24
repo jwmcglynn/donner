@@ -4,7 +4,9 @@
 #include <optional>
 #include <string_view>
 
+#include "donner/base/DomError.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -56,9 +58,9 @@ TEST_F(SVGElementClassListTests, HasClassMatchesWholeNamesCaseSensitively) {
 
 TEST_F(SVGElementClassListTests, AddClassAppends) {
   SVGElement element = createWithClass(std::nullopt);
-  EXPECT_TRUE(element.addClass("a"));
+  EXPECT_THAT(element.addClass("a"), Succeeds());
   EXPECT_THAT(element.getAttribute("class"), Optional(Eq("a")));
-  EXPECT_TRUE(element.addClass("b"));
+  EXPECT_THAT(element.addClass("b"), Succeeds());
   EXPECT_THAT(element.getAttribute("class"), Optional(Eq("a b")));
   EXPECT_THAT(element.className(), Eq("a b"));
 }
@@ -67,25 +69,25 @@ TEST_F(SVGElementClassListTests, AddClassAppends) {
 // already present too.
 TEST_F(SVGElementClassListTests, AddClassSerializesTheSetEvenIfPresent) {
   SVGElement element = createWithClass("  b a\tb ");
-  EXPECT_TRUE(element.addClass("a"));
+  EXPECT_THAT(element.addClass("a"), Succeeds());
   EXPECT_THAT(element.getAttribute("class"), Optional(Eq("b a")));
 }
 
 TEST_F(SVGElementClassListTests, RemoveClassKeepsTheOtherNames) {
   SVGElement element = createWithClass(" a  b a c ");
-  element.removeClass("a");
+  EXPECT_THAT(element.removeClass("a"), Succeeds());
   EXPECT_THAT(element.getAttribute("class"), Optional(Eq("b c")));
-  element.removeClass("missing");
+  EXPECT_THAT(element.removeClass("missing"), Succeeds());
   EXPECT_THAT(element.getAttribute("class"), Optional(Eq("b c")));
 }
 
 TEST_F(SVGElementClassListTests, RemoveClassLeavesAnEmptyAttributeButAddsNone) {
   SVGElement element = createWithClass("a");
-  element.removeClass("a");
+  EXPECT_THAT(element.removeClass("a"), Succeeds());
   EXPECT_THAT(element.getAttribute("class"), Optional(Eq("")));
 
   SVGElement withoutClass = createWithClass(std::nullopt);
-  withoutClass.removeClass("a");
+  EXPECT_THAT(withoutClass.removeClass("a"), Succeeds());
   EXPECT_THAT(withoutClass.getAttribute("class"), Eq(std::nullopt));
 }
 
@@ -103,19 +105,24 @@ TEST_F(SVGElementClassListTests, ToggleClass) {
     SCOPED_TRACE(testing::Message()
                  << "before='" << test.before << "' force=" << testing::PrintToString(test.force));
     SVGElement element = createWithClass(test.before);
-    EXPECT_THAT(element.toggleClass("a", test.force), Eq(test.result));
+    EXPECT_THAT(element.toggleClass("a", test.force), HoldsValue(test.result));
     EXPECT_THAT(element.getAttribute("class"), Optional(Eq(test.after)));
   }
 }
 
 TEST_F(SVGElementClassListTests, InvalidNamesChangeNothing) {
+  const auto errorFor = [](std::string_view name) {
+    return name.empty() ? DomErrorType::SyntaxError : DomErrorType::InvalidCharacterError;
+  };
   for (const std::string_view name : {"", " ", "a b", "a\n", "\tc"}) {
     SCOPED_TRACE(testing::Message() << "name='" << name << "'");
     SVGElement element = createWithClass(" a  b ");
-    EXPECT_FALSE(element.addClass(name));
-    element.removeClass(name);
-    EXPECT_FALSE(element.toggleClass(name));
-    EXPECT_FALSE(element.toggleClass(name, true));
+    EXPECT_THAT(element.addClass(name), IsDomError(errorFor(name)));
+    EXPECT_THAT(element.removeClass(name), IsDomError(errorFor(name)));
+    EXPECT_THAT(element.toggleClass(name), IsDomError(errorFor(name)));
+    EXPECT_THAT(element.toggleClass(name, true), IsDomError(errorFor(name)));
+    // The DOM checks the name even if there is nothing to remove.
+    EXPECT_THAT(element.toggleClass(name, false), IsDomError(errorFor(name)));
     EXPECT_THAT(element.getAttribute("class"), Optional(Eq(" a  b ")));
   }
 }
@@ -130,13 +137,13 @@ TEST_F(SVGElementClassListTests, ParsedDocumentUpdatesSelectorsStyleAndSource) {
   SVGElement b = document.querySelector("#b").value();
   ASSERT_THAT(a.getComputedStyle().opacity.get(), Optional(1.0));
 
-  EXPECT_TRUE(a.addClass("on"));
+  EXPECT_THAT(a.addClass("on"), Succeeds());
   EXPECT_THAT(document.querySelector(".base.on"), Optional(Eq(a)));
   EXPECT_THAT(a.getComputedStyle().opacity.get(), Optional(0.25));
   EXPECT_THAT(b.getComputedStyle().opacity.get(), Optional(0.5));
   EXPECT_THAT(document.source(), HasSubstr(R"(<rect id="a" class="base on"/>)"));
 
-  EXPECT_FALSE(a.toggleClass("on"));
+  EXPECT_THAT(a.toggleClass("on"), HoldsValue(false));
   EXPECT_THAT(document.querySelector(".on"), Eq(std::nullopt));
   EXPECT_THAT(a.getComputedStyle().opacity.get(), Optional(1.0));
   EXPECT_THAT(b.getComputedStyle().opacity.get(), Optional(1.0));
@@ -146,9 +153,9 @@ TEST_F(SVGElementClassListTests, ParsedDocumentUpdatesSelectorsStyleAndSource) {
 TEST_F(SVGElementClassListTests, WorksWithConcurrentDom) {
   SVGElement element = createWithClass("a");
   document_.setThreadingMode(ThreadingMode::ConcurrentDom);
-  EXPECT_TRUE(element.addClass("b"));
-  element.removeClass("a");
-  EXPECT_TRUE(element.toggleClass("c"));
+  EXPECT_THAT(element.addClass("b"), Succeeds());
+  EXPECT_THAT(element.removeClass("a"), Succeeds());
+  EXPECT_THAT(element.toggleClass("c"), HoldsValue(true));
   EXPECT_TRUE(element.hasClass("b"));
   EXPECT_THAT(element.classList(), ElementsAre("b", "c"));
 }

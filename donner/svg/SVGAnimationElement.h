@@ -3,6 +3,8 @@
 
 #include <optional>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::svg {
@@ -17,7 +19,7 @@ namespace donner::svg {
  * ```
  * document.setTime(1.5);
  * auto animation = document.querySelector("#fade")->cast<SVGAnimationElement>();
- * if (std::optional<double> start = animation.getStartTime()) {
+ * if (Expected<double, DomError> start = animation.getStartTime()) {
  *   // The current interval begins, or began, at *start seconds.
  * }
  * ```
@@ -70,12 +72,12 @@ public:
    * donner::svg::ThreadingMode::ConcurrentDom, do not call it inside a read scope while other
    * threads may also hold read access, which is a fatal error; use a write scope instead.
    *
-   * @return The begin time, or \c std::nullopt if there is no current interval (the spec's
-   *   `InvalidStateError`). That is also the case for an element that is not in the document, in
-   *   documents with \ref donner::svg::ProcessingMode::SecureStatic, which do not animate, and in
-   *   documents that exceed the animation limits, for example with more than 4096 animations.
+   * @return The begin time, or `InvalidStateError` if there is no current interval. That is also
+   *   the case for an element that is not in the document, in documents with
+   *   \ref donner::svg::ProcessingMode::SecureStatic, which do not animate, and in documents that
+   *   exceed the animation limits, for example with more than 4096 animations.
    */
-  std::optional<double> getStartTime() const;
+  Expected<double, DomError> getStartTime() const;
 
   /**
    * Get the current time of the document's animation timeline in seconds, the same value as
@@ -87,11 +89,10 @@ public:
    * Get the simple duration in seconds: the length of one iteration, given by the `dur` attribute
    * and not affected by repeats, `end`, `min` or `max`.
    *
-   * @return The simple duration, or \c std::nullopt if it is not defined (the spec's
-   *   `NotSupportedError`), because `dur` is missing, `indefinite`, or not a clock value greater
-   *   than zero.
+   * @return The simple duration, or `NotSupportedError` if it is not defined, because `dur` is
+   *   missing, `indefinite`, or not a clock value greater than zero.
    */
-  std::optional<double> getSimpleDuration() const;
+  Expected<double, DomError> getSimpleDuration() const;
 
   /**
    * Begin the animation at the current document time, subject to its `restart` attribute.
