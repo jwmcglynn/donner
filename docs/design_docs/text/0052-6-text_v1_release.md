@@ -27,7 +27,7 @@ against current SVG2 / CSS text-related specs.
 - Advanced mixed-script vertical layout
 - SVG2 text wrapping (`inline-size`, `shape-inside`)
 - SVG2-only textPath features (`side=right`, `path` attribute)
-- `font` shorthand, `font-feature-settings`, variable fonts
+- `font` shorthand, `font-feature-settings`
 
 ## Test Coverage
 
@@ -111,7 +111,7 @@ excluded from v1, **OOS** = out of scope (deprecated or not applicable).
 | Generic font families | Shipped | `a-font-family-*` |
 | `font` shorthand | Deferred | Individual properties only |
 | `font-feature-settings` | Deferred | HarfBuzz supports internally |
-| `font-variation-settings` | Deferred | Variable fonts |
+| `font-variation-settings` | Shipped | `font-variation-settings/*` |
 | `unicode-range` | Deferred | |
 
 #### CSS Text Decoration Level 3

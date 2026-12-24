@@ -140,6 +140,9 @@ public:
   /// Return true when the validated directory contains @p tag.
   bool hasTable(std::string_view tag) const;
 
+  /// Whether every table with data starts after the table directory, as the format requires.
+  bool tablesFollowDirectory() const;
+
   /// Number of validated directory entries.
   size_t numTables() const { return numTables_; }
 

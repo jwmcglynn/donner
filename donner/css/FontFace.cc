@@ -91,6 +91,8 @@ std::string FontFaceIdentityKey(const FontFace& face) {
   const auto [minimumWidth, maximumWidth] = face.normalizedFontStretchRange();
   AppendPercentageField(key, minimumWidth);
   AppendPercentageField(key, maximumWidth);
+  appendField(key, face.fontWeightDeclared ? "W" : "-");
+  appendField(key, face.fontStretchDeclared ? "S" : "-");
   appendField(key, std::to_string(face.sources.size()));
 
   for (const FontFaceSource& source : face.sources) {

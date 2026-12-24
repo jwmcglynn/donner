@@ -56,23 +56,25 @@ Text support is split into independently selectable features, ordered by depende
 
 | Feature | What it adds | New deps | Binary cost | Status |
 |---------|-------------|----------|------------|--------|
-| **`text`** | Font loading (TTF/OTF/WOFF1), `kern`-table kerning, glyph outlines, trusted sbix/OpenType SVG color glyphs, `@font-face` | None (stb_truetype already vendored) | ~55 KB | **Done** |
-| **`text_full`** | Full OpenType shaping (GSUB/GPOS: ligatures, contextual kerning), WOFF2 web font support | HarfBuzz (`HB_TINY`), Google woff2 + Brotli | ~500-800 KB | **Done** |
+| **`text`** | Font loading (TTF/OTF/WOFF1), bounded pair kerning, glyph outlines, trusted sbix/OpenType SVG color glyphs, trusted TrueType variations, `@font-face` | None (stb_truetype already vendored) | ~55 KB | **Done** |
+| **`text_full`** | Full OpenType shaping (GSUB/GPOS: ligatures, contextual kerning), variable instances, WOFF2 web font support | HarfBuzz (`HB_TINY`), Google woff2 + Brotli | ~500-800 KB | **Done** |
 
 ### What the base `text` tier provides vs full text shaping
 
-The base tier uses stb_truetype's `kern` table for pair kerning and `stbtt_GetGlyphHMetrics()`
-for glyph advances. This covers:
+The base tier uses bounded OpenType table readers for legacy `kern` and supported GPOS pair
+adjustments, and stb_truetype for default glyph advances. This covers:
 
-- **Correct glyph advances** — characters are spaced according to the font's horizontal metrics.
-- **Pair kerning** — common kern pairs (AV, To, Wa, etc.) are adjusted via the `kern` table.
-- **Glyph outlines** — `stbtt_GetGlyphShape()` extracts Bezier curves for path-based rendering.
+- **Correct glyph advances** - characters are spaced according to the font's horizontal metrics.
+- **Pair kerning** - common pairs are adjusted through legacy `kern` or bounded GPOS PairPos
+  lookups, including supported variation deltas.
+- **Glyph outlines** - `stbtt_GetGlyphShape()` extracts Bezier curves for path-based rendering.
+- **Trusted TrueType variations** - bounded fvar/avar/gvar and HVAR decoding varies simple glyph
+  ink and advances as one coherent instance.
 
 What it does **not** cover (deferred to `text_full`):
 
-- **GPOS kerning** — some modern fonts (especially Google Fonts) store kerning only in the GPOS
-  table, not the legacy `kern` table. These fonts will have correct advances but no kerning
-  adjustment at the base tier.
+- **General GPOS layout** - bounded pair positioning is supported, but mark attachment, cursive
+  attachment and contextual positioning still require the full tier.
 - **Ligatures** — fi, fl, ffi ligatures and other GSUB substitutions will not apply.
 - **Contextual forms** — script-specific glyph substitutions.
 - **Mark positioning** — combining diacritics may not be positioned correctly.
@@ -291,5 +293,5 @@ Latin + CJK) have since shipped — see [the hub](../0010-text_rendering.md) for
 Still remaining across both `RendererTinySkia` and `RendererGeode`:
 
 - Full Unicode BiDi reordering for mixed-direction paragraphs
-- Variable fonts (`font-variation-settings`)
+- Variable CFF2, named instances, and `@font-face` variation defaults
 - System font discovery (embedded/loaded fonts only)

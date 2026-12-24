@@ -124,6 +124,9 @@ Transform2d GlyphPlacementTransform(const TextGlyph& glyph);
  */
 GlyphOutlineAndPlacement UnplacedGlyphOutline(const TextEngine& textEngine, FontHandle font,
                                               const TextGlyph& glyph, float scale);
+GlyphOutlineAndPlacement UnplacedGlyphOutline(const TextEngine& textEngine, FontHandle font,
+                                              const TextGlyph& glyph, float scale,
+                                              const FontVariationSettings& variations);
 
 /**
  * @brief Build the placed outline for a single glyph in document space.

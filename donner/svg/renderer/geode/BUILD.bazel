@@ -415,6 +415,7 @@ donner_cc_library(
         ":geode_path_encoder",
         ":geode_resident_path_component",
         "//donner/base",
+        "//donner/svg/core",
     ],
 )
 

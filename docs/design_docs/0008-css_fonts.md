@@ -1,8 +1,9 @@
 # Design: CSS Fonts Support
 
-**Status:** Partial — core properties (`font-family`, `font-size`, `font-weight`, `font-style`,
-`font-stretch`, `font-variant` small-caps) and matching are implemented; `font` shorthand,
-`font-feature-settings`, variable fonts, and `unicode-range` remain unimplemented.
+**Status:** Partial - core properties (`font-family`, `font-size`, `font-weight`, `font-style`,
+`font-stretch`, `font-variant` small-caps, `font-size-adjust`, `font-variation-settings`,
+`font-optical-sizing`, `line-height`), the `font` shorthand and matching are implemented;
+`font-feature-settings`, variable CFF2 and `unicode-range` remain unimplemented.
 **Standard:** [CSS Fonts Level 4](https://www.w3.org/TR/css-fonts-4/)
 **Related:** [text/0052-overview.md](text/0052-overview.md)
 
@@ -24,24 +25,19 @@ implementation plan for CSS font properties within the donner SVG renderer.
 | `font-style` | Implemented | `normal`, `italic`, `oblique` parsed (`PropertyRegistry`) and used in `FontManager::findFont(family, weight, style, stretch)` matching. |
 | `font-stretch` | Implemented | Keyword and percentage values parsed; used in font matching. |
 | `font-variant` | Partial | `normal`/`small-caps` parsed; small-caps synthesized in the base tier, native `smcp` OpenType feature used in the full tier. Other CSS Fonts 4 sub-values (`all-small-caps`, `petite-caps`, etc.) not supported. |
-
-### Registered but Not Parsed (stored as unparsed presentation attributes)
-
-| Property | CSS Fonts 4 Section | Priority | Notes |
-|----------|---------------------|----------|-------|
-| `font-size-adjust` | [3.5](https://www.w3.org/TR/css-fonts-4/#font-size-adjust-prop) | Low | Adjusts x-height across font fallback. Complex metric computation. |
+| `font-variation-settings` | Implemented | Inherited `normal` or a bounded list of axis tag/number pairs. Explicit coordinates override registered axes derived from the other font properties. |
+| `font-optical-sizing` | Implemented | Inherited `auto`/`none`; `auto` supplies the used font size to the `opsz` axis. An explicit `opsz` coordinate has higher priority. |
+| `font-size-adjust` | Implemented | Inherited `none` or a nonnegative aspect value. The used font size is adjusted from the resolved face's x-height. |
+| `line-height` | Implemented | Inherited `normal`, number, percentage or nonnegative length. Supplies the line advance for wrapped text. |
+| `font` | Implemented | Expands style, variant, weight, stretch, size, line height and family, and resets the other supported font longhands at the shorthand's cascade priority. |
 
 ### Not Registered
 
 | Property | CSS Fonts 4 Section | Priority | Notes |
 |----------|---------------------|----------|-------|
-| `font` | [3.7](https://www.w3.org/TR/css-fonts-4/#font-prop) | Medium | Shorthand (`font: bold 16px/1.2 "Noto Sans"`). Common in CSS stylesheets. |
 | `font-synthesis` | [3.8](https://www.w3.org/TR/css-fonts-4/#font-synthesis) | Low | Controls synthetic bold/italic. Not commonly used in SVG. |
 | `font-feature-settings` | [6.12](https://www.w3.org/TR/css-fonts-4/#font-feature-settings-prop) | Medium | Direct OpenType feature control (`"liga" 0`, `"smcp" 1`). Passes to HarfBuzz `hb_feature_t`. |
-| `font-variation-settings` | [5.2](https://www.w3.org/TR/css-fonts-4/#font-variation-settings-prop) | Low | Variable font axis values. Requires variable font support. |
-| `font-optical-sizing` | [5.3](https://www.w3.org/TR/css-fonts-4/#font-optical-sizing) | Low | Automatic optical sizing for variable fonts. |
 | `font-palette` | [7.1](https://www.w3.org/TR/css-fonts-4/#font-palette-prop) | Low | Color font palette selection. |
-| `line-height` | Related (CSS Inline 3) | Medium | Not in CSS Fonts 4 but essential for multi-line text. |
 
 ## `@font-face` Support
 
@@ -80,12 +76,11 @@ Our current implementation:
 Phase 1 (font-style) is complete: `FontStyle` is a `PropertyRegistry` property and a `FontFace`
 descriptor, and `FontManager::findFont(family, weight, style, stretch)` matches on it.
 
-### Phase 2: font shorthand (Medium Priority)
+### Font shorthand
 
-Parse the `font` shorthand property which combines:
-`font: [font-style] [font-variant] [font-weight] font-size[/line-height] font-family`
-
-Example: `font: bold 16px "Noto Sans"` → weight=700, size=16px, family="Noto Sans".
+The `font` shorthand accepts the supported optional style, variant, weight and absolute stretch
+values followed by size, optional line height and family. It expands transactionally and resets
+the other supported font longhands at the shorthand's cascade priority.
 
 ### Phase 3: font-feature-settings (Medium Priority)
 
@@ -98,10 +93,46 @@ Store parsed features in `TextLayoutParams` and pass to `hb_shape()`:
 hb_shape(hbFont, chunkBuf, features.data(), features.size());
 ```
 
-### Phase 4: Variable fonts (Low Priority)
+### Variable fonts
 
-Support `font-variation-settings` for variable font axes (wght, wdth, ital, etc.).
-Requires FreeType's `FT_Set_Var_Design_Coordinates` API.
+The shared text engine derives `wght`, `wdth`, `opsz`, `ital`, and `slnt` coordinates from the
+higher-level font properties, then applies `font-variation-settings` overrides. The full tier keeps
+FreeType outline extraction and HarfBuzz shaping on the same instance. The base tier decodes a
+bounded trusted TrueType subset: simple `glyf` variation outlines, HVAR advances, and supported
+GPOS pair adjustments. A varied pair is used only when both glyphs have coherent variable outlines
+and horizontal advances. Otherwise the pair, outlines and advances use the default instance.
+Composite glyphs, such as many accented letters, are one such case: the base tier draws them at the
+default instance even beside varied letters. The full tier varies them.
+
+The matched `@font-face` rule limits the automatic `wght` and `wdth` coordinates to its declared
+`font-weight` and `font-stretch` ranges. An omitted descriptor sets no limit, and explicit
+`font-variation-settings` values keep the font's own range.
+
+In the full tier Donner bounds the variation work of document fonts itself. When a font is loaded,
+Donner checks its number of axes and named instances, the work to select an instance (`avar`, with
+its variation store, and `MVAR`), the size of its variation stores, and the variation data that
+shaping reads (`FeatureVariations` in GSUB and GPOS, and the GDEF variation store). The limits were
+set well above the values measured on common variable fonts. A font over any of them is drawn at its
+default instance and otherwise works normally: its kerning, ligatures and glyph classes stay.
+Selecting an instance, shaping, and loading varied glyphs count towards the limits for a layout, and
+varied outlines also count towards the limit for a frame. A varied GPOS value reads at most 64
+regions, so it multiplies the positioning work that a static font already has by at most that
+number; a layout counts one such value for each glyph.
+
+Donner does not load a document font whose tables overlap its table directory, which the format does
+not allow. Like any other invalid font, it falls back to the next source of its `@font-face` rule,
+and then to the usual fallback font. An unusual CFF2 top dictionary removes the CFF2 outlines of a
+document font. A static document font whose GSUB or GPOS has `FeatureVariations` is shaped with them
+at the default position, as OpenType specifies.
+
+The text libraries do not see variation tables that are empty or malformed, `cvar`, which only
+adjusts hinting, or COLR variations; Donner loads glyphs without hinting and does not draw COLR
+variations. Conditions on single lookups, from later versions of `FeatureVariations`, are ignored,
+and the feature substitutions in the same table still apply. When HVAR alone could supply an
+advance, the glyph's outline data still counts.
+
+Variable CFF2, `@font-face` variation defaults, named-instance descriptors, and variable vertical
+or font-wide metrics remain unsupported.
 
 ## Font Fallback
 

@@ -1857,6 +1857,70 @@ TEST_F(RendererRegressionTests, ReferenceContractFontAttributeIsIgnored) {
       editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, FontVariationSettingsExplicitOverridesRegisteredProperties) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "Requires built-in text support";
+  }
+  const auto render = [](std::string_view attributes) {
+    SVGDocument document = instantiateSubtree(
+        std::string(R"svg(<text x="100" y="56" text-anchor="middle" font-family="Roboto Flex"
+                                font-size="40" )svg") +
+            std::string(attributes) + R"svg(>Thin</text>)svg",
+        {}, Vector2i(200, 80));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts" / "case-scoped" /
+                                                       "text" / "font-variation-settings");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  const RendererBitmap actual = render(
+      R"svg(font-weight="700" font-stretch="condensed" font-style="oblique"
+            style="font-variation-settings: 'wght' 100, 'wdth' 100, 'slnt' 0")svg");
+  const RendererBitmap expected = render(R"svg(style="font-variation-settings: 'wght' 100")svg");
+  ExpectVisibleBitmap(actual, "font_variation_settings_explicit_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected,
+                                       "font_variation_settings_explicit_overrides_registered",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyToRenderedInk) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "Requires built-in text support";
+  }
+  const auto makeDocument = [](std::string_view style, std::string_view word) {
+    SVGDocument document = instantiateSubtree(
+        std::string(R"svg(<text x="20" y="64" font-family="Roboto Flex" font-size="48"
+                                style=")svg") +
+            std::string(style) + R"svg(">)svg" + std::string(word) + "</text>",
+        {}, Vector2i(240, 96));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts" / "case-scoped" /
+                                                       "text" / "font-variation-settings");
+    return document;
+  };
+  const auto render = [&](std::string_view style, std::string_view word) {
+    SVGDocument document = makeDocument(style, word);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const auto textLength = [&](std::string_view style) {
+    SVGDocument document = makeDocument(style, "Wide");
+    return document.querySelector("text")->cast<SVGTextElement>().getComputedTextLength();
+  };
+
+  constexpr std::string_view kNarrow = "font-variation-settings: 'wdth' 25";
+  constexpr std::string_view kWide = "font-variation-settings: 'wdth' 151";
+  EXPECT_THAT(textLength(kNarrow), testing::Gt(20.0));
+  EXPECT_THAT(textLength(kWide), testing::Gt(textLength(kNarrow) + 40.0));
+  // One letter at a fixed start only changes when its outline does.
+  ExpectBitmapsDiffer(render(kNarrow, "W"), render(kWide, "W"),
+                      "font_variation_settings_width_changes_glyphs");
+
+  const RendererBitmap autoOptical = render("font-optical-sizing: auto", "Display");
+  const RendererBitmap explicitOptical =
+      render("font-optical-sizing: none; font-variation-settings: 'opsz' 48", "Display");
+  editor::tests::CompareBitmapToBitmap(autoOptical, explicitOptical,
+                                       "font_optical_sizing_auto_matches_used_size",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // SVG 2 keeps glyph-orientation-vertical="0" as an alias of text-orientation: upright. Latin
 // letters in vertical text are otherwise set sideways, so that control must differ.
 TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) {

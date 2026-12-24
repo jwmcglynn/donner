@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -293,6 +294,242 @@ TEST(FontSelectionTest, AdjustedNotoMetricsKeepComputedFontSizeAsLengthBasis) {
 
   EXPECT_DOUBLE_EQ(metrics.fontSize, 10.0);
   EXPECT_NEAR(metrics.capUnitInEm * metrics.fontSize, 14.28, 1e-2);
+}
+
+std::uint32_t ReadBE(const std::vector<uint8_t>& bytes, std::size_t offset, std::size_t size) {
+  std::uint32_t result = 0;
+  for (std::size_t index = 0; index < size; ++index) {
+    result = (result << 8) | bytes.at(offset + index);
+  }
+  return result;
+}
+
+void AppendBE16(std::vector<uint8_t>& bytes, std::initializer_list<std::uint32_t> values) {
+  for (const std::uint32_t value : values) {
+    bytes.push_back(static_cast<uint8_t>(value >> 8));
+    bytes.push_back(static_cast<uint8_t>(value));
+  }
+}
+
+/// Offset of the directory record of \p tag, or zero.
+std::size_t FindTableRecord(const std::vector<uint8_t>& font, std::string_view tag) {
+  for (std::size_t record = 12; record < 12 + ReadBE(font, 4, 2) * 16; record += 16) {
+    if (std::equal(tag.begin(), tag.end(), font.begin() + static_cast<std::ptrdiff_t>(record))) {
+      return record;
+    }
+  }
+  ADD_FAILURE() << "no table " << tag;
+  return 0;
+}
+
+/// Points the directory record of \p tag at \p table, which is added at the end of the font.
+void ReplaceTable(std::vector<uint8_t>& font, std::string_view tag,
+                  const std::vector<uint8_t>& table) {
+  const std::size_t record = FindTableRecord(font, tag);
+  font.resize((font.size() + 3) & ~std::size_t{3}, 0);
+  std::vector<uint8_t> range;
+  for (const std::size_t value : {font.size(), table.size()}) {
+    AppendBE16(range, {static_cast<std::uint32_t>(value >> 16),
+                       static_cast<std::uint32_t>(value & 0xffff)});
+  }
+  std::copy(range.begin(), range.end(), font.begin() + static_cast<std::ptrdiff_t>(record + 8));
+  font.insert(font.end(), table.begin(), table.end());
+  font.resize((font.size() + 3) & ~std::size_t{3}, 0);
+}
+
+/// Roboto Flex with its printable ASCII characters from \p first, and with U+6C34 drawn as `W`, so
+/// that `ch` and `ic` both measure a glyph of the variable font.
+std::vector<uint8_t> VariableFontWithIdeograph(char first = ' ') {
+  std::vector<uint8_t> font = ReadFile(TestFontsDir() / "case-scoped" / "text" /
+                                       "font-variation-settings" / "RobotoFlex.subset.ttf");
+  constexpr std::uint32_t kFirstGlyphDelta = 0x10000 - 0x1f;  // U+0020 is glyph 1.
+  constexpr std::uint32_t kIdeographDelta = 0x10000 - 0x6c34 + ('W' - 0x1f);
+  std::vector<uint8_t> cmap;
+  AppendBE16(cmap, {0, 1, 3, 1, 0, 12});
+  AppendBE16(cmap, {4, 40, 0, 6, 4, 1, 2});
+  AppendBE16(cmap, {0x7e, 0x6c34, 0xffff, 0});                            // Segment ends.
+  AppendBE16(cmap, {static_cast<std::uint32_t>(first), 0x6c34, 0xffff});  // Segment starts.
+  AppendBE16(cmap, {kFirstGlyphDelta, kIdeographDelta, 1});               // Glyph index deltas.
+  AppendBE16(cmap, {0, 0, 0});                                            // No glyph arrays.
+  ReplaceTable(font, "cmap", cmap);
+  return font;
+}
+
+/// Parses \p body and gives it \p font as the family `Variable`.
+SVGDocument MakeVariableFontDocument(std::string_view body, std::vector<uint8_t> font,
+                                     bool trusted) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"
+                             font-family="Variable" font-size="40">)svg") +
+          std::string(body) + "</svg>",
+      warnings, {});
+  EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  css::FontFace face;
+  face.familyName = "Variable";
+  face.sources.push_back(css::FontFaceSource{
+      .kind = css::FontFaceSource::Kind::Data,
+      .payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(font)),
+      .formatHint = {},
+      .techHints = {},
+      .trusted = trusted,
+  });
+  RegisterFontsFromDirectoryForTesting(document, TestFontsDir());
+  document.registry().ctx().get<components::ResourceManagerContext>().addFontFaces(
+      std::span(&face, 1));
+  components::StyleSystem().computeAllStyles(document.registry(), warnings);
+  TextEngine::ensureDocumentFontsPrepared(document.registry());
+  return document;
+}
+
+FontMetrics MetricsOf(SVGDocument& document, const std::string& selector) {
+  return components::LayoutSystem::resolveFontMetrics(
+      document.registry(), document.querySelector(selector)->entityHandle().entity(),
+      Box2d::FromXYWH(0, 0, 400, 400), /*needsFontTableMetrics=*/true);
+}
+
+double DrawnLength(SVGDocument& document, const std::string& selector) {
+  return document.querySelector(selector)->cast<SVGTextElement>().getComputedTextLength();
+}
+
+// CSS Values 4 measures ch and ic in the font that draws the text, so a variable font uses the
+// instance that the element selects. All elements share one face and size.
+TEST(FontSelectionTest, AdvanceUnitsMatchTheDrawnVariableInstance) {
+  constexpr std::string_view kStyles[] = {
+      "font-variation-settings: 'wdth' 25",
+      "font-variation-settings: 'wdth' 151",
+      "font-stretch: ultra-condensed",
+      "font-stretch: extra-expanded",
+      "font-weight: 100",
+      "font-weight: 900",
+      "font-optical-sizing: none",
+      "font-optical-sizing: auto",
+      "font-variation-settings: 'wdth' 151; font-size-adjust: 0.7",
+      "font-variation-settings: 'wdth' 151; writing-mode: vertical-rl",
+      "font-variation-settings: 'wdth' 151; writing-mode: vertical-rl; text-orientation: upright",
+      "font-variation-settings: 'wdth' 151; writing-mode: vertical-rl; text-orientation: sideways",
+  };
+  std::string body;
+  for (std::size_t index = 0; index < std::size(kStyles); ++index) {
+    const std::string open = std::to_string(index) + "\" style=\"" + std::string(kStyles[index]);
+    body += "<text id=\"zero" + open + "\">0</text>";
+    body += "<text id=\"water" + open + "\">\xE6\xB0\xB4</text>";
+    body += "<text id=\"moved" + open + "\" dx=\"1ch\" dy=\"1ch\">0</text>";
+  }
+  SVGDocument document =
+      MakeVariableFontDocument(body, VariableFontWithIdeograph(), /*trusted=*/true);
+  std::vector<double> chUnits;
+  for (std::size_t index = 0; index < std::size(kStyles); ++index) {
+    SCOPED_TRACE(kStyles[index]);
+    const std::string id = std::to_string(index);
+    const FontMetrics metrics = MetricsOf(document, "#zero" + id);
+    const double zero = DrawnLength(document, "#zero" + id);
+    EXPECT_THAT(metrics.chUnitInEm * metrics.fontSize, testing::DoubleNear(zero, 1e-3));
+    EXPECT_THAT(metrics.icUnitInEm * metrics.fontSize,
+                testing::DoubleNear(DrawnLength(document, "#water" + id), 1e-3));
+    // An upright glyph starts at an offset from the position, which both elements share.
+    const auto start = document.querySelector("#zero" + id)
+                           ->cast<SVGTextElement>()
+                           .getStartPositionOfChar(0)
+                           .value_or(Vector2d());
+    const auto moved = document.querySelector("#moved" + id)->cast<SVGTextElement>();
+    EXPECT_THAT(
+        moved.getStartPositionOfChar(0),
+        testing::Optional(Field("y", &Vector2d::y, testing::DoubleNear(start.y + zero, 1e-3))));
+    chUnits.push_back(metrics.chUnitInEm);
+  }
+  EXPECT_THAT(chUnits[1], testing::Gt(chUnits[0] * 1.5));
+  EXPECT_THAT(chUnits[3], testing::Gt(chUnits[2] * 1.2));
+  EXPECT_THAT(chUnits[5], testing::Gt(chUnits[4]));
+  EXPECT_THAT(chUnits[10], testing::Gt(chUnits[9] * 1.2));
+  EXPECT_THAT(chUnits[11], testing::DoubleNear(chUnits[9], 1e-6));
+}
+
+// CSS Values 4 takes a zero that cannot be measured as 0.5em wide and 1em tall.
+TEST(FontSelectionTest, MissingZeroFallsBackByOrientation) {
+  SVGDocument document = MakeVariableFontDocument(
+      R"svg(<text id="horizontal" style="text-orientation: upright">A</text>
+            <g style="writing-mode: vertical-rl"><text id="mixed">A</text>
+            <text id="upright" style="text-orientation: upright">A</text>
+            <text id="sideways" style="text-orientation: sideways">A</text></g>)svg",
+      VariableFontWithIdeograph('A'), /*trusted=*/true);
+  EXPECT_THAT(MetricsOf(document, "#horizontal").chUnitInEm, testing::DoubleEq(0.5));
+  EXPECT_THAT(MetricsOf(document, "#mixed").chUnitInEm, testing::DoubleEq(0.5));
+  EXPECT_THAT(MetricsOf(document, "#upright").chUnitInEm, testing::DoubleEq(1.0));
+  EXPECT_THAT(MetricsOf(document, "#sideways").chUnitInEm, testing::DoubleEq(0.5));
+}
+
+TEST(FontSelectionTest, InheritedVariationChangeUpdatesAdvanceUnits) {
+  SVGDocument document = MakeVariableFontDocument(
+      R"svg(<g id="group" style="font-variation-settings: 'wdth' 25"><text id="zero">0</text>
+            <text id="moved" dy="1ch">0</text><rect id="box" width="1ch" height="10"/></g>)svg",
+      VariableFontWithIdeograph(), /*trusted=*/true);
+  const auto expectUnitsMatch = [&] {
+    const double zero = DrawnLength(document, "#zero");
+    EXPECT_THAT(document.querySelector("#moved")->cast<SVGTextElement>().getStartPositionOfChar(0),
+                testing::Optional(Field("y", &Vector2d::y, testing::DoubleNear(zero, 1e-3))));
+    const auto box = document.querySelector("#box")->cast<SVGGeometryElement>().worldBounds();
+    EXPECT_THAT(box, testing::Optional(testing::Property("width", &Box2d::width,
+                                                         testing::DoubleNear(zero, 1e-3))));
+    return zero;
+  };
+  const double narrow = expectUnitsMatch();
+  document.querySelector("#group")->setStyle("font-variation-settings: 'wdth' 151");
+  EXPECT_THAT(expectUnitsMatch(), testing::Gt(narrow * 1.5));
+}
+
+/// `ch` of an untrusted font at the default instance and at a wide one, with the drawn wide zero.
+struct UntrustedAdvances {
+  double defaultCh = 0.0;
+  double wideCh = 0.0;
+  double wideDrawn = 0.0;
+};
+
+UntrustedAdvances MeasureUntrusted(std::vector<uint8_t> font, std::optional<std::size_t> limit) {
+  SVGDocument document = MakeVariableFontDocument(
+      R"svg(<g style="font-optical-sizing: none"><text id="default">0</text>
+            <text id="wide" style="font-variation-settings: 'wdth' 151">0</text></g>)svg",
+      std::move(font), /*trusted=*/false);
+  if (limit) {
+    document.registry().ctx().get<TextEngine>().setVariationWorkLimitForTesting(*limit);
+  }
+  const auto ch = [&](const std::string& selector) {
+    const FontMetrics metrics = MetricsOf(document, selector);
+    return metrics.chUnitInEm * metrics.fontSize;
+  };
+  return {ch("#default"), ch("#wide"), limit ? 0.0 : DrawnLength(document, "#wide")};
+}
+
+// Only the full tier draws this untrusted font. The base tier replaces it with the fallback font,
+// which does not vary, so there the case only shows that the units follow that font.
+TEST(FontSelectionTest, RefusedVariationsMeasureAdvanceUnitsAtTheDefaultInstance) {
+  const UntrustedAdvances ordinary = MeasureUntrusted(VariableFontWithIdeograph(), std::nullopt);
+  EXPECT_THAT(ordinary.wideCh, testing::DoubleNear(ordinary.wideDrawn, 1e-3));
+
+  // This probe costs more than its allowance.
+  const UntrustedAdvances limited = MeasureUntrusted(VariableFontWithIdeograph(), 1);
+  EXPECT_THAT(limited.wideCh, testing::DoubleNear(ordinary.defaultCh, 1e-3));
+
+  // A face with too many named instances always draws its default instance.
+  std::vector<uint8_t> font = VariableFontWithIdeograph();
+  const std::size_t record = FindTableRecord(font, "fvar");
+  const auto begin = font.begin() + ReadBE(font, record + 8, 4);
+  std::vector<uint8_t> fvar(begin, begin + ReadBE(font, record + 12, 4));
+  constexpr std::uint32_t kInstances = 1025;
+  const std::size_t start = ReadBE(fvar, 4, 2) + ReadBE(fvar, 8, 2) * ReadBE(fvar, 10, 2);
+  const auto first = fvar.begin() + static_cast<std::ptrdiff_t>(start);
+  const std::vector<uint8_t> instance(first, first + ReadBE(fvar, 14, 2));
+  fvar.resize(start);
+  for (std::uint32_t index = 0; index < kInstances; ++index) {
+    fvar.insert(fvar.end(), instance.begin(), instance.end());
+  }
+  fvar[12] = static_cast<uint8_t>(kInstances >> 8);
+  fvar[13] = static_cast<uint8_t>(kInstances);
+  ReplaceTable(font, "fvar", fvar);
+  const UntrustedAdvances refused = MeasureUntrusted(std::move(font), std::nullopt);
+  EXPECT_THAT(refused.wideCh, testing::DoubleNear(ordinary.defaultCh, 1e-3));
+  EXPECT_THAT(refused.wideDrawn, testing::DoubleNear(ordinary.defaultCh, 1e-3));
 }
 
 class VendoredFaceLoader final : public ResourceLoaderInterface {

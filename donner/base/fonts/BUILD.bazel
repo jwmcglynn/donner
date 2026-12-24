@@ -6,10 +6,12 @@ donner_perf_sensitive_cc_library(
     name = "sfnt_utils",
     srcs = [
         "CffOutlineComplexity.cc",
+        "FontVariationProfile.cc",
         "SfntUtils.cc",
     ],
     hdrs = [
         "CffOutlineComplexity.h",
+        "FontVariationProfile.h",
         "SfntUtils.h",
     ],
     visibility = ["//donner:__subpackages__"],
@@ -17,7 +19,10 @@ donner_perf_sensitive_cc_library(
 
 donner_cc_test(
     name = "sfnt_utils_tests",
-    srcs = ["tests/SfntUtils_tests.cc"],
+    srcs = [
+        "tests/FontVariationProfile_tests.cc",
+        "tests/SfntUtils_tests.cc",
+    ],
     deps = [
         ":sfnt_utils",
         "@com_google_gtest//:gtest_main",

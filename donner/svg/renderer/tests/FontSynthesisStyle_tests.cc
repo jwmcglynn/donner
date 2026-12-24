@@ -279,6 +279,36 @@ TEST_F(FontSynthesisStyleTest, PlacedAndUnplacedOutlinesUseThePreparedGlyphPolic
   EXPECT_THAT(unplaced.outline.points(), ElementsAreArray(regular.outline.points()));
 }
 
+TEST_F(FontSynthesisStyleTest, SlantAxisReplacesSyntheticOblique) {
+  provider_.regular =
+      ReadSynthesisFont("case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf");
+  ASSERT_THAT(provider_.regular, Not(IsEmpty()));
+  const auto regular = observe("regular");
+  const auto synthesisAllowed = observe("only-oblique");
+  setPolicy("only-oblique", "none");
+  const auto synthesisForbidden = observe("only-oblique");
+  EXPECT_THAT(synthesisAllowed.outline.points(), Not(ElementsAreArray(regular.outline.points())));
+  EXPECT_THAT(synthesisAllowed.outline.points(),
+              ElementsAreArray(synthesisForbidden.outline.points()));
+}
+
+TEST_F(FontSynthesisStyleTest, VariableFaceWithoutSlantAxisKeepsSyntheticOblique) {
+  provider_.regular =
+      ReadSynthesisFont("case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf");
+  constexpr std::string_view kSlant = "slnt";
+  constexpr std::string_view kUnknown = "SLNT";
+  auto axis =
+      std::search(provider_.regular.begin(), provider_.regular.end(), kSlant.begin(), kSlant.end());
+  ASSERT_THAT(axis, testing::Ne(provider_.regular.end()));
+  std::copy(kUnknown.begin(), kUnknown.end(), axis);
+  const auto regular = observe("regular");
+  const auto oblique = observe("only-oblique");
+  setPolicy("only-oblique", "none");
+  const auto upright = observe("only-oblique");
+  EXPECT_THAT(oblique.outline.points(), Not(ElementsAreArray(regular.outline.points())));
+  EXPECT_THAT(upright.outline.points(), ElementsAreArray(regular.outline.points()));
+}
+
 TEST_F(FontSynthesisStyleTest, PreparedGlyphPolicySurvivesLaterStyleMutation) {
   const auto original = geometry("auto");
   ASSERT_THAT(original.runs, SizeIs(1));

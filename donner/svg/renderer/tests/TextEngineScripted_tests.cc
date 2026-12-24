@@ -79,6 +79,7 @@ public:
   int xHeight = 500;
   mutable std::size_t outlineCalls = 0;
   mutable std::optional<FontVariant> lastShapedVariant;
+  mutable std::optional<std::size_t> lastVariationWorkLimit;
 
   FontVMetrics fontVMetrics(FontHandle /*font*/) const override {
     return FontVMetrics{
@@ -166,6 +167,19 @@ public:
       std::reverse(run.glyphs.begin(), run.glyphs.end());
     }
     return run;
+  }
+
+  ShapedRun shapeRunWithVariations(FontHandle font, float fontSizePx, std::string_view spanText,
+                                   size_t byteOffset, size_t byteLength, bool isVertical,
+                                   TextOrientation textOrientation, FontVariant fontVariant,
+                                   bool forceLogicalOrder,
+                                   const VariationRequest& variations) const override {
+    if (variations.layout) {
+      lastVariationWorkLimit = variations.layout->budget.glyphOutlineWork;
+    }
+    return TextBackend::shapeRunWithVariations(font, fontSizePx, spanText, byteOffset, byteLength,
+                                               isVertical, textOrientation, fontVariant,
+                                               forceLogicalOrder, variations);
   }
 
   void applyCombiningMarkPosition(ShapedGlyph& glyph, const ShapedRun& run,
@@ -3327,6 +3341,55 @@ TEST(TextEngineScriptedTest, CrossSpanKerningPreservesSizeChangesButRejectsVaria
     EXPECT_THAT(runs[1].glyphs,
                 ElementsAre(GlyphXPositionIs(DoubleEq(differentSize ? 13.0 : 10.0))));
   }
+}
+
+TEST(TextEngineScriptedTest, BidiCrossSpanKerningPreservesSizeChangesForStaticFaces) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  const auto lastGlyphPosition = [&](FontKerning kerning) {
+    components::ComputedTextComponent text;
+    auto first = MakeSpan("\xD7\x90");
+    first.fontKerning = kerning;
+    text.spans.push_back(std::move(first));
+    auto second = MakeSpan("\xD7\x91");
+    second.startsNewChunk = false;
+    second.fontSize = Lengthd(30.0, Lengthd::Unit::Px);
+    second.fontKerning = kerning;
+    text.spans.push_back(std::move(second));
+    double position = 0.0;
+    for (const TextRun& run : engine.layout(text, MakeTextParams(20.0))) {
+      for (const TextGlyph& glyph : run.glyphs) {
+        position = std::max(position, glyph.xPosition);
+      }
+    }
+    return position;
+  };
+  EXPECT_THAT(lastGlyphPosition(FontKerning::Auto) - lastGlyphPosition(FontKerning::None),
+              DoubleEq(3.0));
+}
+
+TEST(TextEngineScriptedTest, LayoutUsesTheDocumentedVariationAllowance) {
+  static_assert(fonts::kMaximumGlyphOutlineWork == 16 * 1024 * 1024);
+  Registry registry;
+  FontManager fontManager(registry);
+  auto backend = std::make_unique<ScriptedTextBackend>();
+  const ScriptedTextBackend& probe = *backend;
+  TextEngine engine(fontManager, registry, std::move(backend));
+  const auto layoutAllowance = [&] {
+    components::ComputedTextComponent text;
+    text.spans.push_back(MakeSpan("A"));
+    EXPECT_THAT(engine.layout(text, MakeTextParams(20.0)), SizeIs(1));
+    return probe.lastVariationWorkLimit;
+  };
+  EXPECT_THAT(layoutAllowance(), testing::Optional(Eq(fonts::kMaximumGlyphOutlineWork)));
+
+  engine.setVariationWorkLimitForTesting(100);
+  EXPECT_THAT(layoutAllowance(), testing::Optional(Eq(100u)));
+  // A test cannot raise the allowance.
+  engine.setVariationWorkLimitForTesting(fonts::kMaximumGlyphOutlineWork + 1);
+  EXPECT_THAT(layoutAllowance(), testing::Optional(Eq(fonts::kMaximumGlyphOutlineWork)));
 }
 
 TEST(TextEngineScriptedTest, ZeroUsedSizeDoesNotBridgeCrossSpanKerning) {

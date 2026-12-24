@@ -34,6 +34,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/Path.h"
 #include "donner/base/Vector2.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/renderer/geode/GeodePathEncoder.h"
 #include "donner/svg/renderer/geode/GeodePerDevice.h"
 #include "donner/svg/renderer/geode/GeodeResidentPathComponent.h"
@@ -69,20 +70,21 @@ namespace donner::geode {
  * Superseded entries age out through the residency budget.
  */
 struct GlyphGeometryKey {
-  uint64_t fontId = 0;                ///< Versioned font handle identity.
-  uint32_t glyphIndex = 0;            ///< Glyph index within the selected font.
-  float outlineScale = 0.0f;          ///< Scale applied while extracting the outline.
-  float stretchScaleX = 1.0f;         ///< Horizontal stretch applied to the outline.
-  float stretchScaleY = 1.0f;         ///< Vertical stretch applied to the outline.
-  double rotateDegrees = 0.0;         ///< Rotation applied to the outline, in degrees.
-  double fillTolerance = 0.1;         ///< Device-derived cubic approximation tolerance.
-  bool allowSyntheticOblique = true;  ///< Whether the outline may be synthetically obliqued.
+  uint64_t fontId = 0;                    ///< Versioned font handle identity.
+  uint32_t glyphIndex = 0;                ///< Glyph index within the selected font.
+  svg::FontVariationSettings variations;  ///< Exact OpenType variation coordinates.
+  float outlineScale = 0.0f;              ///< Scale applied while extracting the outline.
+  float stretchScaleX = 1.0f;             ///< Horizontal stretch applied to the outline.
+  float stretchScaleY = 1.0f;             ///< Vertical stretch applied to the outline.
+  double rotateDegrees = 0.0;             ///< Rotation applied to the outline, in degrees.
+  double fillTolerance = 0.1;             ///< Device-derived cubic approximation tolerance.
+  bool allowSyntheticOblique = true;      ///< Whether the outline may be synthetically obliqued.
 
   /// Compare every key field by raw bits, including signed zero and NaN payloads.
   /// @param other Geometry key to compare.
   bool operator==(const GlyphGeometryKey& other) const {
     return fontId == other.fontId && glyphIndex == other.glyphIndex &&
-           bits(outlineScale) == bits(other.outlineScale) &&
+           variations == other.variations && bits(outlineScale) == bits(other.outlineScale) &&
            bits(stretchScaleX) == bits(other.stretchScaleX) &&
            bits(stretchScaleY) == bits(other.stretchScaleY) &&
            bits(rotateDegrees) == bits(other.rotateDegrees) &&
@@ -115,6 +117,7 @@ struct GlyphGeometryKeyHash {
   size_t operator()(const GlyphGeometryKey& key) const {
     uint64_t h = key.fontId;
     h = mix(h ^ key.glyphIndex);
+    h = mix(h ^ key.variations.digest());
     h = mix(h ^ GlyphGeometryKey::bits(key.outlineScale));
     h = mix(h ^ GlyphGeometryKey::bits(key.stretchScaleX));
     h = mix(h ^ GlyphGeometryKey::bits(key.stretchScaleY));
@@ -208,7 +211,7 @@ public:
     if (GeodeGlyphResidentEntry* existing = find(key)) {
       return existing;
     }
-    const std::optional<uint64_t> entryBytes = EntryRetainedBytes(outline, encoded);
+    const std::optional<uint64_t> entryBytes = EntryRetainedBytes(key, outline, encoded);
     if (!entryBytes.has_value() ||
         *entryBytes > std::numeric_limits<uint64_t>::max() - retainedBytes_) {
       return nullptr;
@@ -254,7 +257,7 @@ public:
     if (GeodeGlyphResidentEntry* existing = find(key)) {
       return existing;
     }
-    const std::optional<uint64_t> entryBytes = EntryRetainedBytes(outline, encoded);
+    const std::optional<uint64_t> entryBytes = EntryRetainedBytes(key, outline, encoded);
     if (maxEntries == 0u || !entryBytes.has_value() || *entryBytes > maxRetainedBytes ||
         !admissionOpen_) {
       return nullptr;
@@ -388,7 +391,8 @@ private:
     return total;
   }
 
-  static std::optional<uint64_t> EntryRetainedBytes(const Path& outline,
+  static std::optional<uint64_t> EntryRetainedBytes(const GlyphGeometryKey& key,
+                                                    const Path& outline,
                                                     const EncodedPath& encoded) {
     const std::optional<std::size_t> outlineBytes = outline.retainedBytes();
     const std::optional<uint64_t> encodedBytes = EncodedBytes(encoded);
@@ -397,11 +401,14 @@ private:
       return std::nullopt;
     }
     const uint64_t outlineSize = static_cast<uint64_t>(*outlineBytes);
-    if (outlineSize > std::numeric_limits<uint64_t>::max() - kEntryOverheadBytes ||
-        *encodedBytes > std::numeric_limits<uint64_t>::max() - kEntryOverheadBytes - outlineSize) {
+    const uint64_t variationBytes = key.variations.dynamicBytes();
+    if (variationBytes > std::numeric_limits<uint64_t>::max() - kEntryOverheadBytes ||
+        outlineSize > std::numeric_limits<uint64_t>::max() - kEntryOverheadBytes - variationBytes ||
+        *encodedBytes > std::numeric_limits<uint64_t>::max() - kEntryOverheadBytes -
+                            variationBytes - outlineSize) {
       return std::nullopt;
     }
-    return kEntryOverheadBytes + outlineSize + *encodedBytes;
+    return kEntryOverheadBytes + variationBytes + outlineSize + *encodedBytes;
   }
 
   uint64_t owningDeviceId_ = 0;

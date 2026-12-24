@@ -15,8 +15,10 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 #include "donner/base/Utils.h"
+#include "donner/base/fonts/FontVariationProfile.h"
 #include "donner/base/fonts/SfntUtils.h"
 #include "donner/css/FontFace.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 
 namespace donner::svg {
@@ -482,6 +484,14 @@ public:
 
   /// Requested catalog face attributes for a loaded provider font, if any.
   [[nodiscard]] std::optional<FontFaceRequest> providerFaceRequest(FontHandle handle) const;
+
+  /// Font-wide variation data of a document font, checked when it was loaded. A trusted font is not
+  /// checked and has no limits.
+  [[nodiscard]] const fonts::FontVariationProfile& variationProfile(FontHandle handle) const;
+
+  /// Weight and width ranges declared by the `@font-face` rule that a font was loaded for. Empty
+  /// for a font without a rule, and for a descriptor that the rule omits.
+  [[nodiscard]] DeclaredAxisRanges declaredAxisRanges(FontHandle handle) const;
 
   /// Whether a loaded provider face is the editor's generic sans-serif family.
   [[nodiscard]] bool isGenericSansProviderFont(FontHandle handle) const;
