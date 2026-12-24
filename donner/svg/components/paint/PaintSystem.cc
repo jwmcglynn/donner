@@ -392,7 +392,7 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
   // evaluate to userUnits.
   const Box2d tileViewBox = (computedPattern.patternUnits == PatternUnits::ObjectBoundingBox)
                                 ? Box2d(Vector2d(), Vector2d(1.0, 1.0))
-                                : LayoutSystem().getViewBox(handle);
+                                : LayoutSystem().getViewBoxAround(handle);
 
   computedPattern.tileRect = LayoutSystem().computeSizeProperties(
       handle, computedPattern.sizeProperties, style.properties()->unparsedProperties, tileViewBox,

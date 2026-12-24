@@ -102,6 +102,14 @@ public:
   Box2d getViewBox(EntityHandle entity);
 
   /**
+   * Get the viewBox around the current entity, for lengths that do not refer to a `viewBox` of the
+   * entity itself, such as the tile of a `<pattern>`.
+   *
+   * @param entity Current entity.
+   */
+  Box2d getViewBoxAround(EntityHandle entity);
+
+  /**
    * Returns true if the given entity overrides the viewBox.
    *
    * @param entity Current entity.

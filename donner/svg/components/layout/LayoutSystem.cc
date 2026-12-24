@@ -1006,6 +1006,12 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
   return parentViewBox.value();
 }
 
+Box2d LayoutSystem::getViewBoxAround(EntityHandle entity) {
+  Registry& registry = *entity.registry();
+  const Entity ancestor = ViewportAncestor(registry, entity.entity());
+  return getViewBox(ancestor != entt::null ? EntityHandle(registry, ancestor) : entity);
+}
+
 bool LayoutSystem::overridesViewBox(EntityHandle entity) const {
   return PresentedViewBox(*entity.registry(), entity.entity()).has_value();
 }
