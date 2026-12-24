@@ -8103,8 +8103,8 @@ std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
   if (const auto* targetInstance =
           registry.try_get<components::RenderingInstanceComponent>(targetEntity)) {
-    const Entity lastEntity = targetInstance->subtreeInfo
-                                  ? targetInstance->subtreeInfo->lastRenderedEntity
+    const Entity lastEntity = targetInstance->subtreeLastEntity != entt::null
+                                  ? targetInstance->subtreeLastEntity
                                   : targetEntity;
     return std::make_pair(targetEntity, lastEntity);
   }
