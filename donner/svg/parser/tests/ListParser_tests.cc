@@ -123,6 +123,10 @@ TEST(ListParser, ItemsThatTouch) {
 
 TEST(ListParser, Comments) {
   EXPECT_THAT(ParseToList("1/* , */2 /**/"), ElementsAre("1", "2"));
+  EXPECT_THAT(ParseToList("10 /* note"), ElementsAre("10"));
+  EXPECT_THAT(ParseToList("10/*"), ElementsAre("10"));
+  EXPECT_THAT(ParseToList("/* note"), ElementsAre());
+  ExpectParseFailure("10, /* note", "Unexpected trailing comma", 2);
   EXPECT_THAT(ParseToList("calc(1px /* ) */ + 2px) 3"),
               ElementsAre("calc(1px /* ) */ + 2px)", "3"));
 }
@@ -137,15 +141,23 @@ TEST(ListParser, ItemLimit) {
   ExpectParseFailure(list + "1", "List item limit exceeded", list.size());
 }
 
+TEST(ListParser, ItemWithTooManyParts) {
+  std::string item = "calc(";
+  for (size_t i = 0; i < ListParser::kMaximumItems; ++i) {
+    item += "1 ";
+  }
+  ExpectParseFailure("5 " + item + ")", "List item is too complex", 2);
+}
+
 TEST(ListParser, InvalidSyntax) {
   // Specific error checks can be added here if desired, e.g.:
   // ExpectParseFailure(",", "Unexpected comma, expected list item", 0);
-  ExpectParseFailure(",");                // Just a comma
-  ExpectParseFailure(" , ");              // Just a comma with whitespace
-  ExpectParseFailure(",item1");           // Leading comma
-  ExpectParseFailure(" , item1");         // Leading comma with space
-  ExpectParseFailure("item1,");           // Trailing comma
-  ExpectParseFailure("item1 , ");         // Trailing comma with space
+  ExpectParseFailure(",");         // Just a comma
+  ExpectParseFailure(" , ");       // Just a comma with whitespace
+  ExpectParseFailure(",item1");    // Leading comma
+  ExpectParseFailure(" , item1");  // Leading comma with space
+  ExpectParseFailure("item1,");    // Trailing comma
+  ExpectParseFailure("item1 , ", "Unexpected trailing comma", 6);
   ExpectParseFailure("item1,item2,");     // Trailing comma after items
   ExpectParseFailure("item1,,item2");     // Double comma (empty item)
   ExpectParseFailure("item1 , , item2");  // Double comma with spaces

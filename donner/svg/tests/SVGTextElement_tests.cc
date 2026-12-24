@@ -237,8 +237,19 @@ INSTANTIATE_TEST_SUITE_P(
                     PositioningListCase{"calc(1)-5", {1, -5}},
                     PositioningListCase{"1/**/2 /* ) , */ 3", {1, 2, 3}},
                     PositioningListCase{"calc(1 /* ) */ + 2) 4", {3, 4}},
+                    PositioningListCase{"10 /* note", {10}}, PositioningListCase{"/* note", {}},
                     PositioningListCase{"10--5", {}}, PositioningListCase{"10-5x", {}},
                     PositioningListCase{"10-", {}}, PositioningListCase{"1) 2", {}}));
+
+/// @test A unit can contain an escape, and a number out of range becomes the largest one.
+TEST(SVGTextElementTests, EscapesAndLargeNumbersInPositioningLists) {
+  SVGDocument document = instantiateSubtree(
+      R"(<text id="target" x="10\px/**/" rotate="1e400">ABC</text>)", kExperimentalOptions);
+  const auto& positioning =
+      document.querySelector("#target")->entityHandle().get<components::TextPositioningComponent>();
+  EXPECT_THAT(positioning.x, testing::ElementsAre(LengthIs(10.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(positioning.rotateDegrees, testing::ElementsAre(std::numeric_limits<double>::max()));
+}
 
 /// @test One invalid entry makes the whole attribute invalid, in parsed markup and after an edit.
 TEST(SVGTextElementTests, InvalidEntryInvalidatesPositioningList) {
