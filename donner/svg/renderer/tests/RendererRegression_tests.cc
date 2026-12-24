@@ -10985,6 +10985,135 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheViewportOfTh
   }
 }
 
+// Filter Effects 1: `<feImage>` renders an element as a `<use>` would. So percentages in it refer
+// to the viewport of the filtered element, wherever the target is defined.
+TEST_F(RendererRegressionTests, FeImageContentPercentagesReferToTheFilteredElement) {
+  constexpr std::string_view kFilter =
+      R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+        color-interpolation-filters="sRGB"><feImage href="#c"/></filter>)svg";
+  constexpr std::string_view kHost = R"svg(<rect width="64" height="64" filter="url(#f)"/>)svg";
+  constexpr std::string_view kNested = R"svg(<svg width="32" height="32" overflow="visible">)svg";
+  /// Half the width and a quarter of the height of the viewport. All views refer to string
+  /// literals.
+  struct Content {
+    std::string_view label;
+    std::string_view markup;
+  };
+  constexpr Content kContents[] = {
+      {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg"},
+      {"nested_svg", R"svg(<svg width="50%" height="25%">
+         <rect width="100%" height="100%" fill="white"/></svg>)svg"},
+      {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg"},
+  };
+  for (const Content& content : kContents) {
+    const std::string group = R"svg(<g id="c">)svg" + std::string(content.markup) + "</g>";
+    const std::string nestedHost = std::string(kNested) + std::string(kHost) + "</svg>";
+    /// The size that the content has for the filtered element.
+    struct Place {
+      std::string_view label;  ///< A string literal.
+      std::string defs;
+      std::string body;
+      std::string_view expected;  ///< A string literal.
+    };
+    constexpr std::string_view kOfDocument = R"svg(<rect width="32" height="16" fill="white"/>)svg";
+    constexpr std::string_view kOfNested = R"svg(<rect width="16" height="8" fill="white"/>)svg";
+    const Place places[] = {
+        {"target_in_nested_svg", std::string(kNested) + group + "</svg>", std::string(kHost),
+         kOfDocument},
+        {"host_in_nested_svg", group, nestedHost, kOfNested},
+        {"both_in_nested_svg", "",
+         std::string(kNested) + "<defs>" + group + "</defs>" + std::string(kHost) + "</svg>",
+         kOfNested},
+        {"host_in_instance",
+         group + R"svg(<symbol id="a" overflow="visible">)svg" + std::string(kHost) + "</symbol>",
+         R"svg(<use href="#a" width="40" height="40"/>)svg",
+         R"svg(<rect width="20" height="10" fill="white"/>)svg"},
+    };
+    for (const Place& place : places) {
+      const std::string label =
+          "fe_image_" + std::string(content.label) + "_" + std::string(place.label);
+      editor::tests::CompareBitmapToBitmap(
+          RenderIn64UnitViewBox(std::string(kFilter) + place.defs, place.body),
+          RenderIn64UnitViewBox("", place.expected), label,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Two filtered elements in different viewports do not share the image of their common target, in
+// the first frame or in a later one.
+TEST_F(RendererRegressionTests, FeImageTargetOfHostsInTwoViewportsIsDrawnForEach) {
+  constexpr std::string_view kDefs =
+      R"svg(<g id="c"><rect width="50%" height="25%" fill="white"/></g>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"
+          color-interpolation-filters="sRGB"><feImage href="#c"/></filter>)svg";
+  constexpr std::string_view kOuter = R"svg(<rect width="32" height="32" filter="url(#f)"/>)svg";
+  constexpr std::string_view kInner = R"svg(<svg y="32" width="32" height="32">
+      <rect width="32" height="32" filter="url(#f)"/></svg>)svg";
+  const RendererBitmap expected =
+      RenderIn64UnitViewBox("", R"svg(<rect width="32" height="16" fill="white"/>
+        <rect y="32" width="16" height="8" fill="white"/>)svg");
+  for (const bool outerFirst : {true, false}) {
+    SCOPED_TRACE(outerFirst);
+    const std::string hosts = outerFirst ? std::string(kOuter) + std::string(kInner)
+                                         : std::string(kInner) + std::string(kOuter);
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"
+          viewBox="0 0 64 64"><defs>)svg" +
+        std::string(kDefs) + "</defs>" + hosts + "</svg>");
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_THAT(renderer, testing::NotNull());
+    for (const std::string_view frame : {"first", "second"}) {
+      renderer->draw(document);
+      editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected,
+                                           "fe_image_two_viewports_" + std::string(frame),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// SVG 2 section 8.2: a `clipPath` does not create a viewport either.
+TEST_F(RendererRegressionTests, ClipPathContentPercentagesReferToTheViewportOfTheDefinition) {
+  constexpr std::string_view kUser =
+      R"svg(<rect width="64" height="64" fill="white" clip-path="url(#c)"/>)svg";
+  constexpr std::string_view kNested = R"svg(<svg width="32" height="32" overflow="visible">)svg";
+  const auto clip = [](std::string_view content) {
+    return R"svg(<clipPath id="c">)svg" + std::string(content) + "</clipPath>";
+  };
+  const std::string half = clip(R"svg(<rect width="50%" height="25%"/>)svg");
+  const std::string user(kUser);
+  const std::string nested(kNested);
+  constexpr std::string_view kOfDocument = R"svg(<rect width="32" height="16" fill="white"/>)svg";
+  struct Case {
+    std::string_view label;  ///< A string literal.
+    std::string defs;
+    std::string body;
+    std::string expected;
+  };
+  const Case cases[] = {
+      {"rect", half, user, std::string(kOfDocument)},
+      {"circle", clip(R"svg(<circle cx="50%" cy="25%" r="12.5%"/>)svg"), user,
+       R"svg(<clipPath id="d"><circle cx="32" cy="16" r="8"/></clipPath>
+         <rect width="64" height="64" fill="white" clip-path="url(#d)"/>)svg"},
+      {"use_position", clip(R"svg(<use href="#r" x="25%" y="12.5%"/>)svg"), user,
+       R"svg(<rect x="16" y="8" width="8" height="6" fill="white"/>)svg"},
+      {"defined_in_nested_svg", nested + half + "</svg>", user,
+       R"svg(<rect width="16" height="8" fill="white"/>)svg"},
+      {"used_in_nested_svg", half, nested + user + "</svg>", std::string(kOfDocument)},
+      {"defined_in_symbol", R"svg(<symbol viewBox="0 0 16 16">)svg" + half + "</symbol>", user,
+       std::string(kOfDocument)},
+      {"used_in_instance",
+       half + R"svg(<symbol id="a" overflow="visible">)svg" + user + "</symbol>",
+       R"svg(<use href="#a" width="40" height="40"/>)svg", std::string(kOfDocument)},
+  };
+  for (const Case& testCase : cases) {
+    editor::tests::CompareBitmapToBitmap(RenderIn64UnitViewBox(testCase.defs, testCase.body),
+                                         RenderIn64UnitViewBox("", testCase.expected),
+                                         "clip_path_percentage_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // SVG 2 section 5.5: a zero `width` or `height` on a `<use>` disables rendering of the referenced
 // `<symbol>` or `<svg>`. A negative `calc()` is clamped to zero.
 TEST_F(RendererRegressionTests, ZeroUseSizeDisablesRendering) {
