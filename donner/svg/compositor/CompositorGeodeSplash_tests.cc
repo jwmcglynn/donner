@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -1193,6 +1194,62 @@ TEST(CompositorGeodeSplashTest, SoftMaskOverlapHeldDragMatchesFullOwner) {
   editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
                                        "soft_mask_overlap_recomposed_vs_full_owner",
                                        kRecomposedOwnerParams);
+}
+
+TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherContent) {
+  // Each case sets attributes on the shape in the owner's mask and on a shape beside the target.
+  struct Case {
+    std::string_view name;
+    std::string_view maskShape;
+    std::string_view sibling;
+  };
+  constexpr Case kCases[] = {
+      {"plain", "fill='white'", "fill='blue'"},
+      {"mask_in_mask", "fill='white' mask='url(#half)'", "fill='blue'"},
+      {"pattern_in_mask", "fill='url(#tile)'", "fill='blue'"},
+      {"marker_in_mask", "fill='white' marker-start='url(#dot)'", "fill='blue'"},
+      {"mask_on_sibling", "fill='white'", "fill='blue' mask='url(#half)'"},
+      {"pattern_on_sibling", "fill='white'", "fill='url(#tile)'"},
+      {"marker_on_sibling", "fill='white'", "fill='blue' marker-start='url(#dot)'"},
+  };
+  const RenderViewport viewport{Vector2d(64, 64)};
+  const Vector2d step(5, 3);
+  constexpr int kSteps = 2;
+  for (const Case& item : kCases) {
+    SCOPED_TRACE(item.name);
+    const std::string source = std::format(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <mask id="half" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="32" height="64" fill="white"/>
+          </mask>
+          <pattern id="tile" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="4" height="8" fill="white"/>
+          </pattern>
+          <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
+            <rect width="8" height="8" fill="white"/>
+          </marker>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <path d="M0 0H64V64H0Z" {}/>
+          </mask>
+          <g id="owner" mask="url(#m)">
+            <path d="M8 8H48V48H8Z" {}/>
+            <rect id="target" x="12" y="12" width="12" height="12" fill="red"/>
+          </g>
+        </svg>)svg",
+        item.maskShape, item.sibling);
+    const HeldMaskedDragResult held =
+        RunHeldMaskedDrag(source, "#owner", "#target", step, kSteps, viewport);
+    Vector2d referenceOffset;
+    const RendererBitmap reference =
+        FreshOwnerTexture(source, "#owner", "#target", step * static_cast<double>(kSteps), viewport,
+                          &referenceOffset);
+    ASSERT_FALSE(held.ownerTexture.empty());
+    ASSERT_FALSE(reference.empty());
+    EXPECT_EQ(held.ownerCanvasOffset, referenceOffset);
+    editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
+                                         std::string(item.name) + "_held_vs_full_owner",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenSplitWouldChangeCompositing) {
