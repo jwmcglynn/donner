@@ -10985,6 +10985,45 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheViewportOfTh
   }
 }
 
+// The position of text follows the same viewports as the size of a shape.
+TEST_F(RendererRegressionTests, TextPositionPercentagesReferToTheNearestViewport) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "Requires built-in text support";
+  }
+  constexpr std::string_view kRelative =
+      R"svg(<text x="25%" y="50%" font-size="12" fill="white">HE</text>)svg";
+  constexpr std::string_view kOfDocument =
+      R"svg(<text x="16" y="32" font-size="12" fill="white">HE</text>)svg";
+  constexpr std::string_view kOfInstance =
+      R"svg(<text x="10" y="20" font-size="12" fill="white">HE</text>)svg";
+  std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
+                                              std::end(kResourceContentCases));
+  containers.push_back({"document", "", ""});
+  for (const ResourceContentCase& container : containers) {
+    const auto render = [&](std::string_view text) {
+      return RenderIn64UnitViewBox(
+          "", std::string(container.open) + std::string(text) + std::string(container.close));
+    };
+    const auto renderInstance = [&](std::string_view text) {
+      return RenderIn64UnitViewBox(
+          R"svg(<symbol id="a" overflow="visible">)svg" + std::string(text) + "</symbol>",
+          std::string(container.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
+              std::string(container.close));
+    };
+    const std::string label = "text_percentage_in_" + std::string(container.label);
+    const RendererBitmap expected = render(kOfDocument);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(render(kRelative), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+
+    const std::string instanceLabel = "instance_" + label;
+    const RendererBitmap expectedInstance = renderInstance(kOfInstance);
+    ExpectVisibleBitmap(expectedInstance, instanceLabel);
+    editor::tests::CompareBitmapToBitmap(renderInstance(kRelative), expectedInstance, instanceLabel,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Filter Effects 1: `<feImage>` renders an element as a `<use>` would. So percentages in it refer
 // to the viewport of the filtered element, wherever the target is defined.
 TEST_F(RendererRegressionTests, FeImageContentPercentagesReferToTheFilteredElement) {
