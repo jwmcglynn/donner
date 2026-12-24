@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -4262,6 +4263,229 @@ TEST_F(SidebarPresenterImGuiTest, CustomEditorPreservesLongAuthoredDashPatternsR
   EXPECT_FALSE(app.canUndo());
   EXPECT_EQ(app.document().document().querySelector("#target")->getAttribute("stroke-dasharray"),
             pattern);
+}
+
+class SidebarDashOverflowTest : public SidebarPresenterImGuiTest {
+protected:
+  static constexpr float kDashHeight = 900.0f;
+
+  /// A dash pattern of exactly @p values single-digit lengths: 2*values - 1 bytes.
+  static std::string Ones(int values) {
+    std::string pattern = "1";
+    for (int index = 1; index < values; ++index) {
+      pattern += ",1";
+    }
+    return pattern;
+  }
+
+  static std::string DashDocument(std::string_view dashesA, bool withB) {
+    std::string source =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><path id=\"a\" d=\"M0 0L30 0\" stroke=\"black\"";
+    if (!dashesA.empty()) {
+      source += " stroke-dasharray=\"";
+      source += dashesA;
+      source += "\"";
+    }
+    source += "/>";
+    if (withB) {
+      source += "<path id=\"b\" d=\"M0 0L30 0\" stroke=\"black\"/>";
+    }
+    source += "</svg>";
+    return source;
+  }
+
+  void select(SidebarPresenter& presenter, EditorApp& app, const char* id) {
+    const std::optional<svg::SVGElement> element = app.document().document().querySelector(id);
+    ASSERT_THAT(element, testing::Ne(std::nullopt));
+    app.setSelection(*element);
+    presenter.refreshSnapshot(app);
+  }
+
+  /// Open the custom dash editor by clicking the "Custom" button past the last preset.
+  void openCustom(SidebarPresenter& presenter, EditorApp& app, const char* window,
+                  InspectorFrameCapture* capture) {
+    RenderInspectorFrame(presenter, &app, window, ImVec2(-1.0f, -1.0f), false, kDashHeight);
+    const std::optional<Box2d> preset = presenter.strokeDashPresetRectForTesting(2);
+    ASSERT_THAT(preset, testing::Ne(std::nullopt));
+    const ImVec2 custom(static_cast<float>(preset->bottomRight.x) + 20.0f, RectCenter(*preset).y);
+    RenderInspectorFrame(presenter, &app, window, custom, true, kDashHeight);
+    RenderInspectorFrame(presenter, &app, window, custom, false, kDashHeight, {}, capture);
+  }
+
+  /// Click the "Dashed line" checkbox; @p capture, if set, records the release frame. Returns
+  /// whether a mutation was queued on release.
+  bool clickDashedToggle(SidebarPresenter& presenter, EditorApp& app, const char* window,
+                         InspectorFrameCapture* capture = nullptr) {
+    RenderInspectorFrame(presenter, &app, window, ImVec2(-1.0f, -1.0f), false, kDashHeight);
+    const std::optional<Box2d> toggle = presenter.strokeDashToggleRectForTesting();
+    if (!toggle.has_value()) {
+      ADD_FAILURE() << "no dash toggle rect";
+      return false;
+    }
+    const ImVec2 center = RectCenter(*toggle);
+    RenderInspectorFrame(presenter, &app, window, center, true, kDashHeight);
+    return RenderInspectorFrame(presenter, &app, window, center, false, kDashHeight, {}, capture);
+  }
+
+  /// Number of computed dash lengths on @p id, or -1 if none.
+  int computedDashCount(EditorApp& app, const char* id) {
+    const std::optional<svg::SVGElement> element = app.document().document().querySelector(id);
+    if (!element.has_value()) {
+      return -1;
+    }
+    const auto dashes = element->getComputedStyle().strokeDasharray.get();
+    return dashes.has_value() ? static_cast<int>(dashes->size()) : -1;
+  }
+};
+
+// A pattern longer than the editor buffer, remembered while the custom editor is open, must not be
+// copied into the fixed buffer when the dashes are switched off and on again. Before the fix the
+// live snapshot ("none") passed the length guard and the remembered long pattern overran the
+// buffer; the guard now tests the pattern that is actually copied, so the field stays read-only.
+TEST_F(SidebarDashOverflowTest, LongPatternSurvivesTogglingDashesOffThenOn) {
+  const std::string pattern = Ones(100);  // 199 bytes.
+  const auto owned = std::make_unique<SidebarPresenter>();
+  SidebarPresenter& presenter = *owned;
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(DashDocument(pattern, /*withB=*/false)));
+  constexpr char kWindow[] = "##dash_toggle_off_on";
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+
+  InspectorFrameCapture opened;
+  ASSERT_NO_FATAL_FAILURE(openCustom(presenter, app, kWindow, &opened));
+  ASSERT_THAT(opened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  EXPECT_TRUE(clickDashedToggle(presenter, app, kWindow));  // Off.
+  app.flushFrame();
+  presenter.refreshSnapshot(app);
+  InspectorFrameCapture reopened;
+  EXPECT_TRUE(clickDashedToggle(presenter, app, kWindow, &reopened));  // On: the overflow frame.
+  // Before the fix this frame drew the editable field and copied the 199-byte pattern into the
+  // 128-byte buffer; the fix keeps it read-only.
+  EXPECT_THAT(reopened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  app.flushFrame();
+  presenter.refreshSnapshot(app);
+  EXPECT_EQ(computedDashCount(app, "#a"), 100);
+}
+
+// The same remembered pattern must stay read-only when the selection moves to another element
+// whose own dashes are off.
+TEST_F(SidebarDashOverflowTest, LongPatternRememberedFromAnotherElementIsNotCopied) {
+  const std::string pattern = Ones(100);
+  const auto owned = std::make_unique<SidebarPresenter>();
+  SidebarPresenter& presenter = *owned;
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(DashDocument(pattern, /*withB=*/true)));
+  constexpr char kWindow[] = "##dash_across_elements";
+
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+  InspectorFrameCapture opened;
+  ASSERT_NO_FATAL_FAILURE(openCustom(presenter, app, kWindow, &opened));
+  ASSERT_THAT(opened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#b"));
+  InspectorFrameCapture reopened;
+  EXPECT_TRUE(clickDashedToggle(presenter, app, kWindow, &reopened));  // On: copies before the fix.
+  EXPECT_THAT(reopened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  app.flushFrame();
+  presenter.refreshSnapshot(app);
+  EXPECT_EQ(computedDashCount(app, "#b"), 100);
+}
+
+// The remembered pattern survives even a whole new document loaded into the same presenter.
+TEST_F(SidebarDashOverflowTest, LongPatternRememberedFromAnotherDocumentIsNotCopied) {
+  const std::string pattern = Ones(100);
+  const auto owned = std::make_unique<SidebarPresenter>();
+  SidebarPresenter& presenter = *owned;
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(DashDocument(pattern, /*withB=*/false)));
+  constexpr char kWindow[] = "##dash_across_documents";
+
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+  InspectorFrameCapture opened;
+  ASSERT_NO_FATAL_FAILURE(openCustom(presenter, app, kWindow, &opened));
+  ASSERT_THAT(opened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  ASSERT_TRUE(app.loadFromString(DashDocument("", /*withB=*/false)));
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+  InspectorFrameCapture reopened;
+  // On: the pattern remembered from the old document.
+  EXPECT_TRUE(clickDashedToggle(presenter, app, kWindow, &reopened));
+  EXPECT_THAT(reopened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  app.flushFrame();
+  presenter.refreshSnapshot(app);
+  EXPECT_EQ(computedDashCount(app, "#a"), 100);
+}
+
+// A pattern longer than the whole presenter object: before the fix the copy runs off the heap
+// allocation (a direct out-of-bounds write), so this is the unambiguous sanitizer case.
+TEST_F(SidebarDashOverflowTest, PatternLongerThanThePresenterObjectIsNotCopied) {
+  const std::string pattern = Ones(3000);  // 5999 bytes, larger than sizeof(SidebarPresenter).
+  ASSERT_GT(pattern.size(), sizeof(SidebarPresenter));
+  const auto owned = std::make_unique<SidebarPresenter>();
+  SidebarPresenter& presenter = *owned;
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(DashDocument(pattern, /*withB=*/false)));
+  constexpr char kWindow[] = "##dash_huge";
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+  InspectorFrameCapture opened;
+  ASSERT_NO_FATAL_FAILURE(openCustom(presenter, app, kWindow, &opened));
+  ASSERT_THAT(opened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  EXPECT_TRUE(clickDashedToggle(presenter, app, kWindow));  // Off.
+  app.flushFrame();
+  presenter.refreshSnapshot(app);
+  InspectorFrameCapture reopened;
+  EXPECT_TRUE(clickDashedToggle(presenter, app, kWindow, &reopened));  // On: the overflow frame.
+  EXPECT_THAT(reopened.text, HasSubstr("Long pattern - edit in SVG source"));
+
+  app.flushFrame();
+  presenter.refreshSnapshot(app);
+  EXPECT_EQ(computedDashCount(app, "#a"), 3000);
+}
+
+// A pattern of exactly buffer_size - 1 bytes is the longest the field edits inline, and copies
+// without overrunning the buffer.
+TEST_F(SidebarDashOverflowTest, PatternOfExactlyBufferMinusOneBytesIsEditable) {
+  const std::string pattern = Ones(64);  // 127 bytes.
+  ASSERT_THAT(pattern, testing::SizeIs(127u));
+  const auto owned = std::make_unique<SidebarPresenter>();
+  SidebarPresenter& presenter = *owned;
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(DashDocument(pattern, /*withB=*/false)));
+  constexpr char kWindow[] = "##dash_127";
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+  EXPECT_TRUE(presenter.dashPatternEditableForTesting());
+
+  InspectorFrameCapture capture;
+  ASSERT_NO_FATAL_FAILURE(openCustom(presenter, app, kWindow, &capture));
+  EXPECT_THAT(capture.text, testing::Not(HasSubstr("Long pattern - edit in SVG source")));
+  EXPECT_THAT(capture.text, HasSubstr("Pattern"));
+  EXPECT_EQ(computedDashCount(app, "#a"), 64);
+}
+
+// A pattern of exactly buffer_size bytes is shown read-only, never copied into the buffer.
+TEST_F(SidebarDashOverflowTest, PatternOfExactlyBufferBytesIsReadOnly) {
+  std::string pattern = "12";
+  for (int index = 0; index < 63; ++index) {
+    pattern += ",1";
+  }
+  ASSERT_THAT(pattern, testing::SizeIs(128u));
+  const auto owned = std::make_unique<SidebarPresenter>();
+  SidebarPresenter& presenter = *owned;
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(DashDocument(pattern, /*withB=*/false)));
+  constexpr char kWindow[] = "##dash_128";
+  ASSERT_NO_FATAL_FAILURE(select(presenter, app, "#a"));
+  EXPECT_FALSE(presenter.dashPatternEditableForTesting());
+
+  InspectorFrameCapture capture;
+  ASSERT_NO_FATAL_FAILURE(openCustom(presenter, app, kWindow, &capture));
+  EXPECT_THAT(capture.text, HasSubstr("Long pattern - edit in SVG source"));
+  EXPECT_EQ(computedDashCount(app, "#a"), 64);
 }
 
 TEST_F(SidebarPresenterImGuiTest, ExcludeButtonMutatesOnlyWithLiveAccessAndKeepsGeometricMeaning) {
