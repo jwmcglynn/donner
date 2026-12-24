@@ -160,7 +160,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [transforms_coordinates](../spec_audit/transforms_coordinates.md).
   - [x] Transform reference box: place the view-box reference box at the user-space origin, use the
         nearest viewport for `use` and nested `svg`, and apply `use` `x` and `y` as a translation
-        after the element's transform.
+        after the element's transform. Two cases of elements in other files are still open; see the
+        second row.
         `feat:css-transforms-1/view-box-reference-box-origin`,
         `feat:css-transforms-1/reference-box-of-sized-elements`, `val:transform-box/view-box`,
         `prop:transform-origin` in

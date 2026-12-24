@@ -3916,7 +3916,7 @@ transforms_coordinates	val:transform-origin/two-value-form	partial	low	S	yes
 transforms_coordinates	val:transform-origin/three-value-form	divergent	low	S	no
 transforms_coordinates	feat:css-transforms-1/transform-origin-svg-initial	conformant	-	-	yes
 transforms_coordinates	feat:css-transforms-1/view-box-reference-box-origin	conformant	-	-	yes
-transforms_coordinates	feat:css-transforms-1/reference-box-of-sized-elements	conformant	-	-	yes
+transforms_coordinates	feat:css-transforms-1/reference-box-of-sized-elements	partial	low	M	yes
 transforms_coordinates	feat:css-transforms-1/transform-origin-font-relative-lengths	conformant-untested	low	S	no
 transforms_coordinates	feat:css-transforms-1/transform-origin-on-paint-servers-and-clippath	conformant	-	-	yes
 transforms_coordinates	feat:css-transforms-1/transform-origin-presentation-attribute	conformant	-	-	yes

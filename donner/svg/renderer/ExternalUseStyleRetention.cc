@@ -107,6 +107,8 @@ struct RenderTreeOccurrence {
   ResolvedPaintServer stroke;
   /// The viewport the `<use>` establishes for a referenced `<symbol>` or `<svg>`, if any.
   std::optional<Box2d> viewport;
+  /// The size of the viewBox around the `<use>`. Only the transform of the root refers to it.
+  Vector2d viewBoxSizeAroundUse;
   /// Fonts the host lent when the instances were built.
   std::uint64_t hostFontKey = 0;
 
@@ -742,7 +744,15 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
   InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport);
   InstallOtherViewports(registry, *state, occurrence.root);
   const bool retain = state->unretainedRoot == entt::null;
-  if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport)) {
+  const auto* instance = registry.ctx().find<ExternalUseInstanceContext>();
+  const Vector2d viewBoxSizeAroundUse = instance ? instance->viewBoxSizeAroundUse : Vector2d();
+  // The transform of the last build tells whether that size matters.
+  const auto* transform = registry.try_get<ComputedLocalTransformComponent>(occurrence.root);
+  const bool usesViewBox = transform == nullptr || transform->usesViewBox;
+  if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport) &&
+      (!usesViewBox || state->renderTree->viewBoxSizeAroundUse == viewBoxSizeAroundUse)) {
+    // An edit may make it matter, and this draw then builds the instances for this size.
+    state->renderTree->viewBoxSizeAroundUse = viewBoxSizeAroundUse;
     return;
   }
   renderState.needsInstanceRebuild = true;
@@ -752,6 +762,7 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
                                              .fill = occurrence.fill,
                                              .stroke = occurrence.stroke,
                                              .viewport = viewport,
+                                             .viewBoxSizeAroundUse = viewBoxSizeAroundUse,
                                              .hostFontKey = occurrence.hostFontKey};
   }
   if (HasUnexpandedUse(registry, occurrence.root)) {

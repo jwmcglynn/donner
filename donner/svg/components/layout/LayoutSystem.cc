@@ -447,6 +447,10 @@ bool PlacesContentInUserSpace(EntityHandle entity) {
          IsElementType(entity, ElementType::ForeignObject);
 }
 
+bool LengthUsesViewBox(const Lengthd& length) {
+  return length.usesPercentage() || length.usesViewportUnit();
+}
+
 /// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
 bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
   const Entity rootEntity = handle.registry()->ctx().get<SVGDocumentContext>().rootEntity;
@@ -1942,7 +1946,11 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
 
     // The transform-origin is relative to the element's reference box.
     Box2d bounds;
-    if (UsesCssLayoutBoxForTransform(handle)) {
+    if (ExternalUseInstanceRoot(*handle.registry()) == handle.entity()) {
+      // The `<use>` places the element it references in the viewport around itself.
+      bounds = Box2d::WithSize(
+          handle.registry()->ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse);
+    } else if (UsesCssLayoutBoxForTransform(handle)) {
       // The outermost <svg> has a CSS layout box; compute its bounds.
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
@@ -1965,6 +1973,9 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
                                   ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
+    computedTransform.usesViewBox =
+        raw->usesViewBox() ||
+        (!raw->isEmpty() && (LengthUsesViewBox(originValue.x) || LengthUsesViewBox(originValue.y)));
 
     // The transform itself is also computed relative to the element's bounding box.
     if (const std::optional<Transform2d> maybeParentFromEntity =
@@ -2104,6 +2115,11 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
                                                      ParseWarningSink& warningSink) {
   if (branchType != ShadowBranchType::Main) {
     return false;
+  }
+
+  if (ExternalUseInstanceRoot(registry) == shadowEntity) {
+    registry.ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse =
+        getViewBox(useEntity).size();
   }
 
   // Must be sized elements. An external `<use>` inside another instance is a copy, whose size

@@ -239,6 +239,14 @@ public:
    */
   bool isEmpty() const { return elements_.empty(); }
 
+  /// Returns true if the result of \ref compute may depend on its `viewBox`: a step has a
+  /// percentage or a viewport unit.
+  bool usesViewBox() const {
+    return std::any_of(elements_.begin(), elements_.end(), [](const Element& element) {
+      return std::visit([](const auto& op) { return StepUsesViewBox(op); }, element);
+    });
+  }
+
   /**
    * Returns true if every component of the stored transform chain is finite. Parsers use this to
    * reject eager constant compositions whose matrix product overflowed (while single out-of-range
@@ -320,6 +328,26 @@ private:
       parentFromLocal.data[i] = ClampToFinite(matrix.data[i].evaluate(viewBox, fontMetrics));
     }
     return parentFromLocal;
+  }
+  static bool ScalarUsesViewBox(const CssMathScalar& scalar) {
+    return scalar.expr && (scalar.expr->usesPercentage() || scalar.expr->usesViewportUnit());
+  }
+  static bool StepUsesViewBox(const Simple&) { return false; }
+  static bool StepUsesViewBox(const Translate& translate) {
+    return translate.x.usesPercentage() || translate.x.usesViewportUnit() ||
+           translate.y.usesPercentage() || translate.y.usesViewportUnit();
+  }
+  static bool StepUsesViewBox(const Scale& scale) {
+    return ScalarUsesViewBox(scale.x) || ScalarUsesViewBox(scale.y);
+  }
+  static bool StepUsesViewBox(const Rotate& rotate) {
+    return ScalarUsesViewBox(rotate.angleRadians);
+  }
+  static bool StepUsesViewBox(const Skew& skew) {
+    return ScalarUsesViewBox(skew.alphaRadians) || ScalarUsesViewBox(skew.betaRadians);
+  }
+  static bool StepUsesViewBox(const Matrix& matrix) {
+    return std::any_of(matrix.data.begin(), matrix.data.end(), ScalarUsesViewBox);
   }
   static Transform2d ComputeElement(const Element& element, const Box2d& viewBox,
                                     const FontMetrics& fontMetrics) {
