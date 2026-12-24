@@ -10,6 +10,7 @@
 namespace donner::svg {
 namespace {
 
+using testing::Eq;
 using testing::Optional;
 
 std::optional<std::string> Resolve(std::string_view base, std::string_view reference) {
@@ -24,8 +25,8 @@ TEST(UrlReference, EmptyBaseKeepsReferenceRelativeToTheDocument) {
 }
 
 TEST(UrlReference, SurroundingWhiteSpaceIsDropped) {
-  EXPECT_THAT(Resolve("styles/main.css", " theme.css\n"), Optional("styles/theme.css"));
-  EXPECT_THAT(Resolve("styles/main.css", " data:text/css,a "), Optional("data:text/css,a"));
+  EXPECT_THAT(Resolve("styles/main.css", " theme.css\n"), Optional(Eq("styles/theme.css")));
+  EXPECT_THAT(Resolve("styles/main.css", " data:text/css,a "), Optional(Eq("data:text/css,a")));
 }
 
 TEST(UrlReference, RelativePathMergesWithRelativeBaseDirectory) {
@@ -100,16 +101,16 @@ TEST(UrlReference, NormalizationNeverChangesHowTheResultParses) {
 }
 
 TEST(UrlReference, ResolvingAResultAgainChangesNothing) {
-  EXPECT_THAT(Resolve(" a/main.css ", ""), Optional("a/main.css"));
-  EXPECT_THAT(Resolve(" a/ma\nin.css ", "b.css"), Optional("a/b.css"));
+  EXPECT_THAT(Resolve(" a/main.css ", ""), Optional(Eq("a/main.css")));
+  EXPECT_THAT(Resolve(" a/ma\nin.css ", "b.css"), Optional(Eq("a/b.css")));
   // A space that only normalization moves to an end of the URL stays a part of it.
-  EXPECT_THAT(Resolve("", "./ a.css"), Optional("./ a.css"));
-  EXPECT_THAT(Resolve("x/main.css", "../ a.css"), Optional("./ a.css"));
-  EXPECT_THAT(Resolve("a.css #frag", ""), Optional("a.css%20"));
-  EXPECT_THAT(Resolve("a.css?q #frag", "#other"), Optional("a.css?q%20#other"));
-  EXPECT_THAT(Resolve("./ #frag", ""), Optional("%20"));
+  EXPECT_THAT(Resolve("", "./ a.css"), Optional(Eq("./ a.css")));
+  EXPECT_THAT(Resolve("x/main.css", "../ a.css"), Optional(Eq("./ a.css")));
+  EXPECT_THAT(Resolve("a.css #frag", ""), Optional(Eq("a.css%20")));
+  EXPECT_THAT(Resolve("a.css?q #frag", "#other"), Optional(Eq("a.css?q%20#other")));
+  EXPECT_THAT(Resolve("./ #frag", ""), Optional(Eq("%20")));
   // The payload of a hierarchical data URL keeps its bytes.
-  EXPECT_THAT(Resolve("data:/a\tb/main.css", "c.css"), Optional("data:/a\tb/c.css"));
+  EXPECT_THAT(Resolve("data:/a\tb/main.css", "c.css"), Optional(Eq("data:/a\tb/c.css")));
 
   for (const std::string_view url :
        {"a/main.css", "./ a.css", "a.css%20", "a.css?q%20#other", "data:/a\tb/c.css"}) {
