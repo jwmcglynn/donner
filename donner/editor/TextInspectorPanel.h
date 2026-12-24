@@ -63,9 +63,13 @@ private:
   /// command. Returns true if a command was queued.
   bool commitPendingContent(EditorApp& liveApp);
 
+  /// Drop the typing in the attribute fields if Escape is pressed in a frame that does not draw
+  /// them.
+  void dropAttributeEditsOnEscape();
+
   /**
    * Draw the text field of an attribute, and write its change once the field has lost the keyboard
-   * focus, also when it lost it in a frame that did not draw the panel.
+   * focus, also when it lost it in a frame that did not draw the panel. Escape drops the change.
    *
    * @param liveApp Live editor app for queuing mutations.
    * @param title Label of the field.

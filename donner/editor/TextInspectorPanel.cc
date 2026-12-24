@@ -114,7 +114,8 @@ bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
   }
   const std::string beforeSource(liveApp.document().document().source());
   liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, content_.text));
-  liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource);
+  liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource,
+                                              /*preserveSelection=*/true);
   content_.changed = false;
   return true;
 }
@@ -123,8 +124,8 @@ bool TextInspectorPanel::commitPendingColorEdits(EditorApp& liveApp) {
   bool committed = false;
   if (fillDragBeforeSource_.has_value()) {
     if (trackedElement_.has_value()) {
-      liveApp.recordDocumentSourceUndoOnNextFlush("Change text fill", *trackedElement_,
-                                                  *fillDragBeforeSource_);
+      liveApp.recordDocumentSourceUndoOnNextFlush(
+          "Change text fill", *trackedElement_, *fillDragBeforeSource_, /*preserveSelection=*/true);
       committed = true;
     }
     fillDragBeforeSource_.reset();
@@ -132,7 +133,8 @@ bool TextInspectorPanel::commitPendingColorEdits(EditorApp& liveApp) {
   if (strokeDragBeforeSource_.has_value()) {
     if (trackedElement_.has_value()) {
       liveApp.recordDocumentSourceUndoOnNextFlush("Change text stroke", *trackedElement_,
-                                                  *strokeDragBeforeSource_);
+                                                  *strokeDragBeforeSource_,
+                                                  /*preserveSelection=*/true);
       committed = true;
     }
     strokeDragBeforeSource_.reset();
@@ -153,7 +155,8 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
     return false;
   }
   if (trackedElement.has_value()) {
-    liveApp.recordDocumentSourceUndoOnNextFlush(std::string(label), *trackedElement, beforeSource);
+    liveApp.recordDocumentSourceUndoOnNextFlush(std::string(label), *trackedElement, beforeSource,
+                                                /*preserveSelection=*/true);
   }
   return true;
 }
@@ -173,7 +176,7 @@ bool RenderTrackedColorField(EditorApp& liveApp,
   if (ImGui::IsItemDeactivatedAfterEdit() && dragBeforeSource.has_value()) {
     if (trackedElement.has_value()) {
       liveApp.recordDocumentSourceUndoOnNextFlush(std::string(undoLabel), *trackedElement,
-                                                  *dragBeforeSource);
+                                                  *dragBeforeSource, /*preserveSelection=*/true);
       mutated = true;
     }
     dragBeforeSource.reset();
@@ -183,6 +186,14 @@ bool RenderTrackedColorField(EditorApp& liveApp,
 
 }  // namespace
 
+void TextInspectorPanel::dropAttributeEditsOnEscape() {
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    for (TextField* field : {&fontFamily_, &fontSize_, &strokeWidth_}) {
+      field->changed = field->changed && !field->active;
+    }
+  }
+}
+
 bool TextInspectorPanel::renderAttributeField(EditorApp& liveApp, const char* title,
                                               TextField& field, int flags,
                                               std::string_view undoLabel,
@@ -190,7 +201,13 @@ bool TextInspectorPanel::renderAttributeField(EditorApp& liveApp, const char* ti
   if (ImGui::InputText(title, &field.text, flags)) {
     field.changed = true;
   }
+  const bool wasActive = field.active;
   field.active = ImGui::IsItemActive();
+  if (wasActive && !field.active && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    // Drop the typed text, and the text from before the typing, which ImGui reports as an edit. The
+    // element can have changed since.
+    field.changed = false;
+  }
   if (field.active || !field.changed) {
     return false;
   }
@@ -201,6 +218,7 @@ bool TextInspectorPanel::renderAttributeField(EditorApp& liveApp, const char* ti
 bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
                                 const svg::FontCatalog* fontCatalog) {
   if (liveApp == nullptr) {
+    dropAttributeEditsOnEscape();
     return false;
   }
 
