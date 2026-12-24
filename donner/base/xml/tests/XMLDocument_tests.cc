@@ -68,6 +68,29 @@ std::optional<XMLNode::Type> NodeType(const std::optional<XMLNode>& node) {
   return node ? std::optional<XMLNode::Type>(node->type()) : std::nullopt;
 }
 
+/// Kind, tag, value and entity of \p node, for test failure messages.
+std::string DescribeNode(const XMLNode& node) {
+  std::string description = testing::PrintToString(node.type());
+  if (node.type() == XMLNode::Type::Element) {
+    description += " <" + node.tagName().toString() + ">";
+    if (const std::optional<RcString> name = node.getAttribute("n")) {
+      description += " n=" + name->str();
+    }
+  }
+  if (const std::optional<RcString> value = node.value()) {
+    description += " \"" + value->str() + "\"";
+  }
+  return description + " (entity " +
+         std::to_string(entt::to_integral(node.entityHandle().entity())) + ")";
+}
+
+/// Matches the same document node as \p expected, not one that only looks like it.
+MATCHER_P(IsNode, expected,
+          std::string(negation ? "is not" : "is") + " the node " + DescribeNode(expected)) {
+  *result_listener << "which is " << DescribeNode(arg);
+  return arg == expected;
+}
+
 /// Parse \p xml and return the resulting source-backed document, asserting no parse error.
 XMLDocument ParseDocument(std::string_view xml, const XMLParser::Options& options = {}) {
   ParseResult<XMLDocument> maybeDocument = XMLParser::Parse(xml, options);
@@ -4854,10 +4877,10 @@ TEST_F(XMLDocumentTests, RemoveNodeKeepsTextNodesInTheRemovedElement) {
   const XMLNode first = group.firstChild().value();
   const XMLNode last = group.lastChild().value();
 
-  ASSERT_TRUE(doc.removeNode(group).applied);
+  ASSERT_THAT(doc.removeNode(group), WasApplied());
 
-  EXPECT_TRUE(group.firstChild() == first);
-  EXPECT_TRUE(group.lastChild() == last);
+  EXPECT_THAT(group.firstChild(), Optional(IsNode(first)));
+  EXPECT_THAT(group.lastChild(), Optional(IsNode(last)));
 }
 
 TEST_F(XMLDocumentTests, RemoveAttributeRemovesLeadingWhitespaceBeforeAttribute) {
@@ -6426,29 +6449,6 @@ ApplySourceEditResult InsertBefore(XMLDocument& doc, std::string_view needle,
       .replacement = text,
       .sourceVersion = doc.sourceVersion(),
   });
-}
-
-/// Kind, tag, value and entity of \p node, for test failure messages.
-std::string DescribeNode(const XMLNode& node) {
-  std::string description = testing::PrintToString(node.type());
-  if (node.type() == XMLNode::Type::Element) {
-    description += " <" + node.tagName().toString() + ">";
-    if (const std::optional<RcString> name = node.getAttribute("n")) {
-      description += " n=" + name->str();
-    }
-  }
-  if (const std::optional<RcString> value = node.value()) {
-    description += " \"" + value->str() + "\"";
-  }
-  return description + " (entity " +
-         std::to_string(entt::to_integral(node.entityHandle().entity())) + ")";
-}
-
-/// Matches the same document node as \p expected, not one that only looks like it.
-MATCHER_P(IsNode, expected,
-          std::string(negation ? "is not" : "is") + " the node " + DescribeNode(expected)) {
-  *result_listener << "which is " << DescribeNode(arg);
-  return arg == expected;
 }
 
 /// The `n` attributes of \p named, in order.

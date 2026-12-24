@@ -4336,6 +4336,7 @@ TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
 }
 
 /// A change to `#e`, a child of `#from`, and the content of the root element that must follow.
+/// All views refer to string literals.
 struct KeptTextCase {
   std::string_view name;                     ///< Test name suffix.
   std::string_view content;                  ///< Content of `#e`, including its own tag.
@@ -4556,6 +4557,7 @@ INSTANTIATE_TEST_SUITE_P(
 enum class CreatedContentOrder { SetThenInsert, InsertThenSet, SetThenInsertInNewGroup };
 
 /// An element type and the setter that gives a new element its content.
+/// All views refer to string literals.
 struct CreatedContentCase {
   std::string_view name;     ///< Test name prefix.
   std::string_view content;  ///< Content to set.
@@ -4760,7 +4762,7 @@ TEST(SVGDocument, RevertedInsertionKeepsTextOfTheElement) {
   ASSERT_THAT(inserted.sourceDeltas, testing::SizeIs(1));
 
   const std::array<SVGElement, 1> elements{text};
-  ASSERT_TRUE(document.revertElementInsertions(elements, inserted.sourceDeltas).applied);
+  ASSERT_THAT(document.revertElementInsertions(elements, inserted.sourceDeltas), WasApplied());
   EXPECT_THAT(document.source(), Eq(original));
 
   ElementById(document, "to").appendChild(text);
