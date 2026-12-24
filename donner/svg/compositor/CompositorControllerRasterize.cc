@@ -349,6 +349,11 @@ public:
   /// Adds the next entity in paint order; false when the owner cannot be split around the target.
   bool add(Entity entity) {
     inMask_ = inMask_ || entity == mask_.first;
+    // Content instantiated after its host in the mask lies past the mask's range, so the runs
+    // would draw it as part of the owner.
+    if (inMask_ && rendersAfterItself(entity)) {
+      return false;
+    }
     const bool skipped = entity == ownerEntity_ || inMask_;
     if (entity == mask_.second) {
       inMask_ = false;
@@ -381,11 +386,15 @@ public:
   }
 
 private:
+  bool rendersAfterItself(Entity entity) const {
+    const auto* instance = registry_.try_get<components::RenderingInstanceComponent>(entity);
+    return instance != nullptr && RendersAfterItself(*instance);
+  }
+
   bool addTargetEntity(Entity entity) {
     // Content instantiated after the host lies past the end of the target's range, outside its
     // piece; keep such targets on the full render.
-    const auto* instance = registry_.try_get<components::RenderingInstanceComponent>(entity);
-    if (instance != nullptr && RendersAfterItself(*instance)) {
+    if (rendersAfterItself(entity)) {
       return false;
     }
     if (HasNonNormalBlendMode(registry_, entity)) {
