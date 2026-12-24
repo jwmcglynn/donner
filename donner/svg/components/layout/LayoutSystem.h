@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
@@ -383,6 +384,18 @@ public:
                                          EntityHandle useEntity, Entity symbolEntity,
                                          ShadowBranchType branchType,
                                          ParseWarningSink& warningSink);
+
+  /**
+   * Sizes the instances of the `<use>` elements inside an offscreen branch that is created after
+   * layout. Their styles must be computed first. The other elements of the branch keep the size of
+   * the elements they mirror.
+   *
+   * @param registry ECS registry.
+   * @param shadowEntities Entities of the branch, starting with its root.
+   * @param warningSink Output vector of parse errors, if any.
+   */
+  void sizeNestedUseInstances(Registry& registry, std::span<const Entity> shadowEntities,
+                              ParseWarningSink& warningSink);
 
   /**
    * Creates a \ref ComputedSizedElementComponent for the linked entity, using precomputed style

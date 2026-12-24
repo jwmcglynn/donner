@@ -1300,6 +1300,120 @@ TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolUseTheirOwnVariables) {
   }
 }
 
+// SVG 2 section 5.5: an instance holds a copy of an inner `<use>`, so that `<use>` still gives the
+// external symbol its viewport.
+TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceKeepsItsSize) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view host;
+    std::string_view expected;
+  };
+  constexpr std::string_view kSquare = R"svg(<rect width="16" height="16" fill="white"/>)svg";
+  const Case cases[] = {
+      {"use of a use",
+       R"svg(<defs><use id="e" href="external.svg#s" width="16" height="16"/></defs>
+         <use href="#e"/>)svg",
+       kSquare},
+      {"use of a group",
+       R"svg(<defs><g id="e"><use href="external.svg#s" width="16" height="16"/></g></defs>
+         <use href="#e"/>)svg",
+       kSquare},
+      {"pattern content",
+       R"svg(<defs><pattern id="p" patternUnits="userSpaceOnUse" width="64" height="32">
+           <use href="external.svg#s" width="16" height="16"/></pattern></defs>
+         <rect width="64" height="32" fill="url(#p)"/>)svg",
+       kSquare},
+      {"marker content",
+       R"svg(<defs><marker id="m" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="32">
+           <use href="external.svg#s" width="16" height="16"/></marker></defs>
+         <path d="M0 0H1" marker-start="url(#m)"/>)svg",
+       kSquare},
+      {"mask content",
+       R"svg(<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="32">
+           <use href="external.svg#s" width="16" height="16"/></mask></defs>
+         <rect width="64" height="32" fill="white" mask="url(#m)"/>)svg",
+       kSquare},
+      {"font-relative size of each instance",
+       R"svg(<defs><use id="e" href="external.svg#s" width="2em" height="2em"/></defs>
+         <use href="#e" font-size="4"/><use href="#e" x="32" font-size="10"/>)svg",
+       R"svg(<rect width="8" height="8" fill="white"/>
+         <rect x="32" width="20" height="20" fill="white"/>)svg"},
+      {"variable of each instance",
+       R"svg(<defs><use id="e" href="external.svg#s" width="var(--w)" height="var(--w)"/></defs>
+         <use href="#e" style="--w: 8"/><use href="#e" x="32" style="--w: 20"/>)svg",
+       R"svg(<rect width="8" height="8" fill="white"/>
+         <rect x="32" width="20" height="20" fill="white"/>)svg"},
+  };
+  const auto document = [](std::string_view content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)svg" +
+           std::string(content) + "</svg>";
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    const ExternalUseRenderResult actual = RenderExternalUse(
+        document(testCase.host),
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 2 2">
+          <rect width="2" height="2" fill="white"/></symbol></svg>)svg");
+    ASSERT_THAT(actual.bitmap.empty(), testing::IsFalse());
+    SVGDocument expectedDocument = ParseDocument(document(testCase.expected));
+    Renderer expectedRenderer;
+    expectedRenderer.draw(expectedDocument);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, NormalizeSnapshot(expectedRenderer.takeSnapshot()),
+        "external_use_inside_another_instance", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A percentage on an external `<use>` refers to the viewport of that `<use>`, also in content that
+// is drawn in an offscreen branch.
+TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheNestedViewport) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view content;
+  };
+  const Case cases[] = {
+      {"direct", R"svg(<use href="external.svg#s" width="50%" height="50%"/>)svg"},
+      {"group outside the viewport", R"svg(<use href="#outside"/>)svg"},
+      {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="200" height="100">
+           <use href="external.svg#s" width="50%" height="50%"/></pattern>
+         <rect width="200" height="100" fill="url(#c)"/>)svg"},
+      {"mask", R"svg(<mask id="c" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+           <use href="external.svg#s" width="50%" height="50%"/></mask>
+         <rect width="200" height="100" fill="white" mask="url(#c)"/>)svg"},
+      {"marker", R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="200"
+             markerHeight="100"><use href="external.svg#s" width="50%" height="50%"/></marker>
+         <path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+      {"feImage", R"svg(<defs><g id="c"><use href="external.svg#s" width="50%" height="50%"/></g>
+           <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="100"
+             color-interpolation-filters="sRGB"><feImage href="#c"/></filter></defs>
+         <rect width="200" height="100" filter="url(#f)"/>)svg"},
+  };
+  const auto document = [](std::string_view content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs><g id="outside"><use href="external.svg#s" width="50%" height="50%"/></g></defs>
+      <svg width="100" height="50" overflow="visible">)svg" +
+           std::string(content) + "</svg></svg>";
+  };
+  SVGDocument expectedDocument =
+      ParseDocument(document(R"svg(<rect width="50" height="25" fill="white"/>)svg"));
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expectedDocument);
+  const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    const ExternalUseRenderResult actual =
+        RenderExternalUse(document(testCase.content),
+                          R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <symbol id="s" viewBox="0 0 2 2" preserveAspectRatio="none">
+          <rect width="2" height="2" fill="white"/></symbol></svg>)svg");
+    ASSERT_THAT(actual.bitmap.empty(), testing::IsFalse());
+    editor::tests::CompareBitmapToBitmap(actual.bitmap, expected, "external_use_percentage",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, ExternalUseExplicitAndContextPaintOverrideInheritedFill) {
   const ExternalUseRenderResult actual = RenderExternalUse(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
@@ -1368,6 +1482,35 @@ RendererBitmap RenderPublicDocument(SVGDocument& document) {
 RendererBitmap RenderInlineDocument(std::string_view svgSource) {
   SVGDocument document = ParseDocument(svgSource);
   return RenderPublicDocument(document);
+}
+
+TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceFollowsEdits) {
+  ExternalUseFixture fixture = MakeExternalUseFixture(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+        <defs><use id="e" href="external.svg#s" width="16" height="16"/></defs>
+        <use id="outer" href="#e"/></svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 2 2">
+        <rect width="2" height="2" fill="blue"/></symbol></svg>)svg");
+  const auto expectSquare = [&](int size) {
+    const std::string pixels = std::to_string(size);
+    const RendererBitmap expected = RenderInlineDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width=")svg" +
+        pixels + R"svg(" height=")svg" + pixels + R"svg(" fill="blue"/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), expected,
+                                         "external_use_edit_" + pixels,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  expectSquare(16);
+
+  SVGElement inner = *fixture.document.querySelector("#e");
+  inner.setAttribute("width", "8");
+  inner.setAttribute("height", "8");
+  expectSquare(8);
+
+  inner.setAttribute("width", "2em");
+  inner.setAttribute("height", "2em");
+  fixture.document.querySelector("#outer")->setAttribute("font-size", "12");
+  expectSquare(24);
 }
 
 // Entity ids are only unique within a document. The size of an external instance must not come from

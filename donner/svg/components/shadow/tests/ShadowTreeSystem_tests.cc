@@ -586,6 +586,50 @@ TEST_F(ShadowTreeSystemTest, RetainedStyleOccurrencesFollowNestedUsesAndBranchRe
   EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
+// The size of a `<use>` applies to its instance in any branch. The root of an offscreen branch is
+// not an instance of a `<use>`, so it gets no size, and sizing creates no further entities.
+TEST_F(ShadowTreeSystemTest, OffscreenBranchSizesEachNestedUseInstanceOnce) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="s"><rect/></symbol>
+        <pattern id="p"><use id="a" href="#s"/><g><use id="b" href="#s"/></g></pattern>
+      </defs>
+      <rect id="host" fill="url(#p)"/>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  const auto light = [&document](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+
+  std::vector<Entity> uses;
+  std::vector<Entity> sized;
+  ShadowTreeSystem system([&](Registry&, Entity instance, EntityHandle use, Entity target,
+                              ShadowBranchType branchType, ParseWarningSink&) {
+    EXPECT_THAT(branchType, Eq(ShadowBranchType::Main));
+    EXPECT_THAT(registry.get<ShadowEntityComponent>(instance).lightEntity, Eq(target));
+    EXPECT_THAT(target, Eq(light("#s")));
+    uses.push_back(use.entity());
+    sized.push_back(instance);
+    return true;
+  });
+  ParseWarningSink warnings;
+  ComputedShadowTreeComponent shadow;
+  EXPECT_THAT(system.populateInstance(document.querySelector("#host")->entityHandle(), shadow,
+                                      ShadowBranchType::OffscreenFill, light("#p"), RcString("#p"),
+                                      warnings),
+              Optional(0u));
+
+  EXPECT_THAT(uses, testing::ElementsAre(light("#a"), light("#b")));
+  ASSERT_THAT(shadow.branches, SizeIs(1u));
+  EXPECT_THAT(sized, testing::Each(testing::Ne(shadow.branches[0].shadowEntities.front())));
+  // The pattern, the group, two uses, two symbols and two rectangles.
+  EXPECT_THAT(shadow.branches[0].shadowEntities, SizeIs(8u));
+  EXPECT_THAT(registry.ctx().get<ShadowTreeResourceBudget>().generatedEntities(), Eq(8u));
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+}
+
 TEST_F(ShadowTreeSystemTest, RejectsAcyclicReferenceChainAtomicallyBeforeEntityCreation) {
   std::ostringstream svg;
   svg << R"(<svg xmlns="http://www.w3.org/2000/svg"><defs>)";

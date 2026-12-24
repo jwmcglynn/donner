@@ -118,8 +118,8 @@ structure	feat:svg2/use-external-url-absolutization	conformant-untested	low	S	ye
 structure	feat:svg2/use-xy-translate	conformant	-	-	yes
 structure	feat:svg2/use-width-height-override	conformant	-	-	yes
 structure	feat:svg2/use-width-height-no-effect-on-non-viewport	conformant	-	-	yes
-structure	feat:svg2/use-negative-width-height-ignored	divergent	low	S	no
-structure	feat:svg2/use-zero-width-height-disables	conformant-untested	low	S	no
+structure	feat:svg2/use-negative-width-height-ignored	conformant	low	-	yes
+structure	feat:svg2/use-zero-width-height-disables	conformant	low	-	yes
 structure	feat:svg2/use-style-inheritance-from-host	conformant	-	-	yes
 structure	feat:svg2/use-presentation-attributes-cloned	conformant	-	-	yes
 structure	feat:svg2/use-style-rule-scoping	conformant	-	-	yes
