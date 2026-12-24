@@ -15,10 +15,14 @@ class SVGElement;
  *
  * - A percentage refers to the size of the nearest viewport around the element, in the units of its
  *   `viewBox`. The outermost \ref xml_svg element has none around it, so there it refers to the
- *   size at which the element is drawn, see \ref SVGDocument::setCanvasSize.
+ *   size at which the element is drawn, see \ref SVGDocument::setCanvasSize. If the document shows
+ *   a \ref xml_view element with a `viewBox`, that replaces the `viewBox` of the outermost element.
  * - `em`, `ex` and the other font units use the element's computed font, and `rem` and its
  *   relatives the font of the document's root element.
  * - Viewport units such as `vw` refer to the document's viewport.
+ *
+ * In a \ref ThreadingMode::ConcurrentDom document, a font that the application still has to fetch
+ * stays pending. Until it is loaded, font units resolve without font data.
  *
  * An element that is not in the document tree has no viewport and no computed font, so only
  * absolute units such as `px` and `in` resolve there.

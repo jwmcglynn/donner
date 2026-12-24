@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
 #include "donner/base/RcStringOrRef.h"
@@ -38,6 +39,7 @@
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGLineElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGMarkerElement.h"
@@ -1342,6 +1344,11 @@ double LineWidth(const SVGElement& element) {
   return SplineWidth(element.cast<SVGLineElement>());
 }
 
+double HalfViewportWidth(const SVGElement& element) {
+  return LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X)
+      .value_or(0.0);
+}
+
 std::vector<uint8_t> AhemBytes() {
   std::ifstream file(
       Runfiles::instance().Rlocation("third_party/web-platform-tests/fonts/Ahem.ttf"),
@@ -1494,7 +1501,8 @@ INSTANTIATE_TEST_SUITE_P(
         FontQueryCase{"image", R"(<image id="a" width="50%" height="1"/>)", &ImageWidth},
         FontQueryCase{"line", R"(<line id="a" x2="50%"/>)", &LineWidth},
         FontQueryCase{"font_size_in_ex", R"(<rect id="a" font-size="1ex" width="5em" height="1"/>)",
-                      &RectWidth}),
+                      &RectWidth},
+        FontQueryCase{"length", R"(<g id="a"/>)", &HalfViewportWidth}),
     [](const testing::TestParamInfo<FontQueryCase>& info) { return std::string(info.param.name); });
 
 }  // namespace
