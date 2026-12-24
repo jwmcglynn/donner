@@ -1717,7 +1717,7 @@ std::optional<PaintServer> SVGElement::resolvedFillPaint() const {
   if (resolved.reference.valid()) {
     const SVGElement target(resolved.reference.handle);
     if (const RcString id = target.id(); !id.empty()) {
-      href = RcString(std::string("#") + std::string(id));
+      href = Reference::UrlForId(id);
     }
   }
   return PaintServer(PaintServer::ElementReference(Reference(href), resolved.fallback));

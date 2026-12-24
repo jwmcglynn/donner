@@ -605,6 +605,7 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/base/xml",
+        "//donner/css",
         "//donner/svg",
     ],
 )
@@ -1499,6 +1500,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base:memory_attribution",
         "//donner/base/xml",
+        "//donner/css",
         "//donner/editor/gui:editor_window",
         "//donner/svg",
         "//donner/svg/internal:presented_root_viewport",

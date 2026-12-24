@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "donner/css/Serialize.h"
 #include "donner/editor/EditorTheme.h"
 
 namespace donner::editor::internal {
@@ -145,7 +146,7 @@ std::string SvgPaintStringForSlot(const ToolbarPaintSlotState& slot) {
     return "none";
   }
   if (slot.reference.has_value()) {
-    std::string paint = "url(" + slot.reference->href + ")";
+    std::string paint = "url(" + css::SerializeUrlTokenValue(slot.reference->href) + ")";
     if (slot.reference->fallback) {
       const css::Color& fallback = *slot.reference->fallback;
       paint += fallback.isCurrentColor() ? " currentColor" : " " + fallback.asRGBA().toHexString();

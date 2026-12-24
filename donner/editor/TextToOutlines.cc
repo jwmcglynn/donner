@@ -23,6 +23,7 @@
 #include "donner/base/RcString.h"
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/css/Color.h"
+#include "donner/css/Serialize.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -67,7 +68,7 @@ std::string serializePaint(const svg::PaintServer& paint, const css::RGBA& curre
   }
   if (paint.is<svg::PaintServer::ElementReference>()) {
     const auto& ref = paint.get<svg::PaintServer::ElementReference>();
-    std::string out = "url(" + std::string(std::string_view(ref.reference.href)) + ")";
+    std::string out = "url(" + css::SerializeUrlTokenValue(ref.reference.href) + ")";
     if (ref.fallback.has_value()) {
       out += " " + ref.fallback->resolve(currentColor, 1.0f).toHexString();
     }

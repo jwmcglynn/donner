@@ -742,6 +742,9 @@ TEST(EditorShellInternalTest, SvgPaintStringForSlotCoversNoneSolidAndReference) 
   reference.reference = ref;
   EXPECT_EQ(internal::SvgPaintStringForSlot(reference), "url(#grad)");
 
+  reference.reference->href = "#a (%2520b";
+  EXPECT_THAT(internal::SvgPaintStringForSlot(reference), testing::Eq(R"(url(#a\20 \28 %2520b))"));
+
   internal::ToolbarPaintSlotState context;
   context.isNone = false;
   context.isCustom = true;
