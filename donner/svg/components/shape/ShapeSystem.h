@@ -173,8 +173,13 @@ public:
   std::optional<Box2d> getStrokeBounds(EntityHandle handle);
 
   /// Resolve the styled stroke outline of a prepared path in world space.
-  Path strokeOutlineInWorld(EntityHandle handle, const Path& path,
-                            const Transform2d& worldFromPath);
+  /// @param handle Element whose style applies.
+  /// @param path Path to stroke, in the element's space.
+  /// @param worldFromPath Transform from the space of \p path to world space.
+  /// @param includeUnpainted Whether to return the area that a stroke would cover when `stroke` is
+  ///   `none`, instead of an empty path.
+  Path strokeOutlineInWorld(EntityHandle handle, const Path& path, const Transform2d& worldFromPath,
+                            bool includeUnpainted = false);
 
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.

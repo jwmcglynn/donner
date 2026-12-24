@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -73,5 +74,46 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
 /// the fill selects the path only when the path boundary enters it.
 bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
                               const Transform2d& targetFromPath, const Box2d& rect);
+
+/// The area that a path fills inside a rectangle, see \ref FindFilledArea.
+struct FilledArea {
+  std::optional<Box2d> bounds;  ///< Tight bounds of the area, or `std::nullopt` if there is none.
+  bool tooComplex = false;      ///< The path exceeds the complexity caps, so the area is unknown.
+};
+
+/**
+ * Find the area that a path fills inside a rectangle. Unlike the bounds of the path, this leaves
+ * out contours without area and contours that cancel each other under the fill rule.
+ *
+ * The time grows with the square of the number of segments near \p rect, so try
+ * \ref SampledEdgeHasFill first.
+ *
+ * @param path Path to fill. Open contours are closed, as for filling.
+ * @param fillRule Fill rule for \p path.
+ * @param targetFromPath Transform into the space of \p rect.
+ * @param rect Rectangle to look inside. It needs a width and a height.
+ */
+FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
+                          const Box2d& rect);
+
+/// Which side of the border of a rectangle to look at.
+enum class RectSide : std::uint8_t {
+  Inside,   ///< Inside the rectangle.
+  Outside,  ///< Outside the rectangle.
+};
+
+/**
+ * Look at a few edges of a path for proof that it fills some area on one side of the border of a
+ * rectangle. The time grows only linearly with the number of segments.
+ *
+ * @param path Path to fill. Open contours are closed, as for filling.
+ * @param fillRule Fill rule for \p path.
+ * @param targetFromPath Transform into the space of \p rect.
+ * @param rect Rectangle to compare with.
+ * @param side Side of its border to look at.
+ * @return True if there is such an area. False proves nothing.
+ */
+bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& targetFromPath,
+                        const Box2d& rect, RectSide side);
 
 }  // namespace donner

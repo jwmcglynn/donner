@@ -78,6 +78,7 @@
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/CssTransform.h"
+#include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -3218,42 +3219,170 @@ bool BoxCrossesRect(const Box2d& bounds, const Box2d& rect) {
          !(bounds.contains(rect.topLeft) && bounds.contains(rect.bottomRight));
 }
 
-bool LocalBoundsCrossRect(const Box2d& localBounds, const Transform2d& documentFromLocal,
-                          const Box2d& rect) {
-  return BoxOverlapsRect(documentFromLocal.transformBox(localBounds), rect) &&
-         FilledPathIntersectsRect(PathBuilder().addRect(localBounds).build(), FillRule::NonZero,
-                                  documentFromLocal, rect);
+bool BoxEnclosedByRect(const Box2d& bounds, const Box2d& rect) {
+  // Allow for rounding in the transform between the two spaces.
+  const Box2d tolerantRect = rect.inflatedBy(1e-6);
+  return tolerantRect.contains(bounds.topLeft) && tolerantRect.contains(bounds.bottomRight);
 }
 
-bool StrokeGeometryOverlapsRect(EntityHandle child, const Path& path,
-                                const Transform2d& documentFromLocal, const Box2d& rect) {
-  const Path outline = ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal);
-  return !outline.empty() && BoxOverlapsRect(outline.bounds(), rect) &&
-         FilledPathIntersectsRect(outline, FillRule::NonZero, Transform2d(), rect);
+bool FilledPathMatchesRect(const Path& path, FillRule fillRule, const Transform2d& rectFromPath,
+                           const Box2d& rect, RectMatch match) {
+  const Box2d bounds = path.transformedBounds(rectFromPath);
+  if (match == RectMatch::Encloses) {
+    return BoxEnclosedByRect(bounds, rect);
+  }
+  if (!BoxOverlapsRect(bounds, rect)) {
+    return false;
+  }
+  if (match == RectMatch::Marquee) {
+    return FilledPathIntersectsRect(path, fillRule, rectFromPath, rect);
+  }
+  // Inside tests have a fixed tolerance in path units, which a large scale would magnify, so test
+  // in the space of the rectangle. FilledPathIntersectsRect skips a rectangle that lies wholly
+  // inside the fill, where any one of its corners is inside too.
+  const Path pathInRectSpace = path.transformed(rectFromPath);
+  return FilledPathIntersectsRect(pathInRectSpace, fillRule, Transform2d(), rect) ||
+         pathInRectSpace.isInside(rect.topLeft, fillRule);
 }
 
-bool HitGeometryOverlapsRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
-                             const Path* path, const Box2d& rect) {
-  const Transform2d documentFromLocal = geometry.entityFromDocumentTransform.inverse();
-  const double determinant = documentFromLocal.determinant();
-  if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
+bool LocalBoundsMatchRect(const Box2d& localBounds, const Transform2d& rectFromLocal,
+                          const Box2d& rect, RectMatch match) {
+  return FilledPathMatchesRect(PathBuilder().addRect(localBounds).build(), FillRule::NonZero,
+                               rectFromLocal, rect, match);
+}
+
+/// Match the area that a path fills, for the DOM queries.
+/// @return Whether it matches, or `std::nullopt` if the path fills nothing that could match.
+std::optional<bool> FilledAreaMatchesRect(const Path& path, FillRule fillRule,
+                                          const Transform2d& rectFromPath, const Box2d& rect,
+                                          RectMatch match) {
+  const Box2d bounds = path.transformedBounds(rectFromPath);
+  if (!BoxOverlapsRect(bounds, rect)) {
     return false;
   }
-  if (geometry.textBounds) {
-    return LocalBoundsCrossRect(*geometry.textBounds, documentFromLocal, rect);
+  const bool encloses = match == RectMatch::Encloses;
+  const Box2d aroundPath = bounds.inflatedBy(1.0);
+
+  // Any area inside the rectangle settles an intersection, and any area outside it rules out an
+  // enclosure. If the whole path is inside, any area at all settles both.
+  const bool pathInside = BoxEnclosedByRect(bounds, rect);
+  const RectSide side = encloses && !pathInside ? RectSide::Outside : RectSide::Inside;
+  if (SampledEdgeHasFill(path, fillRule, rectFromPath, pathInside ? aroundPath : rect, side)) {
+    return side == RectSide::Inside;
   }
-  if (geometry.boundsOnly) {
-    return path ? LocalBoundsCrossRect(path->bounds(), documentFromLocal, rect)
-                : BoxCrossesRect(geometry.documentBounds, rect);
+
+  const FilledArea area =
+      FindFilledArea(path, fillRule, rectFromPath, encloses ? aroundPath : rect);
+  if (area.tooComplex) {
+    // Too many edges are near the rectangle to tell, so assume that the path fills some area there.
+    return !encloses || pathInside;
   }
-  if (!path) {
-    return false;
+  if (!area.bounds) {
+    return std::nullopt;
   }
-  if (geometry.testFill && BoxOverlapsRect(geometry.documentBounds, rect) &&
-      FilledPathIntersectsRect(*path, geometry.fillRule, documentFromLocal, rect)) {
+  return !encloses || BoxEnclosedByRect(*area.bounds, rect);
+}
+
+/// Whether a stroke could reach the rectangle, judged without building its outline.
+bool StrokeMayReachRect(const ComputedStyleComponent& style, const Path& path,
+                        const Transform2d& documentFromLocal, double strokeWidth, const Box2d& rect,
+                        const Transform2d& rectFromDocument) {
+  const auto& properties = *style.properties();
+  const double reach = StrokeCullHalfExtent(strokeWidth, properties.strokeLinecap.get().value(),
+                                            properties.strokeLinejoin.get().value(),
+                                            properties.strokeMiterlimit.get().value());
+  if (!std::isfinite(reach)) {
     return true;
   }
-  return geometry.testStroke && StrokeGeometryOverlapsRect(child, *path, documentFromLocal, rect);
+  // The width applies in local space, or in document space for a non-scaling stroke. Covering both
+  // keeps this independent of `vector-effect`.
+  const Box2d documentBounds =
+      Box2d::Union(documentFromLocal.transformBox(path.bounds().inflatedBy(reach)),
+                   path.transformedBounds(documentFromLocal).inflatedBy(reach));
+  return BoxOverlapsRect(rectFromDocument.transformBox(documentBounds), rect);
+}
+
+bool StrokeMatchesRect(EntityHandle child, const Path& path, const Transform2d& documentFromLocal,
+                       double strokeWidth, const Box2d& rect, const Transform2d& rectFromDocument,
+                       RectMatch match) {
+  if (!StrokeMayReachRect(child.get<ComputedStyleComponent>(), path, documentFromLocal, strokeWidth,
+                          rect, rectFromDocument)) {
+    return false;
+  }
+  // The caller already accounts for the paint: `pointer-events: stroke` tests unpainted strokes.
+  const Path outline = ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal,
+                                                          /*includeUnpainted=*/true);
+  return !outline.empty() &&
+         FilledPathMatchesRect(outline, FillRule::NonZero, rectFromDocument, rect, match);
+}
+
+/// Match the fill of a shape. For the DOM queries, a fill without area is not sensitive.
+/// @return Whether it matches, or `std::nullopt` if there is no fill to test.
+std::optional<bool> FillMatchesRect(const RenderingContext::HitGeometry& geometry, const Path& path,
+                                    const Transform2d& documentFromLocal, const Box2d& rect,
+                                    const Transform2d& rectFromDocument, RectMatch match) {
+  if (!geometry.testFill) {
+    return std::nullopt;
+  }
+  if (match == RectMatch::Marquee) {
+    return BoxOverlapsRect(geometry.documentBounds, rect) &&
+           FilledPathIntersectsRect(path, geometry.fillRule, documentFromLocal, rect);
+  }
+  return FilledAreaMatchesRect(path, geometry.fillRule, documentFromLocal * rectFromDocument, rect,
+                               match);
+}
+
+/// Match the fill and stroke of a shape. Any part is enough to intersect the rectangle, but all
+/// parts have to be enclosed by it.
+bool ShapeMatchesRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
+                      const Path& path, const Transform2d& documentFromLocal, const Box2d& rect,
+                      const Transform2d& rectFromDocument, RectMatch match) {
+  const std::optional<bool> fillMatches =
+      FillMatchesRect(geometry, path, documentFromLocal, rect, rectFromDocument, match);
+  const bool fillDecides = fillMatches == (match != RectMatch::Encloses);
+  if (fillDecides || !geometry.testStroke || geometry.stroke.width <= 0.0) {
+    return fillMatches.value_or(false);
+  }
+  return StrokeMatchesRect(child, path, documentFromLocal, geometry.stroke.width, rect,
+                           rectFromDocument, match);
+}
+
+/// Whether content with this transform has an area to match. The DOM queries also find content that
+/// has a very small scale.
+bool CanMatchAtScale(const Transform2d& documentFromLocal, RectMatch match) {
+  const double determinant = documentFromLocal.determinant();
+  const double minimumDeterminant = match == RectMatch::Marquee ? 1e-12 : 0.0;
+  return std::isfinite(determinant) && determinant != 0.0 &&
+         std::abs(determinant) >= minimumDeterminant;
+}
+
+bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeometry& geometry,
+                            const Path* path, const Box2d& rect,
+                            const Transform2d& rectFromDocument, RectMatch match) {
+  const Transform2d documentFromLocal = geometry.entityFromDocumentTransform.inverse();
+  if (!CanMatchAtScale(documentFromLocal, match)) {
+    return false;
+  }
+  const Transform2d rectFromLocal = documentFromLocal * rectFromDocument;
+  if (geometry.textBounds) {
+    return LocalBoundsMatchRect(*geometry.textBounds, rectFromLocal, rect, match);
+  }
+  if (!path) {
+    if (match == RectMatch::Marquee) {
+      return geometry.boundsOnly && BoxCrossesRect(geometry.documentBounds, rect);
+    }
+    // `pointer-events: bounding-box` also gives groups bounds, but the DOM queries only test
+    // graphics elements, so what is left is `foreignObject`.
+    Registry& registry = *child.registry();
+    const EntityHandle data = child.get<RenderingInstanceComponent>().dataHandle(registry);
+    return geometry.boundsOnly &&
+           data.get<ElementTypeComponent>().type() == ElementType::ForeignObject &&
+           LocalBoundsMatchRect(SizedElementHitBox(registry, child.entity(), data), rectFromLocal,
+                                rect, match);
+  }
+  return geometry.boundsOnly ? LocalBoundsMatchRect(path->bounds(), rectFromLocal, rect, match)
+                             : ShapeMatchesRect(child, geometry, *path, documentFromLocal, rect,
+                                                rectFromDocument, match);
 }
 
 }  // namespace
@@ -3275,12 +3404,37 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
         HitGeometry geometry;
         const Path* path = nullptr;
         if (prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection) &&
-            HitGeometryOverlapsRect(child, geometry, path, rect)) {
+            HitGeometryMatchesRect(child, geometry, path, rect, Transform2d(),
+                                   RectMatch::Marquee)) {
           hits.push_back(child.entity());
         }
         return hits.size() < maximumHits;
       });
   return hits;
+}
+
+bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
+                                   const Transform2d& rectFromDocument, RectMatch match) {
+  // Intersecting outlines needs an area in common. A negligible margin gives a line or a point one,
+  // and finds shapes that only touch the rectangle, like Chromium does.
+  constexpr double kTouchMargin = 1e-3;
+  const Box2d testRect = match == RectMatch::Intersects ? rect.inflatedBy(kTouchMargin) : rect;
+  Entity root = entity;
+  if (const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(entity);
+      tree && tree->mainBranch && tree->mainBranch->shadowRoot() != entt::null) {
+    root = tree->mainBranch->shadowRoot();
+  }
+  bool matches = false;
+  donner::components::ForAllChildrenRecursivePruned(
+      EntityHandle(registry_, root), [&](EntityHandle child) {
+        HitGeometry geometry;
+        const Path* path = nullptr;
+        matches = matches || (prepareHitGeometry(child.entity(), geometry, path) &&
+                              HitGeometryMatchesRect(child, geometry, path, testRect,
+                                                     rectFromDocument, match));
+        return !matches;
+      });
+  return matches;
 }
 
 bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,

@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -16,20 +19,27 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/MarkerOrient.h"
@@ -112,6 +122,123 @@ struct ClipRegion {
   OptionalBox bounds;
 };
 
+/// Exchanges a registry context object with a held one, and exchanges them back at the end of the
+/// scope. Either may be missing.
+template <typename T>
+class ScopedContextSwap {
+public:
+  ScopedContextSwap(Registry& registry, std::optional<T>& held) : registry_(registry), held_(held) {
+    swap();
+  }
+
+  ~ScopedContextSwap() { swap(); }
+
+  ScopedContextSwap(const ScopedContextSwap&) = delete;
+  ScopedContextSwap& operator=(const ScopedContextSwap&) = delete;
+
+private:
+  void swap() {
+    std::optional<T> installed;
+    if (T* existing = registry_.ctx().template find<T>()) {
+      installed.emplace(std::move(*existing));
+      registry_.ctx().template erase<T>();
+    }
+    if (held_) {
+      registry_.ctx().template emplace<T>(std::move(*held_));
+      held_.reset();
+    }
+    if (installed) {
+      held_.emplace(std::move(*installed));
+    }
+  }
+
+  Registry& registry_;
+  std::optional<T>& held_;
+};
+
+/**
+ * The `use` instances one query creates. They are removed when the query ends, and they draw on
+ * budgets of their own, so a query is bounded like one frame and does not depend on earlier frames
+ * or queries. The document's budgets are replaced only while instances are created or removed:
+ * whatever else a query computes stays in the document and is charged to it, such as the outlines
+ * of text outside the instances. Text inside an instance is measured without keeping its outlines.
+ */
+class UseExpansions {
+public:
+  explicit UseExpansions(Registry& registry) : registry_(registry) {
+    const std::shared_ptr<DocumentResourceFamilyBudget> family = RemainingFamilyBudget(registry);
+    const auto* style = registry.ctx().find<StyleResourceBudget>();
+    styleBudget_.emplace(style ? style->limits() : StyleResourceBudget::Limits(), family);
+    const auto* geometry = registry.ctx().find<GeometryPreparationResourceBudget>();
+    geometryBudget_.emplace(
+        family, geometry ? geometry->limits() : GeometryPreparationResourceBudget::Limits());
+    if (const auto* animation = registry.ctx().find<AnimationResourceBudget>()) {
+      animationBudget_ = *animation;
+      animationBudget_->resetContextualWork();
+    }
+  }
+
+  ~UseExpansions() {
+    withBudgets([this] {
+      for (auto& [use, instance] : instances_) {
+        ShadowTreeSystem().teardown(registry_, instance);
+      }
+    });
+  }
+
+  UseExpansions(const UseExpansions&) = delete;
+  UseExpansions& operator=(const UseExpansions&) = delete;
+
+  /// Creates the instance of \p use by calling \p create with an empty shadow tree, unless this
+  /// query already did.
+  template <typename Create>
+  void instantiate(Entity use, const Create& create) {
+    const auto [it, inserted] = instances_.try_emplace(use);
+    if (inserted) {
+      withBudgets([&] { create(it->second); });
+    }
+  }
+
+private:
+  /// A budget with what the document family has left. A refusal is permanent for the budget it
+  /// happens in, so a query must not reserve from the family itself.
+  static std::shared_ptr<DocumentResourceFamilyBudget> RemainingFamilyBudget(
+      const Registry& registry) {
+    const auto* context = registry.ctx().find<DocumentResourceFamilyContext>();
+    if (!context || !context->budget) {
+      return nullptr;
+    }
+    using Kind = DocumentResourceFamilyBudget::Kind;
+    const DocumentResourceFamilyBudget& family = *context->budget;
+    DocumentResourceFamilyBudget::Limits limits = family.limits();
+    limits.computedStyleBytes = family.availableBytes(Kind::ComputedStyle);
+    limits.geometryBytes = family.availableBytes(Kind::Geometry);
+    limits.maximumTotalRetainedBytes -=
+        std::min(limits.maximumTotalRetainedBytes, family.totalRetainedBytes());
+    return std::make_shared<DocumentResourceFamilyBudget>(limits);
+  }
+
+  /// Runs \p callback with this query's budgets in place of the document's. The cache of matched
+  /// styles is replaced too, because it would keep styles charged to this query.
+  template <typename Callback>
+  void withBudgets(const Callback& callback) {
+    const ScopedContextSwap shadow(registry_, shadowBudget_);
+    const ScopedContextSwap style(registry_, styleBudget_);
+    const ScopedContextSwap styleCache(registry_, styleCache_);
+    const ScopedContextSwap geometry(registry_, geometryBudget_);
+    const ScopedContextSwap animation(registry_, animationBudget_);
+    callback();
+  }
+
+  Registry& registry_;
+  std::optional<ShadowTreeResourceBudget> shadowBudget_{std::in_place};
+  std::optional<StyleResourceBudget> styleBudget_;
+  std::optional<MatchedPropertiesCache> styleCache_{std::in_place};
+  std::optional<GeometryPreparationResourceBudget> geometryBudget_;
+  std::optional<AnimationResourceBudget> animationBudget_;
+  std::map<Entity, ComputedShadowTreeComponent> instances_;
+};
+
 /**
  * One evaluation of the SVG 2 bounding box algorithm. Each element is measured with the transform
  * from its content coordinates (the space its children are placed in) to the target space, built
@@ -121,13 +248,13 @@ struct ClipRegion {
  */
 class BoundingBoxQuery {
 public:
-  /// Nesting limit for markers, clip paths and uninstanced `use` targets, matching the renderer's
-  /// offscreen reference depth limit, so deep reference chains fail closed.
+  /// Nesting limit for markers and clip paths, matching the renderer's offscreen reference depth
+  /// limit, so deep reference chains fail closed.
   static constexpr std::size_t kMaximumReferenceDepth = 64;
-  /// Elements measured inside nested references (a marker, clip path or `use` target inside
-  /// another) before the query gives up. This bounds the fan-out of marker content that itself
-  /// carries markers, which grows exponentially with depth, while leaving any number of markers on
-  /// ordinary shapes unbounded.
+  /// Elements measured inside nested references (a marker or clip path inside another) before the
+  /// query gives up. This bounds the fan-out of marker content that itself carries markers, which
+  /// grows exponentially with depth, while leaving any number of markers on ordinary shapes
+  /// unbounded.
   static constexpr std::size_t kMaximumNestedReferenceWork = 1 << 14;
 
   explicit BoundingBoxQuery(Registry& registry) : registry_(registry) {
@@ -146,11 +273,6 @@ public:
       return layout_.getEntityContentFromEntityTransform(element);
     }
     return Transform2d();
-  }
-
-  /// Record the element the query is for, which a `use` target must not contain.
-  void setQueriedEntity(Entity entity) {
-    queriedEntity_ = LightElement(EntityHandle(registry_, entity)).entity();
   }
 
   /// Whether the query ran out of work, in which case its result is incomplete.
@@ -238,7 +360,7 @@ private:
                                const BoundingBoxOptions& options) {
     OptionalBox box;
     if (type == ElementType::Use && !hasInstance(element)) {
-      box = measureUninstancedUse(element, data, targetFromElement, options);
+      box = measureUninstancedUse(element, data, targetFromElement);
     }
     if (RendersChildren(data)) {
       Unite(box, measureChildren(element, type, targetFromElement, options));
@@ -354,37 +476,13 @@ private:
   }
 
   /**
-   * Whether \p use is outside the presented document, so the render tree leaves it unexpanded:
-   * it is detached, or an ancestor never renders its children (such as `defs`, or a `symbol` that
-   * is not instanced).
-   */
-  bool isUnpresented(EntityHandle use) {
-    for (Entity entity = use.get<TreeComponent>().parent(); entity != entt::null;
-         entity = registry_.get<TreeComponent>(entity).parent()) {
-      if (entity == rootEntity_) {
-        return false;
-      }
-      const auto* behavior =
-          LightElement(EntityHandle(registry_, entity)).try_get<RenderingBehaviorComponent>();
-      if (behavior && (behavior->behavior == RenderingBehavior::Nonrenderable ||
-                       (behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
-                        !isInstanceRoot(entity)))) {
-        return true;
-      }
-    }
-    return true;
-  }
-
-  /**
-   * A `use` without an instance. An unresolved reference keeps the position the `use` attributes
-   * define (SVG 2 section 8.10). A `use` the render tree leaves unexpanded because it is not
-   * presented measures its referenced element in place of the instance, except that a `symbol` or
-   * `svg` target keeps the position. A `use` the renderer refused to expand, such as one in a
+   * The box of a `use` without an instance, before any content \ref instantiateUse gives it. An
+   * unresolved reference keeps the position the `use` attributes define (SVG 2 section 8.10), and
+   * so does a `symbol` or `svg` target. A `use` the renderer refused to expand, such as one in a
    * reference cycle, contributes nothing, as it renders nothing.
    */
   OptionalBox measureUninstancedUse(EntityHandle use, EntityHandle data,
-                                    const Transform2d& targetFromUse,
-                                    const BoundingBoxOptions& options) {
+                                    const Transform2d& targetFromUse) {
     const OptionalBox position = targetFromUse.transformBox(Box2d());
     const auto* shadowTree = data.try_get<ShadowTreeComponent>();
     if (!shadowTree) {
@@ -394,34 +492,59 @@ private:
     if (!resolved || !resolved->handle.all_of<TreeComponent>()) {
       return position;
     }
-    if (!isUnpresented(use)) {
+    if (!IsDormantDefinitionUse(registry_, use.entity(), *shadowTree)) {
       return std::nullopt;
     }
-    const EntityHandle target = resolved->handle;
-    const ElementType targetType = TypeOf(target);
+    const ElementType targetType = TypeOf(resolved->handle);
     if (targetType == ElementType::Symbol || targetType == ElementType::SVG) {
       return position;
     }
-    // A target that contains the queried element, or is already being measured, is a cycle.
-    for (Entity entity = queriedEntity_; entity != entt::null;
-         entity = registry_.get<TreeComponent>(entity).parent()) {
-      if (entity == target.entity()) {
-        return std::nullopt;
-      }
-    }
-    if (!beginReference(target.entity())) {
-      return std::nullopt;
-    }
-    OptionalBox box;
-    if (isRendered(target)) {
-      box = measure(target, childTransform(target, targetFromUse), options);
-    }
-    endReference(target.entity());
-    return box;
+    instantiateUse(use, resolved->handle.entity(), shadowTree->mainHref().value_or(RcString()));
+    return std::nullopt;
   }
 
-  /// Enter a marker, clip path or `use` target; false when it is already being measured (a
-  /// reference cycle) or the nesting limit is reached.
+  /**
+   * Expand a `use` that the render tree leaves unexpanded because it is not presented, such as one
+   * inside `defs`, so that its content inherits from it. The instance exists only for this query.
+   * A `use` that exceeds the renderer's expansion limits stays without content.
+   */
+  void instantiateUse(EntityHandle use, Entity target, const RcString& href) {
+    if (!expansions_) {
+      expansions_.emplace(registry_);
+    }
+    expansions_->instantiate(use.entity(), [&](ComputedShadowTreeComponent& shadowTree) {
+      ShadowTreeSystem().populateInstance(use, shadowTree, ShadowBranchType::Main, target, href,
+                                          warningSink_);
+      if (!shadowTree.mainBranch) {
+        return;
+      }
+      const std::vector<Entity>& instance = shadowTree.mainBranch->shadowEntities;
+      StyleSystem().computeStylesFor(registry_, instance, warningSink_);
+      for (const Entity entity : instance) {
+        sizeInstancedElement(EntityHandle(registry_, entity));
+      }
+      shapes_.instantiateShadowComputedPaths(registry_, instance, warningSink_);
+    });
+  }
+
+  /// Compute the size of an instanced `svg`, `symbol`, `image` or `foreignObject`.
+  void sizeInstancedElement(EntityHandle element) {
+    const EntityHandle light = LightElement(element);
+    const auto* root = element.try_get<ShadowTreeRootComponent>();
+    if (root && layout_.createShadowSizedElementComponent(
+                    registry_, element.entity(), EntityHandle(registry_, root->sourceEntity),
+                    light.entity(), ShadowBranchType::Main, warningSink_)) {
+      return;
+    }
+    if (light.all_of<SizedElementComponent>()) {
+      layout_.createComputedSizedElementComponentWithStyle(
+          element, StyleSystem().computeStyle(element, warningSink_),
+          LayoutSystem::resolveFontMetrics(registry_, element.entity(), Box2d()), warningSink_);
+    }
+  }
+
+  /// Enter a marker or clip path; false when it is already being measured (a reference cycle) or
+  /// the nesting limit is reached.
   bool beginReference(Entity entity) {
     if (activeResources_.size() >= kMaximumReferenceDepth || activeResources_.contains(entity)) {
       return false;
@@ -968,18 +1091,18 @@ private:
   std::vector<RcString> userLanguages_ = {RcString("en")};
   std::vector<RcString> supportedExtensions_;
   Entity rootEntity_ = entt::null;
-  Entity queriedEntity_ = entt::null;
-  /// Markers, clip paths and `use` targets being measured, so that a reference cycle ends the
-  /// recursion and the nesting depth is bounded.
+  /// Markers and clip paths being measured, so that a reference cycle ends the recursion and the
+  /// nesting depth is bounded.
   std::set<Entity> activeResources_;
   std::size_t nestedReferenceWork_ = 0;
+  /// Created by the first `use` this query expands.
+  std::optional<UseExpansions> expansions_;
 };
 
 }  // namespace
 
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options) {
   BoundingBoxQuery query(*handle.registry());
-  query.setQueriedEntity(handle.entity());
   const OptionalBox box = query.measure(handle, query.boxSpaceFromContent(handle), options);
   // A query that ran out of work has an incomplete result, so it reports nothing.
   if (!box || query.exhausted() || !IsFiniteBox(*box)) {

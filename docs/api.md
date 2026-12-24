@@ -209,6 +209,10 @@ element's bounding box in its own user coordinate system, following the SVG 2 bo
 algorithm. \ref donner::svg::SVGBoundingBoxOptions selects whether the box includes the fill
 geometry, the stroke, marker content, and clipping.
 
+To find the elements drawn in an area, use
+\ref donner::svg::SVGSVGElement::getIntersectionList "SVGSVGElement::getIntersectionList()" and
+\ref donner::svg::SVGSVGElement::getEnclosureList "SVGSVGElement::getEnclosureList()".
+
 #### Manipulating the tree
 
 To add a child to an element, use one of these methods:
