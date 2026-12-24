@@ -2153,9 +2153,19 @@ void InsertNewUnresolvedUse(SVGDocument sprites) {
   group.insertBefore(added, group.firstChild());
 }
 
+/// Insert an element without a warning into \p sprites and draw \p host without a sink, which
+/// prepares the whole sheet and finds all its warnings again.
+void FindWarningsAgainWithoutASink(Renderer& renderer, ExternalUseDocument& host) {
+  SVGDocument sprites = SpriteSheetOf(host);
+  sprites.querySelector("#a")->appendChild(SVGRectElement::Create(sprites));
+  InstanceBuildCounter instanceBuilds(sprites);
+  renderer.draw(host.document);
+  EXPECT_THAT(instanceBuilds.constructions(), testing::Gt(0u)) << "The sheet was not prepared";
+}
+
 // Once a sheet over the sink limit has delivered its warnings and the truncation, finding them
-// again holds nothing, so a mutation followed by a sinkless draw leaves no held warnings for the
-// next mutation to drop. A transform restyles nothing, so neither draw restyles the sheet.
+// again holds nothing, so there are no held warnings for the next mutation to drop, which would
+// restyle the sheet to find them once more.
 TEST(ExternalUseWarningReplayTest, DeliveredTruncationIsNotHeldAgain) {
   std::optional<ExternalUseDocument> host =
       MakeExternalUseDocument(kStyleWarningHost, SheetPastTheSinkLimit());
@@ -2165,10 +2175,9 @@ TEST(ExternalUseWarningReplayTest, DeliveredTruncationIsNotHeldAgain) {
   renderer.draw(host->document, first);
   ASSERT_TRUE(first.resourceLimitExceeded());
 
+  FindWarningsAgainWithoutASink(renderer, *host);
   RestyleCounter restyles(SpriteSheetOf(*host));
   MutateSheet(SpriteSheetOf(*host), SheetMutation::OtherTransform, 0);
-  renderer.draw(host->document);
-  MutateSheet(SpriteSheetOf(*host), SheetMutation::OtherTransform, 1);
   ParseWarningSink later;
   renderer.draw(host->document, later);
   EXPECT_EQ(restyles.restyles(), 0u);
@@ -2198,9 +2207,9 @@ TEST(ExternalUseWarningReplayTest, NewWarningPastADeliveredTruncationMarksTheLat
   EXPECT_TRUE(later.resourceLimitExceeded());
 }
 
-// A new warning that a delivered truncation dropped counts as delivered: frames that move an
-// element and alternate sinkless and collecting draws find it again without holding it, so after
-// the draw that delivers it they neither restyle the sheet nor find a warning to deliver.
+// A new warning that a delivered truncation dropped counts as delivered: a draw without a sink that
+// finds it again does not hold it, so the next mutation has nothing to drop and does not restyle
+// the sheet, and the next sink receives nothing.
 TEST(ExternalUseWarningReplayTest, NewWarningDroppedByADeliveredTruncationIsNotHeldAgain) {
   std::optional<ExternalUseDocument> host =
       MakeExternalUseDocument(kStyleWarningHost, SheetPastTheSinkLimit());
@@ -2210,24 +2219,21 @@ TEST(ExternalUseWarningReplayTest, NewWarningDroppedByADeliveredTruncationIsNotH
   renderer.draw(host->document, first);
   ASSERT_TRUE(first.resourceLimitExceeded());
 
+  // The draw with a sink finds the new warning itself, which records it as dropped. One found
+  // before by a draw without a sink would be delivered as the truncation alone.
   SVGDocument sprites = SpriteSheetOf(*host);
   InsertNewUnresolvedUse(sprites);
-  int frame = 0;
-  // One sinkless draw then one collecting draw, each after moving `#other`.
-  const auto drawCycle = [&](ParseWarningSink& collecting) {
-    MutateSheet(sprites, SheetMutation::OtherTransform, frame++);
-    renderer.draw(host->document);
-    MutateSheet(sprites, SheetMutation::OtherTransform, frame++);
-    renderer.draw(host->document, collecting);
-  };
   ParseWarningSink delivered;
-  drawCycle(delivered);
+  renderer.draw(host->document, delivered);
   ASSERT_TRUE(delivered.resourceLimitExceeded());
 
+  FindWarningsAgainWithoutASink(renderer, *host);
   RestyleCounter restyles(sprites);
+  MutateSheet(sprites, SheetMutation::OtherTransform, 0);
   ParseWarningSink later;
-  drawCycle(later);
+  renderer.draw(host->document, later);
   EXPECT_THAT(later.warnings(), testing::IsEmpty());
+  EXPECT_FALSE(later.resourceLimitExceeded());
   EXPECT_EQ(restyles.restyles(), 0u);
 }
 
