@@ -437,7 +437,7 @@ TEST(EditorAppTest, HitTestToleranceIsEvenAroundAnUnevenlyScaledLine) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">
-      <line id="line" x1="1" y1="50" x2="3" y2="50" stroke="black" stroke-width="10"
+      <line id="line" x1="1" y1="50" x2="3" y2="50" fill="none" stroke="black" stroke-width="10"
             transform="scale(100 1)"/>
     </svg>)svg"));
   for (const double pixelsPerDocUnit : {0.5, 1.0, 4.0}) {

@@ -1809,7 +1809,7 @@ TEST_F(RenderingContextTest, StrokeToleranceIsADistanceInTheDocument) {
   for (const TestCase& testCase : kCases) {
     SCOPED_TRACE(testCase.line);
     auto document = ParseSVG(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><line id="l" stroke="black" )svg" +
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><line id="l" fill="none" stroke="black" )svg" +
         testCase.line + "/></svg>");
     RenderingContext ctx(document.registry());
     const Entity line = document.querySelector("#l")->unsafeEntityHandle().entity();
