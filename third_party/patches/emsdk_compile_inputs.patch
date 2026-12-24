@@ -129,10 +129,10 @@ diff --git a/remote_emscripten_repository.bzl b/remote_emscripten_repository.bzl
              "@emsdk//emscripten_toolchain:emcc.bat",
              repo_compiler_files_target,
 -            common_files_target,
++            # No Node.js: only links and their JavaScript tools run it.
 +            "@emscripten_cache//:emscripten_config",
 +            "@emsdk//emscripten_toolchain:env.sh",
 +            "@emsdk//emscripten_toolchain:env.bat",
-+            "@rules_nodejs//nodejs:current_node_toolchain",
 +            python_compile_target,
          ],
      )
