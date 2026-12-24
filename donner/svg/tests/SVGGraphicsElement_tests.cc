@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <ostream>
 #include <string>
 #include <string_view>
 
@@ -424,9 +425,13 @@ TEST(SVGGraphicsElementTests, OwnerSVGElementAndViewportElement) {
 }
 
 struct SteppedAngle {
-  std::string_view css;  //!< Refers to a string literal.
+  std::string css;
   double degrees;
 };
+
+std::ostream& operator<<(std::ostream& os, const SteppedAngle& angle) {
+  return os << angle.css << " = " << angle.degrees << "deg";
+}
 
 class SteppedAngleTest : public testing::TestWithParam<SteppedAngle> {};
 
@@ -436,8 +441,12 @@ class SteppedAngleTest : public testing::TestWithParam<SteppedAngle> {};
 // there, as they do in browsers that compute in degrees. The last digit of `asin(0.5)` and
 // `acos(0.5)` depends on the math library, so only inverse functions with an exact result are
 // listed.
+//
+// Computing in radians gives the same result for eight of the cases, which only guard against
+// regressions: `round(down, 21grad, 3grad)`, `round(down, 45grad, 9grad)`, `mod(100grad, 10grad)`,
+// `mod(0.5turn, 0.1turn)`, the three inverse functions and `calc(60deg * 2)`.
 TEST_P(SteppedAngleTest, IsComputedInDegrees) {
-  const std::string css(GetParam().css);
+  const std::string& css = GetParam().css;
   const double degrees = GetParam().degrees;
   const double radians = degrees * MathConstants<double>::kDegToRad;
   SVGDocument document = ParseDocument(
