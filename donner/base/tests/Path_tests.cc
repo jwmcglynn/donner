@@ -3343,13 +3343,29 @@ TEST(Path, VerticesClosedCurveKeepsItsLastVertex) {
 TEST(Path, VerticesRoundedRectStacksTwiceAtStart) {
   const Path path = PathBuilder().addRoundedRect(Box2d({20, 20}, {180, 180}), 15, 15).build();
 
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(35, 20), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(165, 20), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(180, 35), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(180, 165), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(165, 180), Vector2d(-1, 0)),
+                                                    VertexNear(Vector2d(35, 180), Vector2d(-1, 0)),
+                                                    VertexNear(Vector2d(20, 165), Vector2d(0, -1)),
+                                                    VertexNear(Vector2d(20, 35), Vector2d(0, -1)),
+                                                    VertexNear(Vector2d(35, 20), Vector2d(1, 0))));
+}
+
+// With rx at half the width, the top and bottom lines have zero length, and their ends are still
+// vertices.
+TEST(Path, VerticesRoundedRectKeepsEndsOfZeroLengthLines) {
+  const Path path = PathBuilder().addRoundedRect(Box2d({20, 20}, {60, 180}), 20, 15).build();
+
   EXPECT_THAT(
       path.vertices(),
-      testing::ElementsAre(VertexPointIs(Vector2d(35, 20)), VertexPointIs(Vector2d(165, 20)),
-                           VertexPointIs(Vector2d(180, 35)), VertexPointIs(Vector2d(180, 165)),
-                           VertexPointIs(Vector2d(165, 180)), VertexPointIs(Vector2d(35, 180)),
+      testing::ElementsAre(VertexPointIs(Vector2d(40, 20)), VertexPointIs(Vector2d(40, 20)),
+                           VertexPointIs(Vector2d(60, 35)), VertexPointIs(Vector2d(60, 165)),
+                           VertexPointIs(Vector2d(40, 180)), VertexPointIs(Vector2d(40, 180)),
                            VertexPointIs(Vector2d(20, 165)), VertexPointIs(Vector2d(20, 35)),
-                           VertexPointIs(Vector2d(35, 20))));
+                           VertexPointIs(Vector2d(40, 20))));
 }
 
 // In a path that is written out, the last curve and the closepath are separate commands, so the

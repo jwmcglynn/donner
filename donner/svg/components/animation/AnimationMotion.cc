@@ -175,7 +175,8 @@ std::optional<std::vector<double>> AuthoredMotionTimingPoints(
       return std::nullopt;
     }
     const double endDistance = segmentEndDistances[segmentIndex++];
-    // The last arc of an ellipse is internal only for markers. It still ends a timing segment.
+    // The last arc of an ellipse or a rounded rect is internal only for markers. It still ends a
+    // timing segment.
     const bool endsBeforeClose =
         i + 1 < commands.size() && commands[i + 1].verb == Path::Verb::ClosePath;
     if (!commands[i].isInternal || endsBeforeClose) {
