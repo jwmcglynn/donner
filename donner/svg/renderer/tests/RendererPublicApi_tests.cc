@@ -1075,6 +1075,11 @@ TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceKeepsItsSize) {
            <use href="external.svg#s" width="16" height="16"/></pattern></defs>
          <rect width="64" height="32" fill="url(#p)"/>)svg",
        kSquare},
+      {"marker content",
+       R"svg(<defs><marker id="m" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="32">
+           <use href="external.svg#s" width="16" height="16"/></marker></defs>
+         <path d="M0 0H1" marker-start="url(#m)"/>)svg",
+       kSquare},
       {"font-relative size of each instance",
        R"svg(<defs><use id="e" href="external.svg#s" width="2em" height="2em"/></defs>
          <use href="#e" font-size="4"/><use href="#e" x="32" font-size="10"/>)svg",
@@ -1174,6 +1179,35 @@ RendererBitmap RenderPublicDocument(SVGDocument& document) {
 RendererBitmap RenderInlineDocument(std::string_view svgSource) {
   SVGDocument document = ParseDocument(svgSource);
   return RenderPublicDocument(document);
+}
+
+TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceFollowsEdits) {
+  ExternalUseFixture fixture = MakeExternalUseFixture(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+        <defs><use id="e" href="external.svg#s" width="16" height="16"/></defs>
+        <use id="outer" href="#e"/></svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 2 2">
+        <rect width="2" height="2" fill="blue"/></symbol></svg>)svg");
+  const auto expectSquare = [&](int size) {
+    const std::string pixels = std::to_string(size);
+    const RendererBitmap expected = RenderInlineDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width=")svg" +
+        pixels + R"svg(" height=")svg" + pixels + R"svg(" fill="blue"/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), expected,
+                                         "external_use_edit_" + pixels,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  expectSquare(16);
+
+  SVGElement inner = *fixture.document.querySelector("#e");
+  inner.setAttribute("width", "8");
+  inner.setAttribute("height", "8");
+  expectSquare(8);
+
+  inner.setAttribute("width", "2em");
+  inner.setAttribute("height", "2em");
+  fixture.document.querySelector("#outer")->setAttribute("font-size", "12");
+  expectSquare(24);
 }
 
 // Entity ids are only unique within a document. The size of an external instance must not come from
