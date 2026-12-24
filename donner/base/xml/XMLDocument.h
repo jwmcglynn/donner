@@ -237,6 +237,9 @@ public:
    * untouched. A caller must reparse with the original XMLParser::SourceOptions policy, or keep the
    * diagnostic and last valid tree rather than reinterpret it with broader defaults.
    *
+   * An \ref XMLNode does not keep its node alive. Nodes that this or an earlier edit removed,
+   * including the ones in its result, are no longer valid once the next edit starts.
+   *
    * @param intent Source edit request.
    */
   ApplySourceEditResult applySourceEdit(const XMLEditIntent& intent);

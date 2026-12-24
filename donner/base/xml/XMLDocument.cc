@@ -3254,6 +3254,11 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
     return result;
   }
 
+  // The edit removes children before it reuses or reads them.
+  auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
+  treeMutations.freeRemovedNodes();
+  const std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
+
   const SourceEditClassification classification = ClassifySourceEdit(*this, *range);
   result.scope = classification.scope;
   if (std::optional<ParseDiagnostic> diagnostic =
@@ -3503,6 +3508,11 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     return result;
   }
 
+  // Rebuilding the children of the node removes them before it reuses or reads them. Nodes that an
+  // earlier edit removed stay until the end, because an argument can be one of them.
+  auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
+  std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
+
   std::optional<XMLNode> currentParent = node.parentElement();
   std::optional<SourceRange> existingNodeLocation = node.getNodeLocation();
   if (currentParent.has_value() || existingNodeLocation.has_value()) {
@@ -3664,6 +3674,8 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
         .scope = ReparseScope::ElementSubtree,
     });
     NoteConstructedSourceChange(*this, result, parent);
+    removedNodes.reset();
+    treeMutations.freeRemovedNodes();
     return result;
   }
 
@@ -3716,6 +3728,8 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
       .scope = ReparseScope::ElementSubtree,
   });
   NoteConstructedSourceChange(*this, result, parent);
+  removedNodes.reset();
+  treeMutations.freeRemovedNodes();
   return result;
 }
 

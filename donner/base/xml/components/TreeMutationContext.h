@@ -2,6 +2,7 @@
 /// @file
 
 #include <functional>
+#include <memory>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcStringOrRef.h"
@@ -31,7 +32,9 @@ struct TreeMutationContext {
         replaceChild(DefaultReplaceChild),
         removeChild(DefaultRemoveChild),
         remove(DefaultRemove),
-        setValue(DefaultSetValue) {}
+        setValue(DefaultSetValue),
+        retainRemovedNodes(DefaultRetainRemovedNodes),
+        freeRemovedNodes(DefaultFreeRemovedNodes) {}
 
   /// Callback for `insertBefore(parent, newNode, referenceNode)`.
   std::function<void(EntityHandle parent, EntityHandle newNode, EntityHandle referenceNode)>
@@ -52,6 +55,21 @@ struct TreeMutationContext {
 
   /// Callback for a node value assignment, allowing document-specific style invalidation.
   std::function<void(EntityHandle node, const RcStringOrRef& value)> setValue;
+
+  /**
+   * Called by an edit that removes nodes and then still uses them. A model that frees removed nodes
+   * keeps them while the returned object exists. The result may be null.
+   */
+  std::function<std::shared_ptr<void>()> retainRemovedNodes;
+
+  /// Called when an edit no longer needs the nodes that it or an earlier edit removed.
+  std::function<void()> freeRemovedNodes;
+
+  /// The basic XML model never frees removed nodes, so there is nothing to retain.
+  static std::shared_ptr<void> DefaultRetainRemovedNodes() { return nullptr; }
+
+  /// The basic XML model never frees removed nodes.
+  static void DefaultFreeRemovedNodes() {}
 
   /// Assign a value in the basic XML model.
   /// @param node Node receiving the new value.
