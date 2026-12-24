@@ -847,6 +847,19 @@ bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
   return true;
 }
 
+void AccumulateImageInstanceBounds(Registry& registry, Entity storageEntity,
+                                   const components::RenderingInstanceComponent& instance,
+                                   std::optional<Box2d>& worldBounds) {
+  const auto& style = instance.styleHandle(registry).get<components::ComputedStyleComponent>();
+  if (style.properties() && style.properties()->opacity.get().value() <= 0.0) {
+    return;
+  }
+  if (const std::optional<Box2d> painted =
+          RendererDriver::ImagePaintedRect(registry, storageEntity, instance)) {
+    AccumulateWorldBounds(worldBounds, instance.worldFromEntityTransform.transformBox(*painted));
+  }
+}
+
 SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
                                            const std::vector<Entity>& sortedSubtreeEntities) {
   SubtreeRenderSpan span;
@@ -881,6 +894,7 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
         span.worldBounds.reset();
         return span;
       }
+      AccumulateImageInstanceBounds(registry, storageEntity, instance, span.worldBounds);
       continue;
     }
     if (!AccumulateShapeInstanceBounds(registry, instance, *path, span.worldBounds)) {

@@ -1009,8 +1009,7 @@ TEST(RendererPublicApiTest, PngIntrinsicDimensionsPlaceWidthHeightAndAutoImages)
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-/// The text is red on the red image, so all builds draw the same pixels. The rect sets the crop of
-/// the group, because renderElement() does not count images.
+/// The text is red on the red image, so all builds draw the same pixels.
 SVGDocument ImageTextAndGradientDocument() {
   return ParseDocument(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="8">
@@ -1021,6 +1020,97 @@ SVGDocument ImageTextAndGradientDocument() {
       <image width="8" height="8" href=")svg" +
       std::string(kAnalyticRedPngDataUrl) +
       R"svg("/><text x="2" y="6" font-size="4" fill="red">i</text></g></svg>)svg");
+}
+
+/// The crop is the painted part of the image, not the area that its attributes give.
+TEST(RendererPublicApiTest, RenderElementCropsToThePaintedImage) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view attributes;  ///< Position, size and placement of the image.
+    Vector2i expectedSize;        ///< All pixels are red.
+  };
+  constexpr Case kCases[] = {
+      {"intrinsic size", R"(x="3" y="5")", Vector2i(8, 8)},
+      {"meet leaves the sides empty", R"(x="3" y="5" width="24" height="8")", Vector2i(8, 8)},
+      {"meet at the end", R"(width="24" height="8" preserveAspectRatio="xMaxYMax")",
+       Vector2i(8, 8)},
+      {"slice is clipped by the viewport",
+       R"(y="5" width="24" height="8" preserveAspectRatio="xMidYMid slice")", Vector2i(24, 8)},
+      {"none fills the viewport", R"(width="24" height="8" preserveAspectRatio="none")",
+       Vector2i(24, 8)},
+      {"transform", R"svg(transform="translate(10 10) scale(2 1)" preserveAspectRatio="none")svg",
+       Vector2i(16, 8)},
+      {"opacity 0", R"(opacity="0")", Vector2i(0, 0)},
+      {"hidden", R"(visibility="hidden")", Vector2i(0, 0)},
+  };
+  const std::string svgImage = SvgDataUrl(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>)svg");
+  for (const std::string& href : {std::string(kAnalyticRedPngDataUrl), svgImage}) {
+    for (const Case& testCase : kCases) {
+      for (const std::string_view target : {"#image", "#use"}) {
+        SCOPED_TRACE(testing::Message()
+                     << href.substr(0, 14) << ", " << testCase.description << ", " << target);
+        SVGDocument document = ParseDocument(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
+              <image id="image" )svg" +
+            std::string(testCase.attributes) + " href=\"" + href +
+            R"svg("/><use id="use" href="#image" x="30" y="2"/></svg>)svg");
+        const RendererBitmap actual = NormalizeSnapshot(
+            Renderer().renderElement(*document.querySelector(target), Vector2i(24, 8)).bitmap());
+        ASSERT_EQ(actual.dimensions, testCase.expectedSize);
+        if (!actual.empty()) {
+          editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(testCase.expectedSize.x),
+                                               "render-element-image",
+                                               editor::tests::PixelmatchIdentityParams());
+        }
+      }
+    }
+  }
+}
+
+TEST(RendererPublicApiTest, RenderElementCropsAGroupToItsImagesAndShapes) {
+  SVGDocument document =
+      ParseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">
+      <g id="group"><image x="4" width="8" height="8" href=")svg" +
+                    std::string(kAnalyticRedPngDataUrl) +
+                    R"svg("/><rect x="12" width="16" height="8" fill="red"/></g></svg>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(
+          Renderer().renderElement(*document.querySelector("#group"), Vector2i(24, 8)).bitmap()),
+      AnalyticRedImage(24), "render-element-group-with-image",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+/// An SVG image without a size of its own fills the viewport of the element.
+TEST(RendererPublicApiTest, RenderElementCropsToAnSvgImageWithoutASize) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">
+      <image id="image" x="4" width="24" height="8" href=")svg" +
+      SvgDataUrl(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="red"/></svg>)svg") +
+      R"svg("/></svg>)svg");
+  Renderer renderer;
+  const RendererBitmap actual = NormalizeSnapshot(
+      renderer.renderElement(*document.querySelector("#image"), Vector2i(24, 8)).bitmap());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(24), "render-element-unsized-image",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The size of an SVG image can depend on a media query, which sees the viewport of the element.
+TEST(RendererPublicApiTest, RenderElementCropsToAnSvgImageSizedByAMediaQuery) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">
+      <image id="image" x="4" width="24" height="8" href=")svg" +
+      SvgDataUrl(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <style>@media (width: 24px) { svg { width: 16px } }</style>
+        <rect width="100%" height="100%" fill="red"/></svg>)svg") +
+      R"svg("/></svg>)svg");
+  Renderer renderer;
+  const RendererBitmap actual = NormalizeSnapshot(
+      renderer.renderElement(*document.querySelector("#image"), Vector2i(24, 8)).bitmap());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(16), "render-element-media-image",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// In a build without text, the first getter that needs fonts can run after a draw.

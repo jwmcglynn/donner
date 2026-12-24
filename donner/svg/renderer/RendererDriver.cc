@@ -7300,6 +7300,47 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
 
 }  // namespace
 
+std::optional<Box2d> RendererDriver::ImagePaintedRect(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance) {
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
+  if (sizedElement == nullptr || sizedElement->bounds.isEmpty()) {
+    return std::nullopt;
+  }
+  const Box2d& viewport = sizedElement->bounds;
+
+  Vector2i imageSize;
+  if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
+    if (!svgImage->subDocument) {
+      return std::nullopt;
+    }
+    SVGDocument subDocument = SVGDocument::CreateFromHandle(svgImage->subDocument);
+    const auto access = subDocument.writeAccess();
+    SetSubDocumentMedia(subDocument, registry, viewport.size());
+    EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
+    imageSize = subDocument.canvasSize();
+  } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
+             image != nullptr && image->image.has_value()) {
+    imageSize = Vector2i(image->image->width, image->image->height);
+  }
+  if (imageSize.x <= 0 || imageSize.y <= 0) {
+    return std::nullopt;
+  }
+
+  const Box2d imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
+  const Box2d placed = ElementPreserveAspectRatio(data)
+                           .elementContentFromViewBoxTransform(viewport, imageRect)
+                           .transformBox(imageRect);
+  const Vector2d topLeft(std::max(placed.topLeft.x, viewport.topLeft.x),
+                         std::max(placed.topLeft.y, viewport.topLeft.y));
+  const Vector2d bottomRight(std::min(placed.bottomRight.x, viewport.bottomRight.x),
+                             std::min(placed.bottomRight.y, viewport.bottomRight.y));
+  if (!(topLeft.x < bottomRight.x && topLeft.y < bottomRight.y)) {
+    return std::nullopt;
+  }
+  return Box2d(topLeft, bottomRight);
+}
+
 void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box2d& viewportBounds,
                                              const PreserveAspectRatio& aspectRatio,
                                              const Transform2d& parentAbsoluteTransform,
