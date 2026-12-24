@@ -2266,6 +2266,13 @@ donner_cc_library(
     testonly = 1,
     srcs = ["SvgCorpus.cc"],
     hdrs = ["SvgCorpus.h"],
+    # Corpus tests read the documents only; leaving out the reference images halves their inputs.
+    data = [
+        "//:donner_splash.svg",
+        "//donner/svg/renderer/testdata:svgs",
+        "//third_party/bootstrap-icons:bootstrap-icons.svg",
+        "//third_party/resvg-test-suite:svgs",
+    ],
     # Its headers come through //donner/svg, whose compile follows the text-tier variant of the
     # test that links it, so one variant-neutral compile cannot serve them all.
     visibility = ["//donner/editor/tests:__pkg__"],
@@ -2301,12 +2308,6 @@ donner_cc_library(
 donner_cc_test(
     name = "full_restyle_corpus_tests",
     srcs = ["FullRestyleCorpus_tests.cc"],
-    data = [
-        "//:donner_splash.svg",
-        "//donner/svg/renderer/testdata",
-        "//third_party/bootstrap-icons:bootstrap-icons.svg",
-        "//third_party/resvg-test-suite:tests",
-    ],
     shard_count = 8,
     deps = [
         ":computed_style_snapshot",
@@ -2323,12 +2324,6 @@ donner_cc_test(
     srcs = [
         "StyleIndexDifferential_tests.cc",
         "OrderedSnapshotMatcher.h",
-    ],
-    data = [
-        "//:donner_splash.svg",
-        "//donner/svg/renderer/testdata",
-        "//third_party/bootstrap-icons:bootstrap-icons.svg",
-        "//third_party/resvg-test-suite:tests",
     ],
     # Four parses, first-frame indexed comparison, cache-on/off and filter-on/off passes, a
     # low-traversal-limit run, and every matched-rule list per document. The icon sprite stays
@@ -2358,12 +2353,6 @@ donner_cc_test(
         srcs = [
             "StyleEditCorpus_tests.cc",
             "OrderedSnapshotMatcher.h",
-        ],
-        data = [
-            "//:donner_splash.svg",
-            "//donner/svg/renderer/testdata",
-            "//third_party/bootstrap-icons:bootstrap-icons.svg",
-            "//third_party/resvg-test-suite:tests",
         ],
         # Each case draws both documents repeatedly and compares styles, instances and pixels.
         shard_count = shards,

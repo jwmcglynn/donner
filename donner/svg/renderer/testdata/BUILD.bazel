@@ -28,6 +28,18 @@ filegroup(
     ],
 )
 
+# Every SVG document in :testdata, without the images and other files.
+filegroup(
+    name = "svgs",
+    srcs = glob([
+        "*.svg",
+        "animation/*.svg",
+        "regressions/*.svg",
+        "http_resources/*.svg",
+    ]) + ["//:logo_svgs"],
+    visibility = ["//donner:__subpackages__"],
+)
+
 filegroup(
     name = "animation_fixtures",
     srcs = [
