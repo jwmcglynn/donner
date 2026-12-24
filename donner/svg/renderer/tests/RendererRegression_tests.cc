@@ -3885,7 +3885,8 @@ TEST_F(RendererRegressionTests, FeImageOfAGroupAroundItsHostTerminates) {
 }
 
 TEST_F(RendererRegressionTests, RangeDrawsContentThatEarlierElementsUseToo) {
-  // `nested` reaches the content of `p` only through its own content.
+  // A copy shares the content of its original. `nested` reaches the content of `p` only through its
+  // own content.
   constexpr std::string_view kHead =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
     <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
@@ -3922,7 +3923,7 @@ TEST_F(RendererRegressionTests, RangeDrawsContentThatEarlierElementsUseToo) {
     const std::string second = "<path id=\"second\" " + std::string(shape);
     const RendererBitmap alone = drawSecond("", second);
     EXPECT_THAT(PixelAt(alone, 4, 4), test::RgbaEq(0, 128, 0, 255));
-    editor::tests::CompareBitmapToBitmap(drawSecond("<path " + std::string(shape), second), alone,
+    editor::tests::CompareBitmapToBitmap(drawSecond("<use href=\"#second\"/>", second), alone,
                                          "range_shared_content",
                                          editor::tests::PixelmatchIdentityParams());
   }
