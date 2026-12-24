@@ -153,7 +153,7 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
         SubtractPresentedTileBoundsFromClip(framebufferClipRect, activeTileBounds);
     for (const Box2d& overviewClipRect : overviewClipRects) {
       svg::ResolvedClip overviewClip;
-      overviewClip.clipRect = RoundOutward(overviewClipRect);
+      overviewClip.clipRect = overviewClipRect;
       // pushClip composes the rect with the CURRENT transform, and drawTile
       // leaves the previous tile's texture transform active - reset to
       // identity so every subtract-rect scissors in framebuffer pixels.
