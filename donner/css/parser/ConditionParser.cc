@@ -43,7 +43,7 @@ bool IsDelim(const ComponentValue& value, char delim) {
   return token != nullptr && token->value == delim;
 }
 
-Values Trim(Values values) {
+Values Trim(Values values UTILS_LIFETIME_BOUND) {
   while (!values.empty() && IsWhitespace(values.front())) {
     values = values.subspan(1);
   }
@@ -54,7 +54,7 @@ Values Trim(Values values) {
 }
 
 /// The name of \p values if they are a single identifier, otherwise null.
-const RcString* SingleIdent(Values values) {
+const RcString* SingleIdent(Values values UTILS_LIFETIME_BOUND) {
   const auto* ident = values.size() == 1 ? values.front().tryGetToken<Token::Ident>() : nullptr;
   return ident ? &ident->value : nullptr;
 }
@@ -66,10 +66,11 @@ const std::vector<ComponentValue>* Parenthesized(const ComponentValue& value UTI
                                                                                  : nullptr;
 }
 
-/// Reads the components of a condition, skipping whitespace between them.
+/// Reads the components of a condition, skipping whitespace between them. Returned pointers refer
+/// to the components, not to the reader.
 class ConditionReader {
 public:
-  explicit ConditionReader(Values values) : values_(Trim(values)) {}
+  explicit ConditionReader(Values values UTILS_LIFETIME_BOUND) : values_(Trim(values)) {}
 
   bool empty() const { return values_.empty(); }
 
@@ -99,7 +100,7 @@ public:
   }
 
 private:
-  Values values_;
+  Values values_;  ///< Components left to read, viewing the caller's condition.
 };
 
 /// Evaluate the rest of `X [and X]*` or `X [or X]*` after its first operand, which has the value
@@ -168,7 +169,7 @@ bool Compare(double feature, Comparison comparison, double value) {
 
 /// Operands of a media feature in range syntax, with the comparisons between them.
 struct RangeSyntax {
-  std::vector<Values> operands;
+  std::vector<Values> operands;  ///< Views of the components passed to SplitRange.
   std::vector<Comparison> comparisons;
 };
 
@@ -191,7 +192,7 @@ std::size_t ReadComparison(Values values, Comparison& comparison) {
   return 1;
 }
 
-RangeSyntax SplitRange(Values values) {
+RangeSyntax SplitRange(Values values UTILS_LIFETIME_BOUND) {
   RangeSyntax result;
   std::size_t start = 0;
   for (std::size_t i = 0; i < values.size();) {
@@ -220,10 +221,10 @@ bool HaveSameDirection(Comparison first, Comparison second) {
 struct MediaFeature {
   enum class Type : std::uint8_t { Length, Ratio, Resolution, Integer, Flag, Keyword };
 
-  std::string_view name;
+  std::string_view name;  ///< Feature name, a string literal.
   Type type;
   double value = 0.0;          ///< Value of a numeric feature.
-  std::string_view keyword{};  ///< Value of a keyword feature.
+  std::string_view keyword{};  ///< Value of a keyword feature, a string literal.
 
   /// Whether the feature accepts `min-`, `max-` and comparisons.
   bool isRange() const { return type != Type::Flag && type != Type::Keyword; }

@@ -388,7 +388,7 @@ TEST(StylesheetParser, ImportMediaAllIsUnconditional) {
 
 TEST(StylesheetParser, ImportConditions) {
   struct Case {
-    std::string_view import;
+    std::string_view import;  ///< A string literal.
     bool applies;
     std::vector<std::string> warnings;
   };

@@ -763,7 +763,7 @@ void ParseImportConditions(std::span<const ComponentValue> conditions,
   }
 }
 
-ParsedImportPrelude ParseImportPrelude(const AtRule& atRule,
+ParsedImportPrelude ParseImportPrelude(const AtRule& atRule UTILS_LIFETIME_BOUND,
                                        SupportsDeclarationFn supportsDeclaration) {
   if (atRule.block.has_value()) {
     return {};

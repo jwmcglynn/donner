@@ -732,8 +732,8 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
       "<filter id='f' x='0' y='0' width='1' height='1'><feImage href='" +
       SvgDataUrl(kThemed) + "'/></filter><rect width='8' height='8' filter='url(#f)'/></svg>";
   struct Case {
-    std::string_view label;
-    std::string host;  //!< A document without conditional rules of its own.
+    std::string_view label;  //!< A string literal.
+    std::string host;        //!< A document without conditional rules of its own.
     bool usesFilter = false;
   };
   const Case cases[] = {

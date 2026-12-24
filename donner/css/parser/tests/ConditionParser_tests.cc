@@ -17,7 +17,7 @@ namespace {
 enum class Media { Matches, DoesNotMatch, UnknownMatches, UnknownDoesNotMatch };
 
 struct MediaCase {
-  std::string_view query;
+  std::string_view query;  ///< A string literal.
   Media expected;
 };
 
@@ -232,7 +232,7 @@ bool SupportsGoodValue(const Declaration& declaration) {
 }
 
 struct SupportsCase {
-  std::string_view condition;
+  std::string_view condition;  ///< A string literal.
   std::optional<bool> expected;
 };
 
