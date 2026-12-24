@@ -3816,6 +3816,45 @@ TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
   }
 }
 
+TEST_F(RendererRegressionTests, FeImageDrawsAGroupOfTheDocumentLikeOneInDefs) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="16" height="16" fill="white"/>
+    </mask>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feImage href="#source"/>
+    </filter>)svg";
+  // The blue square covers what the document draws of the group and of the sibling after it.
+  const std::string sibling = R"svg(<path d="M0 0H16V16H0Z" fill="red"/>)svg";
+  const std::string host = R"svg(<rect width="16" height="16" fill="blue"/>
+    <rect width="16" height="16" filter="url(#f)"/></svg>)svg";
+  const auto draw = [&](const std::string& open, const std::string& source,
+                        const std::string& close) {
+    SVGDocument document = ParseSvg(head + open + source + sibling + close + host);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  for (const std::string_view shape :
+       {R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg",
+        R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg"}) {
+    for (const std::string_view attributes : {"", R"( opacity="0.5")"}) {
+      const std::string source =
+          "<g id=\"source\"" + std::string(attributes) + ">" + std::string(shape) + "</g>";
+      SCOPED_TRACE(source);
+      const RendererBitmap inDefs = draw("<defs>", source, "</defs>");
+      EXPECT_THAT(PixelAt(inDefs, 6, 6), testing::Not(test::RgbaEq(0, 0, 255, 255)));
+      EXPECT_THAT(PixelAt(inDefs, 14, 14), test::RgbaEq(0, 0, 255, 255));
+      editor::tests::CompareBitmapToBitmap(draw("", source, ""), inDefs, "feimage_group",
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(draw("<g opacity=\"0\">", source, "</g>"), inDefs,
+                                           "feimage_group_in_transparent_group",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Renders a host whose filter is an feImage of the seagreen square, which itself carries
 /// `url(#inner)` defined by \p innerFilter, beside the lime control square.
 RendererBitmap RenderPrimitiveLimitFeImageCase(const std::string& innerFilter) {
