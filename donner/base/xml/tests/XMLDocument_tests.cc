@@ -7539,4 +7539,81 @@ TEST_F(XMLDocumentTests, DocumentEditsAreNotReportedAsDirectChanges) {
   EXPECT_THAT(changes, IsEmpty());
 }
 
+/// An edit of the tree, but not of the source, of an element that is then removed. All views refer
+/// to string literals.
+struct EditedContentCase {
+  std::string_view name;
+  std::string_view content;              //!< Source of the contents of the element.
+  void (*edit)(XMLDocument&, XMLNode&);  //!< Changes the element.
+  std::string_view expected;             //!< Contents that a later insertion writes.
+
+  friend std::ostream& operator<<(std::ostream& os, const EditedContentCase& value) {
+    return os << value.name;
+  }
+};
+
+class XMLDocumentEditedContentTest : public testing::TestWithParam<EditedContentCase> {};
+
+TEST_P(XMLDocumentEditedContentTest, RemovalKeepsEdit) {
+  XMLDocument doc = ParseDocument("<svg><g>" + std::string(GetParam().content) + "</g></svg>",
+                                  XMLParser::Options::ParseAll());
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode group = svg.firstChild().value();
+  GetParam().edit(doc, group);
+  const std::optional<XMLNode> first = group.firstChild();
+
+  ASSERT_THAT(doc.removeNode(group), WasApplied());
+  EXPECT_THAT(group.firstChild(), Eq(first));
+  ASSERT_THAT(doc.insertNode(svg, group), WasApplied());
+
+  EXPECT_THAT(doc.source(), Eq("<svg><g>" + std::string(GetParam().expected) + "</g></svg>"));
+}
+
+void SetFirstValue(XMLDocument&, XMLNode& group) {
+  group.firstChild()->setValue("new");
+}
+
+void RemoveFirstChild(XMLDocument&, XMLNode& group) {
+  group.firstChild()->remove();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, XMLDocumentEditedContentTest,
+    testing::Values(
+        EditedContentCase{"set_text", "old<b/>", SetFirstValue, "new<b/>"},
+        EditedContentCase{"set_cdata", "<![CDATA[old]]>", SetFirstValue, "<![CDATA[new]]>"},
+        EditedContentCase{"set_comment", "<!--old-->", SetFirstValue, "<!--new-->"},
+        EditedContentCase{"set_instruction", "<?p old?>", SetFirstValue, "<?p new?>"},
+        EditedContentCase{"set_whitespace", " <b/>", SetFirstValue, "new<b/>"},
+        EditedContentCase{"empty_text", "old<b/>",
+                          [](XMLDocument&, XMLNode& group) { group.firstChild()->setValue(""); },
+                          "<b/>"},
+        EditedContentCase{"remove_text", "old<b/>", RemoveFirstChild, "<b/>"},
+        EditedContentCase{"remove_comment", "<!--old--><b/>", RemoveFirstChild, "<b/>"},
+        EditedContentCase{"add_text", "<b/>",
+                          [](XMLDocument& doc, XMLNode& group) {
+                            group.appendChild(XMLNode::CreateDataNode(doc, "new"));
+                          },
+                          "<b/>new"},
+        EditedContentCase{
+            "move_text", "old<b/>",
+            [](XMLDocument&, XMLNode& group) { group.appendChild(group.firstChild().value()); },
+            "<b/>old"}),
+    [](const testing::TestParamInfo<EditedContentCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST_F(XMLDocumentTests, RemoveNodeKeepsTextAfterRefusedEditAndSplitTag) {
+  XMLDocument doc = ParseDocument("<svg><g><b>old</b></g></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode group = svg.firstChild().value();
+  ASSERT_THAT(ReplaceText(doc, "old", "one<d").diagnostic, testing::Ne(std::nullopt));
+  ReplaceText(doc, "<b>", "<b/><b>");
+
+  ASSERT_THAT(doc.removeNode(group), WasApplied());
+  ASSERT_THAT(doc.insertNode(svg, group), WasApplied());
+
+  EXPECT_THAT(doc.source(), testing::HasSubstr("<b>old</b>"));
+}
+
 }  // namespace donner::xml

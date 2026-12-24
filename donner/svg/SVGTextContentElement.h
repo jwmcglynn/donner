@@ -222,6 +222,13 @@ public:
   /**
    * Append text after this element's current text and child elements.
    *
+   * This does not change the source text or the XML tree. After the element was inserted into the
+   * source, also without text, or was read again after a source edit, the appended text is lost if
+   * the element is removed and inserted once more.
+   *
+   * If the element was inserted through the XML API together with text, the appended text is
+   * already lost when the element is first written to the source.
+   *
    * @param text Text content to append.
    */
   void appendText(std::string_view text);
@@ -230,8 +237,12 @@ public:
    * Replace this element's direct text content with @p text, discarding any
    * existing direct text and intervening text chunks.
    *
-   * This does not modify the document's XML tree or source text; for a source-backed edit, use
-   * \ref SVGDocument::setElementTextContent.
+   * This does not modify the source text; for a source-backed edit, use
+   * \ref SVGDocument::setElementTextContent. Text nodes that the XML tree has for this element are
+   * removed from the tree, and changing them afterwards has no effect on this element.
+   *
+   * If the element is removed and inserted again, the source gets the text that was changed last,
+   * here or in the XML tree. The later change replaces the text as a whole.
    *
    * @param text New text content.
    */
