@@ -107,12 +107,12 @@ jobs:
           # A red phase must not skip the next one: run both, then fail if either failed.
           failed=0
           python3 tools/ci/test_with_exclusions.py --exclude-suite //tools/ci:asan_exclusions -- \
-            bazelisk test --config=hosted-asan-cache --config=asan-lane \
+            bazelisk test --config=asan-lane \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-main/bep.json" \
             --nobuild_event_json_file_path_conversion \
             -- "${targets[@]}" || failed=$?
-          bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \
+          bazelisk test --config=asan-lane-no-leaks \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \
             --nobuild_event_json_file_path_conversion \
