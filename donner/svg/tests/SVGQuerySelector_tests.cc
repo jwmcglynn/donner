@@ -529,17 +529,16 @@ TEST(SVGQuerySelector, InsertedXmlElementsCountAsSiblings) {
 // is fixed, both trees should give the parsed results.
 TEST(SVGQuerySelector, InsertedXmlElementsAreNotReturned) {
   WrapperTree parsed = ParsedWrapper();
-  const std::optional<SVGElement> wrapper = parsed.document.querySelector("wrapper");
-  ASSERT_TRUE(wrapper.has_value());
-  EXPECT_TRUE(parsed.rect.closest(":not(rect)") == wrapper);
-  EXPECT_TRUE(parsed.rect.parentElement() == wrapper);
+  EXPECT_THAT(QueriedId(parsed.document.querySelector("wrapper")), Optional(Eq("w")));
+  EXPECT_THAT(QueriedId(parsed.rect.closest(":not(rect)")), Optional(Eq("w")));
+  EXPECT_THAT(QueriedId(parsed.rect.parentElement()), Optional(Eq("w")));
   EXPECT_TRUE(parsed.rect.matches("#w > rect"));
 
   WrapperTree inserted = InsertedWrapper();
-  EXPECT_FALSE(inserted.document.querySelector("wrapper").has_value());
+  EXPECT_THAT(QueriedId(inserted.document.querySelector("wrapper")), Eq(std::nullopt));
   EXPECT_THAT(Ids(inserted.document.querySelectorAll("*")), ElementsAre("r", "c"));
   EXPECT_THAT(QueriedId(inserted.rect.closest(":not(rect)")), Optional(Eq("root")));
-  EXPECT_FALSE(inserted.rect.parentElement().has_value());
+  EXPECT_THAT(QueriedId(inserted.rect.parentElement()), Eq(std::nullopt));
   EXPECT_FALSE(inserted.rect.matches("#w > rect"));
 }
 
