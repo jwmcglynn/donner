@@ -10885,7 +10885,8 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheDocumentView
 }
 
 // SVG 2 section 14.3: the `viewBox` of a pattern scales its content. Percentages of its own `x`,
-// `y`, `width` and `height` refer to the viewport around the pattern's definition.
+// `y`, `width` and `height` refer to the viewport around the pattern's definition, as Chromium
+// does.
 TEST_F(RendererRegressionTests, PatternTilePercentagesDoNotReferToItsViewBox) {
   const PercentageCase tiles[] = {
       {"size", R"(width="50%" height="25%")", R"(width="32" height="16")"},
