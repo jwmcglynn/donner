@@ -277,6 +277,17 @@ std::optional<AttributeValueEdit> GetAttributeValueEdit(const XMLDocument& docum
   };
 }
 
+/// The end of the opening tag at \p tagStart, or std::nullopt if \p range starts behind the tag. An
+/// insertion right behind the `>` belongs to the content of the element.
+std::optional<std::size_t> FindEditedOpeningTagEnd(std::string_view source, std::size_t tagStart,
+                                                   std::optional<std::size_t> nodeEnd,
+                                                   SourceEditRange range) {
+  if (const std::optional<std::size_t> tagEnd = FindOpeningTagEnd(source, tagStart)) {
+    return range.start < *tagEnd ? tagEnd : std::nullopt;
+  }
+  return nodeEnd ? FindDirtyOpeningTagEnd(source, tagStart, *nodeEnd) : std::nullopt;
+}
+
 std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
                                                 SourceEditRange range) {
   if (document.source().empty() || range.start >= document.source().size()) {
@@ -294,10 +305,8 @@ std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
   }
 
   const std::size_t tagStart = *nodeLocation->start.offset;
-  std::optional<std::size_t> tagEnd = FindOpeningTagEnd(document.source(), tagStart);
-  if (!tagEnd.has_value() && nodeLocation->end.offset.has_value()) {
-    tagEnd = FindDirtyOpeningTagEnd(document.source(), tagStart, *nodeLocation->end.offset);
-  }
+  const std::optional<std::size_t> tagEnd =
+      FindEditedOpeningTagEnd(document.source(), tagStart, nodeLocation->end.offset, range);
   if (range.start == tagStart && range.end == tagStart) {
     return std::nullopt;
   }
