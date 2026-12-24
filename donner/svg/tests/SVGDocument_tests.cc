@@ -3272,6 +3272,27 @@ TEST(SVGDocument, RenderedShadowContentIsNotVisibleThroughTheXmlTree) {
               testing::AllOf(testing::StartsWith("<use "), testing::EndsWith("/>")));
 }
 
+TEST(SVGDocument, ValueLocationOfUseIgnoresRenderedShadowNodes) {
+  for (const std::string_view content : {"text", "  "}) {
+    SCOPED_TRACE(testing::Message() << "content \"" << content << "\"");
+    const std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                               R"(<defs><rect id="shape" width="10" height="10"/></defs>)"
+                               R"(<use id="host" href="#shape">)" +
+                               std::string(content) + "</use></svg>";
+    SVGDocument document = ParseSVG(source);
+    InstantiateRenderedShadowTree(document);
+    const SVGElement host = document.querySelector("#host").value();
+    const xml::XMLNode hostNode = xml::XMLNode::TryCast(host.entityHandle()).value();
+
+    const std::optional<SourceRange> range = hostNode.getValueLocation();
+
+    ASSERT_THAT(range, Optional(testing::_));
+    const std::size_t end = source.find("</use>");
+    EXPECT_THAT(range->start.offset, Optional(end - content.size()));
+    EXPECT_THAT(range->end.offset, Optional(end));
+  }
+}
+
 TEST(SVGDocument, SourceBackedInsertInvalidElementReportsProjectionDiagnostic) {
   auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="group"></g></svg>)");
   SVGElement group = document.querySelector("#group").value();
@@ -4467,6 +4488,27 @@ TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
   const SVGElement child = document.querySelector("#g")->firstChild().value();
   EXPECT_THAT(child, IsElement(rect));
   EXPECT_EQ(child.type(), ElementType::Unknown);
+}
+
+// Reading the group again puts its line breaks into the XML tree, next to the new element.
+TEST(SVGDocument, ElementInsertedIntoGroupReadAgainCanBeEditedInTheSource) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'>\n  <g id='g'>\n    <rect/>\n  </g>\n</svg>");
+  const auto replace = [&document](std::string_view needle, std::string_view replacement) {
+    const std::size_t start = document.source().find(needle);
+    return document.applySourceEdit(xml::XMLEditIntent{
+        .range = {FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
+        .replacement = std::string(replacement),
+        .sourceVersion = document.sourceVersion()});
+  };
+  ASSERT_THAT(replace("<rect/>", "<rect/><rect/>").diagnostic, Eq(std::nullopt));
+  SVGElement added = SVGRectElement::Create(document);
+  added.setAttribute("fill", "red");
+  document.querySelector("#g")->appendChild(added);
+
+  EXPECT_THAT(replace("red", "lime").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(added.getAttribute("fill"), Optional(RcString("lime")));
 }
 
 }  // namespace donner::svg

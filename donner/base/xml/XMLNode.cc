@@ -6,9 +6,12 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/MathUtils.h"
@@ -368,6 +371,17 @@ XMLNode XMLNode::CreateDocumentNode(XMLDocument& document) {
 
 namespace {
 
+/**
+ * Returns true if \p entity holds XML node data, i.e. it is part of the authored XML document.
+ *
+ * @param registry Registry holding the tree.
+ * @param entity Entity to test, which may be \c entt::null.
+ * @return Whether \p entity is an XML node.
+ */
+bool IsXmlNodeEntity(const Registry& registry, Entity entity) {
+  return entity != entt::null && registry.all_of<TreeComponent, XMLNodeTypeComponent>(entity);
+}
+
 std::optional<ResolvedSourceSpan> ResolvedNodeSpan(EntityHandle node) {
   const auto* source = node.try_get<SourceOffsetComponent>();
   if (source == nullptr) {
@@ -380,6 +394,106 @@ std::optional<ResolvedSourceSpan> ResolvedNodeSpan(EntityHandle node) {
     return std::nullopt;
   }
   return ResolvedSourceSpan{*start->offset, *end->offset};
+}
+
+bool ContainsSpan(const ResolvedSourceSpan& outer, const ResolvedSourceSpan& inner) {
+  return outer.start <= inner.start && inner.end <= outer.end;
+}
+
+/// Source range of the nearest sibling after or before \p text that is not text, if it lies in
+/// \p span, the range of \p text. Ranges of text nodes can overlap, so they do not count.
+std::optional<ResolvedSourceSpan> SiblingInTextSpan(EntityHandle text,
+                                                    const ResolvedSourceSpan& span, bool forward) {
+  Registry& registry = *text.registry();
+  const auto next = [&registry, forward](Entity entity) {
+    const TreeComponent& tree = registry.get<TreeComponent>(entity);
+    return forward ? tree.nextSibling() : tree.previousSibling();
+  };
+  for (Entity entity = next(text.entity()); entity != entt::null; entity = next(entity)) {
+    if (!IsXmlNodeEntity(registry, entity)) {
+      continue;
+    }
+    const EntityHandle sibling(registry, entity);
+    const auto siblingSpan = ResolvedNodeSpan(sibling);
+    if (!siblingSpan) {
+      continue;
+    }
+    if (sibling.get<XMLNodeTypeComponent>().type() != XMLNode::Type::Data) {
+      return ContainsSpan(span, *siblingSpan) ? siblingSpan : std::nullopt;
+    }
+    if (forward ? siblingSpan->start >= span.end : siblingSpan->end <= span.start) {
+      break;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Characters inserted at an edge of a text node belong to it, so its anchors move outwards. Leave
+/// a sibling that was inserted there out of \p range.
+SourceRange TextRangeWithoutSiblings(EntityHandle text, const SourceRange& range) {
+  if (!range.start.offset || !range.end.offset || *range.start.offset >= *range.end.offset) {
+    return range;
+  }
+  const ResolvedSourceSpan span{*range.start.offset, *range.end.offset};
+  const auto before = SiblingInTextSpan(text, span, false);
+  const auto after = SiblingInTextSpan(text, span, true);
+  // Siblings that were reordered only in the tree can be on the wrong side.
+  if (before && after && before->end > after->start) {
+    return range;
+  }
+  // Only a position that changes loses its line information.
+  return SourceRange{before ? FileOffset::Offset(before->end) : range.start,
+                     after ? FileOffset::Offset(after->start) : range.end};
+}
+
+/// Source ranges of the children of \p parent that are not text, in document order, without those
+/// before \p start.
+std::vector<ResolvedSourceSpan> NonTextChildSpans(EntityHandle parent, std::size_t start) {
+  std::vector<ResolvedSourceSpan> result;
+  Registry& registry = *parent.registry();
+  for (Entity child = parent.get<TreeComponent>().lastChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).previousSibling()) {
+    if (!IsXmlNodeEntity(registry, child)) {
+      continue;
+    }
+    const EntityHandle handle(registry, child);
+    if (handle.get<XMLNodeTypeComponent>().type() == XMLNode::Type::Data) {
+      continue;
+    }
+    if (const auto span = ResolvedNodeSpan(handle)) {
+      if (span->start < start) {
+        break;
+      }
+      result.push_back(*span);
+    }
+  }
+  std::ranges::reverse(result);
+  return result;
+}
+
+/// Like \ref TextRangeWithoutSiblings, for text whose range only its parent has.
+ResolvedSourceSpan TextSpanWithoutChildren(ResolvedSourceSpan text,
+                                           std::span<const ResolvedSourceSpan> children) {
+  auto child = std::lower_bound(
+      children.begin(), children.end(), text.start,
+      [](const ResolvedSourceSpan& span, std::size_t start) { return span.start < start; });
+  for (; child != children.end() && ContainsSpan(text, *child); ++child) {
+    if (child->start != text.start) {
+      text.end = child->start;
+      break;
+    }
+    text.start = child->end;
+  }
+  return text;
+}
+
+/// \ref TextSpanWithoutChildren for one text of \p parent. Both ends of \p text must have an
+/// offset.
+SourceRange TextRangeWithoutChildren(EntityHandle parent, const SourceRange& text) {
+  const ResolvedSourceSpan span{*text.start.offset, *text.end.offset};
+  const ResolvedSourceSpan result =
+      TextSpanWithoutChildren(span, NonTextChildSpans(parent, span.start));
+  return SourceRange{FileOffset::Offset(result.start), FileOffset::Offset(result.end)};
 }
 
 void PruneProjectedTextRecords(ProjectedTextRecordsComponent& component, XMLSourceStore* store) {
@@ -613,7 +727,8 @@ std::optional<SourceRange> XMLNode::getNodeLocation() const {
     std::optional<FileOffset> start = ResolveStartOffset(*offset, GetSourceStore(handle_));
     std::optional<FileOffset> end = ResolveEndOffset(*offset, GetSourceStore(handle_));
     if (start.has_value() && end.has_value()) {
-      return SourceRange{*start, *end};
+      const SourceRange range{*start, *end};
+      return type() == Type::Data ? TextRangeWithoutSiblings(handle_, range) : range;
     }
   }
 
@@ -638,7 +753,18 @@ std::optional<SourceRange> XMLNode::getClosingTagLocation() const {
 
 std::optional<SourceRange> XMLNode::getValueLocation() const {
   if (const auto* offset = handle_.try_get<SourceOffsetComponent>()) {
-    return ResolveAuxiliarySourceRange(handle_, offset->valueSpan);
+    const std::optional<SourceRange> range =
+        ResolveAuxiliarySourceRange(handle_, offset->valueSpan);
+    if (!range) {
+      return std::nullopt;
+    }
+    if (type() == Type::Data) {
+      return TextRangeWithoutSiblings(handle_, *range);
+    }
+    if (type() == Type::Element) {
+      return TextRangeWithoutChildren(handle_, *range);
+    }
+    return range;
   }
 
   return std::nullopt;
@@ -820,10 +946,10 @@ std::optional<SourceRange> ProjectedRecordValueRange(std::string_view source,
   return SourceRange{FileOffset::Offset(span->start), FileOffset::Offset(span->end)};
 }
 
-std::optional<SourceRange> MapProjectedRecords(const ProjectedTextRecordsComponent& records,
-                                               const XMLSourceStore& store,
+std::optional<SourceRange> MapProjectedRecords(EntityHandle parent, const XMLSourceStore& store,
                                                std::string_view decoded, std::size_t start,
                                                std::size_t end) {
+  const auto& records = parent.get<ProjectedTextRecordsComponent>();
   const std::string_view source = store.source();
   std::size_t position = 0;
   std::optional<SourceRange> result;
@@ -833,9 +959,12 @@ std::optional<SourceRange> MapProjectedRecords(const ProjectedTextRecordsCompone
       return std::nullopt;
     }
     if (start >= position && end - position <= value.size()) {
-      const auto authored = ProjectedRecordValueRange(source, store, record);
+      auto authored = ProjectedRecordValueRange(source, store, record);
       if (!authored) {
         return std::nullopt;
+      }
+      if (record.type == XMLNode::Type::Data) {
+        authored = TextRangeWithoutChildren(parent, *authored);
       }
       result = MapDecodedRange(
           source, *authored, value,
@@ -885,8 +1014,9 @@ std::optional<SourceRange> XMLNode::mapProjectedTextRange(std::string_view decod
       valueRange && decoded && std::string_view(*decoded) == decodedText) {
     return MapDecodedRange(store->source(), *valueRange, decodedText, decodedRange);
   }
-  const auto* records = handle_.try_get<ProjectedTextRecordsComponent>();
-  return records ? MapProjectedRecords(*records, *store, decodedText, *start, *end) : std::nullopt;
+  return handle_.all_of<ProjectedTextRecordsComponent>()
+             ? MapProjectedRecords(handle_, *store, decodedText, *start, *end)
+             : std::nullopt;
 }
 
 void XMLDecodedTextSourceMap::addChunk(std::string_view source,
@@ -1207,17 +1337,6 @@ void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
 namespace {
 
 /**
- * Returns true if \p entity holds XML node data, i.e. it is part of the authored XML document.
- *
- * @param registry Registry holding the tree.
- * @param entity Entity to test, which may be \c entt::null.
- * @return Whether \p entity is an XML node.
- */
-bool IsXmlNodeEntity(const Registry& registry, Entity entity) {
-  return entity != entt::null && registry.all_of<TreeComponent, XMLNodeTypeComponent>(entity);
-}
-
-/**
  * Advance from \p entity along \p step until reaching an entity that is part of the authored XML
  * document, or running off the end of the tree.
  *
@@ -1344,15 +1463,24 @@ std::vector<XMLNode::ProjectedTextChild> XMLNode::projectedTextChildren() const 
   }
   XMLSourceStore* store = GetSourceStore(handle_);
   PruneProjectedTextRecords(*records, store);
+  if (records->records.empty()) {
+    return result;
+  }
   result.reserve(records->records.size());
+  const std::vector<ResolvedSourceSpan> children =
+      NonTextChildSpans(handle_, records->records.front().range.start);
   for (const auto& record : records->records) {
-    result.push_back(
-        ProjectedTextChild{record.type, record.value, record.range.start, record.range.end});
+    const ResolvedSourceSpan range =
+        record.type == Type::Data ? TextSpanWithoutChildren(record.range, children) : record.range;
+    result.push_back(ProjectedTextChild{record.type, record.value, range.start, range.end});
   }
   return result;
 }
 
 std::optional<FileOffset> XMLNode::sourceStartOffset() const {
+  if (const std::optional<SourceRange> location = getNodeLocation()) {
+    return location->start;
+  }
   if (const auto* offset = handle_.try_get<SourceOffsetComponent>()) {
     return ResolveStartOffset(*offset, GetSourceStore(handle_));
   } else {
@@ -1369,6 +1497,9 @@ void XMLNode::setSourceStartOffset(FileOffset offset) {
 }
 
 std::optional<FileOffset> XMLNode::sourceEndOffset() const {
+  if (const std::optional<SourceRange> location = getNodeLocation()) {
+    return location->end;
+  }
   if (const auto* offset = handle_.try_get<SourceOffsetComponent>()) {
     return ResolveEndOffset(*offset, GetSourceStore(handle_));
   } else {
