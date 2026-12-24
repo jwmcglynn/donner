@@ -69,6 +69,15 @@ struct Reference {
    */
   /* implicit */ Reference(const char* href) : href(href) {}
 
+  /**
+   * Returns the URL of a same-document reference to the element with \p id, for writing it into an
+   * attribute or a `url()` value. Percent-encodes the characters that would otherwise be decoded or
+   * dropped, so that \ref decodedFragment of the result is \p id. Other characters stay as they are.
+   *
+   * @param id Element id, valid UTF-8 without NUL.
+   */
+  static RcString UrlForId(std::string_view id);
+
   /// Returns \ref href without the white space that the URL parser drops, see
   /// \ref StripUrlWhitespace.
   RcString url() const;

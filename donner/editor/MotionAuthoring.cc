@@ -19,6 +19,7 @@
 #include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::editor {
 namespace {
@@ -250,7 +251,7 @@ std::vector<std::string> CollectDefsDrawings(svg::SVGDocument& doc) {
       for (auto child = current.firstChild(); child; child = child->nextSibling()) {
         if ((child->type() == svg::ElementType::G || child->type() == svg::ElementType::Symbol) &&
             !child->id().empty()) {
-          drawings.push_back("#" + child->id().str());
+          drawings.push_back(svg::Reference::UrlForId(child->id()).str());
         }
       }
       continue;

@@ -800,13 +800,13 @@ std::optional<std::string> RewriteHrefValue(std::string_view value, std::string_
   if (!UrlNamesId(trimmed, oldId)) {
     return std::nullopt;
   }
-  const std::size_t outBytes = start + 1u + newId.size() + (value.size() - end);
+  const RcString newUrl = svg::Reference::UrlForId(newId);
+  const std::size_t outBytes = start + newUrl.size() + (value.size() - end);
   if (budget != nullptr && !budget->tryChargeSpanAndReplacement(outBytes, 0)) {
     return std::nullopt;
   }
   std::string out(value.substr(0, start));
-  out.push_back('#');
-  out.append(newId);
+  out.append(newUrl);
   out.append(value.substr(end));
   return out;
 }
@@ -1199,7 +1199,7 @@ private:
     }
     if (token.is<css::Token::Url>() && UrlNamesId(token.get<css::Token::Url>().value, oldId_)) {
       recordReplacement(pendingValueReplacements_, urlValueRange_.first, urlValueRange_.second,
-                        css::SerializeUrlTokenValue("#" + std::string(newId_)));
+                        css::SerializeUrlTokenValue(svg::Reference::UrlForId(newId_)));
     } else if (token.is<css::Token::Function>() &&
                token.get<css::Token::Function>().name.equalsLowercase("url")) {
       urlFunction_ = UrlFunctionState::ExpectString;
@@ -1219,7 +1219,7 @@ private:
     if (state == UrlFunctionState::ExpectClose && token.is<css::Token::CloseParenthesis>()) {
       const char quote = text_[urlString_.first];
       recordReplacement(pendingValueReplacements_, urlString_.first + 1u, urlString_.second - 1u,
-                        css::SerializeStringContents("#" + std::string(newId_), quote));
+                        css::SerializeStringContents(svg::Reference::UrlForId(newId_), quote));
       return true;
     }
     return false;

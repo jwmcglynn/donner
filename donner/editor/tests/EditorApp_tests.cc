@@ -3410,6 +3410,28 @@ TEST(EditorAppRenameTest, RenameRepointsPercentEncodedReferences) {
   EXPECT_EQ(AttrOf(app, "other", "fill"), "url(#a%2520b)");
 }
 
+TEST(EditorAppRenameTest, RenameToAnIdWithAnEscapeKeepsReferencesResolving) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="g"/>
+      <linearGradient id="derived" href="#g"/>
+      <rect id="r" fill="url(#g)" stroke="url('#g')" width="10" height="10"/></svg>)svg"));
+  SelectById(app, "g");
+  EXPECT_TRUE(app.renameSelectedElement("a%20b"));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_EQ(AttrOf(app, "derived", "href"), "#a%2520b");
+  EXPECT_EQ(AttrOf(app, "r", "fill"), "url(#a%2520b)");
+  EXPECT_EQ(AttrOf(app, "r", "stroke"), "url('#a%2520b')");
+
+  // Every reference still names the gradient, so another rename finds all of them.
+  EXPECT_TRUE(app.renameSelectedElement("g2"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(AttrOf(app, "derived", "href"), "#g2");
+  EXPECT_EQ(AttrOf(app, "r", "fill"), "url(#g2)");
+  EXPECT_EQ(AttrOf(app, "r", "stroke"), "url('#g2')");
+}
+
 TEST(EditorAppRenameTest, RenameRepointsXlinkHrefAndKeepsItsPrefix) {
   constexpr std::string_view kXlinkDoc =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"

@@ -40,6 +40,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "embed_resources/BootstrapIcons.h"
 #include "embed_resources/EditorIcons.h"
@@ -2333,7 +2334,7 @@ bool SidebarPresenter::renderDocumentMarkerChoices(const StrokeRenderContext& co
   ImGui::SeparatorText("Document markers");
   bool changed = false;
   for (const std::string& id : inspectorSnapshot_.markerIds) {
-    const std::string reference = "url(#" + id + ")";
+    const std::string reference = "url(" + svg::Reference::UrlForId(id).str() + ")";
     if (ImGui::Selectable(id.c_str(), current == reference) && context.canMutate) {
       changed =
           applyStyleProperty(*context.app, property, reference, "Change stroke marker") || changed;

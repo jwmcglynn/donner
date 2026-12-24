@@ -298,6 +298,17 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "motion_authoring_tests",
+    srcs = ["MotionAuthoring_tests.cc"],
+    deps = [
+        "//donner/editor:editor_app",
+        "//donner/editor:motion_authoring",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "motion_kinematics_tests",
     srcs = ["MotionKinematics_tests.cc"],
     deps = [

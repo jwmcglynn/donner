@@ -29,6 +29,10 @@ std::optional<ResolvedReference> ResolveAttachedFragment(Registry& registry,
 
 }  // namespace
 
+RcString Reference::UrlForId(std::string_view id) {
+  return RcString("#" + EncodeUrlFragment(id));
+}
+
 RcString Reference::url() const {
   return StripUrlWhitespace(href);
 }

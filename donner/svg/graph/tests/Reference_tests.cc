@@ -94,6 +94,15 @@ TEST(ReferenceTest, FragmentIsDecodedOnce) {
   EXPECT_EQ(Reference("#%ED%A0%80").decodedFragment(), "");
 }
 
+TEST(ReferenceTest, UrlForIdNamesTheId) {
+  EXPECT_EQ(Reference::UrlForId("a"), "#a");
+  EXPECT_EQ(Reference::UrlForId("a%20b"), "#a%2520b");
+  for (const std::string_view id :
+       {"a", " a ", "a%20b", "a%2520b", "%%41", "%4%41", "50%", "a\tb\n", "\xC3\xA9", "a#b"}) {
+    EXPECT_EQ(Reference(Reference::UrlForId(id)).decodedFragment(), id);
+  }
+}
+
 TEST(ReferenceTest, RejectsOversizedNullAndInvalidUtf8RepresentationsBeforeLookup) {
   EXPECT_FALSE(Reference(RcString(std::string(Reference::kMaximumHrefBytes + 1, 'a')))
                    .hasSafeRepresentation());
