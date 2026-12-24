@@ -224,6 +224,7 @@ donner_cc_library(
         "//donner/svg/components/shape:shape_system_headers",
         "//donner/svg/components/shape:stroke_geometry_headers",
         "//donner/svg/components/style:selector_dependency_summary",
+        "//donner/svg/components/style:style_ancestor_filter",
         "//donner/svg/components/style:style_system_headers",
         "//donner/svg/components/text:text_content_projection",
         "//donner/svg/components/text:text_element_headers",

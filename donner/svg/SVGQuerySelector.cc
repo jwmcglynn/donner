@@ -1,11 +1,15 @@
 #include "donner/svg/SVGQuerySelector.h"
 
 #include "donner/base/SmallVector.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/style/SelectorContent.h"
+#include "donner/svg/components/style/StyleElementView.h"
 
 namespace donner::svg::details {
 namespace {
@@ -15,14 +19,116 @@ public:
   explicit TraversalElement(EntityHandle handle) : SVGElement(handle) {}
 };
 
-/// Whether \p entity is an element that light-tree traversal visits. Shadow tree roots are
-/// excluded; the shadow-root check is defense in depth, since real shadow entities have no element
-/// type.
-bool IsTraversableElement(Registry& registry, Entity entity) {
+/// Whether \p entity is an element that light-tree traversal visits, using the same definition of
+/// an element as the style cascade. Shadow tree roots are excluded.
+bool IsTraversableElement(const Registry& registry, Entity entity) {
   return entity != entt::null && registry.valid(entity) &&
-         registry.all_of<components::ElementTypeComponent>(entity) &&
-         !registry.all_of<components::ShadowTreeRootComponent>(entity);
+         !registry.all_of<components::ShadowTreeRootComponent>(entity) &&
+         components::IsSelectorElement(registry, entity);
 }
+
+/// Whether \p entity, which must be a traversable element, can be returned as an \ref SVGElement.
+/// Elements inserted through the raw XML API have no SVG element type and cannot.
+bool HasElementType(const Registry& registry, Entity entity) {
+  return registry.all_of<components::ElementTypeComponent>(entity);
+}
+
+/**
+ * An element of the light tree as selector matching sees it. Unlike \ref SVGElement, it can also be
+ * an element without an SVG element type, so that those count as parents and siblings. Valid only
+ * while the caller holds document access.
+ */
+class QueryElement {
+public:
+  QueryElement(const Registry& registry, Entity entity) : registry_(&registry), entity_(entity) {}
+
+  bool operator==(const QueryElement& other) const { return entity_ == other.entity_; }
+
+  std::optional<QueryElement> parentElement() const {
+    const Entity parent = tree(entity_).parent();
+    return IsTraversableElement(*registry_, parent)
+               ? std::make_optional(QueryElement(*registry_, parent))
+               : std::nullopt;
+  }
+
+  std::optional<QueryElement> firstChild(css::SelectorTraversalBudget* budget = nullptr) const {
+    return findElement(tree(entity_).firstChild(), /*forward=*/true, budget);
+  }
+
+  std::optional<QueryElement> lastChild(css::SelectorTraversalBudget* budget = nullptr) const {
+    return findElement(tree(entity_).lastChild(), /*forward=*/false, budget);
+  }
+
+  std::optional<QueryElement> previousSibling(
+      css::SelectorTraversalBudget* budget = nullptr) const {
+    return findElement(tree(entity_).previousSibling(), /*forward=*/false, budget);
+  }
+
+  std::optional<QueryElement> nextSibling(css::SelectorTraversalBudget* budget = nullptr) const {
+    return findElement(tree(entity_).nextSibling(), /*forward=*/true, budget);
+  }
+
+  bool isEmptyForSelector(css::SelectorTraversalBudget* budget) const {
+    return components::IsSelectorEmpty(*registry_, entity_, budget);
+  }
+
+  const xml::XMLQualifiedName& tagName() const { return tree(entity_).tagName(); }
+
+  bool isKnownType() const {
+    const auto* type = registry_->try_get<components::ElementTypeComponent>(entity_);
+    return type != nullptr && type->type() != ElementType::Unknown;
+  }
+
+  RcString id() const {
+    const auto* component = registry_->try_get<components::IdComponent>(entity_);
+    return component != nullptr ? component->id() : RcString();
+  }
+
+  RcString className() const {
+    const auto* component = registry_->try_get<components::ClassComponent>(entity_);
+    return component != nullptr ? component->className : RcString();
+  }
+
+  std::optional<RcString> getAttribute(const xml::XMLQualifiedNameRef& name) const {
+    const auto* attributes = this->attributes();
+    return attributes != nullptr ? attributes->getAttribute(name) : std::nullopt;
+  }
+
+  SmallVector<xml::XMLQualifiedNameRef, 1> findMatchingAttributes(
+      const xml::XMLQualifiedNameRef& matcher) const {
+    const auto* attributes = this->attributes();
+    return attributes != nullptr ? attributes->findMatchingAttributes(matcher)
+                                 : SmallVector<xml::XMLQualifiedNameRef, 1>();
+  }
+
+private:
+  const donner::components::TreeComponent& tree(Entity entity) const {
+    return registry_->get<donner::components::TreeComponent>(entity);
+  }
+
+  const donner::components::AttributesComponent* attributes() const {
+    return registry_->try_get<donner::components::AttributesComponent>(entity_);
+  }
+
+  /// The first element at or after \p target in the given direction. Each other node that is
+  /// skipped is charged to \p budget.
+  std::optional<QueryElement> findElement(Entity target, bool forward,
+                                          css::SelectorTraversalBudget* budget) const {
+    while (target != entt::null) {
+      if (IsTraversableElement(*registry_, target)) {
+        return QueryElement(*registry_, target);
+      }
+      if (budget != nullptr && !budget->consume()) {
+        return std::nullopt;
+      }
+      target = forward ? tree(target).nextSibling() : tree(target).previousSibling();
+    }
+    return std::nullopt;
+  }
+
+  const Registry* registry_;
+  Entity entity_;
+};
 
 bool PushTraversalChildrenReverse(EntityHandle element, SmallVector<Entity, 16>& stack,
                                   css::SelectorTraversalBudget& traversalBudget) {
@@ -43,21 +149,21 @@ bool PushTraversalChildrenReverse(EntityHandle element, SmallVector<Entity, 16>&
 enum class VisitResult { Continue, Stop };
 
 /**
- * Call \p visit for each descendant of \p root that matches \p selector, in document order,
- * until it returns \ref VisitResult::Stop. `:scope` is bound to \p root, and one traversal
- * budget is shared across every candidate.
+ * Call \p visit for each descendant of \p root that has an SVG element type and matches
+ * \p selector, in document order, until it returns \ref VisitResult::Stop. `:scope` is bound to
+ * \p root, and one traversal budget is shared across every candidate.
  *
  * @return false if the traversal budget was exhausted before the search finished.
  */
 template <typename Visitor>
 bool VisitMatchingDescendants(const css::Selector& selector, EntityHandle root,
                               css::SelectorTraversalBudget& traversalBudget, Visitor&& visit) {
-  css::SelectorMatchOptions<SVGElement> options;
-  TraversalElement scope(root);
+  Registry& registry = *root.registry();
+  const QueryElement scope(registry, root.entity());
+  css::SelectorMatchOptions<QueryElement> options;
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
 
-  Registry& registry = *root.registry();
   SmallVector<Entity, 16> stack;
   if (!PushTraversalChildrenReverse(root, stack, traversalBudget)) {
     return false;
@@ -66,14 +172,15 @@ bool VisitMatchingDescendants(const css::Selector& selector, EntityHandle root,
     EntityHandle childHandle(registry, stack[stack.size() - 1]);
     stack.pop_back();
 
-    TraversalElement childElement(childHandle);
-    const SVGElement& childElementBase = childElement;
-    const css::SelectorMatchResult result = selector.matches(childElementBase, options);
-    if (traversalBudget.rejected()) {
-      return false;
-    }
-    if (result.matched && visit(childElementBase) == VisitResult::Stop) {
-      return true;
+    if (HasElementType(registry, childHandle.entity())) {
+      const css::SelectorMatchResult result =
+          selector.matches(QueryElement(registry, childHandle.entity()), options);
+      if (traversalBudget.rejected()) {
+        return false;
+      }
+      if (result.matched && visit(TraversalElement(childHandle)) == VisitResult::Stop) {
+        return true;
+      }
     }
 
     if (!PushTraversalChildrenReverse(childHandle, stack, traversalBudget)) {
@@ -128,15 +235,14 @@ bool MatchesSelector(const css::Selector& selector, EntityHandle element) {
 
 bool MatchesSelector(const css::Selector& selector, EntityHandle element,
                      css::SelectorTraversalBudget& traversalBudget) {
-  css::SelectorMatchOptions<SVGElement> options;
-  TraversalElement scope(element);
+  const QueryElement scope(*element.registry(), element.entity());
+  css::SelectorMatchOptions<QueryElement> options;
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
   // The element is both the candidate and the scoping root, so a subject `:scope` matches it.
   options.allowScopeOnlyMatch = true;
 
-  const SVGElement& target = scope;
-  const css::SelectorMatchResult result = selector.matches(target, options);
+  const css::SelectorMatchResult result = selector.matches(scope, options);
   return result.matched && !traversalBudget.rejected();
 }
 
@@ -147,8 +253,8 @@ std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHan
 
 std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element,
                                         css::SelectorTraversalBudget& traversalBudget) {
-  css::SelectorMatchOptions<SVGElement> options;
-  TraversalElement scope(element);
+  const QueryElement scope(*element.registry(), element.entity());
+  css::SelectorMatchOptions<QueryElement> options;
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
   // The first candidate is the scoping root, so a subject `:scope` matches it.
@@ -161,14 +267,16 @@ std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHan
       return std::nullopt;
     }
 
-    TraversalElement candidate(EntityHandle(registry, current));
-    const SVGElement& candidateBase = candidate;
-    const css::SelectorMatchResult result = selector.matches(candidateBase, options);
+    if (!HasElementType(registry, current)) {
+      continue;
+    }
+    const css::SelectorMatchResult result =
+        selector.matches(QueryElement(registry, current), options);
     if (traversalBudget.rejected()) {
       return std::nullopt;
     }
     if (result.matched) {
-      return candidate;
+      return TraversalElement(EntityHandle(registry, current));
     }
   }
 
@@ -188,7 +296,7 @@ std::optional<SVGElement> FindElementById(std::string_view id, EntityHandle root
     stack.pop_back();
 
     if (const auto* idComponent = registry.try_get<components::IdComponent>(entity);
-        idComponent != nullptr && idComponent->id() == id) {
+        idComponent != nullptr && idComponent->id() == id && HasElementType(registry, entity)) {
       return TraversalElement(EntityHandle(registry, entity));
     }
 
