@@ -390,9 +390,9 @@ public:
                                          ParseWarningSink& warningSink);
 
   /**
-   * Sizes the instances of the `<use>` elements inside a shadow tree, from the outermost to the
-   * innermost, because the size of one can depend on that of the instance around it. Their styles
-   * must be computed first.
+   * Sizes the instances of the `<use>` elements inside a shadow tree, and the other elements in it
+   * that have a size or position. This goes from the outermost to the innermost, because
+   * percentages can refer to an instance or `<svg>` further out. The styles must be computed first.
    *
    * @param registry ECS registry.
    * @param shadowEntities Entities of the shadow tree in tree order, starting with its root.

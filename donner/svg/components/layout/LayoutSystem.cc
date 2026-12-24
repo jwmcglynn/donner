@@ -232,7 +232,7 @@ bool AppliesToInstanceSize(std::string_view name, const parser::UnparsedProperty
  * `y` of an `<svg>` apply too.
  *
  * A shadow entity has no computed style while its tree is being built, so values from the style are
- * left out until \ref ResizeInstances.
+ * left out until \ref SizeShadowTrees.
  */
 SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHandle occurrence) {
   SizedElementProperties properties =
@@ -1653,35 +1653,28 @@ bool TransformUsesFontMetrics(const TransformComponent& transform,
   return origin.x.usesFontMetricUnit() || origin.y.usesFontMetricUnit();
 }
 
-void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& registry,
-                                    ParseWarningSink& warningSink) {
-  for (auto view = registry.view<ShadowEntityComponent, ComputedStyleComponent>();
-       auto entity : view) {
-    if (registry.all_of<ComputedShadowSizedElementComponent>(entity)) {
-      continue;
-    }
-    auto [shadow, style] = view.get(entity);
-    if (!style.properties()) {
-      continue;
-    }
-    if (!registry.all_of<SizedElementComponent>(shadow.lightEntity)) {
-      continue;
-    }
-    const EntityHandle handle(registry, entity);
-    const FontMetrics fontMetrics = LayoutSystem::resolveFontMetrics(
-        registry, entity, Box2d(),
-        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, shadow.lightEntity),
-                                    style));
-    layoutSystem.createComputedSizedElementComponentWithStyle(handle, style, fontMetrics,
-                                                              warningSink);
+/// Sizes \p entity, a copy in a shadow tree, unless it is an instance that a `<use>` sizes.
+void SizeShadowElement(LayoutSystem& layoutSystem, Registry& registry, Entity entity,
+                       ParseWarningSink& warningSink) {
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
+  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+  if (!shadow || !style || !style->properties() ||
+      registry.all_of<ComputedShadowSizedElementComponent>(entity) ||
+      !registry.all_of<SizedElementComponent>(shadow->lightEntity)) {
+    return;
   }
+  const FontMetrics fontMetrics = LayoutSystem::resolveFontMetrics(
+      registry, entity, Box2d(),
+      SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, shadow->lightEntity),
+                                  *style));
+  layoutSystem.createComputedSizedElementComponentWithStyle(EntityHandle(registry, entity), *style,
+                                                            fontMetrics, warningSink);
 }
 
 /// Size the `<use>` instances again. They were first sized when their shadow trees were created,
-/// which can be before the fonts are loaded and is always before the instances have styles. Instances
-/// inside another one or in an offscreen branch follow, because their percentages can refer to one of
-/// these.
-void ResizeInstances(LayoutSystem& layoutSystem, Registry& registry,
+/// which can be before the fonts are loaded and is always before the instances have styles. The
+/// content of all shadow trees follows, because its percentages can refer to one of these.
+void SizeShadowTrees(LayoutSystem& layoutSystem, Registry& registry,
                      ParseWarningSink& warningSink) {
   for (const auto& [entity, root, shadow, sized] :
        registry
@@ -1739,8 +1732,7 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
-  ResizeInstances(*this, registry, warningSink);
-  InstantiateShadowSizedElements(*this, registry, warningSink);
+  SizeShadowTrees(*this, registry, warningSink);
 
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
        auto entity : view) {
@@ -2144,7 +2136,7 @@ void LayoutSystem::sizeNestedUseInstances(Registry& registry,
                                           std::span<const Entity> shadowEntities,
                                           ParseWarningSink& warningSink) {
   registry.remove<ComputedViewBoxComponent>(shadowEntities.begin(), shadowEntities.end());
-  // An instance comes before the ones inside it, whose percentages refer to it.
+  // An element comes before the ones inside it, whose percentages can refer to it.
   for (const Entity entity : shadowEntities) {
     const auto* root = registry.try_get<ShadowTreeRootComponent>(entity);
     // The source of the first entity is the host of the branch, whose size does not apply to it.
@@ -2154,6 +2146,7 @@ void LayoutSystem::sizeNestedUseInstances(Registry& registry,
                                         registry.get<ShadowEntityComponent>(entity).lightEntity,
                                         ShadowBranchType::Main, warningSink);
     }
+    SizeShadowElement(*this, registry, entity, warningSink);
   }
 }
 
