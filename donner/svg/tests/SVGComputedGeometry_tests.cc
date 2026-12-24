@@ -178,6 +178,58 @@ TEST(SVGComputedGeometryTests, ImageWorldBoundsFollowTheFontSizeAfterADraw) {
   EXPECT_THAT(image.worldBounds(), Optional(Eq(Box2d::FromXYWH(0, 0, 20, 1))));
 }
 
+/// A `<use>` instance is first sized before the first render loads the fonts.
+TEST(SVGComputedGeometryTests, InstanceInFontUnitsHasTheSameSizeInEveryOrder) {
+  constexpr std::string_view kContents[] = {
+      R"svg(<symbol id="s"><rect width="100%" height="10"/></symbol>
+            <svg width="10ex" height="30"><use id="a" href="#s" width="50%" height="10"/></svg>)svg",
+      R"svg(<symbol id="s"><rect width="100%" height="10"/></symbol>
+            <use id="a" href="#s" width="5ex" height="10"/>)svg",
+      R"svg(<symbol id="s"><rect width="100%" height="10"/></symbol>
+            <use id="a" href="#s" width="calc(4ex + 1ex)" height="10"/>)svg",
+      R"svg(<symbol id="s"><rect width="100%" height="10"/></symbol>
+            <use id="a" href="#s" width="var(--w)" height="10" style="--w: calc(4ex + 1ex)"/>)svg",
+      R"svg(<symbol id="s" width="5ex" height="10"><rect width="100%" height="10"/></symbol>
+            <use id="a" href="#s"/>)svg",
+      R"svg(<defs><svg id="s" width="5ex" height="10"><rect width="100%" height="10"/></svg></defs>
+            <use id="a" href="#s"/>)svg",
+  };
+  for (const std::string_view content : kContents) {
+    SCOPED_TRACE(content);
+    const std::string withReference =
+        std::string(content) + R"svg(<rect id="reference" width="5ex" height="1"/>)svg";
+    SVGDocument drawnFirst = ParseDocument(withReference);
+    Renderer().draw(drawnFirst);
+    const double expected = RectWidth(drawnFirst, "#reference");
+    EXPECT_THAT(expected, testing::Not(testing::DoubleNear(50, 0.5)))
+        << "The font has the x-height of the fallback, so this test cannot fail";
+    EXPECT_THAT(Query<SVGGraphicsElement>(drawnFirst, "#a").getBBox().width(),
+                testing::DoubleNear(expected, 1e-3));
+
+    SVGDocument fontsFirst = ParseDocument(withReference);
+    (void)RectWidth(fontsFirst, "#reference");
+    Renderer().draw(fontsFirst);
+    EXPECT_THAT(Query<SVGGraphicsElement>(fontsFirst, "#a").getBBox().width(),
+                testing::DoubleNear(expected, 1e-3));
+
+    // Each size is relative to the font size, so half the font size gives half the size.
+    drawnFirst.svgElement().setAttribute("font-size", "10");
+    Renderer().draw(drawnFirst);
+    EXPECT_THAT(Query<SVGGraphicsElement>(drawnFirst, "#a").getBBox().width(),
+                testing::DoubleNear(expected / 2, 1e-3));
+  }
+}
+
+TEST(SVGComputedGeometryTests, NestedViewportFollowsAFontSizeEditInTheNextDraw) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg width="4em" height="30"><rect id="a" width="50%" height="1"/></svg>)svg");
+  Renderer().draw(document);
+  EXPECT_THAT(RectWidth(document, "#a"), testing::DoubleNear(40, 1e-3));
+  document.svgElement().setAttribute("font-size", "10");
+  Renderer().draw(document);
+  EXPECT_THAT(RectWidth(document, "#a"), testing::DoubleNear(20, 1e-3));
+}
+
 TEST(SVGComputedGeometryTests, RectSizedOnlyByCssHasASpline) {
   SVGDocument document = ParseDocument(R"svg(<rect id="a" style="width: 40px; height: 5px"/>)svg");
   EXPECT_THAT(RectWidth(document, "#a"), testing::DoubleNear(40, 1e-6));
