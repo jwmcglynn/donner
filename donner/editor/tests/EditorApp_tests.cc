@@ -3399,15 +3399,15 @@ TEST(EditorAppRenameTest, RenameRepointsPercentEncodedReferences) {
       <rect id="r" fill="url(#a%20b)" stroke="url(' #a%20b ')" width="10" height="10"/>
       <rect id="other" fill="url(#a%2520b)" width="10" height="10"/></svg>)svg"));
   const auto gradient = app.document().document().querySelector("linearGradient");
-  ASSERT_TRUE(gradient.has_value());
+  ASSERT_THAT(gradient, testing::Ne(std::nullopt));
   app.setSelection(*gradient);
   EXPECT_TRUE(app.renameSelectedElement("g2"));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_EQ(AttrOf(app, "derived", "href"), " #g2 ");
-  EXPECT_EQ(AttrOf(app, "r", "fill"), "url(#g2)");
-  EXPECT_EQ(AttrOf(app, "r", "stroke"), "url('#g2')");
-  EXPECT_EQ(AttrOf(app, "other", "fill"), "url(#a%2520b)");
+  EXPECT_THAT(AttrOf(app, "derived", "href"), testing::Optional(testing::StrEq(" #g2 ")));
+  EXPECT_THAT(AttrOf(app, "r", "fill"), testing::Optional(testing::StrEq("url(#g2)")));
+  EXPECT_THAT(AttrOf(app, "r", "stroke"), testing::Optional(testing::StrEq("url('#g2')")));
+  EXPECT_THAT(AttrOf(app, "other", "fill"), testing::Optional(testing::StrEq("url(#a%2520b)")));
 }
 
 TEST(EditorAppRenameTest, RenameToAnIdWithAnEscapeKeepsReferencesResolving) {
@@ -3420,16 +3420,16 @@ TEST(EditorAppRenameTest, RenameToAnIdWithAnEscapeKeepsReferencesResolving) {
   EXPECT_TRUE(app.renameSelectedElement("a%20b"));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_EQ(AttrOf(app, "derived", "href"), "#a%2520b");
-  EXPECT_EQ(AttrOf(app, "r", "fill"), "url(#a%2520b)");
-  EXPECT_EQ(AttrOf(app, "r", "stroke"), "url('#a%2520b')");
+  EXPECT_THAT(AttrOf(app, "derived", "href"), testing::Optional(testing::StrEq("#a%2520b")));
+  EXPECT_THAT(AttrOf(app, "r", "fill"), testing::Optional(testing::StrEq("url(#a%2520b)")));
+  EXPECT_THAT(AttrOf(app, "r", "stroke"), testing::Optional(testing::StrEq("url('#a%2520b')")));
 
   // Every reference still names the gradient, so another rename finds all of them.
   EXPECT_TRUE(app.renameSelectedElement("g2"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_EQ(AttrOf(app, "derived", "href"), "#g2");
-  EXPECT_EQ(AttrOf(app, "r", "fill"), "url(#g2)");
-  EXPECT_EQ(AttrOf(app, "r", "stroke"), "url('#g2')");
+  EXPECT_THAT(AttrOf(app, "derived", "href"), testing::Optional(testing::StrEq("#g2")));
+  EXPECT_THAT(AttrOf(app, "r", "fill"), testing::Optional(testing::StrEq("url(#g2)")));
+  EXPECT_THAT(AttrOf(app, "r", "stroke"), testing::Optional(testing::StrEq("url('#g2')")));
 }
 
 TEST(EditorAppRenameTest, RenameRepointsXlinkHrefAndKeepsItsPrefix) {

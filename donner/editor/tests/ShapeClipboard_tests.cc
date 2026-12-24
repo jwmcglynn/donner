@@ -574,9 +574,9 @@ TEST(ShapeClipboardCommands, PasteRepairsEncodedAndPaddedReferences) {
   EXPECT_THAT(source, HasSubstr("stroke=\"url('#a%2520b_pasted')\""));
   EXPECT_THAT(source, HasSubstr("href=\"#shape_pasted\""));
   const std::optional<svg::SVGElement> pasted = document.querySelector("#shape_pasted");
-  ASSERT_TRUE(pasted.has_value());
+  ASSERT_THAT(pasted, testing::Ne(std::nullopt));
   const std::optional<RcString> fill = pasted->getAttribute("fill");
-  ASSERT_TRUE(fill.has_value());
+  ASSERT_THAT(fill, testing::Ne(std::nullopt));
   // The space may be written as a CSS escape or in quotes; either way it is not percent-encoded.
   EXPECT_THAT(fill->str(), testing::AllOf(HasSubstr("_pasted"), testing::Not(HasSubstr("%"))));
 }

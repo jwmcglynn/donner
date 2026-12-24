@@ -58,7 +58,7 @@ TEST(ElementDependentsTest, PercentEncodedReferencesCount) {
       <use href="#a%20b"/>
       <use href="#a%2520b"/>
     </svg>)svg";
-  EXPECT_EQ(DependentsOf(kSvg, {"linearGradient"}), Complete(2u));
+  EXPECT_THAT(DependentsOf(kSvg, {"linearGradient"}), testing::Eq(Complete(2u)));
 }
 
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {

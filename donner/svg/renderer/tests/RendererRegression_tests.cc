@@ -26,6 +26,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGFEOffsetElement.h"
@@ -11814,7 +11815,7 @@ TEST_F(RendererRegressionTests, ExternalUrlsAreLoadedWithoutSurroundingWhiteSpac
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
             std::string(body) + "</svg>",
         warnings, parser::SVGParser::Options(), std::move(settings));
-    EXPECT_FALSE(parsed.hasError());
+    EXPECT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
