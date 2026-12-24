@@ -1,5 +1,7 @@
 #include "donner/svg/properties/PropertyParsing.h"
 
+#include <vector>
+
 #include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
@@ -114,6 +116,12 @@ std::optional<RcString> TryGetSingleIdent(std::span<const css::ComponentValue> c
   }
 
   return std::nullopt;
+}
+
+bool IsRollbackKeyword(std::string_view value) {
+  const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(value);
+  const std::optional<RcString> ident = TryGetSingleIdent(TrimWhitespace(components));
+  return ident && (ident->equalsLowercase("revert") || ident->equalsLowercase("revert-layer"));
 }
 
 ParseResult<std::optional<Lengthd>> ParseLengthPercentageOrAuto(

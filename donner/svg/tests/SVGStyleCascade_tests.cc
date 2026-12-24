@@ -1525,6 +1525,46 @@ TEST(SVGStyleCascadeTests, InvalidPresentationAttributeCascade) {
   EXPECT_THAT(fill("#escapedInherit"), Optional(red));
 }
 
+/// `revert` and `revert-layer` leave inheritance, however the keyword is written. Any other value
+/// next to them makes the attribute invalid, which gives the initial value.
+TEST(SVGStyleCascadeTests, RollbackKeywordsInPresentationAttributes) {
+  const PaintServer black(PaintServer::Solid(Color(RGBA(0, 0, 0, 0xFF))));
+  const PaintServer red(PaintServer::Solid(Color(RGBA(0xFF, 0, 0, 0xFF))));
+  struct Case {
+    std::string_view value;
+    const PaintServer& expected;
+  };
+  for (const auto& [value, expected] : {
+           Case{"revert", red},
+           Case{"REVERT", red},
+           Case{" revert\t", red},
+           Case{"revert/**/", red},
+           Case{"/**/revert", red},
+           Case{" /* a */ Revert /* b */ ", red},
+           Case{R"(\72 evert)", red},
+           Case{"revert-layer", red},
+           Case{"Revert-LAYER", red},
+           Case{" revert-layer ", red},
+           Case{"revert-layer/**/", red},
+           Case{"/**/revert-layer", red},
+           Case{R"(revert\2dlayer)", red},
+           Case{"revert red", black},
+           Case{"revert/**/red", black},
+           Case{"revert/**/-layer", black},
+           Case{"revert revert-layer", black},
+       }) {
+    SCOPED_TRACE(value);
+    SVGDocument document =
+        instantiateSubtree(R"(<g fill="red"><rect id="parsed" fill=")" + std::string(value) +
+                           R"("/><rect id="edited" fill="blue"/></g>)");
+    SVGElement edited = document.querySelector("#edited").value();
+    edited.setAttribute("fill", value);
+    EXPECT_THAT(document.querySelector("#parsed").value().getComputedStyle().fill.get(),
+                Optional(expected));
+    EXPECT_THAT(edited.getComputedStyle().fill.get(), Optional(expected));
+  }
+}
+
 // The user agent sheet hides the overflow of a nested `<svg>`; SVG 2 uses this case as its example.
 TEST(SVGStyleCascadeTests, InvalidPresentationAttributeOverridesUserAgentSheet) {
   SVGDocument document = instantiateSubtree(R"svg(

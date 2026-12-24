@@ -1251,14 +1251,6 @@ namespace {
   }
 }
 
-/// Whether \p value is a keyword that rolls the attribute's own declaration back, which leaves the
-/// property as if the attribute were absent. The property parsers do not support these keywords.
-bool IsRollbackKeyword(std::string_view value) {
-  const std::string_view trimmed = StringUtils::TrimCssWhitespace(value);
-  return StringUtils::EqualsLowercase(trimmed, std::string_view("revert")) ||
-         StringUtils::EqualsLowercase(trimmed, std::string_view("revert-layer"));
-}
-
 bool RemoveTypedPresentationAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
   return RemoveLineCoordinateAttribute(handle, name) || RemoveConvolveOrderAttribute(handle, name);
 }
@@ -1286,7 +1278,7 @@ void SVGElement::setInvalidPresentationAttribute(std::string_view name, std::str
                                                  StyleEditRouter route) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  if (!IsRollbackKeyword(value) ||
+  if (!parser::IsRollbackKeyword(value) ||
       !RemovePresentationDeclaration(handle_, access, type(), name, route)) {
     auto applied = trySetPresentationAttributeWithRouter(name, value, route, nullptr,
                                                          PresentationValue::Initial);
