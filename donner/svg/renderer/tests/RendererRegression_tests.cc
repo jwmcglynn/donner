@@ -10100,6 +10100,55 @@ TEST_F(RendererRegressionTests, PatternTileContentIsNotCulledAgainstTheCanvas) {
   }
 }
 
+/// A pattern tile of `size` user units in a drawing that shows `view` by `view` user units.
+struct LargePatternTileCase {
+  std::string name;
+  int size;
+  int view;
+};
+
+// A tile larger than the raster limit is drawn, at a lower resolution if it is also that large on
+// the device.
+TEST_F(RendererRegressionTests, LargePatternTilesAreDrawn) {
+  const std::vector<LargePatternTileCase> cases = {
+      {"below_the_limit", 2040, 6000},         {"small_on_the_device", 2050, 6000},
+      {"one_tile_fills_the_view", 6000, 6000}, {"large_on_the_device", 3000, 60},
+      {"far_over_the_limit", 100000, 60},
+  };
+  const auto draw = [](const LargePatternTileCase& testCase, std::string_view content,
+                       std::string_view fill, RendererBackend backend) {
+    const std::string size = std::to_string(testCase.size);
+    const std::string view = std::to_string(testCase.view);
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60' viewBox='0 0 " + view +
+        " " + view + "'><pattern id='p' patternUnits='userSpaceOnUse' width='" + size +
+        "' height='" + size + "'>" + std::string(content) + "</pattern><rect width='" + view +
+        "' height='" + view + "' fill='" + std::string(fill) + "'/></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const LargePatternTileCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase, "", "green", backend);
+      AssertVisibleFixture(expected, "large_pattern_tile_expected");
+      editor::tests::CompareBitmapToBitmap(
+          draw(testCase, "<rect width='100000' height='100000' fill='green'/>", "url(#p) red",
+               backend),
+          expected, "large_pattern_tile_" + testCase.name,
+          editor::tests::PixelmatchIdentityParams());
+    }
+
+    // The content keeps its place in a tile with a lower resolution.
+    const RendererBitmap halves = draw({"halves", 3000, 60},
+                                       "<rect width='30' height='60' fill='green'/>"
+                                       "<rect x='30' width='30' height='60' fill='blue'/>",
+                                       "url(#p) red", backend);
+    EXPECT_THAT(PixelAt(halves, 26, 30), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(halves, 34, 30), testing::ElementsAre(0, 0, 255, 255));
+  }
+}
+
 // SVG 2 section 9.6.2: `path-length` CSS property overrides `pathLength` by cascade (including
 // `none`), percentage dash lengths are unaffected by pathLength, `pathLength="0"` stays distinct
 // from `none`, and `<textPath>` calibrates non-percentage `startOffset` against `path-length`.

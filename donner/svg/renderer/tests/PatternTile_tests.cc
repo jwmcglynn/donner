@@ -84,10 +84,6 @@ TEST(PatternTile, RasterMetricsRejectUnsafeDimensionsAndTransforms) {
   EXPECT_FALSE(
       ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 1.0, kInfinity), identity));
   EXPECT_FALSE(ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 1.0, kNaN), identity));
-  EXPECT_FALSE(ComputePatternTileRasterMetrics(
-      Box2d::FromXYWH(0.0, 0.0, kMaxPatternTileRasterDimension / 2.0 + 1.0, 1.0), identity));
-  EXPECT_FALSE(ComputePatternTileRasterMetrics(
-      Box2d::FromXYWH(0.0, 0.0, 1.0, kMaxPatternTileRasterDimension / 2.0 + 1.0), identity));
   EXPECT_FALSE(ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 1.0, 1.0),
                                                Transform2d::Scale(0.0, 1.0)));
   EXPECT_FALSE(ComputePatternTileRasterMetrics(
@@ -115,6 +111,30 @@ TEST(PatternTile, RasterMetricsAcceptMaximumBoundedAllocation) {
   ASSERT_TRUE(metrics.has_value());
   EXPECT_EQ(metrics->pixelWidth, kMaxPatternTileRasterDimension);
   EXPECT_EQ(metrics->pixelHeight, kMaxPatternTileRasterDimension);
+}
+
+// A tile that is large in its own units but small on the device needs only the device's resolution.
+TEST(PatternTile, RasterMetricsOfScaledDownLargeTileFollowTheDevice) {
+  const std::optional<PatternTileRasterMetrics> metrics = ComputePatternTileRasterMetrics(
+      Box2d::FromXYWH(0.0, 0.0, 5000.0, 100.0), Transform2d::Scale(0.01));
+
+  ASSERT_TRUE(metrics.has_value());
+  EXPECT_EQ(metrics->pixelWidth, 100);
+  EXPECT_EQ(metrics->pixelHeight, 200);
+  EXPECT_THAT(metrics->rasterFromPatternScale,
+              Vector2Eq(DoubleNear(0.02, 1e-9), DoubleNear(2.0, 1e-9)));
+}
+
+TEST(PatternTile, RasterMetricsLowerTheResolutionAtTheLimit) {
+  constexpr double kLimit = kMaxPatternTileRasterDimension;
+  const std::optional<PatternTileRasterMetrics> metrics =
+      ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, kLimit * 2.0, 10.0), Transform2d());
+
+  ASSERT_TRUE(metrics.has_value());
+  EXPECT_EQ(metrics->pixelWidth, kMaxPatternTileRasterDimension);
+  EXPECT_EQ(metrics->pixelHeight, 20);
+  EXPECT_THAT(metrics->rasterFromPatternScale,
+              Vector2Eq(DoubleNear(0.5, 1e-9), DoubleNear(2.0, 1e-9)));
 }
 
 }  // namespace

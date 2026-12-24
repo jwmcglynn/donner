@@ -9,7 +9,7 @@
 
 namespace donner::svg {
 
-/// Maximum accepted raster dimension for one pattern-tile axis.
+/// Maximum raster dimension for one pattern-tile axis. Larger tiles get a lower resolution.
 inline constexpr int kMaxPatternTileRasterDimension = 4096;
 
 /**
@@ -24,10 +24,12 @@ struct PatternTileRasterMetrics {
 /**
  * Computes bounded raster dimensions for a logical pattern tile.
  *
+ * The raster has twice the resolution of the device. An axis that would exceed
+ * \ref kMaxPatternTileRasterDimension gets that size instead, at a lower resolution.
+ *
  * @param tileRect Logical pattern tile rectangle.
  * @param deviceFromPattern Transform from logical pattern coordinates to device pixels.
- * @return Raster metrics, or nullopt when an input is non-finite, non-positive, singular, or would
- *     exceed \ref kMaxPatternTileRasterDimension.
+ * @return Raster metrics, or nullopt when an input is non-finite, non-positive or singular.
  */
 std::optional<PatternTileRasterMetrics> ComputePatternTileRasterMetrics(
     const Box2d& tileRect, const Transform2d& deviceFromPattern);

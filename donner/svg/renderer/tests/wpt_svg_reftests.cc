@@ -205,7 +205,6 @@ const std::map<std::string_view, std::string_view>& NotRunnable() {
        "Needs the web-platform-tests server to fill in host names"},
       {"styling/outermost-svg-sizing-viewport-units",
        "The canvas size scales the root, so a root smaller than the viewport fills it"},
-      {"pservers/reftests/pattern-viewbox-01", "The test and its reference are both blank (#3379)"},
       {"text/reftests/text-inline-size-002", "Needs the FreeSans font, which is not vendored"},
       {"text/reftests/text-inline-size-003", "Needs the FreeSans font, which is not vendored"},
       {"text/reftests/text-inline-size-005", "Needs the FreeSans font, which is not vendored"},

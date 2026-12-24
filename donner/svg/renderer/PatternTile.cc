@@ -15,6 +15,19 @@ bool IsFinite(const Transform2d& transform) {
   return true;
 }
 
+/// Raster size of one tile axis, before rounding up to whole pixels.
+///
+/// @param tileSize Tile size in pattern units.
+/// @param deviceScale Device pixels per pattern unit.
+double RequestedRasterSize(double tileSize, double deviceScale) {
+  constexpr double kPatternSupersampleScale = 2.0;
+  const double deviceSize = tileSize * deviceScale * kPatternSupersampleScale;
+  // A tile that is drawn small keeps the resolution of its own units while that fits.
+  const double size = std::max(deviceSize, tileSize * kPatternSupersampleScale);
+  constexpr double kMaxSize = kMaxPatternTileRasterDimension;
+  return size <= kMaxSize ? size : std::min(deviceSize, kMaxSize);
+}
+
 }  // namespace
 
 std::optional<PatternTileRasterMetrics> ComputePatternTileRasterMetrics(
@@ -28,21 +41,14 @@ std::optional<PatternTileRasterMetrics> ComputePatternTileRasterMetrics(
     return std::nullopt;
   }
 
-  const double scaleX =
-      std::max(1.0, deviceFromPattern.transformVector(Vector2d(1.0, 0.0)).length());
-  const double scaleY =
-      std::max(1.0, deviceFromPattern.transformVector(Vector2d(0.0, 1.0)).length());
-  constexpr double kPatternSupersampleScale = 2.0;
-  const Vector2d requestedRasterFromPatternScale(scaleX * kPatternSupersampleScale,
-                                                 scaleY * kPatternSupersampleScale);
-  const double requestedPixelWidth = tileWidth * requestedRasterFromPatternScale.x;
-  const double requestedPixelHeight = tileHeight * requestedRasterFromPatternScale.y;
-  if (!(requestedPixelWidth > 0.0) || !(requestedPixelHeight > 0.0) ||
-      !std::isfinite(requestedPixelWidth) || !std::isfinite(requestedPixelHeight) ||
-      requestedPixelWidth > kMaxPatternTileRasterDimension ||
-      requestedPixelHeight > kMaxPatternTileRasterDimension) {
+  const double scaleX = deviceFromPattern.transformVector(Vector2d(1.0, 0.0)).length();
+  const double scaleY = deviceFromPattern.transformVector(Vector2d(0.0, 1.0)).length();
+  if (!std::isfinite(tileWidth * scaleX) || !std::isfinite(tileHeight * scaleY)) {
     return std::nullopt;
   }
+
+  const double requestedPixelWidth = RequestedRasterSize(tileWidth, scaleX);
+  const double requestedPixelHeight = RequestedRasterSize(tileHeight, scaleY);
 
   const int pixelWidth = std::max(1, static_cast<int>(std::ceil(requestedPixelWidth)));
   const int pixelHeight = std::max(1, static_cast<int>(std::ceil(requestedPixelHeight)));
