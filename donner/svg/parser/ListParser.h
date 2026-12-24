@@ -31,7 +31,7 @@ concept ListParserItemCallback =
  * An item is one CSS component value (https://www.w3.org/TR/css-syntax-3/#component-value), so:
  * - A function such as `calc(1px + 2px)` is one item.
  * - Items need no separator when CSS reads them as separate tokens, as in `10-5`.
- * - Comments are ignored. An unterminated comment runs to the end of the list.
+ * - Comments are ignored. An unterminated comment between two items runs to the end of the list.
  *
  * Invalid syntax (returns an error):
  * - Empty items (e.g., `item1,,item2`)

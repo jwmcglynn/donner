@@ -251,6 +251,25 @@ TEST(SVGTextElementTests, EscapesAndLargeNumbersInPositioningLists) {
   EXPECT_THAT(positioning.rotateDegrees, testing::ElementsAre(std::numeric_limits<double>::max()));
 }
 
+/// @test An entry nested deeper than the CSS parser allows makes the attribute invalid.
+TEST(SVGTextElementTests, NestingLimitInPositioningLists) {
+  const auto parseX = [](int depth) {
+    std::string value;
+    for (int i = 0; i < depth; ++i) {
+      value += "calc(";
+    }
+    value += "4" + std::string(depth, ')') + " 5";
+    SVGDocument document = instantiateSubtree("<text id=\"target\" x=\"" + value + "\">ABC</text>");
+    return document.querySelector("#target")
+        ->entityHandle()
+        .get<components::TextPositioningComponent>()
+        .x;
+  };
+  EXPECT_THAT(parseX(10), testing::ElementsAre(LengthIs(4.0, Lengthd::Unit::None),
+                                               LengthIs(5.0, Lengthd::Unit::None)));
+  EXPECT_THAT(parseX(70), testing::IsEmpty());
+}
+
 /// @test One invalid entry makes the whole attribute invalid, in parsed markup and after an edit.
 TEST(SVGTextElementTests, InvalidEntryInvalidatesPositioningList) {
   for (const std::string_view element : {"text", "tspan", "a", "textPath"}) {
