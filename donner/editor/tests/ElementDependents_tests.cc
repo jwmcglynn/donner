@@ -78,6 +78,7 @@ TEST(ElementDependentsTest, AnimatedHrefValuesCount) {
       <g id="b"/>
       <use>
         <animate attributeName="href" values="#a; #b "/>
+        <animate attributeName="href" values="#b;#a;#b"/>
         <animate attributeName="xlink:href" from="#b"/>
         <animate attributeName="href" to="#%62"/>
         <animate attributeName="href" by="#b"/>
@@ -87,7 +88,7 @@ TEST(ElementDependentsTest, AnimatedHrefValuesCount) {
         <animate attributeName="href" values="#a;other.svg#b"/>
       </use>
     </svg>)svg";
-  EXPECT_THAT(DependentsOf(kSvg, {"#b"}), testing::Eq(Complete(5u)));
+  EXPECT_THAT(DependentsOf(kSvg, {"#b"}), testing::Eq(Complete(6u)));
 }
 
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {

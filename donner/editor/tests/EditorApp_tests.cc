@@ -3344,6 +3344,27 @@ TEST(EditorAppReorderTest, SendToBackKeepsChildInGroupReferencedByEscapedUrl) {
   EXPECT_THAT(ParentIdOf(app, "b1"), ::testing::Optional(std::string("gB")));
 }
 
+TEST(EditorAppReorderTest, ArrangeKeepsChildInGroupThatAnAnimationNames) {
+  for (const auto& [id, order] : {std::pair("b1", EditorApp::ZOrder::SendToBack),
+                                  std::pair("a1", EditorApp::ZOrder::BringToFront)}) {
+    SCOPED_TRACE(id);
+    EditorApp app;
+    ASSERT_THAT(app.loadFromString(
+                    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <g id="gA"><rect id="a0" width="10" height="10"/><rect id="a1" width="10" height="10"/></g>
+         <g id="gB"><rect id="b1" width="10" height="10"/><rect id="b2" width="10" height="10"/></g>
+         <defs><use><animate attributeName="href" values="#gA;#gB"/></use></defs>
+       </svg>)svg"),
+                ::testing::IsTrue());
+    const std::optional<std::string> parent = ParentIdOf(app, id);
+    ASSERT_THAT(parent, ::testing::Ne(std::nullopt));
+    SelectById(app, id);
+    app.reorderSelectedElement(order);
+    app.flushFrame();
+    EXPECT_THAT(ParentIdOf(app, id), ::testing::Eq(parent));
+  }
+}
+
 TEST(EditorAppReorderTest, SendToBackLiftsChildWhenGroupIdAppearsOnlyInInlineStyleText) {
   // `#gB` inside an inline-style string or comment is not a reference, so b1 may leave gB.
   EditorApp app;
@@ -4228,6 +4249,13 @@ TEST(EditorAppRenameTest, RenameRepointsAnimatedHrefValues) {
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
   EXPECT_THAT(std::string(app.document().document().source()),
               ::testing::HasSubstr("values=\"#c; #b ;#b;other.svg#b\""));
+
+  for (const std::string_view source : {kExpected, kBefore}) {
+    ASSERT_THAT(app.canUndo(), ::testing::IsTrue());
+    app.undo();
+    ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(source));
+  }
 }
 
 TEST(EditorAppRenameTest, RenameRewritesCssNestingScopeDeclsSupportsSelectorAttrAndCdo) {

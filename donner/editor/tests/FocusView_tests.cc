@@ -2228,6 +2228,40 @@ TEST(FocusViewTest, AnimatedHrefValuesLinkToTheirElements) {
                                              PointForOpeningTagEnd(source, "<g id=\"b\""))}));
 }
 
+TEST(FocusViewTest, AnAnimatedHrefTrackLinksOnceToEachElement) {
+  constexpr std::string_view source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+<defs>
+<g id="b"/>
+</defs>
+<use id="u">
+<animate id="list" attributeName="href" values="#b;#a;#b;#b;#b;#b;#b"/>
+</use>
+</svg>)SVG";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
+  auto& document = app.document().document();
+  EXPECT_THAT(ComputeFocusPartition(document, *document.querySelector("#b")).referenceLinks,
+              ElementsAre(ReferenceLinkIs(PointForNeedleAfter(source, "#b", "values=\""),
+                                          PointForOpeningTagEnd(source, "<g id=\"b\""))));
+}
+
+TEST(FocusViewTest, AnimatedDataUrlsDoNotUseUpTheTraversalWork) {
+  const std::string data = "data:image/png;base64," + std::string(kMaximumFocusTraversalWork, 'A');
+  const std::string source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+<defs><g id="b"/></defs>
+<image><animate attributeName="href" to=")SVG" +
+                             data + R"SVG("/></image>
+<use id="u" href="#b"/>
+</svg>)SVG";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
+  auto& document = app.document().document();
+  const std::array drawing{*document.querySelector("#b")};
+  EXPECT_THAT(
+      FocusElementIds(ComputeReferenceHighlightSummary(document, drawing).referencingElements),
+      ElementsAre("u"));
+}
+
 TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {
   constexpr std::string_view source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
 <defs><linearGradient id="paint"/></defs>

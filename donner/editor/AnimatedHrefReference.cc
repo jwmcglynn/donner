@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <unordered_set>
 
 #include "donner/base/RcString.h"
 #include "donner/svg/graph/Reference.h"
@@ -73,6 +74,14 @@ bool VisitAnimatedHrefReferences(const xml::XMLQualifiedNameRef& name, std::stri
     start = end + 1u;
   }
   return true;
+}
+
+bool VisitAnimatedHrefTargets(const xml::XMLQualifiedNameRef& name, std::string_view value,
+                              const std::function<bool(const AnimatedHrefReference&)>& visit) {
+  std::unordered_set<std::string> seen;
+  return VisitAnimatedHrefReferences(name, value, [&](const AnimatedHrefReference& reference) {
+    return !seen.emplace(reference.id).second || visit(reference);
+  });
 }
 
 std::string AnimatedHrefListEntry(std::string_view url) {

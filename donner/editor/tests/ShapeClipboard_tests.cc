@@ -684,19 +684,18 @@ TEST(ShapeClipboardCommands, PasteRepairsAnimatedHrefValues) {
   EXPECT_THAT(pasted("color", "to"), Optional(RcString("#b")));
 }
 
-TEST(ShapeClipboardCommands, PasteRefusesAnAnimatedHrefToAMissingElement) {
-  constexpr std::string_view kDestination =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg";
-  svg::SVGDocument document = Parse(kDestination);
+TEST(ShapeClipboardCommands, PasteKeepsAnAnimatedHrefToAMissingElement) {
+  svg::SVGDocument document =
+      Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");
   ShapeClipboardPayload payload;
-  payload.svgFragment =
-      R"svg(<use id="u" href="#a"><animate attributeName="href" values="#a;#b"/></use>)svg";
+  payload.svgFragment = R"svg(<g id="a"/>
+    <use id="u" href="#a"><animate id="list" attributeName="href" values="#a;#b"/></use>)svg";
   payload.sourceElementIds = {"u"};
 
-  const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
-  EXPECT_THAT(result.ok, ::testing::IsFalse());
-  EXPECT_THAT(result.error, HasSubstr("#b"));
-  EXPECT_THAT(document.source(), ::testing::Eq(kDestination));
+  ASSERT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto animation = document.querySelector("#list");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted;#b")));
 }
 
 TEST(ShapeClipboardCommands, PasteAcceptsAnimatedHrefTargetsInTheFragment) {

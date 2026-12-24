@@ -425,7 +425,7 @@ void AppendAttributeFragmentReferences(const svg::SVGElement& element,
                                             element, budget);
     } else if (IsAnimatedHrefAttribute(*xmlNode, attrName)) {
       std::ignore =
-          VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
+          VisitAnimatedHrefTargets(attrName, value, [&](const AnimatedHrefReference& reference) {
             return AppendFragmentReference(references, reference.id, element, budget);
           });
     } else if (value.find('(') != std::string_view::npos &&

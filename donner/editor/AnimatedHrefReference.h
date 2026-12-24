@@ -35,6 +35,15 @@ bool IsAnimatedHrefAttribute(const xml::XMLNode& element, const xml::XMLQualifie
 bool VisitAnimatedHrefReferences(const xml::XMLQualifiedNameRef& name, std::string_view value,
                                  const std::function<bool(const AnimatedHrefReference&)>& visit);
 
+/// Visit each id once that \ref VisitAnimatedHrefReferences finds in \p value, at its first
+/// reference. A track that shows a drawing at several keys refers to it once.
+/// @param name Attribute that holds \p value.
+/// @param value Decoded attribute value.
+/// @param visit Callback for each id. It returns false to stop.
+/// @return False if the visitor stopped the walk.
+bool VisitAnimatedHrefTargets(const xml::XMLQualifiedNameRef& name, std::string_view value,
+                              const std::function<bool(const AnimatedHrefReference&)>& visit);
+
 /// \p url as an entry of a `values` list, with each `;` as `%3B`. The result names the same
 /// element.
 std::string AnimatedHrefListEntry(std::string_view url);

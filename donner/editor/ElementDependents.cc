@@ -148,10 +148,16 @@ AttributeReader ReaderFor(const xml::XMLNode& node, const xml::XMLQualifiedNameR
 }
 
 /// Whether @p reader parses @p value. Every CSS reference is a function, so a CSS value without
-/// '(' (path data, for one) is not parsed.
+/// '(' (path data, for one) is not parsed, and neither is an animated `href` without '#'.
 bool ParsesValue(AttributeReader reader, std::string_view value) {
-  return reader != AttributeReader::None &&
-         (reader != AttributeReader::Css || value.find('(') != std::string_view::npos);
+  switch (reader) {
+    case AttributeReader::None: return false;
+    case AttributeReader::Css: return value.find('(') != std::string_view::npos;
+    case AttributeReader::AnimatedHref: return value.find('#') != std::string_view::npos;
+    case AttributeReader::Href:
+    case AttributeReader::Timing: return true;
+  }
+  return true;
 }
 
 /// Visit the ids one attribute names. @return false if @p visit stopped the walk.

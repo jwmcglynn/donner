@@ -443,11 +443,12 @@ void AppendAnimatedHrefReferences(const xml::XMLNode& node, const xml::XMLQualif
                                   std::string_view value,
                                   std::vector<FragmentReference>* references,
                                   FocusTraversalBudget* budget) {
-  if (!IsAnimatedHrefAttribute(node, attr) || (budget && !budget->consume(value.size()))) {
+  if (value.find('#') == std::string_view::npos || !IsAnimatedHrefAttribute(node, attr) ||
+      (budget && !budget->consume(value.size()))) {
     return;
   }
   const CssRangeMap project = AttributeRangeMap(node, attr, budget);
-  VisitAnimatedHrefReferences(attr, value, [&](const AnimatedHrefReference& reference) {
+  VisitAnimatedHrefTargets(attr, value, [&](const AnimatedHrefReference& reference) {
     if (references->size() >= kMaximumFocusReferenceLinks) {
       return false;
     }

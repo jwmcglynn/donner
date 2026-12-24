@@ -746,7 +746,8 @@ void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
       if (!sv.empty()) {
         definedIds.emplace_back(sv);
       }
-    } else {
+    } else if (!IsAnimatedHrefAttribute(node, attrName)) {
+      // An animation may name a missing element; its other values still apply.
       collectAttributeReferences(node, attrName, sv, referencedIds);
     }
   }
