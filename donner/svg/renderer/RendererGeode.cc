@@ -10284,7 +10284,12 @@ void RendererGeode::drawDocument(SVGDocument& document, ParseWarningSink* warnin
   // `on_update<ComputedPathComponent>` signals; otherwise a geometry
   // change between draws would silently leave a stale encode in
   // `GeodePathCacheComponent`.
-  impl_->ensureCacheInvalidationWired(document.registry());
+  {
+    // Held only for this setup: the driver takes the access that the frame needs, for as long as
+    // it needs it.
+    const DocumentWriteAccess access = document.writeAccess();
+    impl_->ensureCacheInvalidationWired(document.registry());
+  }
 
   {
     RendererDriver driver(*this, impl_->verbose, nullptr, nullptr, warningSink);

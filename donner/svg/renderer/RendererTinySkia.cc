@@ -1942,16 +1942,21 @@ void RendererTinySkia::draw(SVGDocument& document, ParseWarningSink& warningSink
 }
 
 void RendererTinySkia::drawDocument(SVGDocument& document, ParseWarningSink* warningSink) {
-  if (retainedSpansEnabled_) {
-    // Connect the geometry-invalidation listener before the driver instantiates the render
-    // tree, so a shape whose outline changed between draws drops its recording before this
-    // frame could replay it.
-    EnsureRetainedSpanInvalidationWired(document.registry());
-  } else {
-    // Retained entries live on the document, not on the renderer that made them, so a renderer
-    // that stops retaining has to hand them back. Otherwise turning retention off leaves the
-    // document holding coverage nothing will ever replay.
-    ClearRetainedSpans(document.registry());
+  {
+    // Held only for this setup: the driver takes the access that the frame needs, for as long as
+    // it needs it.
+    const DocumentWriteAccess access = document.writeAccess();
+    if (retainedSpansEnabled_) {
+      // Connect the geometry-invalidation listener before the driver instantiates the render
+      // tree, so a shape whose outline changed between draws drops its recording before this
+      // frame could replay it.
+      EnsureRetainedSpanInvalidationWired(document.registry());
+    } else {
+      // Retained entries live on the document, not on the renderer that made them, so a renderer
+      // that stops retaining has to hand them back. Otherwise turning retention off leaves the
+      // document holding coverage nothing will ever replay.
+      ClearRetainedSpans(document.registry());
+    }
   }
 
   RendererDriver driver(*this, verbose_, nullptr, nullptr, warningSink);
