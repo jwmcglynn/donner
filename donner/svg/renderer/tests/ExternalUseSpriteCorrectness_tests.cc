@@ -652,6 +652,64 @@ TEST(ExternalUseRetentionTest, SymbolFollowsEachSizeAfterItsContentChanges) {
                InstancesInTwoSizes(R"svg(<rect width="25%" height="8"/>)svg"), "stylesheet");
 }
 
+// Another size costs at most one visit of each element of the symbol, not of the file.
+TEST(ExternalUseRetentionTest, SizeCheckVisitsEachElementOfTheSymbolAtMostOnce) {
+  struct Case {
+    std::string_view label;  ///< Refers to a string literal.
+    std::string_view first;  ///< Refers to a string literal.
+    std::string_view last;   ///< Refers to a string literal.
+    std::uint64_t visitsPerFrame;
+    std::uint64_t rebuildsPerFrame;
+  };
+  constexpr std::string_view kAbsolute = R"svg(<rect width="4" height="8"/>)svg";
+  constexpr std::string_view kPercentage = R"svg(<rect width="50%" height="8"/>)svg";
+  constexpr int kShapes = 200;
+  // The symbol and its shapes. One layout serves both sizes, so only the uses in the other size are
+  // checked, two of four. Without that, each use finds the layout of the one before it.
+  constexpr std::uint64_t kElements = kShapes + 1;
+  constexpr Case kCases[] = {
+      {"absolute", kAbsolute, kAbsolute, 2 * kElements, 0},
+      // The check starts with the last element and stops at the first dependent one it finds.
+      {"first-dependent", kPercentage, kAbsolute, 4 * kElements, 4},
+      {"last-dependent", kAbsolute, kPercentage, 4 * 2, 4},
+  };
+  for (const Case& testCase : kCases) {
+    std::string content(testCase.first);
+    for (int i = 0; i < kShapes - 2; ++i) {
+      content += kAbsolute;
+    }
+    content += testCase.last;
+    // Other elements of the file are not visited.
+    std::string others = "<defs>";
+    for (int i = 0; i < kShapes; ++i) {
+      others += kAbsolute;
+    }
+    others += "</defs>";
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(content, "", others));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    renderer.draw(host->document);
+    const auto counters = [&]() {
+      return SpriteSheetOf(*host)
+          .unsafeRegistry()
+          .ctx()
+          .get<components::RenderTreeState>()
+          .counters;
+    };
+    for (int frame = 1; frame < 3; ++frame) {
+      const auto before = counters();
+      renderer.draw(host->document);
+      const auto after = counters();
+      EXPECT_THAT(after.sizeIndependenceVisits - before.sizeIndependenceVisits,
+                  testing::Eq(testCase.visitsPerFrame))
+          << testCase.label << " frame " << frame;
+      EXPECT_THAT(after.fullRebuilds - before.fullRebuilds, testing::Eq(testCase.rebuildsPerFrame))
+          << testCase.label << " frame " << frame;
+    }
+  }
+}
+
 // Symbols whose layout is not kept between frames are laid out again: more of them than the file
 // retains, a symbol that holds a `<use>`, and one that is used in several sizes.
 TEST(ExternalUseRetentionTest, SymbolsWithoutViewBoxDrawCorrectlyWhenLaidOutAgain) {

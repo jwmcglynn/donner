@@ -418,12 +418,15 @@ bool IsSizeIndependent(const Registry& registry, Entity entity, bool isRoot) {
  * Whether \p root's subtree holds only elements whose layout is known to be the same in every
  * viewport: a `<symbol>` with groups and shapes in absolute lengths. Everything else counts as
  * dependent. The clip and the position of the symbol are read from the viewport for every draw.
+ * Stops at the first dependent element, and visits each one at most once, which is less than the
+ * layout of the whole document that it avoids or precedes.
  */
-bool IsSubtreeSizeIndependent(const Registry& registry, Entity root) {
+bool IsSubtreeSizeIndependent(const Registry& registry, RenderTreeState& renderState, Entity root) {
   std::vector<Entity> pending{root};
   while (!pending.empty()) {
     const Entity entity = pending.back();
     pending.pop_back();
+    ++renderState.counters.sizeIndependenceVisits;
     if (!IsSizeIndependent(registry, entity, entity == root)) {
       return false;
     }
@@ -441,7 +444,7 @@ bool IsSubtreeSizeIndependent(const Registry& registry, Entity root) {
  * every draw in another size, so there is nothing to forget when the content changes; a document
  * with pending changes or animations is laid out again.
  */
-bool KeepsLayoutInViewport(const Registry& registry, const RenderTreeState& renderState,
+bool KeepsLayoutInViewport(const Registry& registry, RenderTreeState& renderState,
                            const RetainedSubtree& subtree, const std::optional<Box2d>& viewport) {
   return subtree.layout && subtree.layout->viewport && viewport &&
          subtree.layout->viewport->topLeft == viewport->topLeft &&
@@ -449,7 +452,7 @@ bool KeepsLayoutInViewport(const Registry& registry, const RenderTreeState& rend
          registry.view<const DirtyFlagsComponent>().empty() &&
          registry.view<const AnimationTimingComponent>().empty() &&
          registry.view<const AnimatedValuesComponent>().empty() &&
-         IsSubtreeSizeIndependent(registry, subtree.root);
+         IsSubtreeSizeIndependent(registry, renderState, subtree.root);
 }
 
 /**
@@ -458,7 +461,7 @@ bool KeepsLayoutInViewport(const Registry& registry, const RenderTreeState& rend
  * content depends on that instead of the viewport. Content in absolute lengths depends on neither.
  */
 void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
-                                      const RenderTreeState& renderState,
+                                      RenderTreeState& renderState,
                                       ExternalUseStyleContext& occurrence,
                                       const std::optional<Box2d>& viewport) {
   const auto entry =
