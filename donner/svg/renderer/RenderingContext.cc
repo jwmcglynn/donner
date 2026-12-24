@@ -10,6 +10,7 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -40,6 +41,7 @@
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
@@ -75,6 +77,8 @@
 #include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
+#include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/CssTransform.h"
@@ -2791,6 +2795,9 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
   }
   registry_.clear<ComputedShadowTreeComponent>();
   ShadowTreeSystem::destroyOrphanedInstances(registry_);
+  // The size of an <svg>, or the <svg> an element is in, may have changed. Shadow trees and layout
+  // read these on demand, so none may be left from the frame before.
+  registry_.clear<ComputedViewBoxComponent>();
   registry_.clear<RenderingInstanceComponent>();
   ClearComputedClipPaths(registry_);
   registry_.clear<FontPaintDependenciesComponent>();
@@ -3850,6 +3857,18 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
   return true;
 }
 
+namespace {
+
+/// Drops the cached text layouts. They depend on the viewport of the text, on the size of the
+/// document and canvas, and on the viewport of a path that the text follows.
+void DropCachedTextLayouts(Registry& registry) {
+  for (const Entity textRoot : registry.view<ComputedTextGeometryComponent>()) {
+    std::ignore = InvalidateTextLayout(EntityHandle(registry, textRoot));
+  }
+}
+
+}  // namespace
+
 bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
                                                      const std::function<bool()>& shouldCancel) {
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
@@ -3859,6 +3878,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       &InstantiateNestedMarkerTrees,
       [](Registry& reg, ParseWarningSink& sink) {
         LayoutSystem().instantiateAllComputedComponents(reg, sink);
+        DropCachedTextLayouts(reg);
       },
       // Shapes are computed before text so that a <textPath> referencing a basic shape, such as a
       // <rect>, finds that shape's equivalent path already attached.
