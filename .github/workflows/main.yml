@@ -299,7 +299,7 @@ jobs:
   # each priority. Admission is bounded in total and, separately, for heavy
   # runs: more concurrent heavy runs saturate the shared cross-platform
   # remote-execution pool and slow every heavy run. Runs with a small affected
-  # selection and no extra suites finish in minutes, so they use the remaining
+  # selection and no heavy extra suite finish in minutes, so they use the remaining
   # slots instead of queueing behind heavy runs.
   linux-self-hosted-turnstile:
     runs-on: ubuntu-26.04
@@ -320,10 +320,10 @@ jobs:
         env:
           PLANNER_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}
           PLANNER_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
-          WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}
-          METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}
-          WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name, 'ci:vm-qualification') }}
-          BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name, 'ci:browser-context-probe') }}
+          SUITE_WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}
+          SUITE_METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}
+          SUITE_WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name, 'ci:vm-qualification') }}
+          SUITE_BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name, 'ci:browser-context-probe') }}
         run: echo "class=$(python3 .github/actions/re-turnstile/admission.py classify)" >> "$GITHUB_OUTPUT"
 
       - name: "Wait for Linux self-hosted lane (RE admission class: ${{ steps.classify.outputs.class }})"
