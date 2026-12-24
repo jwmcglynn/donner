@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <source_location>
 #include <span>
@@ -11615,6 +11616,13 @@ TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
   EXPECT_THAT(withUse.after, testing::Eq(textOnly.after));
 }
 
+/// Accepts any number of changed pixels, for tests that check that a reference draws at all.
+constexpr editor::tests::BitmapGoldenCompareParams kCountChangedPixels{
+    .threshold = 0.0f,
+    .maxMismatchedPixels = std::numeric_limits<int>::max(),
+    .includeAntiAliasing = true,
+};
+
 /// A way to reference an element by URL.
 struct UrlReferenceHost {
   const char* name;
@@ -11710,7 +11718,10 @@ TEST_F(RendererRegressionTests, UrlReferencesIgnoreSurroundingSpaceAndDecodeTheF
       const RendererBitmap resolved = RenderAtTimeZero(WithUrlReference(host, "t", "#t"), backend);
       const RendererBitmap unresolved =
           RenderAtTimeZero(WithUrlReference(host, "t", "#missing"), backend);
-      EXPECT_THAT(IdentityMismatchCount(resolved, unresolved, host.name), testing::Gt(0));
+      int changedPixels = 0;
+      editor::tests::CompareBitmapToBitmap(resolved, unresolved, host.name, kCountChangedPixels,
+                                           &changedPixels);
+      EXPECT_THAT(changedPixels, testing::Gt(0)) << host.name;
       for (const UrlCase& testCase : kCases) {
         const std::string label = std::string(host.name) + "_" + testCase.name;
         SCOPED_TRACE(label);
