@@ -227,7 +227,7 @@ bool SubDocumentAdmission::CollectFilterChildren(Snapshot& snapshot, Registry& r
 }
 
 bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
-                                 std::shared_ptr<Registry> retained) {
+                                 const SVGDocumentHandle& document) {
   if (!snapshot.step() || &registry == snapshot.forbidden) {
     return false;
   }
@@ -238,31 +238,32 @@ bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
     return false;
   }
   const size_t index = snapshot.nodes.size();
-  const auto* payload = registry.ctx().find<ParsedPayloadResourceBudget>();
-  snapshot.nodes.push_back({&registry,
-                            std::move(retained),
-                            &registry.ctx().emplace<SubDocumentAdmissionMemberships>(),
-                            {},
-                            registry.storage<Entity>().size(),
-                            payload ? payload->securityStats().retainedBytes : 0});
-  snapshot.indices.tryEmplace(&registry, index);
   std::vector<SVGDocumentHandle> children;
-  if (!CollectChildren(snapshot, registry, children)) {
-    return false;
-  }
-  for (const auto& child : children) {
-    auto childRegistry = child->sharedRegistry();
+  {
+    // Released before the walk waits for a child: another walk may enter the same documents in the
+    // opposite order.
     std::optional<DocumentWriteAccess> access;
-    // Visit does not read the owner, or a document that this walk already entered. In a cycle, this
-    // thread holds the access of a descendant of that document, so waiting for it could deadlock.
-    if (childRegistry.get() != snapshot.forbidden &&
-        !snapshot.indices.contains(childRegistry.get())) {
-      access.emplace(*child);
+    if (document) {
+      access.emplace(*document);
     }
-    if (!Visit(snapshot, *childRegistry, childRegistry)) {
+    const auto* payload = registry.ctx().find<ParsedPayloadResourceBudget>();
+    snapshot.nodes.push_back({&registry,
+                              document ? document->sharedRegistry() : nullptr,
+                              &registry.ctx().emplace<SubDocumentAdmissionMemberships>(),
+                              {},
+                              registry.storage<Entity>().size(),
+                              payload ? payload->securityStats().retainedBytes : 0});
+    snapshot.indices.tryEmplace(&registry, index);
+    if (!CollectChildren(snapshot, registry, children)) {
       return false;
     }
-    snapshot.nodes[index].children.push_back(snapshot.indices.valueOr(childRegistry.get()));
+  }
+  for (const auto& child : children) {
+    Registry& childRegistry = child->registry();
+    if (!Visit(snapshot, childRegistry, child)) {
+      return false;
+    }
+    snapshot.nodes[index].children.push_back(snapshot.indices.valueOr(&childRegistry));
   }
   snapshot.nodes[index].complete = true;
   snapshot.order.push_back(index);
@@ -559,13 +560,9 @@ bool SubDocumentAdmission::admit(const SVGDocumentHandle& document,
   auto owner = owner_.lock();
   Snapshot snapshot(states);
   snapshot.forbidden = owner ? owner->registry : nullptr;
-  {
-    const DocumentWriteAccess access(*document);
-    auto registry = document->sharedRegistry();
-    if (!Visit(snapshot, *registry, registry)) {
-      Reject(states);
-      return false;
-    }
+  if (!Visit(snapshot, document->registry(), document)) {
+    Reject(states);
+    return false;
   }
   return Apply(snapshot, states, reservation);
 }

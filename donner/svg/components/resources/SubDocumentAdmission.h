@@ -78,7 +78,17 @@ private:
                                     std::vector<SVGDocumentHandle>& children);
   static bool AppendChild(Snapshot& snapshot, const SVGDocumentHandle& child,
                           std::vector<SVGDocumentHandle>& children);
-  static bool Visit(Snapshot& snapshot, Registry& registry, std::shared_ptr<Registry> retained);
+  /**
+   * Add \p registry and the documents that it refers to, directly or not, to \p snapshot. The walk
+   * holds the access of one document at a time, in addition to what the caller holds.
+   *
+   * @param snapshot Documents found so far.
+   * @param registry Registry to add.
+   * @param document Document of \p registry, or null for the cache owner, whose access the caller
+   *   holds.
+   * @return False if the documents form a cycle or exceed a limit.
+   */
+  static bool Visit(Snapshot& snapshot, Registry& registry, const SVGDocumentHandle& document);
   static bool Apply(Snapshot& snapshot,
                     const std::vector<std::shared_ptr<SubDocumentAdmissionState>>& states,
                     Reservation* reservation, SubDocumentAdmissionState* initialRoot = nullptr);

@@ -1015,7 +1015,14 @@ struct SVGDocument::Settings {
   /// donner::svg::ProcessingMode::DynamicInteractive.
   ProcessingMode processingMode = ProcessingMode::DynamicInteractive;
 
-  /// Callback to parse SVG content into sub-documents.
+  /**
+   * Callback to parse SVG content into sub-documents.
+   *
+   * It may return a document that other documents already use. Documents must not refer to each
+   * other in a circle, directly or through others. A thread that draws a document, or refreshes its
+   * fonts, keeps the access of that document while it waits for the access of the documents in it,
+   * so threads that use documents of such a circle can wait for each other forever.
+   */
   SvgParseCallback svgParseCallback;
 
   /// Shared live-memory envelope for this document and parsed external SVG subdocuments.
