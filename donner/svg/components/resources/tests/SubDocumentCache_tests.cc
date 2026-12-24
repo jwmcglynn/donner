@@ -5,9 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <functional>
+#include <latch>
 #include <limits>
+#include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -2106,6 +2110,54 @@ TEST(SubDocumentAdmissionTest, NestedReferenceToTheOwnerIsRejectedWithoutItsAcce
       testing::Eq(std::nullopt));
   EXPECT_THAT(foreign.handle()->accessDiagnostics().writeAccesses, testing::Eq(1u));
   EXPECT_THAT(root.handle()->accessDiagnostics().writeAccesses, testing::Eq(0u));
+}
+
+TEST(SubDocumentAdmissionTest, WalkHoldsNoDocumentWhileItWaitsForAnother) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  SVGDocument root;
+  auto& cache = BindAdmissionCache(root);
+  SVGDocument first;
+  SVGDocument second;
+  AddFilterSvgReference(first, second.handle());
+  AddFilterSvgReference(second, first.handle());
+  first.setThreadingMode(ThreadingMode::ConcurrentDom);
+  second.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::latch reading(1);
+  std::latch checked(1);
+  std::thread reader([&] {
+    const DocumentReadAccess access(*second.handle());
+    reading.count_down();
+    checked.wait();
+  });
+  reading.wait();
+  std::optional<SVGDocumentHandle> admitted;
+  std::atomic<bool> finished = false;
+  std::thread walker([&] {
+    ParseWarningSink warnings;
+    admitted = cache.getOrParse(
+        "cycle.svg", {},
+        [&](const std::vector<uint8_t>&, ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+          return first.handle();
+        },
+        warnings);
+    finished = true;
+  });
+  // No reader can enter a document once a writer waits for it.
+  while (!finished && DocumentReadAccess::tryAcquire(*second.handle())) {
+    std::this_thread::yield();
+  }
+  EXPECT_THAT(finished.load(), testing::IsFalse()) << "The walk did not wait for the document";
+  EXPECT_THAT(first.handle()->accessDiagnostics().writeLockHeld, testing::IsFalse());
+  checked.count_down();
+  reader.join();
+  walker.join();
+  EXPECT_THAT(admitted, testing::Eq(std::nullopt));
+  // The documents own each other through their filters.
+  const DocumentWriteAccess access = first.writeAccess();
+  first.svgElement().entityHandle().remove<ComputedFilterComponent>();
 }
 
 TEST(SubDocumentAdmissionTest, TraversalBoundsAliasedEdgesAsWellAsDistinctDocuments) {

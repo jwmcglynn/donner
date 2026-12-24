@@ -22,10 +22,12 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -3346,6 +3348,139 @@ TEST(RendererPublicApiTest, DriverReportsWarningsToSinkFromEveryEntryPoint) {
                 testing::Not(testing::HasSubstr(kUnresolvedUseWarning)));
     EXPECT_THAT(WarningReasons(warnings), ElementsAre(kUnresolvedUseWarning));
   }
+}
+
+/// The warnings that a streaming sink delivers while \ref document is drawn.
+struct StreamedWarnings {
+  /// The document that is drawn.
+  SVGDocument& document;
+  /// Number of warnings to accept.
+  std::size_t accepted = ParseWarningSink::kMaximumWarnings;
+  /// Reasons of the accepted warnings.
+  std::vector<std::string> reasons;
+  /// For each accepted warning, whether another thread could read the document.
+  std::vector<bool> readable;
+
+  /// A sink that delivers up to \p count warnings here. This object must outlive it.
+  ParseWarningSink sink(std::size_t count = ParseWarningSink::kMaximumWarnings) {
+    return ParseWarningSink::Streaming(
+        count, ParseWarningSink::kMaximumWarningBytes, this,
+        [](void* context, const ParseDiagnostic& warning) {
+          return static_cast<StreamedWarnings*>(context)->consume(warning);
+        });
+  }
+
+  bool consume(const ParseDiagnostic& warning) {
+    if (reasons.size() == accepted) {
+      return false;
+    }
+    bool canRead = false;
+    std::thread([&] {
+      canRead = DocumentReadAccess::tryAcquire(*document.handle()).has_value();
+    }).join();
+    reasons.emplace_back(warning.reason);
+    readable.push_back(canRead);
+    return true;
+  }
+};
+
+/// A concurrent document whose first draw warns about a reference and about an inline SVG image.
+SVGDocument ParseConcurrentDocumentWithWarnings() {
+  SVGDocument document = ParseDocument(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<use href='#missing'/><image width='8' height='8' href='" +
+      SvgDataUrl("<svg xmlns='http://www.w3.org/2000/svg'>") + "'/></svg>");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  return document;
+}
+
+/// The reasons that a collecting sink receives for \ref ParseConcurrentDocumentWithWarnings.
+std::vector<std::string> CollectedReasons() {
+  SVGDocument document = ParseConcurrentDocumentWithWarnings();
+  Renderer renderer;
+  ParseWarningSink warnings;
+  RendererDriver driver(renderer, /*verbose=*/false, nullptr, nullptr, &warnings);
+  driver.draw(document);
+  std::vector<std::string> reasons;
+  for (const ParseDiagnostic& warning : warnings.warnings()) {
+    reasons.emplace_back(warning.reason);
+  }
+  EXPECT_THAT(reasons, testing::SizeIs(testing::Ge(2u)));
+  return reasons;
+}
+
+TEST(RendererPublicApiTest, StreamedWarningsArriveWhenOtherThreadsCanReadTheDocument) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  RenderViewport viewport;
+  viewport.size = Vector2d(8, 8);
+  using Draw = std::function<void(RendererDriver&, SVGDocument&)>;
+  const std::vector<std::pair<std::string_view, Draw>> draws = {
+      {"draw", [](RendererDriver& driver, SVGDocument& document) { driver.draw(document); }},
+      {"draw viewport",
+       [&](RendererDriver& driver, SVGDocument& document) {
+         driver.draw(document, viewport, Transform2d());
+       }},
+      {"drawInterruptibly",
+       [&](RendererDriver& driver, SVGDocument& document) {
+         EXPECT_THAT(
+             driver.drawInterruptibly(document, viewport, Transform2d(), [] { return false; }),
+             testing::IsTrue());
+       }},
+      {"captureRenderSnapshot",
+       [](RendererDriver& driver, SVGDocument& document) {
+         std::ignore = driver.captureRenderSnapshot(document);
+       }},
+  };
+  const std::vector<std::string> expected = CollectedReasons();
+  for (const auto& [name, draw] : draws) {
+    SCOPED_TRACE(name);
+    SVGDocument document = ParseConcurrentDocumentWithWarnings();
+    StreamedWarnings streamed{document};
+    ParseWarningSink sink = streamed.sink();
+    Renderer renderer;
+    RendererDriver driver(renderer, /*verbose=*/false, nullptr, nullptr, &sink);
+    draw(driver, document);
+    EXPECT_THAT(streamed.reasons, testing::ElementsAreArray(expected));
+    EXPECT_THAT(streamed.readable, testing::Each(testing::IsTrue()));
+  }
+}
+
+TEST(RendererPublicApiTest, StreamedWarningsKeepTheLimitsOfTheSink) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  const std::string first = CollectedReasons().front();
+  for (const bool consumerRefuses : {false, true}) {
+    SCOPED_TRACE(consumerRefuses ? "consumer refuses" : "sink limit");
+    SVGDocument document = ParseConcurrentDocumentWithWarnings();
+    StreamedWarnings streamed{document};
+    streamed.accepted = consumerRefuses ? 1 : 2;
+    ParseWarningSink sink = streamed.sink(/*count=*/consumerRefuses ? 2 : 1);
+    Renderer renderer;
+    RendererDriver driver(renderer, /*verbose=*/false, nullptr, nullptr, &sink);
+    driver.draw(document);
+    EXPECT_THAT(streamed.reasons, ElementsAre(first));
+    EXPECT_THAT(sink.retainedCount(), testing::Eq(1u));
+    EXPECT_THAT(sink.resourceLimitExceeded(), testing::IsTrue());
+    EXPECT_THAT(sink.warningAttempts(), testing::Ge(2u));
+  }
+}
+
+TEST(RendererPublicApiTest, StreamedWarningsArriveBeforeDrawReturnsWhenTheCallerHasAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  const std::vector<std::string> expected = CollectedReasons();
+  SVGDocument document = ParseConcurrentDocumentWithWarnings();
+  StreamedWarnings streamed{document};
+  ParseWarningSink sink = streamed.sink();
+  Renderer renderer;
+  const DocumentWriteAccess access = document.writeAccess();
+  renderer.draw(document, sink);
+  EXPECT_THAT(streamed.reasons, testing::ElementsAreArray(expected));
+  EXPECT_THAT(streamed.readable, testing::Each(testing::IsFalse()));
 }
 
 TEST(RendererPublicApiTest, ConcurrentDomDrawWithoutWarningSinkKeepsStderrClean) {

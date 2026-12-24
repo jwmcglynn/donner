@@ -972,6 +972,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/graph",
