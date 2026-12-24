@@ -10866,4 +10866,101 @@ TEST(EditorShellTest, SourceFocusFollowsZOrderAfterTypingThatChangedNothing) {
               testing::AllOf(testing::StartsWith("<rect id=\"filler-3\""), testing::EndsWith("/>")))
       << "the source selection highlight should follow the moved element";
 }
+
+constexpr std::string_view kInlineSvgImageSource =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+  <image id="image" width="16" height="16"
+         href="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%3E%3Crect%20width='4'%20height='4'%20fill='green'/%3E%3C/svg%3E"/>
+  <path id="path" d="M20 20h20v20h-20z"/>
+</svg>)svg";
+
+TEST(EditorShellTest, OpensAndSelectsInADocumentWithAnInlineSvgImage) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  EditorShell shell(window, OptionsWithSource(kInlineSvgImageSource));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 3);
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.setSelection(app.document().document().querySelector("#path"));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  const std::optional<svg::SVGElement> hit = app.hitTest(Vector2d(30, 30));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_THAT(hit->id(), testing::Eq(RcString("path")));
+}
+
+TEST(EditorShellTest, AcceptsAnInlineSvgImageFromAnEditAfterTheFirstRender) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kInlineSvgImageSource)));
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 3);
+  const std::optional<svg::SVGElement> hit = app.hitTest(Vector2d(30, 30));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_THAT(hit->id(), testing::Eq(RcString("path")));
+}
+
+TEST(EditorShellTest, OpensDocumentsWithInlineSvgImagesThatDoNotLoad) {
+  std::string tooLarge = "%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E";
+  for (int i = 0; i < 70000; ++i) {
+    tooLarge += "%3Cg/%3E";
+  }
+  tooLarge += "%3C/svg%3E";
+  for (const std::string& image :
+       {std::string("%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E"), tooLarge}) {
+    SCOPED_TRACE(image.size());
+    gui::EditorWindow window = MakeHiddenWindow();
+    EditorShell shell(
+        window,
+        OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)"
+                          R"(<image width="16" height="16" href="data:image/svg+xml;utf8,)" +
+                          image + R"("/><path id="path" d="M20 20h20v20h-20z"/></svg>)"));
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    RunIdleFramesToQuiescence(window, shell, 3);
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    const std::optional<svg::SVGElement> hit = app.hitTest(Vector2d(30, 30));
+    ASSERT_THAT(hit, testing::Ne(std::nullopt));
+    EXPECT_THAT(hit->id(), testing::Eq(RcString("path")));
+  }
+}
+
+TEST(EditorShellTest, AcceptsAnInlineSvgImageLoadedBeforeTheFirstRender) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  EditorShell shell(window, OptionsWithSource(kInlineSvgImageSource));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_THAT(app.document().document().threadingMode(),
+              testing::Eq(svg::ThreadingMode::SingleThreaded));
+  svg::Renderer renderer;
+  renderer.draw(app.document().document());
+  RunIdleFramesToQuiescence(window, shell, 3);
+  EXPECT_THAT(app.document().document().threadingMode(),
+              testing::Eq(svg::ThreadingMode::ConcurrentDom));
+  const std::optional<svg::SVGElement> hit = app.hitTest(Vector2d(30, 30));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_THAT(hit->id(), testing::Eq(RcString("path")));
+}
+
+TEST(EditorShellTest, ReplacesASelectedDocumentWithOneThatHasAnInlineSvgImage) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  EditorShell shell(
+      window, OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" )"
+                                R"(height="64"><path id="path" d="M20 20h20v20h-20z"/></svg>)"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.setSelection(app.document().document().querySelector("#path"));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kInlineSvgImageSource)));
+  RunIdleFramesToQuiescence(window, shell, 3);
+  RunFramesUntilDisplayedSelectionBounds(window, shell);
+  const std::optional<svg::SVGElement> hit = app.hitTest(Vector2d(30, 30));
+  ASSERT_THAT(hit, testing::Ne(std::nullopt));
+  EXPECT_THAT(hit->id(), testing::Eq(RcString("path")));
+}
 }  // namespace donner::editor

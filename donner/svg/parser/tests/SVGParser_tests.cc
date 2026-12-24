@@ -1069,6 +1069,7 @@ protected:
   }
 
   SVGDocumentHandle loadChild(SVGDocument& document) {
+    const DocumentWriteAccess access = document.writeAccess();
     document.registry().ctx().get<components::ResourceManagerContext>().loadResources(warnings_);
     auto image = document.querySelector("#image");
     if (!image) {
@@ -1143,6 +1144,7 @@ TEST_P(NestedSvgOptionsTest, ContentProjectionLimitAppliesToDataChild) {
   auto childHandle = loadChild(parent.result());
   ASSERT_TRUE(childHandle);
   auto child = SVGDocument::CreateFromHandle(childHandle);
+  const DocumentReadAccess access = child.readAccess();
   ASSERT_TRUE(child.querySelector("#t"));
   EXPECT_TRUE(child.querySelector("#t")->cast<SVGTextElement>().textContent().empty());
   EXPECT_TRUE(child.registry()
@@ -1174,6 +1176,7 @@ TEST_P(NestedSvgOptionsTest, LocalPayloadLimitSurvivesLargerSuppliedFamily) {
   auto childHandle = loadChild(parent.result());
   ASSERT_TRUE(childHandle);
   auto child = SVGDocument::CreateFromHandle(childHandle);
+  const DocumentReadAccess access = child.readAccess();
   EXPECT_EQ(child.registry().ctx().get<components::DocumentResourceFamilyContext>().budget, family);
   EXPECT_TRUE(child.registry()
                   .ctx()
@@ -1252,6 +1255,27 @@ TEST_P(NestedSvgOptionsTest, ExplicitCallbackRetainsItsOwnParsingPolicy) {
   ASSERT_THAT(parent, NoParseError());
   EXPECT_EQ(loadChild(parent.result()), suppliedChild.handle());
   EXPECT_EQ(callbackCount, 1);
+  EXPECT_THAT(suppliedChild.threadingMode(), testing::Eq(ThreadingMode::SingleThreaded));
+}
+
+TEST_P(NestedSvgOptionsTest, ImageDocumentsAreConcurrentInEitherParentMode) {
+  const std::string middle =
+      SvgImageDocument(SvgDataUrl("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+  for (const ThreadingMode parentMode :
+       {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    SCOPED_TRACE(static_cast<int>(parentMode));
+    auto parent = parseParent(SvgDataUrl(middle));
+    ASSERT_THAT(parent, NoParseError());
+    parent.result().setThreadingMode(parentMode);
+    const SVGDocumentHandle childHandle = loadChild(parent.result());
+    ASSERT_THAT(childHandle, testing::NotNull());
+    auto child = SVGDocument::CreateFromHandle(childHandle);
+    const SVGDocumentHandle nestedHandle = loadChild(child);
+    ASSERT_THAT(nestedHandle, testing::NotNull());
+    EXPECT_THAT(parent.result().threadingMode(), testing::Eq(parentMode));
+    EXPECT_THAT(child.threadingMode(), testing::Eq(ThreadingMode::ConcurrentDom));
+    EXPECT_THAT(nestedHandle->threadingMode(), testing::Eq(ThreadingMode::ConcurrentDom));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(ProcessingModes, NestedSvgOptionsTest,

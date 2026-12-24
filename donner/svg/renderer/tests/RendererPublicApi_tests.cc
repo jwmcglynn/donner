@@ -7,20 +7,26 @@
 #include <filesystem>
 #include <functional>
 #include <iomanip>
+#include <latch>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <source_location>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -7044,6 +7050,267 @@ TEST(RendererPublicApiTest, StrokeOnPath) {
   // Far from the line should be transparent.
   auto farAway = PixelAt(snapshot, 25, 5);
   EXPECT_THAT(farAway, IsTransparent());
+}
+
+/// Parse a document that shows \p imageSource in an inline `<image>`, next to a path and a text,
+/// and switch it to \ref ThreadingMode::ConcurrentDom.
+SVGDocument ParseConcurrentImageDocument(std::string_view imageSource) {
+  SVGDocument document = ParseDocument(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='8'>"
+      "<image id='image' width='8' height='8' href='" +
+      SvgDataUrl(imageSource) +
+      "'/><path id='path' d='M8 0h8v8h-8z' fill='red'/><text id='text' x='16' y='8'>ab</text>"
+      "</svg>");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  return document;
+}
+
+constexpr std::string_view kRedImageSvg =
+    "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+    "<rect width='8' height='8' fill='red'/></svg>";
+
+TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImage) {
+  SVGDocument document = ParseDocument(SvgImageDocument(SvgDataUrl(kRedImageSvg)));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  Renderer renderer;
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    renderer.draw(document);
+  }
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(), "concurrent-inline-svg-image",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, ConcurrentDomDrawParsesNestedInlineSvgImage) {
+  const std::string middle = SvgImageDocument(SvgDataUrl(kRedImageSvg));
+  SVGDocument document = ParseDocument(SvgImageDocument(SvgDataUrl(middle)));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  Renderer renderer;
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    renderer.draw(document);
+  }
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(), "concurrent-nested-svg-image",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, ConcurrentDomDrawParsesInlineSvgImageSetAfterTheFirstDraw) {
+  SVGDocument document = ParseDocument(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<image width='8' height='8'/></svg>");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  Renderer renderer;
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    renderer.draw(document);
+    document.querySelector("image")->cast<SVGImageElement>().setHref(
+        RcString(SvgDataUrl(kRedImageSvg)));
+    renderer.draw(document);
+  }
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(), "concurrent-edited-svg-image",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, ConcurrentDomRenderElementAllowsPendingInlineSvgImage) {
+  SVGDocument document = ParseConcurrentImageDocument(kRedImageSvg);
+  Renderer renderer;
+  const RendererBitmap actual = NormalizeSnapshot(
+      renderer.renderElement(*document.querySelector("#path"), Vector2i(8, 8)).bitmap());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(), "concurrent-element",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, ConcurrentDomTextQueryAllowsPendingInlineSvgImage) {
+  SVGDocument document = ParseConcurrentImageDocument(kRedImageSvg);
+  EXPECT_THAT(document.querySelector("#text")->cast<SVGTextElement>().getNumberOfChars(),
+              testing::Eq(2));
+}
+
+/// An inline SVG image that does not load: one that is cut off, or one with more elements than the
+/// parser accepts.
+std::string UnloadableInlineSvgImage(bool tooLarge) {
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>";
+  if (tooLarge) {
+    for (std::size_t i = 0; i <= parser::SVGParser::kDefaultMaximumTreeNodes; ++i) {
+      source += "<g/>";
+    }
+    source += "</svg>";
+  }
+  return source;
+}
+
+class UnloadableInlineSvgImageTest : public testing::TestWithParam<bool> {};
+
+TEST_P(UnloadableInlineSvgImageTest, ConcurrentDomDrawContinuesWithoutTheImage) {
+  SVGDocument document = ParseConcurrentImageDocument(UnloadableInlineSvgImage(GetParam()));
+  Renderer renderer;
+  {
+    const DocumentWriteAccess access = document.writeAccess();
+    renderer.draw(document);
+  }
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(24, 8)));
+  EXPECT_THAT(PixelAt(actual, 12, 4), test::Rgba(255, 0, 0, 255));
+}
+
+INSTANTIATE_TEST_SUITE_P(All, UnloadableInlineSvgImageTest, testing::Bool(),
+                         [](const auto& info) { return info.param ? "TooLarge" : "Malformed"; });
+
+/// Draw \p document, render its path and ask for the path's bounds, each on its own thread.
+void UseFromSeveralThreads(SVGDocument& document) {
+  RendererBitmap drawn;
+  RendererBitmap element;
+  std::optional<Box2d> bounds;
+  std::latch start(3);
+  {
+    std::jthread drawThread([&] {
+      Renderer renderer;
+      start.arrive_and_wait();
+      {
+        const DocumentWriteAccess access = document.writeAccess();
+        renderer.draw(document);
+      }
+      drawn = NormalizeSnapshot(renderer.takeSnapshot());
+    });
+    std::jthread elementThread([&] {
+      Renderer renderer;
+      const SVGElement path = *document.querySelector("#path");
+      start.arrive_and_wait();
+      element = NormalizeSnapshot(renderer.renderElement(path, Vector2i(8, 8)).bitmap());
+    });
+    std::jthread boundsThread([&] {
+      const SVGPathElement path = document.querySelector("#path")->cast<SVGPathElement>();
+      start.arrive_and_wait();
+      bounds = path.worldBounds();
+    });
+  }
+  EXPECT_THAT(drawn.dimensions, testing::Eq(Vector2i(24, 8)));
+  editor::tests::CompareBitmapToBitmap(element, AnalyticRedImage(), "threads-element",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(bounds, testing::Optional(testing::Eq(Box2d(Vector2d(8, 0), Vector2d(16, 8)))));
+}
+
+TEST(RendererPublicApiTest, SeveralThreadsUseADocumentWithAPendingInlineSvgImage) {
+  SVGDocument document = ParseConcurrentImageDocument(SvgImageDocument(SvgDataUrl(kRedImageSvg)));
+  UseFromSeveralThreads(document);
+}
+
+/// Draw \p document on this thread as \ref ThreadingMode::SingleThreaded, which loads its images,
+/// and then make it available to other threads.
+void LoadImagesBeforeTheModeChange(SVGDocument& document) {
+  document.setThreadingMode(ThreadingMode::SingleThreaded);
+  Renderer renderer;
+  renderer.draw(document);
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+}
+
+TEST(RendererPublicApiTest, SeveralThreadsUseAnInlineSvgImageLoadedBeforeTheModeChange) {
+  SVGDocument document = ParseConcurrentImageDocument(SvgImageDocument(SvgDataUrl(kRedImageSvg)));
+  LoadImagesBeforeTheModeChange(document);
+  UseFromSeveralThreads(document);
+}
+
+TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
+  const std::string blueSource =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<rect width='8' height='8' fill='blue'/></svg>";
+  const std::string redUrl = SvgDataUrl(kRedImageSvg);
+  const std::string blueUrl = SvgDataUrl(blueSource);
+  auto shared = std::make_shared<std::map<std::vector<uint8_t>, SVGDocumentHandle>>();
+  const auto makeHost = [&](const std::string& first, const std::string& second) {
+    SVGDocument::Settings settings;
+    settings.svgParseCallback = [shared](const std::vector<uint8_t>& bytes,
+                                         ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+      SVGDocumentHandle& handle = (*shared)[bytes];
+      if (!handle) {
+        SVGDocument image = ParseDocument(std::string(bytes.begin(), bytes.end()));
+        image.setThreadingMode(ThreadingMode::ConcurrentDom);
+        handle = image.handle();
+      }
+      return handle;
+    };
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+        "<image id='a' width='8' height='8' href='" +
+            first + "'/><image id='b' width='8' height='8' href='" + second + "'/></svg>",
+        warnings, parser::SVGParser::Options(), std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    LoadImagesBeforeTheModeChange(document);
+    return document;
+  };
+  SVGDocument redOnTop = makeHost(blueUrl, redUrl);
+  SVGDocument blueOnTop = makeHost(redUrl, blueUrl);
+  ASSERT_THAT(*shared, testing::SizeIs(2));
+
+  std::latch start(2);
+  const auto swapAndDraw = [&](SVGDocument& document, const std::string& first,
+                               const std::string& second) {
+    Renderer renderer;
+    start.arrive_and_wait();
+    for (int i = 0; i < 10; ++i) {
+      const DocumentWriteAccess access = document.writeAccess();
+      const bool swapped = i % 2 == 0;
+      // A new reference to a cached document is admitted again.
+      document.querySelector("#a")->cast<SVGImageElement>().setHref(
+          RcString(swapped ? second : first));
+      document.querySelector("#b")->cast<SVGImageElement>().setHref(
+          RcString(swapped ? first : second));
+      renderer.draw(document);
+    }
+  };
+  {
+    std::jthread firstThread([&] { swapAndDraw(redOnTop, blueUrl, redUrl); });
+    std::jthread secondThread([&] { swapAndDraw(blueOnTop, redUrl, blueUrl); });
+  }
+  Renderer renderer;
+  {
+    const DocumentWriteAccess access = redOnTop.writeAccess();
+    renderer.draw(redOnTop);
+  }
+  const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(actual, AnalyticRedImage(), "shared-image-documents",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Printed when an application callback would run with write access held. Debug builds print the
+/// function that checks, release builds the message.
+constexpr const char* kCallbackWithWriteAccess =
+    "AssertNoDocumentWriteAccessForUserCallback|must not run while document write access is held";
+
+TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationParseCallbackDuringADraw) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  SVGDocument::Settings settings;
+  settings.svgParseCallback = [](const std::vector<uint8_t>&,
+                                 ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+    return std::nullopt;
+  };
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(SvgImageDocument(SvgDataUrl(kRedImageSvg)), warnings,
+                                            parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const DocumentWriteAccess access = document.writeAccess();
+  EXPECT_DEATH(Renderer().draw(document), kCallbackWithWriteAccess);
+}
+
+TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationLoaderDuringADraw) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>(kRedImageSvg);
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(SvgImageDocument("external.svg"), warnings,
+                                            parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const DocumentWriteAccess access = document.writeAccess();
+  EXPECT_DEATH(Renderer().draw(document), kCallbackWithWriteAccess);
 }
 
 }  // namespace
