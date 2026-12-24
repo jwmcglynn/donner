@@ -1513,6 +1513,67 @@ TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceFollowsEdits) {
   expectSquare(24);
 }
 
+// SVG 2 section 5.5: each instance has its own viewport, which percentages in it refer to.
+TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolResolvePercentagesOnTheirOwn) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view uses;
+    std::string_view expected;
+  };
+  const Case cases[] = {
+      {"small, then large",
+       R"svg(<use href="external.svg#s" width="4" height="8"/>
+         <use href="external.svg#s" y="16" width="12" height="8"/>)svg",
+       R"svg(<rect width="2" height="8" fill="blue"/>
+         <rect y="16" width="6" height="8" fill="blue"/>)svg"},
+      {"large, then small",
+       R"svg(<use href="external.svg#s" width="12" height="8"/>
+         <use href="external.svg#s" y="16" width="4" height="8"/>)svg",
+       R"svg(<rect width="6" height="8" fill="blue"/>
+         <rect y="16" width="2" height="8" fill="blue"/>)svg"},
+      {"other fill and size",
+       R"svg(<use href="external.svg#inherit" width="12" height="8" fill="blue"/>
+         <use href="external.svg#inherit" y="16" width="4" height="8" fill="red"/>)svg",
+       R"svg(<rect width="6" height="8" fill="blue"/>
+         <rect y="16" width="2" height="8" fill="red"/>)svg"},
+      {"another symbol in between",
+       R"svg(<use href="external.svg#s" width="12" height="8"/>
+         <use href="external.svg#other" x="16" width="4" height="4"/>
+         <use href="external.svg#s" y="16" width="12" height="8"/>)svg",
+       R"svg(<rect width="6" height="8" fill="blue"/><rect x="16" width="4" height="4" fill="red"/>
+         <rect y="16" width="6" height="8" fill="blue"/>)svg"},
+      {"use inside the symbol",
+       R"svg(<use href="external.svg#nested" width="12" height="8"/>
+         <use href="external.svg#nested" y="16" width="4" height="8"/>)svg",
+       R"svg(<rect width="6" height="8" fill="blue"/>
+         <rect y="16" width="2" height="8" fill="blue"/>)svg"},
+  };
+  const auto document = [](std::string_view content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg" +
+           std::string(content) + "</svg>";
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    constexpr std::string_view kExternal = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <symbol id="s"><rect width="50%" height="100%" fill="blue"/></symbol>
+        <symbol id="inherit"><rect width="50%" height="100%"/></symbol>
+        <symbol id="other"><rect width="100%" height="100%" fill="red"/></symbol>
+        <defs><rect id="half" width="50%" height="100%" fill="blue"/></defs>
+        <symbol id="nested"><use href="#half"/></symbol>
+      </svg>)svg";
+    auto fixture = MakeExternalUseFixture(document(testCase.uses), kExternal);
+    const RendererBitmap expected = RenderInlineDocument(document(testCase.expected));
+    for (const std::string_view frame : {"first frame", "second frame"}) {
+      SCOPED_TRACE(frame);
+      editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), expected,
+                                           "external_uses_of_one_symbol_percentages",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 // Entity ids are only unique within a document. The size of an external instance must not come from
 // the element that has the same id in the referencing document.
 TEST(RendererPublicApiTest, ExternalUseVariableSizeIgnoresHostInstanceWithSameEntityId) {
