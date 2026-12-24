@@ -11,12 +11,15 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 
 using testing::AllOf;
 using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
+using testing::IsEmpty;
+using testing::IsNull;
 using testing::Ne;
 using testing::Optional;
 
@@ -221,6 +224,18 @@ TEST_F(XMLNodeTests, AttributeHandling) {
   // Test removing attributes
   root.removeAttribute("attr1");
   EXPECT_FALSE(root.hasAttribute("attr1"));
+}
+
+TEST_F(XMLNodeTests, AttributeGettersDoNotChangeTheNode) {
+  XMLDocument doc;
+  const XMLNode data = XMLNode::CreateDataNode(doc, "data");
+  using donner::components::AttributesComponent;
+  ASSERT_THAT(data.entityHandle().try_get<AttributesComponent>(), IsNull());
+
+  EXPECT_FALSE(data.hasAttribute("attr"));
+  EXPECT_THAT(data.getAttribute("attr"), Eq(std::nullopt));
+  EXPECT_THAT(data.attributes(), IsEmpty());
+  EXPECT_THAT(data.entityHandle().try_get<AttributesComponent>(), IsNull());
 }
 
 TEST_F(XMLNodeTests, NodeTypes) {
