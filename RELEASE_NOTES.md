@@ -4,7 +4,7 @@
 
 _Date: <unreleased>_
 
-v0.8.1 is v0.8.0 plus five memory-safety fixes, a fix for a crash on embedded SVG images in the
+v0.8.1 is v0.8.0 plus seven memory-safety fixes, a fix for a crash on embedded SVG images in the
 editor, and a fix for the lock that lets several threads share a document. If you render SVG files
 you do not trust, use the Donner SVG Editor, change documents through the API, or use
 `ThreadingMode::ConcurrentDom`, update to it.
@@ -17,6 +17,11 @@ you do not trust, use the Donner SVG Editor, change documents through the API, o
   read that missing type. An ordinary render is enough to reach it, including when the file is
   embedded through `<image>` or the pseudo-class is nested, as in `:is(:defined)`. `:defined` now
   matches only elements that Donner knows as SVG elements.
+- **Leftover memory in the pixels of broken PNG and JPEG images.** If a PNG used colors past the end
+  of its palette, or a JPEG was missing some of its image data, Donner could fill those pixels from
+  memory that was never set. Data that the program had used before could then show up in the
+  picture. An ordinary render of an SVG that embeds such an image is enough to reach it. Donner now
+  clears that memory first.
 - **Out-of-bounds read when moving an element that contains text or whitespace.** Moving an element
   whose source has text or whitespace beside its child elements, such as an indented group, could
   read memory out of bounds, or lose track of where elements inside it are in the source text. The
@@ -36,6 +41,12 @@ you do not trust, use the Donner SVG Editor, change documents through the API, o
   that matches the removed group, a new element's `transform()` value could be overwritten instead.
   Donner now measures the copy without the removed group's own `transform` attribute, and changes no
   other element.
+- **Out-of-bounds read when editing through `SVGDocument::xmlDocument()`.** Calling
+  `applySourceEdit` or `insertNode` on the XML document that this function returns could read out of
+  bounds and crash, if the edit removed or replaced child elements. Donner now keeps the removed
+  nodes until the edit is finished. The editor and `SVGDocument::applySourceEdit` do not edit in
+  this way. As before, an `XMLNode` does not keep its node alive, so do not use one after its
+  element was removed.
 - **Out-of-bounds write in the editor's dash pattern field.** The Donner SVG Editor copies the dash
   pattern of the selected element into a field that holds up to 127 characters. It checked the
   length of the wrong pattern. If an element with a longer pattern had been selected, and "Dashed
@@ -58,21 +69,22 @@ you do not trust, use the Donner SVG Editor, change documents through the API, o
   turning a write lock into a read lock could also stop the program while another reader was backing
   off, although the lock was in a valid state. That assertion is gone.
 
-Of the five memory-safety problems, opening or drawing a file reaches only the first. The next three
-also need a change to the document, and the dash pattern problem needs the steps in the editor
-described above. The crash on embedded SVG images is not one of the five, but in the editor, opening
-such a file is enough to reach it.
+Of the seven memory-safety problems, opening or drawing a file reaches only the first two. The next
+four also need a change to the document, and the dash pattern problem needs the steps in the editor
+described above. The crash on embedded SVG images is not one of the seven, but in the editor,
+opening such a file is enough to reach it.
 
 The lock problem is separate. It needs a document in `ThreadingMode::ConcurrentDom` that several
 threads use at once, for example when one thread draws it while another changes it. The Donner SVG
 Editor turns that mode on, and code that uses the library can. The default,
 `ThreadingMode::SingleThreaded`, does not use the lock.
 
-Every earlier release, back to v0.1.0, contains the `:defined` problem. For it, only v0.8.0 was run,
-and it crashed in most runs but not all, because an out-of-bounds read does not always crash. The
-other four, and the crash on embedded SVG images, were confirmed on the v0.8.1 branch before their
-fixes, and v0.8.0 has the same code. The dash pattern problem and the crash on embedded SVG images
-were confirmed in test builds on Linux, not with the published application.
+Every earlier release, back to v0.1.0, contains the `:defined` problem and the same image decoder
+code. For `:defined`, only v0.8.0 was run, and it crashed in most runs but not all, because an
+out-of-bounds read does not always crash. The other six, and the crash on embedded SVG images, were
+confirmed on the v0.8.1 branch before their fixes, and v0.8.0 has the same code. The dash pattern
+problem and the crash on embedded SVG images were confirmed in test builds on Linux, not with the
+published application.
 
 The lock problem was seen in tests that use the lock directly. A reader and a writer were in
 together on x86-64 Linux, and a writer never got in on arm64 Linux when built for `armv8.3-a`.
@@ -87,10 +99,11 @@ There are no API changes. `MODULE.bazel` no longer sets `compatibility_level = 0
 default, so dependency resolution is unchanged.
 
 As before, Donner stops the program if it has to call your own SVG parse callback or resource loader
-while the document is locked for writing, and in `ThreadingMode::ConcurrentDom` drawing takes that
-lock itself. If your application sets either of them, load the images, fonts and other external
-files before you turn that mode on, for example by drawing the document once. An edit that adds a
-new one later can still stop the program.
+while the document is locked for writing. In `ThreadingMode::ConcurrentDom`, Donner holds that lock
+while it prepares a document for drawing, which is also when it loads what the document refers to.
+If your application sets either of them, load the images, fonts and other external files before you
+turn that mode on, for example by drawing the document once. An edit that adds a new one later can
+still stop the program.
 
 ### What's Included
 
