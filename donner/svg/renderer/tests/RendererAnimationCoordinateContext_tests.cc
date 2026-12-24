@@ -118,6 +118,44 @@ TEST(RendererAnimationCoordinateContext, PatternUsesInheritedBaseAndSampledUnits
   }
 }
 
+// Percentages of the tile refer to the viewport around the pattern, not to its own `viewBox`.
+TEST(RendererAnimationCoordinateContext, PatternMixedLengthsDoNotReferToItsViewBox) {
+  struct Case {
+    std::string attribute;
+    std::string from;
+    std::string to;
+    std::string middle;
+    std::string other;  ///< The rest of the tile.
+  };
+  const Case cases[] = {
+      {"x", "50%", "4", "6", "width='8' height='16'"},
+      {"y", "50%", "4", "6", "width='16' height='8'"},
+      {"width", "100%", "8", "12", "height='16'"},
+      {"height", "100%", "8", "12", "width='16'"},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.attribute);
+    const std::string prefix =
+        "<defs><pattern id='p' patternUnits='userSpaceOnUse' viewBox='0 0 10 10' "
+        "preserveAspectRatio='none' " +
+        testCase.other;
+    const std::string suffix =
+        "><rect width='5' height='5'/></pattern></defs>"
+        "<rect width='16' height='16' fill='url(#p)'/>";
+    auto document = instantiateSubtree(prefix + suffix + "<animate href='#p' attributeName='" +
+                                           testCase.attribute + "' from='" + testCase.from +
+                                           "' to='" + testCase.to + "' dur='2s'/>",
+                                       parser::SVGParser::Options(), Vector2i(16, 16));
+    auto expected = instantiateSubtree(
+        prefix + " " + testCase.attribute + "='" + testCase.middle + "'" + suffix,
+        parser::SVGParser::Options(), Vector2i(16, 16));
+    document.setTime(1);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+        "pattern-mixed-" + testCase.attribute, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererAnimationCoordinateContext, FilterUsesDefaultAndInheritedRegionLengths) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Filters are disabled in this configuration";

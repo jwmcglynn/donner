@@ -10885,7 +10885,7 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheDocumentView
 }
 
 // SVG 2 section 14.3: the `viewBox` of a pattern scales its content. Percentages of its own `x`,
-// `y`, `width` and `height` refer to the viewport around it.
+// `y`, `width` and `height` refer to the viewport around the pattern's definition.
 TEST_F(RendererRegressionTests, PatternTilePercentagesDoNotReferToItsViewBox) {
   const PercentageCase tiles[] = {
       {"size", R"(width="50%" height="25%")", R"(width="32" height="16")"},
@@ -10911,6 +10911,8 @@ TEST_F(RendererRegressionTests, PatternTilePercentagesDoNotReferToItsViewBox) {
        R"(href="#base")", ""},
       {"nested_svg", R"svg(<svg width="8" height="8" viewBox="0 0 64 64">)svg",
        R"(viewBox="0 0 10 10")", "</svg>"},
+      {"nested_pattern", R"svg(<pattern id="outer" viewBox="0 0 20 20">)svg",
+       R"(viewBox="0 0 10 10")", "</pattern>"},
   };
   for (const PercentageCase& tile : tiles) {
     for (const Definition& definition : kDefinitions) {
@@ -10929,6 +10931,60 @@ TEST_F(RendererRegressionTests, PatternTilePercentagesDoNotReferToItsViewBox) {
       editor::tests::CompareBitmapToBitmap(render(tile.relative), expected, label,
                                            editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+/// A pattern with a `viewBox` and a tile of the given lengths, and a square of 64 units with it.
+std::string ViewBoxPatternSquare(std::string_view lengths) {
+  return R"(<pattern id="p" patternUnits="userSpaceOnUse" viewBox="0 0 10 10" )" +
+         std::string(lengths) +
+         R"svg(><rect width="8" height="8" fill="white"/></pattern>
+           <rect width="64" height="64" fill="url(#p)"/>)svg";
+}
+
+constexpr std::string_view kTileInPercent = R"(x="12.5%" width="50%" height="25%")";
+constexpr std::string_view kTileOf64Units = R"(x="8" width="32" height="16")";
+
+TEST_F(RendererRegressionTests, PatternTilePercentagesInAPatternAndAnotherFile) {
+  const auto inPattern = [](std::string_view lengths) {
+    return RenderIn64UnitViewBox(
+        R"svg(<pattern id="outer" patternUnits="userSpaceOnUse" width="64" height="64"
+          viewBox="0 0 128 128">)svg" +
+            ViewBoxPatternSquare(lengths) + "</pattern>",
+        R"svg(<rect width="64" height="64" fill="url(#outer)"/>)svg");
+  };
+  const RendererBitmap expectedInPattern = inPattern(kTileOf64Units);
+  ExpectVisibleBitmap(expectedInPattern, "pattern_tile_in_pattern");
+  editor::tests::CompareBitmapToBitmap(inPattern(kTileInPercent), expectedInPattern,
+                                       "pattern_tile_in_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const auto inFile = [](std::string_view lengths) {
+    return RenderSvgWithInnerResource(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <use href="inner.svg#a"/></svg>)svg",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g id="a">)svg" +
+            ViewBoxPatternSquare(lengths) + "</g></svg>");
+  };
+  const RendererBitmap expectedInFile = inFile(kTileOf64Units);
+  ExpectVisibleBitmap(expectedInFile, "pattern_tile_in_file");
+  editor::tests::CompareBitmapToBitmap(inFile(kTileInPercent), expectedInFile,
+                                       "pattern_tile_in_file",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, PatternTilePercentagesFollowTheRootViewBox) {
+  SVGDocument document = ParseIn64UnitViewBox("", ViewBoxPatternSquare(kTileInPercent));
+  for (const std::string_view viewBox : {"0 0 64 64", "0 0 32 32", "0 0 128 128"}) {
+    const std::string label = "pattern_tile_after_edit_" + std::string(viewBox);
+    document.svgElement().setAttribute("viewBox", viewBox);
+    SVGDocument fresh = ParseIn64UnitViewBox("", ViewBoxPatternSquare(kTileInPercent));
+    fresh.svgElement().setAttribute("viewBox", viewBox);
+    const RendererBitmap expected = RenderDocumentWithBackend(fresh, ActiveRendererBackend());
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
   }
 }
 
