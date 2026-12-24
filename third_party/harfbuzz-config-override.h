@@ -6,5 +6,7 @@
 #undef HB_NO_OPEN
 // Preserve font-provided vertical advances and per-glyph origins.
 #undef HB_NO_VERTICAL
+// Match the shaping coordinates to the variable face selected through FreeType.
+#undef HB_NO_VAR
 // Keep variation composite decoding outside the shaping capability set.
 #define HB_NO_VAR_COMPOSITES

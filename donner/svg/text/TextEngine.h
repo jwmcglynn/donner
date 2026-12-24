@@ -1,10 +1,12 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/core/TextOrientation.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextBackend.h"
 #include "donner/svg/text/TextLayoutParams.h"
@@ -121,6 +124,13 @@ public:
   /// Set a per-layout allowance for deterministic candidate-admission tests on this engine.
   void setBidiRunCandidateLimitForTesting(std::size_t limit) { bidiRunCandidateLimit_ = limit; }
 
+  /// Lower the variable glyph work that one layout or one font unit measurement may spend, for
+  /// limit tests on this engine.
+  /// @param limit Work allowance, which cannot exceed \ref fonts::kMaximumGlyphOutlineWork.
+  void setVariationWorkLimitForTesting(std::size_t limit) {
+    variationWorkLimit_ = std::min(limit, fonts::kMaximumGlyphOutlineWork);
+  }
+
   /// Whether the last layout preserved legacy ordering for unsupported nested length owners.
   [[nodiscard]] bool bidiNestedOwnersPreservedForTesting() const {
     return bidiNestedOwnersPreserved_;
@@ -140,6 +150,11 @@ public:
   /// Resolve a style owner's face and adjusted used size for declaring-element font metrics.
   ResolvedTextFont resolveUsedFont(EntityHandle styleOwner, const Box2d& viewBox,
                                    const FontMetrics& fontMetrics) const;
+
+  /// Resolve a style owner's used font as \ref resolveUsedFont does, with the variation
+  /// coordinates at which its text is drawn.
+  ResolvedTextInstance resolveUsedInstance(EntityHandle styleOwner, const Box2d& viewBox,
+                                           const FontMetrics& fontMetrics) const;
 
   /// Compute full CSS Values 4 `FontMetrics` for \p entity, including font-table-derived units
   /// (`ex`, `cap`, `ch`, `ic`, `lh` and their root `r*` variants).
@@ -169,6 +184,16 @@ public:
   /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
   /// @return The glyph outline, preserving native style and variation axes.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique) const;
+  /// Extract an outline at the effective OpenType variation coordinates.
+  Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
+                    const FontVariationSettings& variations) const;
+  /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
+  /// faces return an empty list, so caches can share their glyphs between requests.
+  FontVariationSettings appliedFontVariations(FontHandle font,
+                                              const FontVariationSettings& requested) const;
+  /// Return the glyph's base complexity plus any backend-specific variation decode work.
+  std::optional<FontManager::GlyphOutlineComplexity> glyphOutlineComplexity(
+      FontHandle font, int glyphIndex, const FontVariationSettings& variations) const;
   /// Return true if \p font only contains bitmap glyphs (e.g. color emoji).
   bool isBitmapOnly(FontHandle font) const;
   /// Return a rasterized bitmap glyph for \p glyphIndex in \p font at the given \p scale.
@@ -333,14 +358,51 @@ public:
     double normalLhInEm = 1.2;  ///< Normal line-height / `1em`.
   };
 
+  /// Most face unit ratios to retain. The cache starts again when it is full, so memory does not
+  /// grow with the number of sizes and variable font instances.
+  static constexpr std::size_t kMaximumCachedFaceUnits = 1024;
+
   /// Look up or populate cached face unit ratios for a resolved font at a quantized size.
+  ///
+  /// `ch` and `ic` are advances of the requested variable font instance, along the writing mode and
+  /// in the given orientation. Horizontal text ignores the orientation. The other ratios come from
+  /// font-wide metrics, which stay at the default instance. A glyph that exceeds the variation work
+  /// allowance of a layout is measured at the default instance.
   CachedFaceUnits cachedFaceUnits(FontHandle font, float shapeSize, double fontSizePx,
-                                  bool vertical) const;
+                                  bool vertical, TextOrientation orientation,
+                                  const FontVariationSettings& variations) const;
+
+  /// Face unit ratios that the cache holds, for memory-bound regression tests.
+  [[nodiscard]] std::size_t cachedFaceUnitsCountForTesting() const {
+    LockGuard lock(faceUnitsCacheMutex_);
+    return faceUnitsCache_.size();
+  }
 
 private:
   std::vector<TextRun> layoutWithResourceStatus(const components::ComputedTextComponent& text,
                                                 const TextLayoutParams& params,
                                                 bool& resourceRejected);
+  /// Face, quantized size, direction and orientation, with the coordinates that the face applies.
+  struct FaceUnitsKey {
+    uint64_t face = 0;
+    TextOrientation orientation = TextOrientation::Mixed;
+    FontVariationSettings applied;
+
+    bool operator==(const FaceUnitsKey& other) const = default;
+  };
+  struct FaceUnitsKeyHash {
+    std::size_t operator()(const FaceUnitsKey& key) const {
+      return static_cast<std::size_t>(
+          (key.applied.digest() ^ key.face ^ (static_cast<uint64_t>(key.orientation) << 62)) *
+          1099511628211ull);
+    }
+  };
+
+  /// Advance of one character in ems at \p variations, or \p fallback when the face lacks it.
+  double measureAdvanceInEm(FontHandle font, float shapeSize, std::string_view utf8, bool vertical,
+                            TextOrientation orientation, const FontVariationSettings& variations,
+                            double fallback) const;
+
   FontManager& fontManager_;
   Registry& registry_;
   std::unique_ptr<TextBackend> backend_;
@@ -353,11 +415,12 @@ private:
   std::size_t declaredFamilyListBuilds_ = 0;
   std::size_t bidiRunCandidates_ = 0;
   std::optional<std::size_t> bidiRunCandidateLimit_;
+  std::size_t variationWorkLimit_ = fonts::kMaximumGlyphOutlineWork;
   bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
   std::size_t elementBoundsVisits_ = 0;
   mutable Mutex faceUnitsCacheMutex_;
-  mutable std::unordered_map<uint64_t, CachedFaceUnits> faceUnitsCache_;
+  mutable std::unordered_map<FaceUnitsKey, CachedFaceUnits, FaceUnitsKeyHash> faceUnitsCache_;
 };
 
 }  // namespace donner::svg

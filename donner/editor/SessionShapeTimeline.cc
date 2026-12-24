@@ -17,6 +17,7 @@
 #include "donner/editor/PresentationPose.h"
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/svg/parser/TransformParser.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
 namespace {
@@ -165,8 +166,9 @@ void AnalyzeStylesheetDependencies(Node node, Revision& revision) {
     }
     if (!text.empty()) {
       ParseWarningSink warnings = ParseWarningSink::Disabled();
-      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
-      for (const auto& rule : sheet.rules()) {
+      const auto sheet = css::parser::StylesheetParser::Parse(
+          text, warnings, {.supportsDeclaration = &svg::PropertyRegistry::supportsDeclaration});
+      for (const auto& rule : sheet.rulesInAnyMedia()) {
         AccumulateRuleDependencies(rule, revision);
       }
     }

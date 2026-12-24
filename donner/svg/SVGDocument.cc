@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -375,7 +377,7 @@ ProjectedElement EnsureProjectedElementComponents(EntityHandle handle, const xml
   const ProjectedElement projected = BuildProjectedElement(handle, node);
   if (projected.type == ElementType::Style) {
     // The parser creates the stylesheet when it parses the contents; style projection updates it.
-    [[maybe_unused]] auto& stylesheet = handle.get_or_emplace<components::StylesheetComponent>();
+    [[maybe_unused]] auto& stylesheet = components::GetOrCreateStylesheet(handle);
   }
   return projected;
 }
@@ -830,9 +832,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
     return contents.error();
   }
 
-  components::StylesheetComponent projected;
-  projected.type = stylesheet->type;
-  projected.isUserAgentStylesheet = stylesheet->isUserAgentStylesheet;
+  components::StylesheetComponent projected = stylesheet->withoutContents();
   const auto changed =
       ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
   return CommitStylesheetProjection(handle, node, *projectedSourceBytes, budget, *stylesheet,
@@ -1024,7 +1024,8 @@ void SVGDocument::setCanvasSize(int width, int height) {
        !registry.view<const components::ComputedStyleComponent>().empty());
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.canvasSize = Vector2i(width, height);
-  PrepareRootSizingForCanvas(registry, hadPendingFullRestyle);
+  const bool stylesheetsChanged = components::UpdateStylesheetMedia(registry);
+  PrepareRootSizingForCanvas(registry, hadPendingFullRestyle || stylesheetsChanged);
 }
 
 namespace {
@@ -1185,7 +1186,8 @@ bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handl
     return IsSeparatedViewBoxElementType(type);
   }
   if (name == "preserveAspectRatio") {
-    return IsSeparatedViewBoxElementType(type) || type == ElementType::Image;
+    return IsSeparatedViewBoxElementType(type) || type == ElementType::Image ||
+           type == ElementType::FeImage;
   }
   return IsSeparatedBoxLengthName(name) &&
          handle.any_of<components::SizedElementComponent, components::PatternComponent,
@@ -1230,6 +1232,59 @@ bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view
          MatchesAttributeName(name, std::array<std::string_view, 2>{"markerUnits", "orient"});
 }
 
+/// Whether \p handle has \p Component and \p name is one of \p names.
+template <typename Component>
+bool HasNamedParameter(EntityHandle handle, std::string_view name,
+                       std::initializer_list<std::string_view> names) {
+  return handle.all_of<Component>() && std::find(names.begin(), names.end(), name) != names.end();
+}
+
+/// Whether \p name is a parameter of a primitive that combines or maps colors that animation stores
+/// separately.
+bool IsSeparatedColorFilterParameter(EntityHandle handle, std::string_view name) {
+  return HasNamedParameter<components::FEBlendComponent>(handle, name, {"mode"}) ||
+         HasNamedParameter<components::FECompositeComponent>(
+             handle, name, {"operator", "k1", "k2", "k3", "k4"}) ||
+         HasNamedParameter<components::FEColorMatrixComponent>(handle, name, {"type", "values"}) ||
+         HasNamedParameter<components::FEFuncComponent>(
+             handle, name,
+             {"type", "tableValues", "slope", "intercept", "amplitude", "exponent", "offset"}) ||
+         HasNamedParameter<components::FEMergeNodeComponent>(handle, name, {"in"});
+}
+
+/// Whether \p name is a parameter of a primitive that moves, samples or generates pixels that
+/// animation stores separately.
+bool IsSeparatedSamplingFilterParameter(EntityHandle handle, std::string_view name) {
+  return HasNamedParameter<components::FEGaussianBlurComponent>(handle, name,
+                                                                {"stdDeviation", "edgeMode"}) ||
+         HasNamedParameter<components::FEOffsetComponent>(handle, name, {"dx", "dy"}) ||
+         HasNamedParameter<components::FEConvolveMatrixComponent>(
+             handle, name,
+             {"order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode",
+              "preserveAlpha"}) ||
+         HasNamedParameter<components::FEDisplacementMapComponent>(
+             handle, name, {"scale", "xChannelSelector", "yChannelSelector"}) ||
+         HasNamedParameter<components::FEDropShadowComponent>(handle, name,
+                                                              {"dx", "dy", "stdDeviation"}) ||
+         HasNamedParameter<components::FEMorphologyComponent>(handle, name,
+                                                              {"operator", "radius"}) ||
+         HasNamedParameter<components::FETurbulenceComponent>(
+             handle, name, {"type", "baseFrequency", "numOctaves", "seed", "stitchTiles"});
+}
+
+/// Whether \p name is a parameter of a lighting primitive or light source that animation stores
+/// separately.
+bool IsSeparatedLightingFilterParameter(EntityHandle handle, std::string_view name) {
+  return HasNamedParameter<components::FEDiffuseLightingComponent>(
+             handle, name, {"surfaceScale", "diffuseConstant"}) ||
+         HasNamedParameter<components::FESpecularLightingComponent>(
+             handle, name, {"surfaceScale", "specularConstant", "specularExponent"}) ||
+         HasNamedParameter<components::LightSourceComponent>(
+             handle, name,
+             {"azimuth", "elevation", "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
+              "specularExponent", "limitingConeAngle"});
+}
+
 bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
   if (handle.all_of<components::FilterComponent>() &&
       MatchesAttributeName(name,
@@ -1240,11 +1295,9 @@ bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
       MatchesAttributeName(name, std::array<std::string_view, 3>{"result", "in", "in2"})) {
     return true;
   }
-  return (handle.all_of<components::FEGaussianBlurComponent>() &&
-          MatchesAttributeName(name,
-                               std::array<std::string_view, 2>{"stdDeviation", "edgeMode"})) ||
-         (handle.all_of<components::FEOffsetComponent>() &&
-          MatchesAttributeName(name, std::array<std::string_view, 2>{"dx", "dy"}));
+  return IsSeparatedColorFilterParameter(handle, name) ||
+         IsSeparatedSamplingFilterParameter(handle, name) ||
+         IsSeparatedLightingFilterParameter(handle, name);
 }
 
 bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
@@ -1612,6 +1665,31 @@ void SVGDocument::useAutomaticCanvasSize() {
   Registry& registry = access.registry();
   components::RenderingContext(registry).invalidateRenderTree();
   registry.ctx().get<components::SVGDocumentContext>().canvasSize = std::nullopt;
+  std::ignore = components::UpdateStylesheetMedia(registry);
+}
+
+void SVGDocument::setMediaSettings(const css::MediaSettings& settings) {
+  DocumentMutationBatch mutation(*documentState_, true);
+  Registry& registry = mutation.access().registry();
+  const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
+  css::MediaSettings usedSettings = settings;
+  if (!(usedSettings.resolution > 0.0)) {
+    usedSettings.resolution = css::MediaSettings().resolution;
+  }
+  if (documentContext.mediaSettings == usedSettings) {
+    mutation.cancel();
+    return;
+  }
+  // The images and external documents drawn by this one can depend on the settings even if its own
+  // stylesheets do not.
+  components::RenderingContext renderingContext(registry);
+  renderingContext.setMedia(usedSettings, documentContext.mediaViewport);
+  renderingContext.invalidateRenderTree();
+}
+
+css::MediaSettings SVGDocument::mediaSettings() const {
+  DocumentReadAccess access = documentState_->read();
+  return access.registry().ctx().get<components::SVGDocumentContext>().mediaSettings;
 }
 
 namespace {

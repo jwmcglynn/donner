@@ -7,9 +7,11 @@
 #include <optional>
 #include <ostream>
 #include <span>
+#include <unordered_map>
 
 #include "donner/base/Path.h"
 #include "donner/svg/core/FontVariant.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/core/TextOrientation.h"
 #include "donner/svg/resources/FontManager.h"
 
@@ -133,6 +135,20 @@ public:
     return glyphOutline(font, glyphIndex, scale);
   }
 
+  /// Extract an outline at the effective OpenType variation coordinates.
+  virtual Path glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
+                                          bool allowSyntheticOblique,
+                                          const FontVariationSettings& variations) const {
+    (void)variations;
+    return glyphOutline(font, glyphIndex, scale, allowSyntheticOblique);
+  }
+
+  /// Backend-specific predecode complexity when variation processing adds work to the base glyph.
+  virtual std::optional<FontManager::GlyphOutlineComplexity> variableGlyphOutlineComplexity(
+      FontHandle, int, const FontVariationSettings&) const {
+    return std::nullopt;
+  }
+
   /// Returns true if the font is bitmap-only (no vector outlines).
   virtual bool isBitmapOnly(FontHandle font) const = 0;
 
@@ -224,6 +240,8 @@ public:
 
   // ── Shaping ───────────────────────────────────────────────────
 
+  struct VariationRequest;
+
   /// A single shaped glyph with advance and cluster info.
   struct ShapedGlyph {
     int glyphIndex = 0;          ///< Backend-specific glyph ID.
@@ -281,6 +299,30 @@ public:
                     forceLogicalOrder);
   }
 
+  /// Shape one range at the effective OpenType variation coordinates.
+  virtual ShapedRun shapeRunWithVariations(FontHandle font, float fontSizePx,
+                                           std::string_view spanText, size_t byteOffset,
+                                           size_t byteLength, bool isVertical,
+                                           TextOrientation textOrientation, FontVariant fontVariant,
+                                           bool forceLogicalOrder,
+                                           const VariationRequest& variations) const {
+    (void)variations;
+    return shapeRun(font, fontSizePx, spanText, byteOffset, byteLength, isVertical, textOrientation,
+                    fontVariant, forceLogicalOrder);
+  }
+
+  /// Shape one range without kerning at the effective OpenType variation coordinates.
+  virtual ShapedRun shapeRunNoKerningWithVariations(FontHandle font, float fontSizePx,
+                                                    std::string_view spanText, size_t byteOffset,
+                                                    size_t byteLength, bool isVertical,
+                                                    TextOrientation textOrientation,
+                                                    FontVariant fontVariant, bool forceLogicalOrder,
+                                                    const VariationRequest& variations) const {
+    (void)variations;
+    return shapeRunNoKerning(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                             textOrientation, fontVariant, forceLogicalOrder);
+  }
+
   /// Shape text with kerning disabled. Backends that cannot selectively disable kerning retain
   /// their normal shaping behavior.
   virtual ShapedRun shapeRunNoKerning(FontHandle font, float fontSizePx, std::string_view spanText,
@@ -324,9 +366,9 @@ public:
       size_t bytes;
       size_t calls;
       bool rejected = false;
-      /// Aggregate untrusted outline expansion admitted before vertical metric callbacks.
+      /// Aggregate outline expansion admitted during shaping and vertical metric callbacks.
       size_t glyphOutlineVertices = fonts::kMaximumExpandedGlyphVertices;
-      /// Aggregate untrusted decode work admitted before vertical metric callbacks.
+      /// Aggregate outline decode work admitted during shaping and vertical metric callbacks.
       size_t glyphOutlineWork = fonts::kMaximumGlyphOutlineWork;
 
       /// Charge range traversal, uncached context detection and bounded surrounding context.
@@ -342,6 +384,19 @@ public:
         --calls;
         return true;
       }
+
+      /// Charge one distinct variable glyph's bounded outline/coherence work.
+      bool consumeGlyphOutline(std::size_t vertices, std::size_t work) {
+        if (rejected || vertices > glyphOutlineVertices || work > glyphOutlineWork) {
+          rejected = true;
+          glyphOutlineVertices = 0;
+          glyphOutlineWork = 0;
+          return false;
+        }
+        glyphOutlineVertices -= vertices;
+        glyphOutlineWork -= work;
+        return true;
+      }
     };
     /// Aliases a planner-owned budget alive through all synchronous fragment shaping calls.
     WorkBudget* work = nullptr;
@@ -351,6 +406,70 @@ public:
     std::array<uint32_t, 3> openTypeLanguageTags{};
     /// Context script cached by the simple backend, independently of HarfBuzz properties.
     mutable std::optional<uint32_t> simpleUnicodeScript;
+  };
+
+  /// Work that one text layout spends on variable glyphs, with the metrics it already measured.
+  ///
+  /// All shaping and kerning calls of a layout share one object. A glyph or pair then costs work
+  /// once for each face, coordinates and size, and many short runs cannot each take a new
+  /// allowance.
+  class VariationWork {
+  public:
+    /// Adjustments measured for one face at one set of coordinates.
+    struct Instance {
+      /// Horizontal advance values by glyph, or nullopt for a glyph kept at its default.
+      std::unordered_map<int, std::optional<double>> advances;
+      /// Pair adjustments by (left << 32 | right), or nullopt for a default adjustment.
+      std::unordered_map<std::uint64_t, std::optional<double>> pairs;
+      /// Backend-defined font-scaled metrics by (kind << 32 | glyph).
+      std::unordered_map<std::uint64_t, std::array<std::int32_t, 4>> metrics;
+    };
+
+    /// Find or create the measurements for one instance. References stay valid for this object's
+    /// lifetime.
+    /// @param font Face the glyphs belong to.
+    /// @param applied Coordinates that the face can apply.
+    /// @param size Backend-defined size identity, or zero for size-independent measurements.
+    Instance& instance(FontHandle font, const FontVariationSettings& applied,
+                       std::int64_t size = 0) {
+      return instances_[Key{font, applied, size}];
+    }
+
+    /// Outline allowance for the layout. Its byte and call counts are not used.
+    ShapingContext::WorkBudget budget{0, 0};
+
+  private:
+    struct Key {
+      FontHandle font;
+      FontVariationSettings applied;
+      std::int64_t size = 0;
+
+      bool operator==(const Key& other) const {
+        return font == other.font && applied == other.applied && size == other.size;
+      }
+    };
+    struct KeyHash {
+      std::size_t operator()(const Key& key) const {
+        const std::uint64_t face = static_cast<std::uint32_t>(key.font.entity());
+        return static_cast<std::size_t>(
+            (key.applied.digest() ^ face ^ (static_cast<std::uint64_t>(key.size) << 20u)) *
+            1099511628211ull);
+      }
+    };
+    std::unordered_map<Key, Instance, KeyHash> instances_;
+  };
+
+  /// Variation coordinates for one shaping or kerning call.
+  struct VariationRequest {
+    /// Request \p settings, optionally charging the work to a layout.
+    /// @param settings Effective coordinates; must outlive the call.
+    /// @param layout Work shared by the layout, or null to give this call its own allowance.
+    // NOLINTNEXTLINE(google-explicit-constructor): A plain settings list is a complete request.
+    VariationRequest(const FontVariationSettings& settings, VariationWork* layout = nullptr)
+        : settings(settings), layout(layout) {}
+
+    const FontVariationSettings& settings;  ///< Effective coordinates.
+    VariationWork* layout = nullptr;        ///< Work shared by the layout, when there is one.
   };
 
   /// Whether the actual script and language of this range can use native small caps.
@@ -402,6 +521,16 @@ public:
                                        isVertical, textOrientation, fontVariant, false);
   }
 
+  /// Shape a contextual range at the effective OpenType variation coordinates.
+  virtual ShapedRun shapeRunInContextWithVariations(
+      FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
+      size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
+      FontVariant fontVariant, bool kerning, const VariationRequest& variations) const {
+    (void)variations;
+    return shapeRunInContext(font, fontSizePx, spanText, context, byteOffset, byteLength,
+                             isVertical, textOrientation, fontVariant, kerning);
+  }
+
   /// Compute cross-span kerning between the last codepoint of the previous span
   /// and the first codepoint of the current span.
   /// @return Kern adjustment in pixels (added to pen position).
@@ -425,6 +554,21 @@ public:
     (void)context;
     return crossSpanKern(previousFont, previousSize, currentFont, currentSize, previousCodepoint,
                          currentCodepoint, vertical, orientation);
+  }
+
+  /// Resolve a neighboring-pair adjustment at the preceding run's variation coordinates.
+  virtual double crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
+                                             FontHandle currentFont, float currentSize,
+                                             uint32_t previousCodepoint, uint32_t currentCodepoint,
+                                             bool vertical, TextOrientation orientation,
+                                             const ShapingContext* context,
+                                             const VariationRequest& variations) const {
+    (void)variations;
+    return context
+               ? crossSpanKern(previousFont, previousSize, currentFont, currentSize,
+                               previousCodepoint, currentCodepoint, vertical, orientation, *context)
+               : crossSpanKern(previousFont, previousSize, currentFont, currentSize,
+                               previousCodepoint, currentCodepoint, vertical, orientation);
   }
 
   /// Compute cross-span kerning with kerning disabled.

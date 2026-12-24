@@ -209,6 +209,10 @@ element's bounding box in its own user coordinate system, following the SVG 2 bo
 algorithm. \ref donner::svg::SVGBoundingBoxOptions selects whether the box includes the fill
 geometry, the stroke, marker content, and clipping.
 
+To find the elements drawn in an area, use
+\ref donner::svg::SVGSVGElement::getIntersectionList "SVGSVGElement::getIntersectionList()" and
+\ref donner::svg::SVGSVGElement::getEnclosureList "SVGSVGElement::getEnclosureList()".
+
 #### Manipulating the tree
 
 To add a child to an element, use one of these methods:
@@ -319,6 +323,10 @@ The output size comes from the \ref donner::svg::SVGDocument. It is detected fro
 A document is displayed through one of its `<view>` elements after
 \ref donner::svg::SVGDocument::setCurrentView(), which takes the ID of the view. An `<image>` or
 `<feImage>` that references an SVG file selects a view with a fragment, as in `sprites.svg#left`.
+
+CSS media queries use the size passed to `setCanvasSize()` as their viewport. Set the media type,
+color scheme and resolution they are evaluated against with
+\ref donner::svg::SVGDocument::setMediaSettings; see [Conditional Rules](css.md).
 
 ### Hit testing and link interaction
 

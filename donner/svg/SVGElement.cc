@@ -28,6 +28,7 @@
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
@@ -1261,6 +1262,15 @@ void RemoveConditionalAttribute(const ElementAnchor& handle, DocumentWriteAccess
   markConditionalProcessingChanged(handle);
 }
 
+/// Evaluate the `media` attribute of a `<style>` element after it was set, or removed, which gives
+/// it an empty \p value.
+void ApplyStylesheetMedia(EntityHandle handle, ElementType type,
+                          const xml::XMLQualifiedNameRef& name, std::string_view value) {
+  if (type == ElementType::Style && name == xml::XMLQualifiedNameRef("media")) {
+    std::ignore = components::GetOrCreateStylesheet(handle).setMedia(RcString(value));
+  }
+}
+
 }  // namespace
 
 std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
@@ -1331,6 +1341,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
   markNeedsFullStyleRecompute(handle_);
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), name, RcString(value));
+  ApplyStylesheetMedia(handle_.resolve(), type(), name, value);
   return std::nullopt;
 }
 
@@ -1369,6 +1380,7 @@ void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
   // Remove any storage for this attribute.
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).removeAttribute(
       *handle_.registry(), name);
+  ApplyStylesheetMedia(handle_.resolve(), type(), name, "");
   if (IsUseHrefAttribute(handle_, name)) {
     RetargetUseFromAttributes(handle_);
   }

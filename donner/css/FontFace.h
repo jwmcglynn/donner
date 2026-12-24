@@ -77,6 +77,12 @@ struct FontFace {
   /// A single percentage uses equal endpoints; absence preserves the legacy named-width field.
   std::optional<std::pair<double, double>> fontStretchPercentRange;
 
+  /// Whether the rule has a valid font-weight descriptor. Only a declared range limits the weight
+  /// that font-weight selects on a variable font.
+  bool fontWeightDeclared = false;
+  /// Whether the rule has a valid font-width (font-stretch) descriptor; see fontWeightDeclared.
+  bool fontStretchDeclared = false;
+
   /**
    * Convert a legacy named width to its CSS percentage: normal (5) becomes 100.0.
    *

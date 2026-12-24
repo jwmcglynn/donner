@@ -196,7 +196,7 @@ ecosystem integration. Multiplayer editing and scripting are planned directions 
   `textPath` `method="stretch"`, and per-cluster font fallback.
 - CSS `clip-path` basic shapes: `circle()`, `ellipse()`, `polygon()`, `inset()` (including
   rounded), and `path()`.
-- Warnings when `@media` and `@supports` rules are ignored.
+- `@media` and `@supports` rules, the `media` attribute of `<style>`, and conditions on `@import`.
 - Mitchell cubic resampling for quality `image-rendering`.
 - Size-optimized native release builds that keep hot paths optimized for speed.
 - Downstream modules can present Geode frames to a macOS window or a browser canvas.
@@ -309,9 +309,8 @@ Conformance under v0.5).
       CSS Text 3 properties ([#1244](https://github.com/jwmcglynn/donner/issues/1244)),
       `line-height` and `vertical-align` ([#1245](https://github.com/jwmcglynn/donner/issues/1245)),
       OpenType feature and variation control
-      ([#1247](https://github.com/jwmcglynn/donner/issues/1247)), the remaining text decoration
-      properties ([#1248](https://github.com/jwmcglynn/donner/issues/1248)), and `@media` and
-      `@supports` ([#1253](https://github.com/jwmcglynn/donner/issues/1253)).
+      ([#1247](https://github.com/jwmcglynn/donner/issues/1247)), and the remaining text
+      decoration properties ([#1248](https://github.com/jwmcglynn/donner/issues/1248)).
 
 ### DOM Support
 

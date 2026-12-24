@@ -32,6 +32,7 @@
 #include "donner/svg/core/FontSynthesisSmallCaps.h"
 #include "donner/svg/core/FontSynthesisStyle.h"
 #include "donner/svg/core/FontVariant.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/Isolation.h"
 #include "donner/svg/core/LineHeight.h"
@@ -437,6 +438,15 @@ public:
   Property<int, PropertyCascade::Inherit> fontStretch{
       "font-stretch", []() -> std::optional<int> { return static_cast<int>(FontStretch::Normal); }};
 
+  /// Whether a variable face automatically selects its optical-size axis from used font size.
+  Property<bool, PropertyCascade::Inherit> fontOpticalSizing{
+      "font-optical-sizing", []() -> std::optional<bool> { return true; }};
+
+  /// Low-level OpenType variation coordinates. Inherited. `normal` is an empty list.
+  Property<FontVariationSettings, PropertyCascade::Inherit> fontVariationSettings{
+      "font-variation-settings",
+      []() -> std::optional<FontVariationSettings> { return FontVariationSettings{}; }};
+
   /// `font-variant` shorthand property (SVG 1.1 subset: normal | small-caps).
   /// Inherited. Defaults to \ref FontVariant::Normal.
   Property<FontVariant, PropertyCascade::Inherit> fontVariant{
@@ -636,12 +646,13 @@ public:
         strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray, strokeDashoffset,
         pathLength, vectorEffect, clipPath, clipRule, mask, maskType, colorInterpolation, filter,
         colorInterpolationFilters, pointerEvents, cursor, markerStart, markerMid, markerEnd,
-        fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch, fontVariant,
-        fontSynthesisSmallCaps, fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform,
-        overflowWrap, whiteSpace, direction, unicodeBidi, textAnchor, textDecoration,
-        textDecorationStyle, textDecorationColor, textDecorationThickness, dominantBaseline,
-        writingMode, textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift,
-        alignmentBaseline, mixBlendMode, isolation, imageRendering, paintOrder, textIndent);
+        fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch, fontOpticalSizing,
+        fontVariationSettings, fontVariant, fontSynthesisSmallCaps, fontSynthesisStyle, fontKerning,
+        fontSizeAdjust, textTransform, overflowWrap, whiteSpace, direction, unicodeBidi, textAnchor,
+        textDecoration, textDecorationStyle, textDecorationColor, textDecorationThickness,
+        dominantBaseline, writingMode, textOrientation, inlineSize, letterSpacing, wordSpacing,
+        baselineShift, alignmentBaseline, mixBlendMode, isolation, imageRendering, paintOrder,
+        textIndent);
   }
 
   /**
@@ -890,6 +901,14 @@ public:
    * @return Known CSS property names.
    */
   static std::span<const std::string_view> propertyNames();
+
+  /**
+   * Returns true if a declaration has a known property and a value that parses, which is what the
+   * CSS `@supports` rule tests. Properties that are accepted without any effect are not supported.
+   *
+   * @param declaration Declaration to test.
+   */
+  static bool supportsDeclaration(const css::Declaration& declaration);
 
   /**
    * Returns the stable keyword spellings for a named CSS property with a keyword table.

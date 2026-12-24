@@ -55,7 +55,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   StylesheetImportBudget budget;
   ParseWarningSink warnings;
   const std::vector<css::Stylesheet> imported =
-      LoadStylesheetImports(root, fetch, budget, warnings);
+      LoadStylesheetImports(root, css::MediaEnvironment{}, fetch, budget, warnings);
   if (fetches > StylesheetImportBudget::kMaximumImports ||
       imported.size() > StylesheetImportBudget::kMaximumImports ||
       budget.remainingImports > StylesheetImportBudget::kMaximumImports ||

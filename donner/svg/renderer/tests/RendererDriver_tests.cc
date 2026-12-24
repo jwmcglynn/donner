@@ -2248,6 +2248,17 @@ TEST_F(RendererDriverTest, CancelledNestedDrawDoesNotPublishPreparedFeImageCache
   EXPECT_THAT(budget.cachedImageBytes(), Eq(8u));
 }
 
+TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheKeyIncludesTheMediaEnvironment) {
+  const renderer_detail::RendererFilterImageCacheKey key{};
+  renderer_detail::RendererFilterImageCacheKey otherViewport;
+  otherViewport.media.viewportSize = Vector2d(100.0, 100.0);
+  renderer_detail::RendererFilterImageCacheKey otherSettings;
+  otherSettings.media.settings.resolution = 2.0;
+  EXPECT_TRUE(key.matches(key));
+  EXPECT_FALSE(key.matches(otherViewport));
+  EXPECT_FALSE(key.matches(otherSettings));
+}
+
 TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheEvictsUnderPressureAndDropsDeadDocs) {
   using renderer_detail::RendererFilterImageCacheKey;
   using renderer_detail::RendererFilterImageDocumentRevision;

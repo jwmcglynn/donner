@@ -167,7 +167,9 @@ SelectorDependencySummary::SelectorDependencySummary(
     std::span<const css::Stylesheet* const> sheets) {
   SelectorDependencyBuilder builder(*this);
   for (const css::Stylesheet* sheet : sheets) {
-    for (const css::SelectorRule& rule : sheet->rules()) {
+    // Rules in a media query that does not match are included, which keeps the summary complete for
+    // callers that ask which names the stylesheet mentions.
+    for (const css::SelectorRule& rule : sheet->rulesInAnyMedia()) {
       builder.addSelector(rule.selector, Bits::Subject);
     }
   }

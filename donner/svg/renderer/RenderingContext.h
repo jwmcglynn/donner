@@ -13,6 +13,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
@@ -27,6 +28,15 @@ class ShadowTreeComponent;
 
 /// Registry context marker: the document's missing packaged fallback font was already reported.
 struct MissingFallbackFontReported {};
+
+/// How the geometry of an element has to lie relative to a rectangle to match it.
+enum class RectMatch {
+  /// It meets the rectangle, except that a filled area surrounding the whole rectangle does not
+  /// match. An editor marquee uses this so that it does not select backgrounds.
+  Marquee,
+  Intersects,  ///< At least part of it is inside the rectangle.
+  Encloses,    ///< All of it is inside the rectangle.
+};
 
 /**
  * Let the next render-tree preparation of the document report a missing packaged fallback font
@@ -224,6 +234,19 @@ public:
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,
                                            std::size_t maximumHits = 65536);
 
+  /**
+   * Whether the hit-testable geometry of a rendered element matches a rectangle. For a `use`, any
+   * matching part of its instance is enough. The render tree must be up to date.
+   *
+   * @param entity Element to test. An element that is not rendered, or that only groups others,
+   *   does not match.
+   * @param rect Rectangle in the space that \p rectFromDocument maps to.
+   * @param rectFromDocument Transform from document space to the space of \p rect.
+   * @param match How the geometry has to lie relative to the rectangle.
+   */
+  bool matchesRect(Entity entity, const Box2d& rect, const Transform2d& rectFromDocument,
+                   RectMatch match);
+
   /// Light DOM counterparts of the hit's shadow ancestors, in event order.
   static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);
 
@@ -231,6 +254,17 @@ public:
    * Invalidate the rendering tree, forcing it to be recreated on the next render.
    */
   void invalidateRenderTree();
+
+  /**
+   * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
+   * tree if that changes which stylesheet rules apply.
+   *
+   * @param settings Host settings.
+   * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
+   *   canvas size.
+   * @return True if the rendering tree was invalidated.
+   */
+  bool setMedia(const css::MediaSettings& settings, std::optional<Vector2d> viewport);
 
   /// Result from createFeImageShadowTree.
   struct FeImageSubtreeResult {

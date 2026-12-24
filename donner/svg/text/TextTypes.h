@@ -9,6 +9,7 @@
 
 #include "donner/base/Path.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/core/WritingMode.h"
 #include "donner/svg/resources/FontManager.h"
 
@@ -66,6 +67,12 @@ struct StretchedTextPath {
 struct ResolvedTextFont {
   FontHandle font;
   float usedSizePx = 0.0f;
+};
+
+/// Resolved face and size with the variation coordinates that text in the same style requests.
+struct ResolvedTextInstance {
+  ResolvedTextFont font;             ///< Face and used size.
+  FontVariationSettings variations;  ///< Coordinates of the font properties and explicit settings.
 };
 
 /**
@@ -126,8 +133,10 @@ struct TextGlyph {
  * carry their fallback face in \ref TextGlyph::font.
  */
 struct TextRun {
-  FontHandle font;                ///< Primary font handle for this run.
-  float usedFontSizePx = 0.0f;    ///< Font size used for shaping, including font-size-adjust.
+  FontHandle font;              ///< Primary font handle for this run.
+  float usedFontSizePx = 0.0f;  ///< Font size used for shaping, including font-size-adjust.
+  /// Effective registered and explicit OpenType variation coordinates for this run.
+  FontVariationSettings fontVariationSettings;
   std::vector<TextGlyph> glyphs;  ///< Positioned glyphs.
   bool onPath = false;            ///< True if glyphs are positioned along a textPath.
   bool textLengthAppliedOnPath =

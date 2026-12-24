@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
@@ -88,7 +89,7 @@ const T* OnlyPrimitive(const PreparedFrame& frame) {
 
 /// The component of type \p T on element `#p`.
 template <typename T>
-const T& TargetComponent(SVGDocument& document) {
+const T& TargetComponent(SVGDocument& document UTILS_LIFETIME_BOUND) {
   return document.querySelector("#p")->entityHandle().get<T>();
 }
 
@@ -255,23 +256,23 @@ TEST(AnimatedFilterLimits, ValueFarOverTheLimitRetainsOnlyOnePastTheLimit) {
     const PreparedFrame frame = Prepare(document, 0.5);
     EXPECT_THAT(frame.filter, IsNull());
     EXPECT_THAT(frame.warnings, testing::ElementsAre(kKernelLimitWarning));
-    EXPECT_THAT(TargetComponent<FEConvolveMatrixComponent>(document).kernelMatrix,
-                testing::SizeIs(kMaximumFilterKernelValues + 1));
+    EXPECT_THAT(TargetComponent<AnimatedFEConvolveMatrixComponent>(document).kernelMatrix,
+                testing::Optional(testing::SizeIs(kMaximumFilterKernelValues + 1)));
   }
 
   SVGDocument table = FilterDocument(
       "<feComponentTransfer><feFuncR id='p' type='table' tableValues='0 1'/></feComponentTransfer>",
       "<set href='#p' attributeName='tableValues' to='" + huge + "' dur='1s'/>");
   EXPECT_THAT(Prepare(table, 0.5).filter, IsNull());
-  EXPECT_THAT(TargetComponent<FEFuncComponent>(table).tableValues,
-              testing::SizeIs(kMaximumFilterTableValues + 1));
+  EXPECT_THAT(TargetComponent<AnimatedFEFuncComponent>(table).tableValues,
+              testing::Optional(testing::SizeIs(kMaximumFilterTableValues + 1)));
 
   SVGDocument matrix =
       FilterDocument("<feColorMatrix id='p' type='saturate' values='.25'/>",
                      "<set href='#p' attributeName='values' to='" + huge + "' dur='1s'/>");
   (void)Prepare(matrix, 0.5);
-  EXPECT_THAT(TargetComponent<FEColorMatrixComponent>(matrix).values,
-              testing::SizeIs(kMaximumFilterColorMatrixValues + 1));
+  EXPECT_THAT(TargetComponent<AnimatedFEColorMatrixComponent>(matrix).values,
+              testing::Optional(testing::SizeIs(kMaximumFilterColorMatrixValues + 1)));
 }
 
 // A values list mixing in-limit and over-limit entries cannot interpolate between them, so it
@@ -306,8 +307,132 @@ TEST(AnimatedFilterLimits, MismatchedLengthsSampleDiscretely) {
   ASSERT_THAT(convolve, NotNull());
   EXPECT_THAT(convolve->kernelMatrix, ElementsAreArray(UnitVector(kKernel9x9, 0)));
   (void)Prepare(document, 0.75);
-  EXPECT_THAT(TargetComponent<FEConvolveMatrixComponent>(document).kernelMatrix,
-              ElementsAreArray(UnitVector(9, 4)));
+  EXPECT_THAT(TargetComponent<AnimatedFEConvolveMatrixComponent>(document).kernelMatrix,
+              testing::Optional(ElementsAreArray(UnitVector(9, 4))));
+}
+
+/// A primitive attribute that holds a list with a limit.
+struct ListCase {
+  const char* name;            //!< Case label.
+  const char* prefix;          //!< Primitive markup up to the list value of `#p`.
+  const char* suffix;          //!< Primitive markup after the list value.
+  const char* attribute;       //!< The list attribute.
+  const char* otherAttribute;  //!< Another attribute of the same element.
+  const char* otherValue;      //!< An animated value of \c otherAttribute.
+  std::size_t limit;           //!< Longest accepted list.
+  bool rejectsFilter;  //!< Whether a list over the limit refuses the filter, not just itself.
+};
+
+void PrintTo(const ListCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class FilterListLimit : public testing::TestWithParam<ListCase> {
+protected:
+  /// The filter's list at \p time, or nullopt when the filter is refused. The filter authors
+  /// \p list on `#p` and \p attribute is set to \p to for the first second.
+  static std::optional<std::vector<double>> ListAt(double time, const std::string& list,
+                                                   std::string_view attribute = {},
+                                                   const std::string& to = {}) {
+    SVGDocument document = FilterDocument(GetParam().prefix + list + GetParam().suffix,
+                                          attribute.empty() ? std::string()
+                                                            : "<set href='#p' attributeName='" +
+                                                                  std::string(attribute) +
+                                                                  "' to='" + to + "' dur='1s'/>");
+    const PreparedFrame frame = Prepare(document, time);
+    if (const auto* matrix = OnlyPrimitive<filter_primitive::ColorMatrix>(frame)) {
+      return matrix->values;
+    }
+    if (const auto* convolve = OnlyPrimitive<filter_primitive::ConvolveMatrix>(frame)) {
+      return convolve->kernelMatrix;
+    }
+    if (const auto* transfer = OnlyPrimitive<filter_primitive::ComponentTransfer>(frame)) {
+      return transfer->funcR.tableValues;
+    }
+    EXPECT_THAT(frame.filter, IsNull());
+    return std::nullopt;
+  }
+
+  /// Matches what \ref ListAt returns for a list over the limit: no filter, or a filter whose list
+  /// is empty.
+  static testing::Matcher<const std::optional<std::vector<double>>&> IsRejected() {
+    if (GetParam().rejectsFilter) {
+      return testing::Eq(std::nullopt);
+    }
+    return testing::Optional(IsEmpty());
+  }
+};
+
+TEST_P(FilterListLimit, AuthoredListIsAcceptedUpToTheLimit) {
+  const std::size_t limit = GetParam().limit;
+  EXPECT_THAT(ListAt(0.5, Numbers(limit, 0, "1")),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+  EXPECT_THAT(ListAt(0.5, Numbers(limit + 1)), IsRejected());
+}
+
+TEST_P(FilterListLimit, AnimatedListReplacesAnAuthoredListOverTheLimit) {
+  const std::size_t limit = GetParam().limit;
+  const std::string over = Numbers(limit + 1);
+  const std::string valid = Numbers(limit, 0, "1");
+  EXPECT_THAT(ListAt(0.5, over, GetParam().attribute, valid),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+  EXPECT_THAT(ListAt(2, over, GetParam().attribute, valid), IsRejected());
+}
+
+TEST_P(FilterListLimit, AnimationOfAnotherAttributeKeepsTheAuthoredList) {
+  const std::size_t limit = GetParam().limit;
+  EXPECT_THAT(ListAt(0.5, Numbers(limit, 0, "1"), GetParam().otherAttribute, GetParam().otherValue),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+  EXPECT_THAT(ListAt(0.5, Numbers(limit + 1), GetParam().otherAttribute, GetParam().otherValue),
+              IsRejected());
+}
+
+TEST_P(FilterListLimit, AnimatedListOverTheLimitIsRejectedOverAValidAuthoredList) {
+  const std::size_t limit = GetParam().limit;
+  const std::string valid = Numbers(limit, 0, "1");
+  const std::string over = Numbers(limit + 1);
+  EXPECT_THAT(ListAt(0.5, valid, GetParam().attribute, over), IsRejected());
+  EXPECT_THAT(ListAt(2, valid, GetParam().attribute, over),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Lists, FilterListLimit,
+    testing::Values(ListCase{"ColorMatrix", "<feColorMatrix id='p' values='", "'/>", "values",
+                             "type", "saturate", kMaximumFilterColorMatrixValues, false},
+                    ListCase{"TransferTable",
+                             "<feComponentTransfer><feFuncR id='p' type='table' tableValues='",
+                             "'/></feComponentTransfer>", "tableValues", "slope", "2",
+                             kMaximumFilterTableValues, true},
+                    ListCase{"ConvolveKernel", "<feConvolveMatrix id='p' order='64' kernelMatrix='",
+                             "'/>", "kernelMatrix", "bias", "0.5", kMaximumFilterKernelValues,
+                             true}),
+    [](const testing::TestParamInfo<ListCase>& info) { return std::string(info.param.name); });
+
+// A field without an override is the authored one itself, not a copy.
+TEST(AnimatedFilterLimits, PresentedFieldRefersToTheFieldInUse) {
+  FEConvolveMatrixComponent authored;
+  authored.kernelMatrix = {1, 2};
+  authored.divisor = 3;
+  using Animated = AnimatedFEConvolveMatrixComponent;
+  const auto kernel = [&](const Animated* animated UTILS_LIFETIME_BOUND) {
+    return &PresentedField(authored.kernelMatrix, animated, &Animated::kernelMatrix);
+  };
+  const auto divisor = [&](const Animated* animated UTILS_LIFETIME_BOUND) {
+    return &PresentedField(authored.divisor, animated, &Animated::divisor);
+  };
+  EXPECT_EQ(kernel(nullptr), &authored.kernelMatrix);
+  EXPECT_EQ(divisor(nullptr), &authored.divisor);
+
+  Animated animated;
+  animated.bias = 1;
+  EXPECT_EQ(kernel(&animated), &authored.kernelMatrix);
+  EXPECT_EQ(divisor(&animated), &authored.divisor);
+
+  animated.kernelMatrix = {4};
+  animated.divisor = 5;
+  EXPECT_EQ(kernel(&animated), &*animated.kernelMatrix);
+  EXPECT_EQ(divisor(&animated), &animated.divisor);
 }
 
 }  // namespace

@@ -5,11 +5,13 @@
 
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/css/parser/SelectorParser.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
@@ -60,6 +62,49 @@ constexpr std::string_view kTree = R"(
     <defs id="defs"><rect id="e" class="shape"/></defs>
   </svg>
 )";
+
+/// Creates a `<wrapper>` through the raw XML API, so it has no SVG element type, and inserts it
+/// before \p element.
+xml::XMLNode InsertWrapperBefore(SVGDocument& document, const SVGElement& element) {
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::TryCast(element.unsafeEntityHandle()).value();
+  xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "wrapper");
+  node.parentElement().value().insertBefore(wrapper, node);
+  return wrapper;
+}
+
+constexpr std::string_view kParsedWrapper = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" id="root">
+    <wrapper id="w"><rect id="r"/></wrapper>
+    <circle id="c"/>
+  </svg>
+)";
+
+/// A document and its `#r` element.
+struct WrapperTree {
+  SVGDocument document;
+  SVGElement rect;
+};
+
+WrapperTree ParsedWrapper() {
+  SVGDocument document = ParseSVG(kParsedWrapper);
+  return {document, document.querySelector("#r").value()};
+}
+
+/// The tree of \ref kParsedWrapper, with a `<wrapper>` that was inserted around the rect.
+WrapperTree InsertedWrapper() {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="root">
+      <rect id="r"/>
+      <circle id="c"/>
+    </svg>
+  )");
+  const SVGElement rect = document.querySelector("#r").value();
+  xml::XMLNode wrapper = InsertWrapperBefore(document, rect);
+  wrapper.setAttribute("id", "w");
+  wrapper.appendChild(xml::XMLNode::TryCast(rect.unsafeEntityHandle()).value());
+  return {document, rect};
+}
 
 }  // namespace
 
@@ -421,6 +466,80 @@ TEST(SVGQuerySelector, MatchesAndClosestFailClosedWhenTheBudgetRunsOut) {
   css::SelectorTraversalBudget closestEnough(1024);
   EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestEnough)),
               Optional(Eq("root")));
+}
+
+TEST(SVGQuerySelector, QueriesFindElementsInsideAnInsertedXmlElement) {
+  for (const bool inserted : {false, true}) {
+    SCOPED_TRACE(inserted ? "inserted" : "parsed");
+    SVGDocument document = (inserted ? InsertedWrapper() : ParsedWrapper()).document;
+    SVGSVGElement svg = document.svgElement();
+    for (const std::string_view selector :
+         {"#r", "rect", "svg rect", "wrapper > rect", ":scope > wrapper > rect", "[id=w] > rect",
+          "svg:has(> wrapper) rect", "rect:nth-child(1)", "rect:only-child"}) {
+      SCOPED_TRACE(selector);
+      EXPECT_THAT(QueriedId(svg.querySelector(selector)), Optional(Eq("r")));
+      EXPECT_THAT(Ids(svg.querySelectorAll(selector)), ElementsAre("r"));
+    }
+    EXPECT_THAT(QueriedId(svg.querySelector("svg > rect")), Eq(std::nullopt));
+    EXPECT_THAT(QueriedId(svg.querySelector("rect:root")), Eq(std::nullopt));
+    EXPECT_THAT(QueriedId(document.getElementById("r")), Optional(Eq("r")));
+    EXPECT_THAT(QueriedId(svg.getElementById("r")), Optional(Eq("r")));
+  }
+}
+
+TEST(SVGQuerySelector, MatchesAndClosestSeeAnInsertedXmlParent) {
+  for (const bool inserted : {false, true}) {
+    SCOPED_TRACE(inserted ? "inserted" : "parsed");
+    const WrapperTree tree = inserted ? InsertedWrapper() : ParsedWrapper();
+    for (const std::string_view selector :
+         {"svg rect", "wrapper > rect", ":nth-child(1)", "svg > * > rect"}) {
+      SCOPED_TRACE(selector);
+      EXPECT_TRUE(tree.rect.matches(selector));
+    }
+    for (const std::string_view selector : {":root", "svg > rect", ":nth-child(2)"}) {
+      SCOPED_TRACE(selector);
+      EXPECT_FALSE(tree.rect.matches(selector));
+    }
+    EXPECT_THAT(QueriedId(tree.rect.closest("svg")), Optional(Eq("root")));
+    EXPECT_THAT(QueriedId(tree.rect.closest(":root")), Optional(Eq("root")));
+  }
+}
+
+TEST(SVGQuerySelector, InsertedXmlElementsCountAsSiblings) {
+  for (const bool inserted : {false, true}) {
+    SCOPED_TRACE(inserted ? "inserted" : "parsed");
+    SVGDocument document =
+        ParseSVG(std::string(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/>)") +
+                 (inserted ? "" : "<wrapper/>") + R"(<circle id="c"/></svg>)");
+    const SVGElement circle = document.querySelector("#c").value();
+    if (inserted) {
+      InsertWrapperBefore(document, circle);
+    }
+
+    EXPECT_TRUE(circle.matches(":nth-child(3)"));
+    EXPECT_TRUE(circle.matches("wrapper + circle"));
+    EXPECT_TRUE(circle.matches("rect ~ circle"));
+    EXPECT_FALSE(circle.matches("rect + circle"));
+    EXPECT_THAT(QueriedId(document.querySelector("rect:has(+ wrapper)")), Optional(Eq("r")));
+  }
+}
+
+// TODO(#3422): An element inserted through the XML API cannot be an SVGElement yet, so queries do
+// not return it, `#w` does not match it, and parentElement() is empty for its children. When that
+// is fixed, both trees should give the parsed results.
+TEST(SVGQuerySelector, InsertedXmlElementsAreNotReturned) {
+  WrapperTree parsed = ParsedWrapper();
+  EXPECT_THAT(QueriedId(parsed.document.querySelector("wrapper")), Optional(Eq("w")));
+  EXPECT_THAT(QueriedId(parsed.rect.closest(":not(rect)")), Optional(Eq("w")));
+  EXPECT_THAT(QueriedId(parsed.rect.parentElement()), Optional(Eq("w")));
+  EXPECT_TRUE(parsed.rect.matches("#w > rect"));
+
+  WrapperTree inserted = InsertedWrapper();
+  EXPECT_THAT(QueriedId(inserted.document.querySelector("wrapper")), Eq(std::nullopt));
+  EXPECT_THAT(Ids(inserted.document.querySelectorAll("*")), ElementsAre("r", "c"));
+  EXPECT_THAT(QueriedId(inserted.rect.closest(":not(rect)")), Optional(Eq("root")));
+  EXPECT_THAT(QueriedId(inserted.rect.parentElement()), Eq(std::nullopt));
+  EXPECT_FALSE(inserted.rect.matches("#w > rect"));
 }
 
 }  // namespace donner::svg

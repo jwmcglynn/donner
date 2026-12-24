@@ -13,7 +13,10 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RendererUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -509,6 +512,221 @@ TEST(SVGBoundingBoxTests, UseInsideDefs) {
   EXPECT_THAT(Graphics(document, "#g").getBBox(), IsBox(30, 30, 40, 40));
   // A `symbol` target without an instance keeps the position of the `use`.
   EXPECT_THAT(Graphics(document, "#symbolUse").getBBox(), IsBox(7, 8, 0, 0));
+}
+
+// A `use` in `defs` is not rendered, but its content still inherits from it.
+TEST(SVGBoundingBoxTests, UseInsideDefsInheritsStylesFromUse) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <defs>
+        <text id="t" x="10" y="100">Hi</text>
+        <rect id="r" x="10" y="10" width="20" height="20" />
+        <rect id="emRect" width="2em" height="1em" />
+        <g id="content"><use href="#r" x="100" /><use href="#emRect" /></g>
+        <symbol id="sym"><rect width="100%" height="100%" /></symbol>
+        <g id="symbolContent"><use href="#sym" width="2em" height="1em" /></g>
+        <image id="emImage" width="2em" height="1em" />
+
+        <use id="defsFont" href="#t" font-size="40" />
+        <use id="defsTextStroke" href="#t" stroke="black" stroke-width="4" />
+        <use id="defsRectStroke" href="#r" stroke="black" stroke-width="4" />
+        <g stroke="black" stroke-width="4">
+          <g id="group"><use id="fromAncestor" href="#r" x="5" /></g>
+        </g>
+        <use id="nested" href="#content" font-size="10" stroke="black" stroke-width="4" />
+        <use id="nestedSymbol" href="#symbolContent" font-size="10" />
+        <use id="image" href="#emImage" font-size="10" />
+      </defs>
+      <text id="directFont" x="10" y="100" font-size="40">Hi</text>
+      <text id="directTextStroke" x="10" y="100" stroke="black" stroke-width="4">Hi</text>
+      <use id="liveRectStroke" href="#r" stroke="black" stroke-width="4" />
+    </svg>
+  )svg");
+
+  const Box2d directFont = Graphics(document, "#directFont").getBBox();
+  const Box2d directTextStroke = Graphics(document, "#directTextStroke").getBBox(StrokeOnly());
+  ASSERT_THAT(directFont, IsNonEmptyBox());
+  ASSERT_THAT(directTextStroke, IsNonEmptyBox());
+  EXPECT_THAT(Graphics(document, "#defsFont").getBBox(), MatchesBox(directFont));
+  EXPECT_THAT(Graphics(document, "#defsTextStroke").getBBox(StrokeOnly()),
+              MatchesBox(directTextStroke));
+
+  EXPECT_THAT(Graphics(document, "#liveRectStroke").getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(Graphics(document, "#defsRectStroke").getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(Graphics(document, "#defsRectStroke").getBBox(), IsBox(10, 10, 20, 20));
+  EXPECT_THAT(Graphics(document, "#fromAncestor").getBBox(StrokeOnly()), IsBox(13, 8, 24, 24));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(StrokeOnly()), IsBox(13, 8, 24, 24));
+
+  EXPECT_THAT(Graphics(document, "#nested").getBBox(), IsBox(0, 0, 130, 30));
+  EXPECT_THAT(Graphics(document, "#nested").getBBox(StrokeOnly()), IsBox(-2, -2, 134, 34));
+  EXPECT_THAT(Graphics(document, "#nestedSymbol").getBBox(), IsBox(0, 0, 20, 10));
+  EXPECT_THAT(Graphics(document, "#image").getBBox(), IsBox(0, 0, 20, 10));
+
+  // The referenced elements keep their own styles.
+  EXPECT_THAT(Graphics(document, "#r").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#t").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+}
+
+TEST(SVGBoundingBoxTests, UseInsideDefsFollowsEdits) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="r" x="10" y="10" width="20" height="20" />
+        <path id="p" d="M 40 40 h 20 v 20 h -20 z" />
+        <g id="group"><use id="u" href="#r" stroke="black" stroke-width="4" /></g>
+      </defs>
+    </svg>
+  )svg");
+  SVGGraphicsElement use = Graphics(document, "#u");
+
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  use.setAttribute("stroke-width", "10");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(5, 5, 30, 30));
+  use.removeAttribute("stroke-width");
+  Graphics(document, "#group").setAttribute("stroke-width", "6");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(7, 7, 26, 26));
+  Graphics(document, "#r").setAttribute("width", "40");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(7, 7, 46, 26));
+  use.setAttribute("href", "#p");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(37, 37, 26, 26));
+  Graphics(document, "#p").remove();
+  // An unresolved reference keeps the position.
+  EXPECT_THAT(use.getBBox(), IsBox(0, 0, 0, 0));
+}
+
+// Paint servers, masks and markers on a `use` in `defs`, its own or inherited, do not replace its
+// content.
+TEST(SVGBoundingBoxTests, UseInsideDefsWithOffscreenResources) {
+  constexpr std::string_view kAttributes[] = {
+      R"svg(fill="url(#pattern)")svg", R"svg(stroke="url(#pattern)")svg",
+      R"svg(mask="url(#mask)")svg", R"svg(marker-start="url(#marker)")svg"};
+  for (const std::string_view attribute : kAttributes) {
+    for (const bool inherited : {false, true}) {
+      SCOPED_TRACE(std::string(attribute) + (inherited ? " on the group" : " on the use"));
+      const std::string groupAttribute(inherited ? attribute : "");
+      const std::string useAttribute(inherited ? "" : attribute);
+      SVGDocument document = ParseDocument(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+            <pattern id="pattern" width="4" height="4" patternUnits="userSpaceOnUse">
+              <rect width="2" height="2" /></pattern>
+            <mask id="mask"><rect width="9" height="9" fill="white" /></mask>
+            <marker id="marker"><rect width="2" height="2" /></marker>
+            <path id="p" d="M 10 10 h 20 v 20 h -20 z" /><g )svg" +
+          groupAttribute + R"svg(><use id="u" href="#p" stroke-width="4" )svg" + useAttribute +
+          "/></g></defs></svg>");
+      EXPECT_THAT(Graphics(document, "#u").getBBox(), IsBox(10, 10, 20, 20));
+      EXPECT_THAT(Graphics(document, "#u").getBBox(), IsBox(10, 10, 20, 20));
+    }
+  }
+}
+
+// A query leaves the document as it was, so other queries do not depend on it.
+TEST(SVGBoundingBoxTests, UseInsideDefsQueryLeavesNoInstance) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="r" x="10" y="10" width="20" height="20" />
+        <use id="u" href="#r" fill="url(#pattern)" />
+        <pattern id="pattern" width="4" height="4"><rect width="2" height="2" /></pattern>
+      </defs>
+      <use href="#r" />
+    </svg>
+  )svg");
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  SVGUseElement use = document.querySelector("#u")->cast<SVGUseElement>();
+  const auto copies = [&document] {
+    return document.registry().view<components::ShadowEntityComponent>().size();
+  };
+  const std::size_t copiesBefore = copies();
+  EXPECT_THAT(use.worldBounds(), testing::Eq(std::nullopt));
+  EXPECT_THAT(use.instanceReference(), testing::Eq(std::nullopt));
+
+  EXPECT_THAT(use.getBBox(), IsBox(10, 10, 20, 20));
+
+  EXPECT_THAT(use.worldBounds(), testing::Eq(std::nullopt));
+  EXPECT_THAT(use.instanceReference(), testing::Eq(std::nullopt));
+  EXPECT_THAT(copies(), testing::Eq(copiesBefore));
+}
+
+/// Groups `g0` to `g<depth>`, each with two uses of the one before: `g<n>` expands to over 2^n
+/// elements.
+std::string DoublingGroups(int depth) {
+  std::string groups = R"svg(<g id="g0"><rect width="10" height="10" /></g>)svg";
+  for (int i = 1; i <= depth; ++i) {
+    const std::string use = "<use href=\"#g" + std::to_string(i - 1) + "\" />";
+    groups += "<g id=\"g" + std::to_string(i) + "\">" + use + use + "</g>";
+  }
+  return groups;
+}
+
+// The expansion limit applies to each query on its own, whatever the frame or other queries used.
+TEST(SVGBoundingBoxTests, UseInsideDefsLimitsApplyPerQuery) {
+  constexpr std::size_t kUses = 3;
+  std::string uses;
+  for (std::size_t i = 0; i < kUses; ++i) {
+    uses += "<use id=\"u" + std::to_string(i) + "\" href=\"#target\" x=\"" + std::to_string(i) +
+            "\" stroke=\"black\" stroke-width=\"4\" />";
+  }
+  for (const bool frameExceedsLimit : {false, true}) {
+    SCOPED_TRACE(frameExceedsLimit);
+    SVGDocument document = ParseDocument(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs>" + DoublingGroups(15) +
+        "<use id=\"overLimit\" href=\"#g15\" /><rect id=\"target\" width=\"10\" height=\"10\" />" +
+        uses + "</defs>" + (frameExceedsLimit ? "<use href=\"#g15\" />" : "") + "</svg>");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+
+    EXPECT_THAT(Graphics(document, "#overLimit").getBBox(), IsBox(0, 0, 0, 0));
+    for (std::size_t i = 0; i < kUses; ++i) {
+      SVGGraphicsElement use = Graphics(document, "#u" + std::to_string(i));
+      ASSERT_THAT(use.getBBox(StrokeOnly()), IsBox(static_cast<double>(i) - 2, -2, 14, 14)) << i;
+    }
+  }
+}
+
+// A percentage in the content resolves as it does in a rendered instance.
+TEST(SVGBoundingBoxTests, UseInsideDefsResolvesPercentagesLikeRenderedUse) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <rect id="r" width="50%" height="50%" />
+        <use id="defsUse" href="#r" width="20" height="10" />
+      </defs>
+      <use id="liveUse" href="#r" width="20" height="10" />
+    </svg>
+  )svg");
+  EXPECT_THAT(Graphics(document, "#liveUse").getBBox(), IsBox(0, 0, 100, 50));
+  EXPECT_THAT(Graphics(document, "#defsUse").getBBox(), IsBox(0, 0, 100, 50));
+}
+
+// Content inherits the animated value of the `use`, at the current document time.
+TEST(SVGBoundingBoxTests, UseInsideDefsInheritsAnimatedStyles) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="r" width="10" height="10" />
+        <rect id="em" width="1em" height="1em" />
+        <use id="stroked" href="#r" stroke="black">
+          <animate attributeName="stroke-width" from="2" to="6" dur="1s" fill="freeze" />
+        </use>
+        <use id="sized" href="#em">
+          <animate attributeName="font-size" from="10px" to="30px" dur="1s" fill="freeze" />
+        </use>
+      </defs>
+    </svg>
+  )svg");
+  // The last sample goes back in time.
+  for (const double time : {0.0, 0.5, 1.0, 0.25}) {
+    SCOPED_TRACE(time);
+    document.setTime(time);
+    const double strokeWidth = 2 + 4 * time;
+    EXPECT_THAT(Graphics(document, "#stroked").getBBox(StrokeOnly()),
+                IsBox(-strokeWidth / 2, -strokeWidth / 2, 10 + strokeWidth, 10 + strokeWidth));
+    const double fontSize = 10 + 20 * time;
+    EXPECT_THAT(Graphics(document, "#sized").getBBox(), IsBox(0, 0, fontSize, fontSize));
+  }
 }
 
 // `clip-path` on a `use` or a nested `svg` is in the coordinates their content is placed in.

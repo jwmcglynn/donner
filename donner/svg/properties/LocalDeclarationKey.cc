@@ -134,6 +134,7 @@ private:
   }
   void append(const Lengthd& value) { appendMembers<3>(value); }
   void append(const LineHeight& value) { appendMembers<4>(value); }
+  void append(const FontVariationAxis& value) { appendMembers<3>(value); }
   void append(const Vector2d& value) { appendMembers<2>(value); }
   void append(const TransformOrigin& value) { appendMembers<2>(value); }
   void append(const css::RGBA& value) { appendMembers<4>(value); }

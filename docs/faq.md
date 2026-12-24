@@ -62,10 +62,11 @@ with no matching font does _not_ vanish: it falls back to Public Sans and render
 coverage. If your Latin text renders but your styled font does not, your `@font-face` source did not
 load (see below). For CJK, Arabic, or emoji text, see the shaping tier below.
 
-**The shaping tier.** The default build shapes text with stb_truetype: one code point maps to one
-glyph through the font's cmap, with `kern`-table kerning and nothing else. No GSUB/GPOS means no
-ligatures, no mark positioning, no cursive joining, and no contextual substitution. Complex-script
-shaping (Arabic, Indic), general OpenType features and WOFF2 web fonts are available only in the
+**The shaping tier.** The default build maps one code point to one glyph through the font's cmap,
+with legacy `kern` and bounded GPOS pair positioning. It also supports a bounded trusted TrueType
+variation subset for simple outlines, horizontal advances, and pair adjustments. General shaping
+remains absent: no ligatures, mark positioning, cursive joining, or contextual substitution.
+Complex-script shaping (Arabic, Indic), general OpenType layout, and WOFF2 web fonts require the
 HarfBuzz tier, built with `--config=text-full`. Both tiers render bounded trusted sbix and OpenType
 SVG color glyphs; the HarfBuzz tier additionally renders CBDT/CBLC bitmap glyphs. Under the default
 build, a

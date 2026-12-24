@@ -5,6 +5,7 @@ donner_cc_library(
     srcs = [
         "AnbMicrosyntaxParser.cc",
         "ColorParser.cc",
+        "ConditionParser.cc",
         "CssMathParser.cc",
         "DeclarationListParser.cc",
         "RuleParser.cc",
@@ -16,6 +17,7 @@ donner_cc_library(
     hdrs = [
         "AnbMicrosyntaxParser.h",
         "ColorParser.h",
+        "ConditionParser.h",
         "CssMathParser.h",
         "DeclarationListParser.h",
         "RuleParser.h",
@@ -48,6 +50,7 @@ donner_cc_test(
         "tests/AnbMicrosyntaxParser_tests.cc",
         "tests/ColorParser_tests.cc",
         "tests/ComponentValueStream_tests.cc",
+        "tests/ConditionParser_tests.cc",
         "tests/CssMathParser_tests.cc",
         "tests/DeclarationListParser_tests.cc",
         "tests/RuleParser_tests.cc",

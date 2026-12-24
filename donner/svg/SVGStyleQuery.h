@@ -177,9 +177,10 @@ std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& documen
 
 /// Whether \p document has author stylesheet rules that the cascade applies but
 /// \ref CollectStylesheetRules and \ref CollectMatchedStyleRules do not report: rules of
-/// stylesheets loaded through `@import`, and rules without document source ranges. Callers that
-/// must account for every rule, such as an editor finding every reference to an element, treat a
-/// true result as "some rules are unknown".
+/// stylesheets loaded through `@import`, and rules without document source ranges. Also true when a
+/// media query keeps author rules from applying, since they can apply later. Callers that must
+/// account for every rule, such as an editor finding every reference to an element, treat a true
+/// result as "some rules are unknown".
 ///
 /// @param document SVG document to inspect.
 bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document);
@@ -192,7 +193,8 @@ bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document);
 std::optional<SVGStylesheetRule> CollectStylesheetRuleAtSourceOffset(
     const SVGDocument& document, std::size_t documentSourceOffset, bool includeDeclarations = true);
 
-/// Return true when an author stylesheet rule in \p document matches on tree position.
+/// Return true when an author stylesheet rule in \p document matches on tree position, including
+/// one that a media query currently keeps from applying.
 ///
 /// Such a rule (`#layer rect`, `svg > rect`, `rect:first-child`) can start or stop matching when an
 /// element is moved to a different parent or a different place among its siblings, so a caller that

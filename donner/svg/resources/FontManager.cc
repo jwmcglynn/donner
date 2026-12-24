@@ -358,6 +358,7 @@ struct FontManager::LoadedFontComponent {
   fonts::SfntFont sfnt;
   std::string actualFamily;  // Owning storage with capacity charged to the font budget.
   FontDataTrust trust = FontDataTrust::Untrusted;
+  fonts::FontVariationProfile variations;
   std::optional<FontFaceRequest> providerRequest;
   bool genericSans = false;
   bool immutableCatalog = false;
@@ -1511,6 +1512,26 @@ std::optional<FontFaceRequest> FontManager::providerFaceRequest(FontHandle handl
   return font ? font->providerRequest : std::nullopt;
 }
 
+DeclaredAxisRanges FontManager::declaredAxisRanges(FontHandle handle) const {
+  DeclaredAxisRanges ranges;
+  if (!isValidHandle(handle)) {
+    return ranges;
+  }
+  const css::FontFace* face = nullptr;
+  if (const auto* own = registry_.try_get<FontFaceComponent>(handle.entity())) {
+    face = &own->face;
+  } else if (const auto* lent = registry_.try_get<HostFontFaceComponent>(handle.entity())) {
+    face = &lent->face;
+  }
+  if (face && face->fontWeightDeclared) {
+    ranges.weight = face->normalizedFontWeightRange();
+  }
+  if (face && face->fontStretchDeclared) {
+    ranges.width = face->normalizedFontStretchRange();
+  }
+  return ranges;
+}
+
 bool FontManager::isGenericSansProviderFont(FontHandle handle) const {
   if (!isValidHandle(handle)) {
     return false;
@@ -1525,6 +1546,13 @@ bool FontManager::isImmutableCatalogFont(FontHandle handle) const {
   }
   const auto* font = registry_.try_get<LoadedFontComponent>(handle.entity());
   return font && font->immutableCatalog;
+}
+
+const fonts::FontVariationProfile& FontManager::variationProfile(FontHandle handle) const {
+  static const fonts::FontVariationProfile kNoLimits;
+  const auto* font =
+      isValidHandle(handle) ? registry_.try_get<LoadedFontComponent>(handle.entity()) : nullptr;
+  return font ? font->variations : kNoLimits;
 }
 
 bool FontManager::isTrustedFont(FontHandle handle) const {
@@ -1738,6 +1766,13 @@ bool FontManager::storeLoadedFont(Entity entity, LoadedFontComponent font,
   const std::shared_ptr<FontBudgetState> budgetState = budgetStateForWrite();
   const size_t rawBytes = font.fontData().size();
   const size_t indexBytes = font.sfnt.retainedBytes();
+  if (font.trust == FontDataTrust::Untrusted) {
+    // The variation limits edit the directory, which must not change a table that they checked.
+    if (!font.sfnt.tablesFollowDirectory()) {
+      return false;
+    }
+    font.variations = fonts::ProfileFontVariations(font.fontData(), font.sfnt);
+  }
   font.actualFamily = ActualFontFamily(font.fontData());
   const size_t familyCapacity = font.actualFamily.empty() ? 0 : font.actualFamily.capacity();
   if (familyCapacity >= budgetState->maximumBytes) {

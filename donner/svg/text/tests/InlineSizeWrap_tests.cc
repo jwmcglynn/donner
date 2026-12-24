@@ -14,6 +14,7 @@
 
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/TextAnchor.h"
+#include "donner/svg/text/TextBackend.h"
 #include "donner/svg/text/TextEngineHelpers.h"
 #include "donner/svg/text/TextLayoutParams.h"
 #include "donner/svg/text/TextTypes.h"
@@ -34,6 +35,7 @@ constexpr double kEps = 1e-6;
 struct Synth {
   ComputedTextComponent text;
   std::vector<TextRun> runs;
+  TextBackend::VariationWork work;
 };
 
 Synth makeSingleSpan(std::string_view content, double originX = 0.0) {
@@ -72,7 +74,8 @@ const std::vector<TextGlyph>& glyphs(const Synth& s) {
 
 TEST(InlineSizeWrap, FitsOnOneLineReturnsFalse) {
   Synth s = makeSingleSpan("aaa bbb");  // width 70
-  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(1000.0), 1000.0, 24.0);
+  const bool wrapped =
+      applyInlineSizeWrap(s.runs, s.text, makeParams(1000.0), 1000.0, 24.0, s.work);
   EXPECT_FALSE(wrapped);
   // Positions untouched.
   EXPECT_THAT(glyphs(s)[0].xPosition, DoubleNear(0.0, kEps));
@@ -84,7 +87,8 @@ TEST(InlineSizeWrap, GreedyWrapAtSpaces) {
   // "aaa bbb ccc": each word is 30 wide; measure 35 forces one word per line.
   Synth s = makeSingleSpan("aaa bbb ccc");
   const double lineHeight = 24.0;
-  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, lineHeight);
+  const bool wrapped =
+      applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, lineHeight, s.work);
   ASSERT_TRUE(wrapped);
 
   const auto& g = glyphs(s);
@@ -106,7 +110,7 @@ TEST(InlineSizeWrap, TwoWordsPerLine) {
   // measure 65 fits "aaa bbb" (70?) -> "aaa"+space+"bbb" = 30+10+30 = 70 > 65, so one word/line.
   // Use measure 75 to fit two words: "aaa bbb" = 70 <= 75, then "ccc" wraps.
   Synth s = makeSingleSpan("aaa bbb ccc");
-  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(75.0), 75.0, 24.0);
+  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(75.0), 75.0, 24.0, s.work);
   ASSERT_TRUE(wrapped);
   const auto& g = glyphs(s);
   // Line 0: "aaa bbb" -> a at 0, b's continue after the space (space width preserved).
@@ -121,7 +125,7 @@ TEST(InlineSizeWrap, TwoWordsPerLine) {
 TEST(InlineSizeWrap, OverflowWordPlacedAlone) {
   // A word longer than the measure is never broken: it is placed alone and allowed to overflow.
   Synth s = makeSingleSpan("hi bbbbbbbbbb");  // "hi"=20, second word=100
-  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(30.0), 30.0, 24.0);
+  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(30.0), 30.0, 24.0, s.work);
   ASSERT_TRUE(wrapped);
   const auto& g = glyphs(s);
   // Line 0: "hi".
@@ -137,7 +141,7 @@ TEST(InlineSizeWrap, TrailingSpacesHangAndDoNotCountToWidth) {
   // "aaa   bbb": three spaces between the words. With measure 35, "bbb" wraps and the three
   // trailing spaces hang on line 0 (not carried to line 1).
   Synth s = makeSingleSpan("aaa   bbb");
-  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, 24.0);
+  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, 24.0, s.work);
   ASSERT_TRUE(wrapped);
   const auto& g = glyphs(s);
   // Line 0 "aaa" at origin.
@@ -158,7 +162,7 @@ TEST(InlineSizeWrap, PerLineTextAnchorMiddle) {
   Synth s = makeSingleSpan("aaa bbbbb");  // "aaa"=30, "bbbbb"=50
   s.text.spans[0].textAnchor = TextAnchor::Middle;
   const bool wrapped =
-      applyInlineSizeWrap(s.runs, s.text, makeParams(35.0, TextAnchor::Middle), 35.0, 24.0);
+      applyInlineSizeWrap(s.runs, s.text, makeParams(35.0, TextAnchor::Middle), 35.0, 24.0, s.work);
   ASSERT_TRUE(wrapped);
   const auto& g = glyphs(s);
   // Line 0 "aaa" used width 30 -> shift -15: glyphs at -15,-5,5.
@@ -174,7 +178,7 @@ TEST(InlineSizeWrap, PerLineTextAnchorEnd) {
   Synth s = makeSingleSpan("aaa bbbbb");
   s.text.spans[0].textAnchor = TextAnchor::End;
   const bool wrapped =
-      applyInlineSizeWrap(s.runs, s.text, makeParams(35.0, TextAnchor::End), 35.0, 24.0);
+      applyInlineSizeWrap(s.runs, s.text, makeParams(35.0, TextAnchor::End), 35.0, 24.0, s.work);
   ASSERT_TRUE(wrapped);
   const auto& g = glyphs(s);
   // Line 0 "aaa" width 30 -> shift -30: glyphs at -30,-20,-10 (right edge of last = 0).
@@ -187,7 +191,7 @@ TEST(InlineSizeWrap, PerLineTextAnchorEnd) {
 TEST(InlineSizeWrap, NonZeroOriginPreserved) {
   // The block origin (the x attribute) anchors line starts; wrapped lines return to it.
   Synth s = makeSingleSpan("aaa bbb", /*originX=*/100.0);
-  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, 24.0);
+  const bool wrapped = applyInlineSizeWrap(s.runs, s.text, makeParams(35.0), 35.0, 24.0, s.work);
   ASSERT_TRUE(wrapped);
   const auto& g = glyphs(s);
   EXPECT_THAT(g[0].xPosition, DoubleNear(100.0, kEps));  // line 0 at origin
@@ -197,7 +201,7 @@ TEST(InlineSizeWrap, NonZeroOriginPreserved) {
 
 TEST(InlineSizeWrap, ZeroMeasureIsNoOp) {
   Synth s = makeSingleSpan("aaa bbb ccc");
-  EXPECT_FALSE(applyInlineSizeWrap(s.runs, s.text, makeParams(0.0), 0.0, 24.0));
+  EXPECT_FALSE(applyInlineSizeWrap(s.runs, s.text, makeParams(0.0), 0.0, 24.0, s.work));
   EXPECT_THAT(glyphs(s)[10].xPosition, DoubleNear(100.0, kEps));  // unchanged
 }
 

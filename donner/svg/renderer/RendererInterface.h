@@ -24,6 +24,7 @@
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/css/FontFace.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/filter/FilterGraph.h"
@@ -306,6 +307,9 @@ struct RendererFilterImageCacheKey {
   Vector2d userToPixelScale = Vector2d::Zero();  //!< Filter graph scale.
   PreserveAspectRatio preserveAspectRatio =
       PreserveAspectRatio::Default();  //!< SVG-document viewport placement.
+  /// What the media queries of the source are evaluated against. The viewport of an SVG document is
+  /// the primitive subregion in user units, which \ref rasterSize does not determine.
+  css::MediaEnvironment media;
   std::vector<RendererFilterImageDocumentRevision> activeDocuments;  //!< Recursion context.
   std::vector<std::uint64_t> activeFragments;                        //!< Fragment recursion chain.
 
@@ -324,7 +328,7 @@ struct RendererFilterImageCacheKey {
         windowOffset != other.windowOffset || windowSize != other.windowSize ||
         sourceUserFromPixel != other.sourceUserFromPixel ||
         userToPixelScale != other.userToPixelScale ||
-        !(preserveAspectRatio == other.preserveAspectRatio) ||
+        !(preserveAspectRatio == other.preserveAspectRatio) || !(media == other.media) ||
         activeFragments != other.activeFragments ||
         activeDocuments.size() != other.activeDocuments.size()) {
       return false;

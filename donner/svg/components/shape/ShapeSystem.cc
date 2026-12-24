@@ -180,8 +180,7 @@ bool IsFiniteBox(const Box2d& box) {
 std::optional<StrokeStyle> StrokeStyleFor(EntityHandle handle, double widthScale,
                                           CircleClipGeometryBudget* budget, bool& failed) {
   const auto* style = handle.try_get<ComputedStyleComponent>();
-  if (!style || !style->properties() ||
-      style->properties()->stroke.get().value() == PaintServer::None()) {
+  if (!style || !style->properties()) {
     return std::nullopt;
   }
   const auto& properties = *style->properties();
@@ -243,9 +242,11 @@ struct StrokeOutline {
 std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const Path& centerline,
                                                const Transform2d& worldFromGeometry,
                                                CircleClipGeometryBudget* budget,
-                                               bool geometryMustStayLocal, bool& failed) {
+                                               bool geometryMustStayLocal, bool includeUnpainted,
+                                               bool& failed) {
   const auto* style = styleHandle.try_get<ComputedStyleComponent>();
-  if (!style || !style->properties()) {
+  if (!style || !style->properties() ||
+      (!includeUnpainted && style->properties()->stroke.get().value() == PaintServer::None())) {
     return std::nullopt;
   }
   const NonScalingStrokeMode mode =
@@ -283,8 +284,9 @@ std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerli
                                   const Transform2d& targetFromWorld,
                                   CircleClipGeometryBudget* budget, bool geometryMustStayLocal,
                                   bool& failed) {
-  const auto outline = MakeStrokeOutline(styleHandle, centerline, worldFromGeometry, budget,
-                                         geometryMustStayLocal, failed);
+  const auto outline =
+      MakeStrokeOutline(styleHandle, centerline, worldFromGeometry, budget, geometryMustStayLocal,
+                        /*includeUnpainted=*/false, failed);
   if (!outline) {
     return std::nullopt;
   }
@@ -1266,10 +1268,10 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
 }
 
 Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
-                                       const Transform2d& worldFromPath) {
+                                       const Transform2d& worldFromPath, bool includeUnpainted) {
   bool failed = false;
   const auto outline = MakeStrokeOutline(handle, path, worldFromPath, nullptr,
-                                         /*geometryMustStayLocal=*/false, failed);
+                                         /*geometryMustStayLocal=*/false, includeUnpainted, failed);
   return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }
 

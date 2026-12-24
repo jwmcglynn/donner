@@ -153,6 +153,8 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
 /// @param params Layout params, including writing mode and the first-line start margin.
 /// @param measurePx The inline-size measure in pixels, or zero to apply only forced breaks/tabs.
 /// @param lineHeightPx Advance between line baselines along the block axis, in pixels.
+/// @param variationWork Variation work of the layout, charged when a tab measures its minimum
+/// advance.
 /// @param backend Font metrics for the minimum tab advance (0.5ch).
 /// @param chunks Authored text chunk boundaries, retained across line breaks.
 /// @param displacements Per-group authored inline shifts, applied after CSS line layout.
@@ -160,6 +162,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
 /// @return true if multiple lines were laid out. Tab-only changes return false.
 bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
                          const TextLayoutParams& params, double measurePx, double lineHeightPx,
+                         TextBackend::VariationWork& variationWork,
                          const TextBackend* backend = nullptr,
                          std::span<const ChunkBoundary> chunks = {},
                          std::span<const InlineDisplacement> displacements = {},

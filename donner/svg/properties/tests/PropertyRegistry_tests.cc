@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1055,11 +1056,92 @@ TEST(PropertyRegistry, FontStyle) {
   }
 }
 
+TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
+  constexpr uint32_t kGrad = 0x47524144u;
+  constexpr uint32_t kWeight = 0x77676874u;
+  constexpr uint32_t kWidth = 0x77647468u;
+
+  PropertyRegistry parent;
+  EXPECT_THAT(parent.fontVariationSettings.get()->empty(), testing::IsTrue());
+  parent.parseStyle(
+      "font-variation-settings: 'wght' 300, 'wdth' calc(50 + 25), 'wght' 700, 'GRAD' -200");
+  ASSERT_THAT(parent.fontVariationSettings.isSpecified(), testing::IsTrue());
+  const FontVariationSettings parsed = *parent.fontVariationSettings.get();
+  ASSERT_THAT(parsed.size(), testing::Eq(3u));
+  EXPECT_THAT(parsed.value(kGrad), Optional(-200.0));
+  EXPECT_THAT(parsed.value(kWeight), Optional(700.0));
+  EXPECT_THAT(parsed.value(kWidth), Optional(75.0));
+
+  const PropertyRegistry child = PropertyRegistry().inheritFrom(parent);
+  EXPECT_THAT(child.fontVariationSettings.get(), Optional(parsed));
+
+  parent.parseStyle("font-variation-settings: normal");
+  EXPECT_THAT(parent.fontVariationSettings.get()->empty(), testing::IsTrue());
+}
+
+TEST(PropertyRegistry, FontVariationSettingsAllowNoWhitespaceAfterTheTag) {
+  PropertyRegistry registry;
+  registry.parseStyle("font-variation-settings: \"wght\"700,'slnt'-10");
+  ASSERT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsTrue());
+  EXPECT_THAT(registry.fontVariationSettings.get()->value(0x77676874u), Optional(700.0));
+  EXPECT_THAT(registry.fontVariationSettings.get()->value(0x736c6e74u), Optional(-10.0));
+}
+
+TEST(PropertyRegistry, FontVariationSettingsCensorNonFiniteMath) {
+  PropertyRegistry registry;
+  registry.parseStyle(
+      "font-variation-settings: 'wght' calc(infinity), 'wdth' calc(-infinity), 'slnt' calc(NaN)");
+  ASSERT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsTrue());
+  const FontVariationSettings settings = *registry.fontVariationSettings.get();
+  constexpr double kLargest = std::numeric_limits<float>::max();
+  EXPECT_THAT(settings.value(0x77676874u), Optional(kLargest));
+  EXPECT_THAT(settings.value(0x77647468u), Optional(-kLargest));
+  EXPECT_THAT(settings.value(0x736c6e74u), Optional(0.0));
+}
+
+TEST(PropertyRegistry, FontVariationSettingsRejectMalformedOrExcessiveLists) {
+  for (const std::string_view value :
+       {"'abc' 1", "'abcde' 1", "'wght'", "'wght' nope", "'wght' 1 'wdth' 2", "'wght' 1,"}) {
+    PropertyRegistry registry;
+    registry.parseStyle("font-variation-settings: " + std::string(value));
+    EXPECT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsFalse()) << value;
+  }
+
+  std::string excessive = "font-variation-settings:";
+  for (std::size_t index = 0; index <= FontVariationSettings::kMaximumExplicitAxes; ++index) {
+    const char suffix = static_cast<char>('A' + index);
+    excessive += index == 0 ? " 'AAA" : ", 'AAA";
+    excessive.push_back(suffix);
+    excessive += "' 1";
+  }
+  PropertyRegistry registry;
+  registry.parseStyle(excessive);
+  EXPECT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsFalse());
+}
+
+TEST(PropertyRegistry, FontOpticalSizingParsesAndInherits) {
+  PropertyRegistry parent;
+  EXPECT_THAT(parent.fontOpticalSizing.get(), Optional(true));
+  parent.parseStyle("font-optical-sizing: none");
+  EXPECT_THAT(parent.fontOpticalSizing.get(), Optional(false));
+
+  const PropertyRegistry child = PropertyRegistry().inheritFrom(parent);
+  EXPECT_THAT(child.fontOpticalSizing.get(), Optional(false));
+
+  parent.parseStyle("font-optical-sizing: auto none");
+  EXPECT_THAT(parent.fontOpticalSizing.get(), Optional(false));
+  parent.parseStyle("font-optical-sizing: 12");
+  EXPECT_THAT(parent.fontOpticalSizing.get(), Optional(false));
+  parent.parseStyle("font-optical-sizing: AuTo");
+  EXPECT_THAT(parent.fontOpticalSizing.get(), Optional(true));
+}
+
 TEST(PropertyRegistry, FontShorthandResetsOmittedLonghands) {
   PropertyRegistry registry;
   registry.parseStyle(
       "font-style: italic; font-weight: bold; font-stretch: condensed; font-variant: small-caps; "
-      "font-size: 18px; font-family: inherited; font-kerning: none");
+      "font-size: 18px; font-family: inherited; font-kerning: none; "
+      "font-variation-settings: 'wght' 812; font-optical-sizing: none");
 
   registry.parseStyle("font: 50px 'Noto Sans'");
 
@@ -1068,6 +1150,8 @@ TEST(PropertyRegistry, FontShorthandResetsOmittedLonghands) {
   EXPECT_THAT(registry.fontStretch.get(), Optional(static_cast<int>(FontStretch::Normal)));
   EXPECT_THAT(registry.fontVariant.get(), Optional(FontVariant::Normal));
   EXPECT_THAT(registry.fontKerning.get(), Optional(FontKerning::Auto));
+  EXPECT_THAT(registry.fontOpticalSizing.get(), Optional(true));
+  EXPECT_THAT(registry.fontVariationSettings.get()->empty(), testing::IsTrue());
   EXPECT_THAT(registry.fontSize.get(), Optional(Lengthd(50, Lengthd::Unit::Px)));
   EXPECT_THAT(registry.fontFamily.get(), Optional(testing::ElementsAre(RcString("Noto Sans"))));
 }

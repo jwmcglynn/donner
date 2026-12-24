@@ -19,6 +19,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/core/Event.h"
@@ -493,6 +494,10 @@ public:
    * size comes from the root `<svg>` element's `width`, `height`, and `viewBox`, falling back to
    * 512x512.
    *
+   * The requested size is also the viewport of CSS media features such as `width` and
+   * `orientation`. Without one that viewport is 512x512, whatever the size of the root element,
+   * since stylesheets can change that size.
+   *
    * @param width Width of the canvas, in pixels. Must be positive.
    * @param height Height of the canvas, in pixels. Must be positive.
    */
@@ -577,6 +582,22 @@ public:
    * and `viewBox`. If those do not define a size, falls back to the default size (512x512).
    */
   void useAutomaticCanvasSize();
+
+  /**
+   * Set the media type, color scheme and resolution that CSS media queries are evaluated against,
+   * in `@media` and `@import` rules and the `media` attribute of \ref xml_style. Images and
+   * external documents that this document draws use the same settings.
+   *
+   * If the settings differ from the current ones, the document is restyled and drawn again on the
+   * next render, without being parsed again.
+   *
+   * @param settings Media settings. A resolution that is not greater than zero, or is NaN, is
+   *   replaced by the default, 1.
+   */
+  void setMediaSettings(const css::MediaSettings& settings);
+
+  /// Get the settings that CSS media queries are evaluated against.
+  css::MediaSettings mediaSettings() const;
 
   /**
    * Get the size of the rendered output, in pixels.

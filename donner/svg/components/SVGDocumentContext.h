@@ -14,6 +14,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
@@ -98,6 +99,14 @@ public:
   /// Current canvas size, if set. Equivalent to the window size, which controls how the SVG
   /// contents are rendered.
   std::optional<Vector2i> canvasSize;
+
+  /// Host settings that CSS media queries are evaluated against. Configure via \ref
+  /// SVGDocument::setMediaSettings.
+  css::MediaSettings mediaSettings;
+
+  /// Viewport size in CSS pixels that CSS media queries are evaluated against, for a document that
+  /// is drawn inside another one. When unset, they use \ref canvasSize.
+  std::optional<Vector2d> mediaViewport;
 
   /// Current document time in seconds, advanced by \ref SVGDocument::setTime(). Used by the
   /// animation system to evaluate animation state.
