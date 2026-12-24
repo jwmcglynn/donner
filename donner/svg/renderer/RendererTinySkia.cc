@@ -3033,6 +3033,18 @@ void RendererTinySkia::popMask() {
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
                                         const Transform2d& targetFromPattern) {
+  return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
+}
+
+bool RendererTinySkia::beginPatternWindow(const Box2d& windowRect,
+                                          const Transform2d& targetFromWindow,
+                                          const Vector2i& rasterSize) {
+  return beginPatternRaster(windowRect, targetFromWindow, rasterSize);
+}
+
+bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
+                                          const Transform2d& targetFromPattern,
+                                          const std::optional<Vector2i>& rasterSize) {
   if (rejectedFilterDepth_ != 0) {
     return false;
   }
@@ -3042,7 +3054,7 @@ bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
   frame.savedTransform = deviceFromLocalTransform_;
   const Transform2d deviceFromPattern = targetFromPattern * frame.savedTransform;
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
-      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern);
+      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
     return false;
   }

@@ -1150,6 +1150,83 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
   }
 }
 
+/// The part of \p box inside \p bounds, with zero size when they do not meet.
+Box2d ClampedIntersection(const Box2d& box, const Box2d& bounds) {
+  const Vector2d topLeft(std::max(box.topLeft.x, bounds.topLeft.x),
+                         std::max(box.topLeft.y, bounds.topLeft.y));
+  return Box2d(topLeft,
+               Vector2d(std::max(topLeft.x, std::min(box.bottomRight.x, bounds.bottomRight.x)),
+                        std::max(topLeft.y, std::min(box.bottomRight.y, bounds.bottomRight.y))));
+}
+
+/// Furthest reach of the strokes of \p text and its spans, in the units of the text. A span can
+/// have a wider stroke than its text element.
+double TextStrokeReach(EntityHandle text, NonScalingStrokeMode strokeMode,
+                       const Transform2d& worldFromEntity) {
+  double reach = 0.0;
+  donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+    const auto* style = element.try_get<components::ComputedStyleComponent>();
+    if (style == nullptr || !style->properties()) {
+      return;
+    }
+    const PropertyRegistry& properties = *style->properties();
+    const double width = components::LayoutSystem::resolveStrokeWidth(
+        element, element, properties.strokeWidth.get().value());
+    reach = std::max(reach,
+                     StrokeCullHalfExtent(EffectiveStrokeWidth(width, strokeMode, worldFromEntity),
+                                          properties.strokeLinecap.get().value(),
+                                          properties.strokeLinejoin.get().value(),
+                                          properties.strokeMiterlimit.get().value()));
+  });
+  return reach;
+}
+
+/// Surface bounds of the fill and stroke of a shape or text, or nullopt when its stroke has no
+/// finite reach. Markers are painted on their own and do not count.
+std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
+                                         const components::RenderingInstanceComponent& instance,
+                                         const components::ComputedStyleComponent& style,
+                                         NonScalingStrokeMode strokeMode,
+                                         const Transform2d& surfaceFromCanvas) {
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  if (const auto* path = components::ShapeSystem::geometryHandle(styleHandle)
+                             .try_get<components::ComputedPathComponent>()) {
+    const double strokeWidth =
+        style.properties() ? ResolvedStrokeWidth(registry, instance, *style.properties()) : 0.0;
+    return StrokedDeviceBox(path->localBounds(), style, instance.resolvedStroke, strokeWidth,
+                            strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
+  }
+
+  const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
+  // Glyphs can reach outside the object bounding box.
+  const double reach =
+      std::min(box.width(), box.height()) +
+      TextStrokeReach(instance.dataHandle(registry), strokeMode, instance.worldFromEntityTransform);
+  if (!std::isfinite(reach)) {
+    return std::nullopt;
+  }
+  return (instance.worldFromEntityTransform * surfaceFromCanvas)
+      .transformBox(box.inflatedBy(reach));
+}
+
+/// Extend \p bounds by the regions that \p stages can fill with the element's paint.
+void AddFilterRegions(std::span<const components::FilterGraph> stages,
+                      const Transform2d& surfaceFromEntity, Box2d& bounds) {
+  for (const components::FilterGraph& stage : stages) {
+    if (stage.filterRegion) {
+      bounds.addBox(surfaceFromEntity.transformBox(*stage.filterRegion));
+    }
+  }
+}
+
+/// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
+/// not bound.
+int FilteredPatternRasterLimit(const Vector2d& surfaceSize) {
+  constexpr double kMinimum = 64.0;
+  return static_cast<int>(std::clamp(2.0 * std::max(surfaceSize.x, surfaceSize.y), kMinimum,
+                                     static_cast<double>(kMaxPatternTileRasterDimension)));
+}
+
 /// Owned tile bounds and transforms for one pattern placement.
 struct PatternPlacement {
   Box2d tileBounds;                           ///< Tile bounds at the pattern origin.
@@ -6292,6 +6369,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
       std::exchange(drawSurfaceSize_, std::nullopt);
   const std::optional<Box2d> savedCullingBounds =
       std::exchange(cullingBounds_, surface.visibleBounds);
+  const std::optional<Box2d> savedFullSurfaceBounds =
+      std::exchange(fullSurfaceBounds_, surface.visibleBounds);
 
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   if (subtreeAhead) {
@@ -6309,6 +6388,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
   drawSurfaceSize_ = savedDrawSurfaceSize;
   cullingBounds_ = savedCullingBounds;
+  fullSurfaceBounds_ = savedFullSurfaceBounds;
 }
 
 bool RendererDriver::isActivePatternTile(const Registry& registry, Entity pattern) const {
@@ -6316,6 +6396,108 @@ bool RendererDriver::isActivePatternTile(const Registry& registry, Entity patter
                      [&](const ActivePatternTile& tile) {
                        return tile.registry == &registry && tile.pattern == pattern;
                      });
+}
+
+RendererDriver::PaintBounds RendererDriver::paintBounds(
+    Registry& registry, const components::RenderingInstanceComponent& instance) const {
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  const auto& style = styleHandle.get<components::ComputedStyleComponent>();
+  const Box2d surface = fullSurfaceBounds();
+  Box2d full =
+      FillAndStrokeBounds(registry, instance, style, ShapeNonScalingStrokeMode(instance, style),
+                          surfaceFromCanvasTransform_)
+          .value_or(surface);
+
+  const auto* filterStages = preparedFilterStagesFor(styleHandle.entity());
+  const bool hasOwnFilter = filterStages != nullptr && !filterStages->empty();
+  if (!hasOwnFilter && pushedFilterLayers_ == 0 && !insideEnclosingFilterLayer_) {
+    const bool isShape = components::ShapeSystem::geometryHandle(styleHandle)
+                             .all_of<components::ComputedPathComponent>();
+    return PaintBounds{isShape ? ClampedIntersection(full, surface) : surface, false};
+  }
+
+  if (hasOwnFilter) {
+    AddFilterRegions(*filterStages, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+                     full);
+  }
+  return PaintBounds{full, true};
+}
+
+bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& registry,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const PlacedPatternTile& tile,
+                                       const Transform2d& rasterFromTile) {
+  const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale_);
+  const PaintBounds bounds = paintBounds(registry, instance);
+  const Vector2d surfaceSize = rasterFromSurface.transformBox(fullSurfaceBounds()).size();
+  const std::optional<PatternTileWindow> window = ComputePatternTileWindow(PatternTileWindowParams{
+      .tileRect = tile.bounds,
+      .deviceFromPattern = rasterFromTile,
+      .paintedBounds = rasterFromSurface.transformBox(bounds.box),
+      .maxRasterSize = bounds.filtered ? FilteredPatternRasterLimit(surfaceSize)
+                                       : kMaxPatternTileRasterDimension,
+  });
+  if (!window) {
+    return false;
+  }
+
+  const Vector2d origin = window->rect.topLeft;
+  const Box2d windowRect = window->rect.toOrigin();
+  if (!renderer_.beginPatternWindow(windowRect,
+                                    Transform2d::Translate(origin) * tile.targetFromPattern,
+                                    window->rasterSize)) {
+    return false;
+  }
+
+  bool subtreeAhead = tile.subtreeAhead;
+  for (const Vector2d& tileOrigin : window->tileOrigins) {
+    const Box2d tileRect = tile.bounds + (tileOrigin - origin);
+    const bool needsClip = window->tileOrigins.size() > 1;
+    if (needsClip) {
+      ResolvedClip clip;
+      clip.clipRect = tileRect;
+      renderer_.setTransform(Transform2d());
+      renderer_.pushClip(clip);
+    }
+    renderPatternTileContents(
+        view, registry, tile.pattern, tile.subtree, subtreeAhead,
+        PatternTileSurface{
+            .visibleBounds = ClampedIntersection(tileRect, windowRect),
+            .surfaceFromCanvas = tile.tileFromContent * Transform2d::Translate(tileRect.topLeft),
+            .rasterFromSurfaceScale =
+                Vector2d(window->rasterSize.x, window->rasterSize.y) / windowRect.size(),
+        });
+    subtreeAhead = false;
+    if (needsClip) {
+      renderer_.popClip();
+    }
+  }
+  return true;
+}
+
+bool RendererDriver::drawPatternTile(RenderingInstanceView& view, Registry& registry,
+                                     const components::RenderingInstanceComponent& instance,
+                                     const PlacedPatternTile& tile) {
+  const Transform2d rasterFromTile = tile.targetFromPattern * instance.worldFromEntityTransform *
+                                     surfaceFromCanvasTransform_ *
+                                     Transform2d::Scale(rasterFromSurfaceScale_);
+  if (PatternTileNeedsWindow(tile.bounds, rasterFromTile)) {
+    return drawPatternWindow(view, registry, instance, tile, rasterFromTile);
+  }
+  if (!renderer_.beginPatternTile(tile.bounds, tile.targetFromPattern)) {
+    return false;
+  }
+
+  const std::optional<PatternTileRasterMetrics> metrics =
+      ComputePatternTileRasterMetrics(tile.bounds, rasterFromTile);
+  renderPatternTileContents(
+      view, registry, tile.pattern, tile.subtree, tile.subtreeAhead,
+      PatternTileSurface{
+          .visibleBounds = tile.bounds,
+          .surfaceFromCanvas = tile.tileFromContent,
+          .rasterFromSurfaceScale = metrics ? metrics->rasterFromPatternScale : Vector2d(1.0, 1.0),
+      });
+  return true;
 }
 
 void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& registry,
@@ -6379,21 +6561,18 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
       ResolvePatternPlacement(registry, instance, ref, target, *computedPattern, rect);
 
   if (!placement ||
-      !renderer_.beginPatternTile(placement->tileBounds, placement->targetFromPattern)) {
+      !drawPatternTile(view, registry, instance,
+                       PlacedPatternTile{
+                           .pattern = target.entity(),
+                           .subtree = *ref.subtreeInfo,
+                           .subtreeAhead = subtreeAhead,
+                           .bounds = placement->tileBounds,
+                           .tileFromContent = placement->patternContentFromPatternTile,
+                           .targetFromPattern = placement->targetFromPattern,
+                       })) {
     skipSubtree();
     return;
   }
-
-  const std::optional<PatternTileRasterMetrics> metrics = ComputePatternTileRasterMetrics(
-      placement->tileBounds, placement->targetFromPattern * surfaceFromEntity *
-                                 Transform2d::Scale(rasterFromSurfaceScale_));
-  renderPatternTileContents(
-      view, registry, target.entity(), *ref.subtreeInfo, subtreeAhead,
-      PatternTileSurface{
-          .visibleBounds = placement->tileBounds,
-          .surfaceFromCanvas = placement->patternContentFromPatternTile,
-          .rasterFromSurfaceScale = metrics ? metrics->rasterFromPatternScale : Vector2d(1.0, 1.0),
-      });
 
   renderer_.endPatternTile(forStroke, spanSlot);
 }
