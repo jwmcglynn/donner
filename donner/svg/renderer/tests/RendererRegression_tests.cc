@@ -11619,6 +11619,7 @@ TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
 struct UrlReferenceHost {
   const char* name;
   /// 64x64 document in which `$` stands for the URL and `@` for the id of the referenced element.
+  /// Always a string literal, so the view never dangles.
   std::string_view svg;
 };
 
@@ -11826,7 +11827,7 @@ TEST_F(RendererRegressionTests, ExternalUrlsAreLoadedWithoutSurroundingWhiteSpac
 
   struct ExternalCase {
     const char* name;
-    std::string_view body;
+    std::string_view body;  //!< Always a string literal.
   };
   constexpr ExternalCase kExternal[] = {
       {"use", R"svg(<use href=" inner.svg#a%20b "/>)svg"},
