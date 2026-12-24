@@ -698,6 +698,18 @@ TEST(ShapeClipboardCommands, PasteKeepsAnAnimatedHrefToAMissingElement) {
   EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted;#b")));
 }
 
+TEST(ShapeClipboardCommands, RefusalShortensALongIdBetweenCharacters) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"/>)svg");
+  // The two-byte character covers bytes 99 and 100, so the cut goes before it.
+  const std::string start(99, 'a');
+  ShapeClipboardPayload payload;
+  payload.svgFragment = "<use href=\"#" + start + "\xC3\xA9" + "tail\"/>";
+
+  const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+  EXPECT_FALSE(result.ok);
+  EXPECT_THAT(result.error, HasSubstr("'#" + start + "...'"));
+}
+
 TEST(ShapeClipboardCommands, PastedIdsDoNotCaptureAMissingAnimatedHref) {
   svg::SVGDocument document =
       Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");

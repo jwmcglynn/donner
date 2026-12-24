@@ -1414,6 +1414,18 @@ public:
 
   static bool ShowSamplePicker(const EditorShell& shell) { return shell.showSamplePicker_; }
 
+  static void RequestNewDocument(EditorShell& shell) { shell.requestNewDocument(); }
+
+  static void SetSessionRecordingNotice(EditorShell& shell, std::string notice) {
+    shell.sessionRecordingNotice_ = std::move(notice);
+  }
+
+  static void RenderPasteError(EditorShell& shell) { shell.renderPasteError(); }
+
+  static std::optional<float> NextPasteErrorWake(const EditorShell& shell) {
+    return shell.nextPasteErrorWake();
+  }
+
   static std::size_t SampleThumbnailCursor(const EditorShell& shell) {
     return shell.sampleThumbnailGenerationCursor_;
   }
@@ -13080,22 +13092,17 @@ TEST(EditorShellTest, CompactUndoRedoButtonsDriveDocumentHistory) {
   EXPECT_FALSE(EditorShellTestAccess::App(shell).canRedo());
 }
 
-TEST(EditorShellTest, RefusedPasteAfterCutShowsTheReason) {
-  gui::EditorWindow window = MakeHiddenWindow();
-  if (!window.valid()) {
-    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
-  }
-
-  EditorShell shell(window, OptionsWithSource(R"svg(
+/// A drawing whose only shape cannot be pasted again, because its fill names a missing element.
+constexpr std::string_view kUnpastableSvg = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
   <rect id="target" fill="url(#gone) red" width="40" height="24"/>
 </svg>
-)svg",
-                                              "missing.svg"));
-  ASSERT_TRUE(shell.valid());
+)svg";
+
+/// Cut the shape of \ref kUnpastableSvg and paste it, which is refused.
+void CutAndPasteUnpastableShape(gui::EditorWindow& window, EditorShell& shell) {
   EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-
   EditorApp& app = EditorShellTestAccess::App(shell);
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
@@ -13103,26 +13110,131 @@ TEST(EditorShellTest, RefusedPasteAfterCutShowsTheReason) {
   EditorShellTestAccess::CutSelectedShapesToClipboard(shell);
   ASSERT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
   EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/false);
-  EXPECT_FALSE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+  ASSERT_FALSE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+}
+
+bool IsDialogShown(const char* name) {
+  const ImGuiWindow* dialog = ImGui::FindWindowByName(name);
+  return dialog != nullptr && dialog->Active && !dialog->Hidden;
+}
+
+/// Run frames until the dialog \p name is drawn.
+bool RunFramesUntilDialogShown(gui::EditorWindow& window, EditorShell& shell, const char* name) {
+  for (const tests::HangGuard guard; guard.active();) {
+    RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+    if (IsDialogShown(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Click the button at the bottom left of the dialog \p name.
+void ClickFirstDialogButton(gui::EditorWindow& window, EditorShell& shell, const char* name) {
+  const ImGuiWindow* dialog = ImGui::FindWindowByName(name);
+  ASSERT_THAT(dialog, testing::NotNull());
+  ClickAt(window, shell,
+          ImVec2(dialog->Pos.x + dialog->WindowPadding.x + 8.0f,
+                 dialog->Pos.y + dialog->Size.y - dialog->WindowPadding.y - 8.0f));
+}
+
+/// Draw only the paste message in one frame and return its text. ImGui hands a logged window to the
+/// clipboard function when the window ends; this one keeps the system clipboard out of it.
+std::string PasteErrorText(gui::EditorWindow& window, EditorShell& shell) {
+  static std::string text;
+  text.clear();
+  window.beginFrame();
+  ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+  const auto setClipboardText = std::exchange(
+      platform.Platform_SetClipboardTextFn, [](ImGuiContext*, const char* value) { text = value; });
+  ImGui::LogToClipboard();
+  EditorShellTestAccess::RenderPasteError(shell);
+  ImGui::LogFinish();
+  platform.Platform_SetClipboardTextFn = setClipboardText;
+  window.endFrame();
+  return text;
+}
+
+TEST(EditorShellTest, RefusedPasteAfterCutShowsTheReason) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kUnpastableSvg, "missing.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(CutAndPasteUnpastableShape(window, shell));
   EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(0.0f));
 
-  // The window gets its final size in the second frame.
+  // The first frame only measures the message, so it has to ask for the second one.
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-  const ImGuiWindow* message = ImGui::FindWindowByName("Paste Failed");
-  ASSERT_THAT(message, testing::NotNull());
-  EXPECT_TRUE(message->Active);
+  EXPECT_THAT(EditorShellTestAccess::NextPasteErrorWake(shell), testing::Optional(0.0f));
+  EXPECT_THAT(PasteErrorText(window, shell),
+              testing::AllOf(testing::HasSubstr("missing element '#gone'"),
+                             testing::HasSubstr("If you cut these shapes from this document, Undo "
+                                                "can bring them back, after any later edits.")));
+  EXPECT_TRUE(IsDialogShown("Paste Failed"));
+  EXPECT_THAT(EditorShellTestAccess::NextPasteErrorWake(shell), testing::Eq(std::nullopt));
 
-  ClickAt(window, shell,
-          ImVec2(message->Pos.x + message->WindowPadding.x + 8.0f,
-                 message->Pos.y + message->Size.y - message->WindowPadding.y - 8.0f));
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, "Paste Failed"));
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-  EXPECT_FALSE(message->Active);
+  EXPECT_FALSE(IsDialogShown("Paste Failed"));
 
+  EditorApp& app = EditorShellTestAccess::App(shell);
   app.undo();
   std::ignore = app.flushFrame();
   EXPECT_THAT(app.document().document().querySelector("#target"), testing::Ne(std::nullopt));
 }
+
+struct OtherDialogCase {
+  std::string_view testName;
+  const char* dialog;
+  void (*open)(EditorShell& shell);
+
+  friend std::ostream& operator<<(std::ostream& os, const OtherDialogCase& test) {
+    return os << test.testName;
+  }
+};
+
+class RefusedPasteWaitsTest : public testing::TestWithParam<OtherDialogCase> {};
+
+TEST_P(RefusedPasteWaitsTest, ForTheOtherDialog) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kUnpastableSvg, "missing.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(CutAndPasteUnpastableShape(window, shell));
+  GetParam().open(shell);
+
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, GetParam().dialog));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_TRUE(IsDialogShown(GetParam().dialog));
+  EXPECT_FALSE(IsDialogShown("Paste Failed"));
+  EXPECT_THAT(EditorShellTestAccess::NextPasteErrorWake(shell), testing::Eq(std::nullopt));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, GetParam().dialog));
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, "Paste Failed"));
+  EXPECT_FALSE(IsDialogShown(GetParam().dialog));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, "Paste Failed"));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(IsDialogShown("Paste Failed"));
+  EXPECT_FALSE(IsDialogShown(GetParam().dialog));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Dialogs, RefusedPasteWaitsTest,
+    testing::Values(OtherDialogCase{"RecordingNotice", "Session Recording",
+                                    [](EditorShell& shell) {
+                                      EditorShellTestAccess::SetSessionRecordingNotice(
+                                          shell, "The recording reached its limit.");
+                                    }},
+                    OtherDialogCase{"DiscardChanges", "Discard changes?",
+                                    [](EditorShell& shell) {
+                                      EditorShellTestAccess::RequestNewDocument(shell);
+                                    }}),
+    [](const auto& info) { return std::string(info.param.testName); });
 
 TEST(EditorShellTest, DeferredHistoryPreservesRepeatedCommands) {
   gui::EditorWindow window = MakeHiddenWindow();

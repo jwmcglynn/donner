@@ -2006,6 +2006,7 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
     hiddenElementAuthorDisplay_.clear();
     hiddenElementDisplayPrunedVersion_ = document_.currentFrameVersion();
     isDirty_ = false;
+    clearPasteError();
   }
   return result;
 }
@@ -2044,7 +2045,7 @@ bool EditorApp::flushFrame() {
 
   const bool appliedCommands = document_.flushFrame();
   const auto& documentFlush = document_.lastFlushResult();
-  if (!documentFlush.pasteError.empty()) {
+  if (!documentFlush.pasteError.empty() || !documentFlush.pastedElements.empty()) {
     pasteError_ = documentFlush.pasteError;
   }
   isDirty_ |= appliedCommands && (!documentFlush.rolledBackReplacementBatch ||

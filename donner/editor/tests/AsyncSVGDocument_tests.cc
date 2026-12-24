@@ -7,6 +7,7 @@
 #include <limits>
 #include <thread>
 
+#include "donner/base/RcString.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -618,6 +619,22 @@ TEST(AsyncSVGDocumentTest, RefusedPasteReportsItsReasonForOneFlush) {
   EXPECT_THAT(doc.lastFlushResult().pasteError, testing::HasSubstr("'#gone'"));
   EXPECT_FALSE(doc.flushFrame());
   EXPECT_THAT(doc.lastFlushResult().pasteError, testing::IsEmpty());
+}
+
+TEST(AsyncSVGDocumentTest, RefusedPasteReportsItsReasonNextToAnAppliedEdit) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<rect id="copy" fill="url(#gone)" width="10" height="10"/>)svg";
+  payload.sourceElementIds = {"copy"};
+  const auto rect = doc.document().querySelector("#r1");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  doc.applyMutation(EditorCommand::PasteShapesCommand(payload, /*inFront=*/false, std::nullopt));
+  doc.applyMutation(EditorCommand::SetAttributeCommand(*rect, "fill", "blue"));
+
+  EXPECT_TRUE(doc.flushFrame());
+  EXPECT_THAT(rect->getAttribute("fill"), testing::Optional(RcString("blue")));
+  EXPECT_THAT(doc.lastFlushResult().pasteError, testing::HasSubstr("'#gone'"));
 }
 
 TEST(AsyncSVGDocumentTest, SuccessfulReloadClearsParseError) {

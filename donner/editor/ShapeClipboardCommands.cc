@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -1613,6 +1614,23 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
   return payload;
 }
 
+namespace {
+
+/// \p id for a message: at most about 100 bytes, cut between UTF-8 characters.
+std::string ShortenedId(std::string_view id) {
+  constexpr std::size_t kMaxBytes = 100;
+  if (id.size() <= kMaxBytes) {
+    return std::string(id);
+  }
+  std::size_t end = kMaxBytes;
+  while (end > 0 && (static_cast<unsigned char>(id[end]) & 0xC0) == 0x80) {
+    --end;
+  }
+  return std::string(id.substr(0, end)) + "...";
+}
+
+}  // namespace
+
 PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPayload& payload,
                               PastePlacement placement,
                               const std::optional<svg::SVGElement>& selectedGroup) {
@@ -1652,7 +1670,8 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   // Reject unrepairable dangling references without mutating the destination document.
   if (const std::optional<std::string> missingRef =
           findMissingReference(referencedIds, fragmentIdSet, existingIds)) {
-    result.error = "Paste failed: clipboard references missing element '#" + *missingRef + "'.";
+    result.error =
+        "Paste failed: clipboard references missing element '#" + ShortenedId(*missingRef) + "'.";
     return result;
   }
 

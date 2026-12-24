@@ -6,6 +6,8 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -5424,6 +5426,33 @@ TEST(EditorAppTest, InsertionTargetRefusesAnIsolatedGroupUnderAnUndisplayedAnces
   ASSERT_TRUE(app.enterGroupEdit(*shown));
   EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), InsertsInto("shown"))
       << "a visible group under a hidden one paints its children";
+}
+
+TEST(EditorAppTest, PasteErrorLastsUntilAPasteOrALoadSucceeds) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const auto paste = [&app](std::string_view fill) {
+    ShapeClipboardPayload payload;
+    payload.svgFragment = "<rect id=\"copy\" fill=\"" + std::string(fill) + "\" width=\"9\"/>";
+    payload.sourceElementIds = {"copy"};
+    app.applyMutation(EditorCommand::PasteShapesCommand(std::move(payload)));
+    std::ignore = app.flushFrame();
+  };
+
+  paste("url(#first)");
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#first'"));
+  paste("url(#second)");
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#second'"));
+  std::ignore = app.flushFrame();
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#second'"));
+  paste("red");
+  EXPECT_THAT(app.pasteError(), testing::IsEmpty());
+
+  paste("url(#third)");
+  EXPECT_FALSE(app.loadFromString("<svg"));
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#third'"));
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  EXPECT_THAT(app.pasteError(), testing::IsEmpty());
 }
 
 TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {

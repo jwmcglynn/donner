@@ -256,7 +256,8 @@ public:
   /// start of the main loop. Returns true if any commands were applied.
   bool flushFrame();
 
-  /// Why the last refused paste was refused, until \ref clearPasteError; empty when there is none.
+  /// Why the last refused paste was refused; empty when there is none. A paste that succeeds,
+  /// loading a document and \ref clearPasteError forget it.
   [[nodiscard]] const std::string& pasteError() const { return pasteError_; }
 
   /// Forget the refused paste once the user has seen its reason.
