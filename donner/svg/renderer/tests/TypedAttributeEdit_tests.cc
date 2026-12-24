@@ -768,6 +768,14 @@ INSTANTIATE_TEST_SUITE_P(InvalidValues, InvalidValuesSourceEditTest,
                            return name;
                          });
 
+/// Renders a freshly parsed document that has the content \p body. A document that does not parse
+/// gives an empty bitmap, which matches no rendering.
+RendererBitmap RenderFresh(std::string_view body, Source source) {
+  std::optional<SVGDocument> document = Parse(body, source);
+  EXPECT_THAT(document, Optional(testing::_));
+  return document ? RenderDocumentWithActiveBackend(*document) : RendererBitmap{};
+}
+
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
 
 // An edit to a value that does not parse reports the error, keeps the attribute text and leaves
@@ -789,16 +797,13 @@ TEST_P(TypedAttributeEditScopeTest, InvalidValueIsReportedAndCanBeReplaced) {
   EXPECT_THAT(document->setElementAttribute(styled, "fill", "abc def").diagnostic,
               Optional(testing::_));
 
-  const auto expectMatches = [&](std::string_view width, std::string_view label) {
-    std::optional<SVGDocument> fresh = Parse(body(width, "abc def"), GetParam());
-    ASSERT_THAT(fresh, Optional(testing::_));
-    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
-                                         RenderDocumentWithActiveBackend(*fresh), label,
-                                         editor::tests::PixelmatchIdentityParams());
-  };
-  expectMatches("abc", "invalid-value");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
+                                       RenderFresh(body("abc", "abc def"), GetParam()),
+                                       "invalid-value", editor::tests::PixelmatchIdentityParams());
   EXPECT_THAT(document->setElementAttribute(rect, "width", "12").diagnostic, Eq(std::nullopt));
-  expectMatches("12", "valid-value-after-invalid");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderFresh(body("12", "abc def"), GetParam()),
+      "valid-value-after-invalid", editor::tests::PixelmatchIdentityParams());
 }
 
 // An invalid value set while an animation overrides the attribute does not show until the animation
@@ -808,22 +813,21 @@ TEST_P(TypedAttributeEditScopeTest, InvalidValueDuringAnimationAppliesAfterIt) {
   std::optional<SVGDocument> document =
       Parse(rect + " width='4'><set attributeName='width' to='12' dur='2s'/></rect>", GetParam());
   ASSERT_THAT(document, Optional(testing::_));
-  const auto expectMatches = [&](const std::string& attribute, std::string_view label) {
-    std::optional<SVGDocument> fresh = Parse(rect + attribute + "/>", GetParam());
-    ASSERT_THAT(fresh, Optional(testing::_));
-    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
-                                         RenderDocumentWithActiveBackend(*fresh), label,
-                                         editor::tests::PixelmatchIdentityParams());
-  };
   document->setTime(1);
-  expectMatches(" width='12'", "animated");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
+                                       RenderFresh(rect + " width='12'/>", GetParam()), "animated",
+                                       editor::tests::PixelmatchIdentityParams());
 
   SVGElement target = document->querySelector("#p").value();
   EXPECT_THAT(document->setElementAttribute(target, "width", "abc").diagnostic,
               Optional(testing::_));
-  expectMatches(" width='12'", "invalid-value-while-animated");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderFresh(rect + " width='12'/>", GetParam()),
+      "invalid-value-while-animated", editor::tests::PixelmatchIdentityParams());
   document->setTime(3);
-  expectMatches(" width='abc'", "invalid-value-after-animation");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderFresh(rect + " width='abc'/>", GetParam()),
+      "invalid-value-after-animation", editor::tests::PixelmatchIdentityParams());
 }
 
 // An edit re-derives only the edited attribute: values set through the typed setters, most of
