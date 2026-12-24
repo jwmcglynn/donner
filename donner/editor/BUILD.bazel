@@ -273,11 +273,13 @@ donner_cc_library(
     hdrs = ["StyleSourceAnnotations.h"],
     deps = [
         ":attribute_writeback",
+        ":css_source_reference",
         ":flash_decorations",
         ":reference_fanout",
         "//donner/base",
         "//donner/base/xml",
         "//donner/css",
+        "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/parser",
     ],
