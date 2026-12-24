@@ -88,6 +88,29 @@ TEST(SVGBoundingBoxTests, ZeroSizeViewBoxContributesNothing) {
   EXPECT_THAT(groupBox("0 0 10 0"), IsBox(1, 2, 3, 4));
 }
 
+// The same holds for the content of a `use` in `defs`, which is instanced only for the query.
+TEST(SVGBoundingBoxTests, ZeroSizeViewBoxInUseInsideDefsContributesNothing) {
+  const auto useBox = [](std::string_view viewBox) {
+    SVGDocument document = ParseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><defs>
+                <symbol id="s" viewBox=")svg" +
+        std::string(viewBox) +
+        R"svg("><rect width="10" height="10"/></symbol>
+                <g id="content">
+                  <rect x="1" y="2" width="3" height="4"/>
+                  <svg x="50" width="40" height="40" viewBox=")svg" +
+        std::string(viewBox) +
+        R"svg("><rect width="10" height="10"/></svg>
+                  <use href="#s" y="50" width="40" height="40"/>
+                </g>
+                <use id="u" href="#content"/></defs></svg>)svg");
+    return Graphics(document, "#u").getBBox();
+  };
+  EXPECT_THAT(useBox("0 0 10 10"), IsBox(0, 0, 90, 90));
+  EXPECT_THAT(useBox("0 0 0 10"), IsBox(1, 2, 3, 4));
+  EXPECT_THAT(useBox("0 0 10 0"), IsBox(1, 2, 3, 4));
+}
+
 // The example in SVG 2 section 8.10 (coords.html#BoundingBoxes), with its result table.
 TEST(SVGBoundingBoxTests, SpecExampleTable) {
   SVGDocument document = ParseDocument(R"svg(
