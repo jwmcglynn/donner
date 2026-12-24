@@ -9,6 +9,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG", "declare_darwin_test_variant", "declare_darwin_variants")
 load("//build_defs:ci_linux_gpu.bzl", "linux_gpu_variant")
 load("//build_defs:ci_xcode.bzl", "ci_xcode_environment")
+load("//build_defs:environment_options.bzl", "effective_environment")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
@@ -1708,6 +1709,9 @@ def _replace_environment(values, replacements):
     return [value for value in values if value.split("=", 1)[0] not in names] + replacements
 
 def _ci_test_platform(settings, attr):
+    settings = dict(settings)
+    for key in _CI_ACTION_ENVS:
+        settings[key] = effective_environment(settings[key])
     options = dict(settings)
     xcode_version = options.pop("//command_line_option:xcode_version")
     options["//command_line_option:platforms"] = [str(attr.target_platform)]
