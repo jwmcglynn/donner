@@ -593,9 +593,9 @@ TEST(FontSelection, FontFacesFollowDisabledStylesheets) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="80">
-      <style>@font-face { font-family: Switched; src: url("NotoSerif-Regular.ttf"); }</style>
+      <style>@font-face { font-family: Fallback; src: url("NotoSerif-Regular.ttf"); }</style>
       <style id="mono">@font-face { font-family: Switched; src: url("NotoMono-Regular.ttf"); }</style>
-      <text id="label" x="10" y="45" font-family="Switched" font-size="30">ii</text>
+      <text id="label" x="10" y="45" font-family="Switched, Fallback" font-size="30">ii</text>
     </svg>)svg",
                                             warnings, {});
   ASSERT_THAT(parsed.hasError(), testing::IsFalse());
