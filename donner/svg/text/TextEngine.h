@@ -80,6 +80,9 @@ public:
 
   /// Synchronize document `@font-face` declarations, load font resources, and ensure `FontManager`
   /// and `TextEngine` (with `FontMetricsProvider`) are installed on \p registry.
+  ///
+  /// Installs nothing if the application would have to fetch a font while this thread holds write
+  /// access to a concurrent document. Font units then resolve without font data until a later call.
   static void ensureDocumentFontsPrepared(Registry& registry);
 
   /// Install a \ref FontMetricsProvider backed by \p engine onto \p registry's context. The first

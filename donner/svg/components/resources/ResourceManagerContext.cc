@@ -196,6 +196,23 @@ bool HasExternalFontFacesToLoad(std::span<const css::FontFace> fontFaces,
   return false;
 }
 
+/// Whether loading \p indexes would ask the application's loader for a font.
+bool HasUnfetchedFontFaces(std::span<const css::FontFace> fontFaces,
+                           std::span<const size_t> indexes, const ExternalFetchCache& cache) {
+  for (const size_t index : indexes) {
+    for (const css::FontFaceSource& source : fontFaces[index].sources) {
+      if (source.kind != css::FontFaceSource::Kind::Url) {
+        continue;
+      }
+      const RcString& url = std::get<RcString>(source.payload);
+      if (NeedsExternalLoader(url) && cache.find(url) == cache.end()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 void RememberImageFailure(VectorSet<RcString>& failedUrls, const RcString& href) {
   if (failedUrls.size() >= ResourceManagerContext::kMaximumResourceFetchAttempts) {
     return;
@@ -602,7 +619,35 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink) {
 
   LoadImages(registry_, cachedLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
              fetchSecurityStats_, true, warningSink);
-  LoadFontFaces(fontFaces_, fontFaceIndexesToLoad_, loader_ != nullptr, cachedLoader,
+  loadPendingFontFaces(cachedLoader, warningSink);
+}
+
+bool ResourceManagerContext::loadResourcesForFontQuery(ParseWarningSink& warningSink) {
+  const auto* context = registry_.ctx().find<SVGDocumentContext>();
+  if (context == nullptr || !context->currentThreadHasWriteAccess()) {
+    loadResources(warningSink);
+    return true;
+  }
+  if (processingMode_ == ProcessingMode::SecureStatic ||
+      processingMode_ == ProcessingMode::SecureAnimated) {
+    return true;
+  }
+  if (loader_ && HasUnfetchedFontFaces(fontFaces_, fontFaceIndexesToLoad_, externalFetchCache_)) {
+    return false;
+  }
+
+  // Every font that the application could provide has a cached result here.
+  NullResourceLoader nullLoader;
+  BudgetedCachingResourceLoader cachedLoader(
+      nullLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
+      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_);
+  loadPendingFontFaces(cachedLoader, warningSink);
+  return true;
+}
+
+void ResourceManagerContext::loadPendingFontFaces(ResourceLoaderInterface& loader,
+                                                  ParseWarningSink& warningSink) {
+  LoadFontFaces(fontFaces_, fontFaceIndexesToLoad_, loader_ != nullptr, loader,
                 remainingResourceBytes_, warningSink);
 
   for (std::size_t index : fontFaceIndexesToLoad_) {

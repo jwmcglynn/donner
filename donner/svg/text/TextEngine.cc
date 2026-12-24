@@ -4417,7 +4417,9 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
-  resourceManager->loadResources(disabledSink);
+  if (!resourceManager->loadResourcesForFontQuery(disabledSink)) {
+    return;
+  }
 
   auto& fontManager = registry.ctx().contains<FontManager>()
                           ? registry.ctx().get<FontManager>()

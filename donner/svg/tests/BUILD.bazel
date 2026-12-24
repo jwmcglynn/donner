@@ -11,12 +11,14 @@ donner_cc_test(
         "DocumentAccessLock_tests.cc",
         "SVGDocumentConcurrency_tests.cc",
     ],
+    data = ["//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf"],
     target_compatible_with = select({
         "//donner/base:threading_disabled": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
     deps = [
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/svg",
         "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",

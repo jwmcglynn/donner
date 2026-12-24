@@ -4,12 +4,19 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
+#include <latch>
+#include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -18,10 +25,15 @@
 #include "donner/base/RcStringOrRef.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/tests/Runfiles.h"
 #include "donner/css/Color.h"
+#include "donner/css/FontFace.h"
 #include "donner/svg/SVGAnimationElement.h"
+#include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGClipPathElement.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGEllipseElement.h"
 #include "donner/svg/SVGFEGaussianBlurElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFilterElement.h"
@@ -44,8 +56,10 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
 namespace {
@@ -1287,6 +1301,170 @@ TEST(SVGDocumentConcurrencyTests, AnimationQueriesFromSeveralThreads) {
     thread.join();
   }
 }
+
+class MockResourceLoader : public ResourceLoaderInterface {
+public:
+  using Result = std::variant<std::vector<uint8_t>, ResourceLoaderError>;
+  MOCK_METHOD(Result, fetchExternalResource, (std::string_view url), (override));
+};
+
+/// A template, because SVGRectElement hides the getter of the base class.
+template <typename ElementType>
+double SplineWidth(const ElementType& element) {
+  const std::optional<Path> spline = element.computedSpline();
+  return spline ? spline->bounds().width() : 0.0;
+}
+
+double RectWidth(const SVGElement& element) {
+  const auto rect = element.cast<SVGRectElement>();
+  (void)rect.computedRx();
+  return SplineWidth(rect);
+}
+
+double CircleWidth(const SVGElement& element) {
+  const auto circle = element.cast<SVGCircleElement>();
+  (void)circle.computedR();
+  return SplineWidth(circle);
+}
+
+double EllipseWidth(const SVGElement& element) {
+  const auto ellipse = element.cast<SVGEllipseElement>();
+  (void)ellipse.computedCx();
+  return SplineWidth(ellipse);
+}
+
+double ImageWidth(const SVGElement& element) {
+  const auto image = element.cast<SVGImageElement>();
+  (void)image.worldBounds();
+  const std::optional<Box2d> bounds = image.computedBounds();
+  return bounds ? bounds->width() : 0.0;
+}
+
+double LineWidth(const SVGElement& element) {
+  return SplineWidth(element.cast<SVGLineElement>());
+}
+
+std::vector<uint8_t> NotoSansBytes() {
+  std::ifstream file(
+      Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf"),
+      std::ios::binary);
+  EXPECT_THAT(file.good(), testing::IsTrue());
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+/// All views refer to string literals.
+struct FontQueryCase {
+  std::string_view name;
+  std::string_view element;                    ///< Element `#a`, half as wide as its viewport.
+  double (*width)(const SVGElement& element);  ///< Width reported by the getters of `#a`.
+};
+
+void PrintTo(const FontQueryCase& testCase, std::ostream* os) {
+  *os << testCase.name;
+}
+
+/// Font queries that hold write access, so that they must not call the application.
+class SVGConcurrentFontQueryTest : public testing::TestWithParam<FontQueryCase> {
+protected:
+  /// Parse \p content and the element of the case, inside a viewport of 10ex by 10ex.
+  static SVGDocument Parse(const std::string& content,
+                           std::unique_ptr<ResourceLoaderInterface> loader = nullptr) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::move(loader);
+    auto result = parser::SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" font-size="20">)" +
+            content + R"(<svg width="10ex" height="10ex">)" + std::string(GetParam().element) +
+            "</svg></svg>",
+        warnings, parser::SVGParser::Options(), std::move(settings));
+    EXPECT_THAT(result, NoParseError());
+    return std::move(result).result();
+  }
+
+  static double Width(SVGDocument& document) {
+    return document.withWriteAccess([&](DocumentWriteAccess&) {
+      return GetParam().width(document.querySelector("#a").value());
+    });
+  }
+};
+
+TEST_P(SVGConcurrentFontQueryTest, PendingImagesStayPending) {
+  SVGDocument plain = Parse("");
+  const double expected = Width(plain);
+  ASSERT_THAT(expected, testing::Gt(0));
+
+  for (const std::string_view href :
+       {"pending.png", "data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E"}) {
+    SCOPED_TRACE(href);
+    SVGDocument document =
+        Parse(R"(<image width="1" height="1" href=")" + std::string(href) + R"("/>)",
+              std::make_unique<testing::StrictMock<MockResourceLoader>>());
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    EXPECT_THAT(Width(document), testing::DoubleNear(expected, 1e-6));
+  }
+}
+
+TEST_P(SVGConcurrentFontQueryTest, PendingFontIsUsedAfterALaterLoad) {
+  // Without font data an ex is half an em. In Noto Sans it is 0.536 em.
+  constexpr double kWidthWithoutFont = 50;
+  constexpr double kWidthWithFont = 53.6;
+
+  auto ownedLoader = std::make_unique<testing::StrictMock<MockResourceLoader>>();
+  MockResourceLoader& loader = *ownedLoader;
+  SVGDocument document = Parse(
+      "<style>@font-face { font-family: Pending; src: url(pending.ttf) } "
+      "svg { font-family: Pending }</style>",
+      std::move(ownedLoader));
+  // The simple text backend uses only fonts that are marked as trusted.
+  document.registry().view<components::StylesheetComponent>().each([](auto& sheet) {
+    sheet.stylesheet.editFontFaces([](css::FontFace& face) {
+      for (css::FontFaceSource& source : face.sources) {
+        source.trusted = true;
+      }
+    });
+  });
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithoutFont, 1e-6));
+  EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithoutFont, 1e-6));
+
+  EXPECT_CALL(loader, fetchExternalResource(testing::Eq("pending.ttf")))
+      .WillOnce(testing::Return(NotoSansBytes()));
+  document.setThreadingMode(ThreadingMode::SingleThreaded);
+  EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithFont, 1e-6));
+
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithFont, 1e-6));
+}
+
+TEST_P(SVGConcurrentFontQueryTest, FirstQueriesOfTwoThreadsAgree) {
+  SVGDocument plain = Parse("");
+  const double expected = Width(plain);
+
+  SVGDocument document = Parse(R"(<image width="1" height="1" href="pending.png"/>)",
+                               std::make_unique<testing::StrictMock<MockResourceLoader>>());
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  std::latch start(2);
+  const auto query = [&start, document]() mutable {
+    start.arrive_and_wait();
+    return Width(document);
+  };
+  std::future<double> first = std::async(std::launch::async, query);
+  std::future<double> second = std::async(std::launch::async, query);
+  EXPECT_THAT(first.get(), testing::DoubleNear(expected, 1e-6));
+  EXPECT_THAT(second.get(), testing::DoubleNear(expected, 1e-6));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Elements, SVGConcurrentFontQueryTest,
+    testing::Values(
+        FontQueryCase{"rect", R"(<rect id="a" width="50%" height="1"/>)", &RectWidth},
+        FontQueryCase{"circle", R"(<circle id="a" r="25%"/>)", &CircleWidth},
+        FontQueryCase{"ellipse", R"(<ellipse id="a" rx="25%" ry="1"/>)", &EllipseWidth},
+        FontQueryCase{"image", R"(<image id="a" width="50%" height="1"/>)", &ImageWidth},
+        FontQueryCase{"line", R"(<line id="a" x2="50%"/>)", &LineWidth},
+        FontQueryCase{"font_size_in_ex", R"(<rect id="a" font-size="1ex" width="5em" height="1"/>)",
+                      &RectWidth}),
+    [](const testing::TestParamInfo<FontQueryCase>& info) { return std::string(info.param.name); });
 
 }  // namespace
 }  // namespace donner::svg
