@@ -3015,7 +3015,8 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
   }
   const auto& pts = subpath.points;
   const size_t n = pts.size();
-  if (n < 2) {
+  // One point is a subpath only when it is closed, as in `M x y Z`. A lone moveto has no stroke.
+  if (n < 1 || (n < 2 && !subpath.closed)) {
     return;
   }
 
@@ -3064,6 +3065,47 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
   }
 }
 
+/// Dash pattern of a stroke in user units, with its starting position.
+struct ResolvedDashPattern {
+  std::vector<double> lengths;  ///< Even-length sequence: on, off, on, off, ...
+  double totalLength = 0.0;     ///< Sum of all entries.
+  double startPhase = 0.0;      ///< Phase within [0, totalLength) to begin the walk.
+  bool pointHasDash = false;    ///< Whether a subpath without a length has a dash on its point.
+};
+
+/// Whether the entry of \p pattern at its start phase is a dash, by the rule of SVG 2 section
+/// 13.5.7: the first entry that ends at the phase or after it. The end of a dash therefore belongs
+/// to the dash, and the end of a gap to the gap, whatever entry follows.
+bool PointHasDash(const ResolvedDashPattern& pattern) {
+  const double epsilon = pattern.totalLength * 1e-12;
+  // Rounding can leave the phase of a whole pattern just below its length.
+  const double phase =
+      pattern.totalLength - pattern.startPhase <= epsilon ? 0.0 : pattern.startPhase;
+  double entryEnd = 0.0;
+  for (size_t i = 0; i < pattern.lengths.size(); ++i) {
+    entryEnd += pattern.lengths[i];
+    if (entryEnd + epsilon >= phase) {
+      return i % 2u == 0u;
+    }
+  }
+  return false;
+}
+
+/// Whether \p rawDashes describes dashes. Any negative value or an all-zero pattern disables
+/// dashing per SVG, as if stroke-dasharray were none. So does a pattern of more than
+/// \ref StrokeStyle::kMaxDashEntries entries, a guardrail against pathological allocations: real
+/// arrays are rarely longer than ~16 entries.
+bool IsUsableDashArray(const std::vector<double>& rawDashes) {
+  double sum = 0.0;
+  for (double v : rawDashes) {
+    if (v < 0.0) {
+      return false;
+    }
+    sum += v;
+  }
+  return sum > 0.0 && rawDashes.size() <= StrokeStyle::kMaxDashEntries;
+}
+
 /// Resolve the effective (repeat-doubled) dash pattern and the normalized
 /// dash offset. The returned pattern's total length is strictly positive
 /// (callers should check the result is non-empty). All input sanity cases
@@ -3071,46 +3113,16 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
 ///
 /// \p rawDashes is the raw stroke-dasharray.
 /// \p dashOffset is the raw stroke-dashoffset.
-/// \p actualLength is the arc length of the subpath being dashed. Returning
-///   nullopt for `actualLength <= 0` keeps callers from emitting zero-length
-///   dashes.
 /// \p totalPathArc is the total arc length of the ENTIRE path (sum of all
 ///   subpath lengths). This is the reference length used together with
 ///   \p pathLength to compute the spec's dash-scaling ratio; per SVG2
 ///   pathLength refers to the whole path, so multi-subpath strokes must
 ///   share one scale factor rather than rescaling per subpath.
 /// \p pathLength is the SVG pathLength attribute (0 means unused).
-struct ResolvedDashPattern {
-  std::vector<double> lengths;  ///< Even-length sequence: on, off, on, off, ...
-  double totalLength = 0.0;     ///< Sum of all entries.
-  double startPhase = 0.0;      ///< Phase within [0, totalLength) to begin the walk.
-};
-
 std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>& rawDashes,
-                                                      double dashOffset, double actualLength,
-                                                      double totalPathArc, double pathLength) {
-  if (rawDashes.empty() || actualLength <= 0.0) {
-    return std::nullopt;
-  }
-
-  // Per SVG: any negative value or all-zero pattern disables dashing (render
-  // as if stroke-dasharray: none).
-  double sum = 0.0;
-  for (double v : rawDashes) {
-    if (v < 0.0) {
-      return std::nullopt;
-    }
-    sum += v;
-  }
-  if (sum <= 0.0) {
-    return std::nullopt;
-  }
-
-  // Guardrail against pathological allocations: cap the doubled pattern at a
-  // reasonable size. Matches spec behavior (odd -> double) but bails out if
-  // the result would be unreasonably large. Real SVG dasharrays are rarely
-  // longer than ~16 entries.
-  if (rawDashes.size() > StrokeStyle::kMaxDashEntries) {
+                                                      double dashOffset, double totalPathArc,
+                                                      double pathLength) {
+  if (!IsUsableDashArray(rawDashes)) {
     return std::nullopt;
   }
 
@@ -3156,6 +3168,7 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     phase += result.totalLength;
   }
   result.startPhase = phase;
+  result.pointHasDash = PointHasDash(result);
   return result;
 }
 
@@ -3443,7 +3456,7 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
                                        DashPatternWorkBudget& workBudget) {
   const double totalArc = target.arcIndex.totalLength();
   if (totalArc <= 0.0) {
-    return DashedStrokeResult::FallbackToSolid;
+    return pattern.pointHasDash ? DashedStrokeResult::FallbackToSolid : DashedStrokeResult::Emitted;
   }
   const std::optional<DashPatternStart> start = FindDashPatternStart(pattern, workBudget);
   if (!start.has_value()) {
@@ -3522,9 +3535,9 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
     return Path();
   }
   const std::optional<ResolvedDashPattern> dashPattern =
-      hasDashes ? resolveDashPattern(style.dashArray, style.dashOffset, totalPathArc, totalPathArc,
-                                     style.pathLength)
-                : std::nullopt;
+      hasDashes
+          ? resolveDashPattern(style.dashArray, style.dashOffset, totalPathArc, style.pathLength)
+          : std::nullopt;
   for (std::size_t i = 0; i < subpaths.size(); ++i) {
     const FlatSubpathArcIndex* arcIndex = hasDashes ? &(*dashArcIndexes)[i] : nullptr;
     if (!StrokePreparedSubpath(subpaths[i], style, flattenTolerance, arcIndex, dashPattern,

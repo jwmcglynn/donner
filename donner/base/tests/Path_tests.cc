@@ -2788,6 +2788,101 @@ TEST(Path, StrokeToFillZeroLengthSubpathCaps) {
   ExpectNear(roundFill.bounds().bottomRight, Vector2d(7, 7), 1e-9);
 }
 
+// SVG 2 section 13.5.4 strokes `M x y Z` like `M x y L x y`, with or without dashes, and does not
+// stroke a lone moveto.
+TEST(Path, StrokeToFillClosedPointCaps) {
+  const Path line = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).build();
+  const Path closed = PathBuilder().moveTo({5, 5}).closePath().build();
+  const Path moveOnly = PathBuilder().moveTo({5, 5}).build();
+  for (const LineCap cap : {LineCap::Butt, LineCap::Round, LineCap::Square}) {
+    for (const std::vector<double>& dashes : {std::vector<double>{}, std::vector<double>{1, 1}}) {
+      SCOPED_TRACE(testing::Message()
+                   << "cap " << static_cast<int>(cap) << ", " << dashes.size() << " dashes");
+      const StrokeStyle style{.width = 4.0, .cap = cap, .dashArray = dashes};
+      const Path outline = closed.strokeToFill(style, kFlattenTolerance);
+      EXPECT_THAT(outline.empty(), testing::Eq(cap == LineCap::Butt));
+      EXPECT_THAT(outline, testing::Eq(line.strokeToFill(style, kFlattenTolerance)));
+      EXPECT_THAT(moveOnly.strokeToFill(style, kFlattenTolerance).empty(), testing::IsTrue());
+    }
+  }
+}
+
+// SVG 2 section 13.5.7: the entry of the dash pattern at the offset decides whether a subpath
+// without a length has caps. The end of a dash belongs to the dash.
+TEST(Path, StrokeToFillDashedPointHasCapsOnlyInsideADash) {
+  struct TestCase {
+    std::string description;
+    std::vector<double> dashes;
+    double offset;
+    bool hasCaps;
+    double pathLength = 0.0;
+  };
+  const std::vector<TestCase> testCases = {
+      {"start of a dash", {1, 1}, 0, true},
+      {"inside a dash", {1, 1}, 0.5, true},
+      {"end of a dash", {1, 1}, 1, true},
+      {"inside a gap", {1, 1}, 1.5, false},
+      {"next dash", {1, 1}, 2, true},
+      {"end of a later dash", {0.1, 0.1}, 0.7, true},
+      {"negative offset into the gap", {1, 1}, -0.5, false},
+      {"negative offset into a dash", {1, 1}, -1.5, true},
+      {"negative offset of a whole pattern", {1, 1}, -2, true},
+      {"odd count, first round", {1, 2, 3}, 2, false},
+      {"odd count, third entry", {1, 2, 3}, 4, true},
+      {"odd count, first entry as a gap", {1, 2, 3}, 6.5, false},
+      {"odd count, second entry as a dash", {1, 2, 3}, 8, true},
+      {"one entry, dash", {5}, 3, true},
+      {"one entry, gap", {5}, 7, false},
+      {"zeros only are solid", {0, 0}, 1.5, true},
+      {"dash without a length at the point", {0, 5}, 0, true},
+      {"dash without a length one round later", {0, 5}, 5, true},
+      {"dash without a length before the point", {0, 5}, 1, false},
+      {"end of a gap, then a dash without a length", {5, 5, 0, 5}, 10, false},
+      {"gap without a length", {5, 0}, 2, true},
+      {"path length, dash", {1, 1}, 0.5, true, 100},
+      {"path length, gap", {1, 1}, 1.5, false, 100},
+  };
+  const Path closed = PathBuilder().moveTo({5, 5}).closePath().build();
+  const Path line = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).build();
+
+  for (const TestCase& testCase : testCases) {
+    for (const LineCap cap : {LineCap::Butt, LineCap::Round, LineCap::Square}) {
+      SCOPED_TRACE(testing::Message() << testCase.description << ", cap " << static_cast<int>(cap));
+      const StrokeStyle solid{.width = 4.0, .cap = cap};
+      StrokeStyle dashed = solid;
+      dashed.dashArray = testCase.dashes;
+      dashed.dashOffset = testCase.offset;
+      dashed.pathLength = testCase.pathLength;
+      const Path expected =
+          testCase.hasCaps ? closed.strokeToFill(solid, kFlattenTolerance) : Path();
+
+      EXPECT_THAT(closed.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
+      EXPECT_THAT(line.strokeToFill(dashed, kFlattenTolerance), testing::Eq(expected));
+    }
+  }
+}
+
+// Each subpath starts the dash pattern again, so a point next to a line has the entry at the
+// offset, wherever the pattern ended on the line.
+TEST(Path, StrokeToFillDashedPointBesideALine) {
+  const Path line = PathBuilder().moveTo({0, 0}).lineTo({7, 0}).build();
+  const Path both =
+      PathBuilder().moveTo({0, 0}).lineTo({7, 0}).moveTo({50, 50}).closePath().build();
+  StrokeStyle style{.width = 4.0, .cap = LineCap::Square, .dashArray = {2, 2}};
+
+  const Box2d inDash = both.strokeToFill(style, kFlattenTolerance).bounds();
+  EXPECT_THAT(inDash.bottomRight, Vector2dNear(Vector2d(52, 52), 1e-9));
+
+  style.dashOffset = 3;
+  EXPECT_THAT(both.strokeToFill(style, kFlattenTolerance),
+              testing::Eq(line.strokeToFill(style, kFlattenTolerance)));
+
+  // The length of the line scales the pattern, but not which entry the point is in.
+  style.pathLength = 70;
+  EXPECT_THAT(both.strokeToFill(style, kFlattenTolerance),
+              testing::Eq(line.strokeToFill(style, kFlattenTolerance)));
+}
+
 TEST(Path, StrokeToFillDashOversizedPatternFallsBackToSolid) {
   Path path = PathBuilder().addRect(Box2d({0, 0}, {100, 100})).build();
   StrokeStyle style;

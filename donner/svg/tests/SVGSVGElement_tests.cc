@@ -882,6 +882,23 @@ TEST(SVGSVGElementTests, RectangleQueriesAreOutsideTheViewBox) {
       << "The rectangle is not in the units of the viewBox";
 }
 
+/// Rectangle queries find the caps of a closed subpath of one point.
+TEST(SVGSVGElementTests, RectangleQueriesFindCapsOfClosedPoint) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" stroke="black"
+         stroke-width="60">
+      <path id="square" d="M100 100Z" stroke-linecap="square" />
+      <path id="round" d="M100 100Z" stroke-linecap="round" />
+      <path id="butt" d="M100 100Z" />
+      <path id="open" d="M100 100" stroke-linecap="square" />
+    </svg>)");
+  const SVGSVGElement svg = document.svgElement();
+
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(128, 99, 1, 1))), ElementsAre("square", "round"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(128, 128, 1, 1))), ElementsAre("square"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(131, 99, 1, 1))), IsEmpty());
+}
+
 /// On a nested `svg` the rectangle is in the parent's user space, so ancestor transforms do not
 /// apply to it, while the nested element's own position and `viewBox` apply to its content.
 TEST(SVGSVGElementTests, RectangleQueriesOnNestedRotatedSvg) {

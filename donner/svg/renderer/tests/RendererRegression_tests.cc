@@ -397,6 +397,65 @@ TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
   }
 }
 
+/// A closed subpath of one point gets the caps of a line without a length, and a lone moveto gets
+/// nothing. The square cap has whole pixel edges, so it matches a rect.
+TEST_F(RendererRegressionTests, ClosedPointHasCapsAndLoneMoveToHasNone) {
+  const auto render = [](std::string_view d, std::string_view cap) {
+    return RenderReferenceContract("<path d=\"" + std::string(d) +
+                                   "\" stroke=\"green\" stroke-width=\"20\" stroke-linecap=\"" +
+                                   std::string(cap) + "\"/>");
+  };
+  const RendererBitmap empty = RenderReferenceContract("");
+  const RendererBitmap square =
+      RenderReferenceContract(R"svg(<rect x="22" y="22" width="20" height="20" fill="green"/>)svg");
+  const auto params = editor::tests::PixelmatchIdentityParams();
+
+  editor::tests::CompareBitmapToBitmap(render("M32 32Z", "square"), square, "closed_point_square",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render("M32 32Z", "round"), render("M32 32L32 32", "round"),
+                                       "closed_point_round", params);
+  EXPECT_THAT(PixelAt(render("M32 32Z", "round"), 32, 32)[3], testing::Eq(255));
+  editor::tests::CompareBitmapToBitmap(render("M32 32Z", "butt"), empty, "closed_point_butt",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render("M32 32", "square"), empty, "lone_moveto_square",
+                                       params);
+}
+
+// A gap of the dash pattern that covers a point leaves it without caps, and a dash gives it caps.
+TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
+  struct TestCase {
+    std::string dashes;
+    bool hasCaps;
+  };
+  // Ten percent is 6.4 units here.
+  const std::vector<TestCase> testCases = {
+      {R"(stroke-dasharray="1 1")", true},
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="1.5")", false},
+      {R"(stroke-dasharray="10% 10%" stroke-dashoffset="3" pathLength="0")", true},
+      {R"(stroke-dasharray="10% 10%" stroke-dashoffset="-3")", false},
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="10%")", true},
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="-10%")", false},
+  };
+  const RendererBitmap empty = RenderReferenceContract("");
+  const RendererBitmap square =
+      RenderReferenceContract(R"svg(<rect x="22" y="22" width="20" height="20" fill="green"/>)svg");
+  for (const TestCase& testCase : testCases) {
+    if (testCase.hasCaps && ActiveRendererBackend() != RendererBackend::Geode) {
+      continue;  // The CPU rasterizer draws no dash on a contour without a length.
+    }
+    for (const std::string_view d : {"M32 32Z", "M32 32L32 32"}) {
+      SCOPED_TRACE(testing::Message() << d << " " << testCase.dashes);
+      const RendererBitmap actual = RenderReferenceContract(
+          "<path d=\"" + std::string(d) + "\" " + testCase.dashes +
+          " stroke=\"green\" stroke-width=\"20\" stroke-linecap=\"square\"/>");
+      editor::tests::CompareBitmapToBitmap(
+          actual, testCase.hasCaps ? square : empty,
+          testCase.hasCaps ? "dashed_point_dash" : "dashed_point_gap",
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, PlusLighterClampsPremultipliedColorAndAlpha) {
   const RendererBitmap actual = RenderReferenceContract(R"svg(
       <rect width="64" height="64" fill="#c8140a"/>

@@ -217,6 +217,28 @@ TEST(SVGBoundingBoxTests, StrokeOptionOfThinRotatedEllipseIgnoresTheJoin) {
   }
 }
 
+/// A closed subpath of one point has caps, and a lone moveto has no stroke.
+TEST(SVGBoundingBoxTests, StrokeOptionIncludesCapsOfClosedPoint) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" stroke="black"
+         stroke-width="60">
+      <path id="square" d="M100 100Z" stroke-linecap="square" />
+      <path id="round" d="M100 100Z" stroke-linecap="round" />
+      <path id="open" d="M100 100" stroke-linecap="square" />
+      <polygon id="polygon" points="100,100" stroke-linecap="square" />
+      <path id="gap" d="M100 100Z" stroke-linecap="square" stroke-dasharray="1 1"
+            stroke-dashoffset="1.5" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#square").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+  EXPECT_THAT(Graphics(document, "#round").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+  EXPECT_THAT(Graphics(document, "#open").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#polygon").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+  // SVG 2 section 8.10 computes the box as if the element had no dash pattern.
+  EXPECT_THAT(Graphics(document, "#gap").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
