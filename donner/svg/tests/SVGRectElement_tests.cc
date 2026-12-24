@@ -264,6 +264,28 @@ TEST(SVGRectElementTests, EndOfInputClosesComments) {
   }
 }
 
+TEST(SVGRectElementTests, EndOfInputClosesCommentsInCustomProperties) {
+  for (const auto& [style, width] : {
+           std::pair<std::string_view, std::string_view>{"--w: 10px /* a", "var(--w)"},
+           std::pair<std::string_view, std::string_view>{"--w: /* a", "var(--w) 10px"},
+       }) {
+    SCOPED_TRACE(style);
+    SVGDocument document =
+        instantiateSubtree("<style>rect { width: " + std::string(width) +
+                           " }</style><rect style=\"" + std::string(style) + "\"/>");
+    EXPECT_THAT(document.querySelector("rect")->cast<SVGRectElement>().computedWidth(),
+                LengthIs(10, Lengthd::Unit::Px));
+  }
+}
+
+TEST(SVGRectElementTests, EndOfInputClosesCommentsInSelectorsAndMedia) {
+  SVGDocument document = instantiateSubtree(
+      R"(<style media="all /* x">rect { width: 10px }</style><rect width="7"/>)");
+  auto rect = document.querySelector("rect /* x");
+  ASSERT_TRUE(rect.has_value());
+  EXPECT_THAT(rect->cast<SVGRectElement>().computedWidth(), LengthIs(10, Lengthd::Unit::Px));
+}
+
 TEST(SVGRectElementTests, CssAutoWidthAndHeightResolveToZeroAndDoNotRender) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(R"svg(

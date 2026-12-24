@@ -1539,6 +1539,7 @@ TEST(SVGStyleCascadeTests, RollbackKeywordsInPresentationAttributes) {
            Case{"REVERT", red},
            Case{" revert\t", red},
            Case{"revert/**/", red},
+           Case{"revert /* x", red},
            Case{"/**/revert", red},
            Case{" /* a */ Revert /* b */ ", red},
            Case{R"(\72 evert)", red},
