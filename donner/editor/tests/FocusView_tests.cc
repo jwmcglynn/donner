@@ -2191,6 +2191,43 @@ TEST(FocusViewTest, ReferencesFollowTheDecodedIdNextToTheLiteralOne) {
                                   PointForOpeningTagEnd(source, "<linearGradient id=\"a b\""))));
 }
 
+TEST(FocusViewTest, AnimatedHrefValuesLinkToTheirElements) {
+  constexpr std::string_view source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+<defs>
+<g id="a"/>
+<g id="b"/>
+</defs>
+<use id="u" href="#a">
+<animate id="list" attributeName="href" values="#a; &#35;b"/>
+<set id="set" attributeName="href" to="#b"/>
+<animate id="color" attributeName="fill" values="#a;#b"/>
+</use>
+</svg>)SVG";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
+  auto& document = app.document().document();
+  const auto referencedBy = [&document](std::string_view selector) {
+    const std::array chosen{*document.querySelector(selector)};
+    return FocusElementIds(ComputeReferenceHighlightSummary(document, chosen).referencedElements);
+  };
+  EXPECT_THAT(referencedBy("#list"), testing::UnorderedElementsAre("a", "b"));
+  EXPECT_THAT(referencedBy("#set"), ElementsAre("b"));
+  EXPECT_THAT(referencedBy("#color"), IsEmpty());
+
+  const std::array drawing{*document.querySelector("#b")};
+  EXPECT_THAT(
+      FocusElementIds(ComputeReferenceHighlightSummary(document, drawing).referencingElements),
+      testing::UnorderedElementsAre("list", "set"));
+
+  // Each link starts at the reference as it is written.
+  EXPECT_THAT(
+      ComputeFocusPartition(document, *document.querySelector("#list")).referenceLinks,
+      testing::IsSupersetOf({ReferenceLinkIs(PointForNeedleAfter(source, "#a", "values=\""),
+                                             PointForOpeningTagEnd(source, "<g id=\"a\"")),
+                             ReferenceLinkIs(PointForNeedleAfter(source, "&#35;b", "values=\""),
+                                             PointForOpeningTagEnd(source, "<g id=\"b\""))}));
+}
+
 TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {
   constexpr std::string_view source = R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
 <defs><linearGradient id="paint"/></defs>

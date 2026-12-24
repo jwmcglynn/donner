@@ -25,6 +25,7 @@
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/CssSourceReference.h"
 #include "donner/editor/ReferenceFanout.h"
 #include "donner/svg/ElementType.h"
@@ -422,6 +423,11 @@ void AppendAttributeFragmentReferences(const svg::SVGElement& element,
     if (attrName.name == "href") {
       std::ignore = AppendFragmentReference(references, svg::Reference(*attrValue).sameDocumentId(),
                                             element, budget);
+    } else if (IsAnimatedHrefAttribute(*xmlNode, attrName)) {
+      std::ignore =
+          VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
+            return AppendFragmentReference(references, reference.id, element, budget);
+          });
     } else if (value.find('(') != std::string_view::npos &&
                value.find_first_of("#\\") != std::string_view::npos) {
       std::ignore = AppendUrlFragmentReferences(css::parser::ValueParser::Parse(value), value,

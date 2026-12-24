@@ -229,6 +229,17 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "animated_href_reference",
+    srcs = ["AnimatedHrefReference.cc"],
+    hdrs = ["AnimatedHrefReference.h"],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
     name = "css_source_reference",
     srcs = ["CssSourceReference.cc"],
     hdrs = ["CssSourceReference.h"],
@@ -245,8 +256,10 @@ donner_cc_library(
     srcs = ["ElementDependents.cc"],
     hdrs = ["ElementDependents.h"],
     deps = [
+        ":animated_href_reference",
         ":css_source_reference",
         "//donner/base",
+        "//donner/base/xml",
         "//donner/css/parser",
         "//donner/svg",
     ],
@@ -257,6 +270,7 @@ donner_cc_library(
     srcs = ["FocusView.cc"],
     hdrs = ["FocusView.h"],
     deps = [
+        ":animated_href_reference",
         ":css_source_reference",
         ":reference_fanout",
         "//donner/css/parser",
@@ -272,6 +286,7 @@ donner_cc_library(
     srcs = ["StyleSourceAnnotations.cc"],
     hdrs = ["StyleSourceAnnotations.h"],
     deps = [
+        ":animated_href_reference",
         ":attribute_writeback",
         ":css_source_reference",
         ":flash_decorations",
@@ -568,6 +583,7 @@ donner_cc_library(
     srcs = ["ShapeClipboardCommands.cc"],
     hdrs = ["ShapeClipboardCommands.h"],
     deps = [
+        ":animated_href_reference",
         ":editor_parse_options",
         ":element_dependents",
         ":shape_clipboard_payload",
@@ -1378,6 +1394,7 @@ donner_cc_library(
         "MotionTrack.h",
     ],
     deps = [
+        ":animated_href_reference",
         ":editor_app",
         ":lock_state",
         ":motion_kinematics",
@@ -1571,6 +1588,7 @@ donner_cc_library(
     srcs = ["EditorApp.cc"],
     hdrs = ["EditorApp.h"],
     deps = [
+        ":animated_href_reference",
         ":async_svg_document",
         ":attribute_writeback",
         ":command_queue",

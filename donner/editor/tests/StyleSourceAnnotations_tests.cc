@@ -454,6 +454,25 @@ TEST(StyleSourceAnnotations, ResourceCountsFollowTheDecodedId) {
   EXPECT_THAT(literal->chipTooltip, testing::Eq("Referenced 2 times"));
 }
 
+TEST(StyleSourceAnnotations, ResourceCountsIncludeAnimatedHrefValues) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <defs><g id="b"/></defs>
+  <use>
+    <animate attributeName="href" values="#a;#b"/>
+    <set attributeName="href" to="#b"/>
+    <animate attributeName="fill" values="#b;#c"/>
+  </use>
+</svg>)svg";
+  svg::SVGDocument document = ParseSvg(kSource);
+
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
+
+  const StyleSourceContribution* drawing = FindContribution(
+      annotations, StyleContributionKind::ReferenceResourceElement, "g", R"(id="b")", kSource);
+  ASSERT_THAT(drawing, testing::NotNull());
+  EXPECT_THAT(drawing->chipTooltip, testing::Eq("Referenced 2 times"));
+}
+
 TEST(StyleSourceAnnotations, CssUrlReferencesHandleSingleQuotesAndUnquotedWhitespace) {
   constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
   <style>

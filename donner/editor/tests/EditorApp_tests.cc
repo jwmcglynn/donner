@@ -4193,6 +4193,43 @@ TEST(EditorAppRenameTest, RenameRewritesSmilTimingIdrefListsAndWhitespaceHref) {
   EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
 }
 
+TEST(EditorAppRenameTest, RenameRepointsAnimatedHrefValues) {
+  constexpr std::string_view kBefore = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="b"/>
+  <use href="#c">
+    <animate attributeName="href" values="#c; #b ;#%62;other.svg#b"/>
+    <animate attributeName="xlink:href" from="#b" to=" #b " by="#b"/>
+    <set attributeName="href" to="#b"/>
+    <animate attributeName="fill" values="#b;#c" from="#b" to="#b" by="#b"/>
+    <set attributeName="fill" to="#b"/>
+    <animate xmlns="urn:test" attributeName="href" values="#b"/>
+  </use>
+</svg>)svg";
+  constexpr std::string_view kExpected = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="d;e"/>
+  <use href="#c">
+    <animate attributeName="href" values="#c; #d%3Be ;#d%3Be;other.svg#b"/>
+    <animate attributeName="xlink:href" from="#d;e" to=" #d;e " by="#d;e"/>
+    <set attributeName="href" to="#d;e"/>
+    <animate attributeName="fill" values="#b;#c" from="#b" to="#b" by="#b"/>
+    <set attributeName="fill" to="#b"/>
+    <animate xmlns="urn:test" attributeName="href" values="#b"/>
+  </use>
+</svg>)svg";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(std::string(kBefore)), ::testing::IsTrue());
+  SelectById(app, "b");
+  ASSERT_THAT(app.renameSelectedElement("d;e"), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+
+  // Every reference still names the element, so another rename finds all of them.
+  ASSERT_THAT(app.renameSelectedElement("b"), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  EXPECT_THAT(std::string(app.document().document().source()),
+              ::testing::HasSubstr("values=\"#c; #b ;#b;other.svg#b\""));
+}
+
 TEST(EditorAppRenameTest, RenameRewritesCssNestingScopeDeclsSupportsSelectorAttrAndCdo) {
   constexpr std::string_view kBefore =
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"

@@ -20,6 +20,7 @@
 #include "donner/css/Token.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGAnimationQuery.h"
@@ -664,6 +665,21 @@ std::string rewriteAnimationTimingReferences(std::string_view value,
   return applyCssTextReplacements(value, replacements);
 }
 
+std::string rewriteAnimatedHrefReferences(const xml::XMLQualifiedNameRef& attrName,
+                                          std::string_view value,
+                                          const VectorMap<std::string, std::string>& renames) {
+  std::vector<CssTextReplacement> replacements;
+  VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
+    if (const auto rename = renames.find(reference.id); rename != renames.end()) {
+      replacements.push_back({.start = reference.start,
+                              .end = reference.end,
+                              .bytes = AnimatedHrefForId(attrName, rename->second)});
+    }
+    return true;
+  });
+  return applyCssTextReplacements(value, replacements);
+}
+
 bool isHrefAttribute(const xml::XMLQualifiedNameRef& attrName) {
   return attrName.name == "href" &&
          (attrName.namespacePrefix.empty() || attrName.namespacePrefix == "xlink");
@@ -685,6 +701,11 @@ void collectAttributeReferences(const xml::XMLNode& node, const xml::XMLQualifie
     for (const std::string& id : svg::AnimationTimingSourceIds(value)) {
       referencedIds.insert(id);
     }
+  } else if (IsAnimatedHrefAttribute(node, attrName)) {
+    VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
+      referencedIds.insert(std::string(reference.id));
+      return true;
+    });
   } else {
     scanCssUrlReferences(value, referencedIds);
   }
@@ -781,6 +802,8 @@ void copyElementAttributesWithRenames(const xml::XMLNode& srcNode, xml::XMLNode&
     if (const std::optional<RcString> value = srcNode.getAttribute(attrName)) {
       if (isAnimationTimingAttribute(attrName) && isAnimationElement(srcNode)) {
         cloned.setAttribute(attrName, rewriteAnimationTimingReferences(*value, renames));
+      } else if (IsAnimatedHrefAttribute(srcNode, attrName)) {
+        cloned.setAttribute(attrName, rewriteAnimatedHrefReferences(attrName, *value, renames));
       } else {
         copySingleAttributeWithRenames(cloned, attrName, *value, renames);
       }

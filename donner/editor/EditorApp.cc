@@ -24,6 +24,7 @@
 #include "donner/css/Declaration.h"
 #include "donner/css/Serialize.h"
 #include "donner/css/parser/details/Tokenizer.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/SelectionAabb.h"
@@ -1339,6 +1340,37 @@ std::optional<std::string> RewriteIdReferenceInAttribute(const xml::XMLQualified
   return CssIdReferenceRewriter(value, oldId, newId, CssTextKind::DeclarationList, budget).run();
 }
 
+/// Rewrites the references to @p oldId in the attribute @p name of an animation of `href`.
+std::optional<std::string> RewriteAnimatedHref(const xml::XMLQualifiedNameRef& name,
+                                               std::string_view value, std::string_view oldId,
+                                               std::string_view newId,
+                                               RenameReferenceBudget& budget) {
+  const std::string newUrl = AnimatedHrefForId(name, newId);
+  std::string out;
+  std::size_t copiedUpTo = 0;
+  bool changed = false;
+  const bool complete =
+      VisitAnimatedHrefReferences(name, value, [&](const AnimatedHrefReference& reference) {
+        if (reference.id != oldId) {
+          return true;
+        }
+        const std::size_t unchangedBytes = reference.start - copiedUpTo;
+        if (!budget.tryChargeSpanAndReplacement(unchangedBytes, newUrl.size())) {
+          return false;
+        }
+        out.append(value.substr(copiedUpTo, unchangedBytes));
+        out.append(newUrl);
+        copiedUpTo = reference.end;
+        changed = true;
+        return true;
+      });
+  if (!complete || !changed || !budget.tryChargeBytes(value.size() - copiedUpTo)) {
+    return std::nullopt;
+  }
+  out.append(value.substr(copiedUpTo));
+  return out;
+}
+
 bool ContainsCDataCloseSequence(std::string_view text) {
   for (std::size_t i = 0; i + 2u < text.size(); ++i) {
     if (text[i] == ']' && text[i + 1u] == ']' && text[i + 2u] == '>') {
@@ -2639,13 +2671,16 @@ bool CanRenameElementToId(svg::SVGDocument& doc, const svg::SVGElement& element,
 bool CollectCandidateAttrRenameUpdates(const svg::SVGElement& candidate, std::string_view oldId,
                                        std::string_view newId, RenameReferenceBudget& budget,
                                        std::vector<PendingRenameAttr>& referenceUpdates) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(candidate.entityHandle());
   for (const xml::XMLQualifiedNameRef& attrName : candidate.attributes()) {
     const std::optional<RcString> attrValue = candidate.getAttribute(attrName);
     if (!attrValue.has_value()) {
       continue;
     }
     std::optional<std::string> rewritten =
-        RewriteIdReferenceInAttribute(attrName, attrValue->str(), oldId, newId, &budget);
+        node.has_value() && IsAnimatedHrefAttribute(*node, attrName)
+            ? RewriteAnimatedHref(attrName, *attrValue, oldId, newId, budget)
+            : RewriteIdReferenceInAttribute(attrName, attrValue->str(), oldId, newId, &budget);
     if (budget.exceeded) {
       return false;
     }

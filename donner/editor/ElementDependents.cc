@@ -12,8 +12,10 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/CssSourceReference.h"
 #include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGStyleElement.h"
@@ -124,10 +126,10 @@ bool VisitCssAttributeFragments(const xml::XMLQualifiedNameRef& name, std::strin
 }
 
 /// Which reader parses an attribute for references; `None` for attributes that never hold one.
-enum class AttributeReader { None, Href, Timing, Css };
+enum class AttributeReader { None, Href, AnimatedHref, Timing, Css };
 
-/// The reader for attribute @p name.
-AttributeReader ReaderFor(const xml::XMLQualifiedNameRef& name) {
+/// The reader for attribute @p name of @p node.
+AttributeReader ReaderFor(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name) {
   if (name.name == "href") {
     return AttributeReader::Href;
   }
@@ -136,6 +138,9 @@ AttributeReader ReaderFor(const xml::XMLQualifiedNameRef& name) {
   }
   if (name.name == "begin" || name.name == "end") {
     return AttributeReader::Timing;
+  }
+  if (IsAnimatedHrefAttribute(node, name)) {
+    return AttributeReader::AnimatedHref;
   }
   const bool cssAttribute =
       name.name == "style" || svg::PropertyRegistry::isPresentationAttributeName(name.name);
@@ -155,6 +160,10 @@ bool VisitAttributeFragments(AttributeReader reader, const xml::XMLQualifiedName
                              ScanBudget& budget) {
   switch (reader) {
     case AttributeReader::Href: return VisitReference(value, visit);
+    case AttributeReader::AnimatedHref:
+      return VisitAnimatedHrefReferences(
+          name, value,
+          [&visit](const AnimatedHrefReference& reference) { return visit(reference.id); });
     case AttributeReader::Timing: return VisitTimingFragments(value, visit);
     case AttributeReader::Css: return VisitCssAttributeFragments(name, value, visit, budget);
     case AttributeReader::None: return true;
@@ -168,8 +177,12 @@ bool VisitAttributeFragments(AttributeReader reader, const xml::XMLQualifiedName
 /// lists, which never hold a reference, do not use it up.
 bool VisitElementAttributeFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
                                     ScanBudget& budget) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
+  if (!node.has_value()) {
+    return true;
+  }
   for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
-    const AttributeReader reader = ReaderFor(name);
+    const AttributeReader reader = ReaderFor(*node, name);
     if (reader == AttributeReader::None) {
       continue;
     }
