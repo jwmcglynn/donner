@@ -693,6 +693,16 @@ TEST(SVGElementLifetimeTests, XmlSourceEditReplacesChildrenAndReusesOne) {
   EXPECT_THAT(GroupChildren(document), ElementsAre(R"(<rect id="b"/>)", R"(<path id="c"/>)"));
 }
 
+TEST(SVGElementLifetimeTests, XmlSourceEditReordersChildren) {
+  SVGDocument document = DocumentWithTwoRects();
+
+  const xml::ApplySourceEditResult result = EditThroughXml(
+      document, R"(<rect id="a"/><rect id="b"/>)", R"(<rect id="b"/><rect id="a"/>)");
+
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(GroupChildren(document), ElementsAre(R"(<rect id="b"/>)", R"(<rect id="a"/>)"));
+}
+
 TEST(SVGElementLifetimeTests, XmlSourceEditRemovesAllChildren) {
   SVGDocument document = DocumentWithTwoRects();
 
