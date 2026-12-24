@@ -3211,6 +3211,27 @@ TEST(SVGDocument, RenderedShadowContentIsNotVisibleThroughTheXmlTree) {
               testing::AllOf(testing::StartsWith("<use "), testing::EndsWith("/>")));
 }
 
+TEST(SVGDocument, ValueLocationOfUseIgnoresRenderedShadowNodes) {
+  for (const std::string_view content : {"text", "  "}) {
+    SCOPED_TRACE(testing::Message() << "content \"" << content << "\"");
+    const std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                               R"(<defs><rect id="shape" width="10" height="10"/></defs>)"
+                               R"(<use id="host" href="#shape">)" +
+                               std::string(content) + "</use></svg>";
+    SVGDocument document = ParseSVG(source);
+    InstantiateRenderedShadowTree(document);
+    const SVGElement host = document.querySelector("#host").value();
+    const xml::XMLNode hostNode = xml::XMLNode::TryCast(host.entityHandle()).value();
+
+    const std::optional<SourceRange> range = hostNode.getValueLocation();
+
+    ASSERT_THAT(range, Optional(testing::_));
+    const std::size_t end = source.find("</use>");
+    EXPECT_THAT(range->start.offset, Optional(end - content.size()));
+    EXPECT_THAT(range->end.offset, Optional(end));
+  }
+}
+
 TEST(SVGDocument, SourceBackedInsertInvalidElementReportsProjectionDiagnostic) {
   auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="group"></g></svg>)");
   SVGElement group = document.querySelector("#group").value();

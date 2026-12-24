@@ -16,6 +16,7 @@
 using testing::AllOf;
 using testing::ElementsAre;
 using testing::Eq;
+using testing::Field;
 using testing::Ne;
 using testing::Optional;
 
@@ -971,6 +972,37 @@ TEST_F(XMLNodeTests, SerializeToStringStillIndentsAlongsideNonXmlTreeChildren) {
 
   EXPECT_THAT(std::string(std::string_view(text.serializeToString(0, /*prettyPrint=*/true))),
               Eq("<text>\n  Hello\n  <tspan/>\n</text>"));
+}
+
+TEST_F(XMLNodeTests, ValueLocationIgnoresNonXmlTreeEntities) {
+  ParseResult<XMLDocument> parsed = XMLParser::Parse("<text>ab<tspan/>cd</text>");
+  ASSERT_THAT(parsed, NoParseError());
+  XMLDocument document = std::move(parsed.result());
+  const XMLNode parent = document.root().firstChild().value();
+  AppendNonXmlTreeChild(document, parent, "generated");
+
+  // The value location of an element is that of its last text.
+  const SourceRange lastText{FileOffset::Offset(16), FileOffset::Offset(18)};
+  EXPECT_THAT(parent.getValueLocation(), Optional(Eq(lastText)));
+  EXPECT_THAT(parent.lastChild().value().getValueLocation(), Optional(Eq(lastText)));
+}
+
+TEST_F(XMLNodeTests, ProjectedTextIgnoresNonXmlTreeEntities) {
+  ParseResult<XMLDocument> parsed = XMLParser::Parse("<text>ab<tspan/>cd</text>");
+  ASSERT_THAT(parsed, NoParseError());
+  XMLDocument document = std::move(parsed.result());
+  const XMLNode parent = document.root().firstChild().value();
+  parent.firstChild().value().removeForProjection();
+  parent.lastChild().value().removeForProjection();
+  AppendNonXmlTreeChild(document, parent, "generated");
+
+  using Text = XMLNode::ProjectedTextChild;
+  EXPECT_THAT(parent.projectedTextChildren(),
+              ElementsAre(AllOf(Field(&Text::start, Eq(6u)), Field(&Text::end, Eq(8u))),
+                          AllOf(Field(&Text::start, Eq(16u)), Field(&Text::end, Eq(18u)))));
+  const SourceRange decoded{FileOffset::Offset(2), FileOffset::Offset(4)};
+  const SourceRange lastText{FileOffset::Offset(16), FileOffset::Offset(18)};
+  EXPECT_THAT(parent.mapProjectedTextRange("abcd", decoded), Optional(Eq(lastText)));
 }
 
 }  // namespace donner::xml

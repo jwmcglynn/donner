@@ -371,6 +371,17 @@ XMLNode XMLNode::CreateDocumentNode(XMLDocument& document) {
 
 namespace {
 
+/**
+ * Returns true if \p entity holds XML node data, i.e. it is part of the authored XML document.
+ *
+ * @param registry Registry holding the tree.
+ * @param entity Entity to test, which may be \c entt::null.
+ * @return Whether \p entity is an XML node.
+ */
+bool IsXmlNodeEntity(const Registry& registry, Entity entity) {
+  return entity != entt::null && registry.all_of<TreeComponent, XMLNodeTypeComponent>(entity);
+}
+
 std::optional<ResolvedSourceSpan> ResolvedNodeSpan(EntityHandle node) {
   const auto* source = node.try_get<SourceOffsetComponent>();
   if (source == nullptr) {
@@ -399,6 +410,9 @@ std::optional<ResolvedSourceSpan> SiblingInTextSpan(EntityHandle text,
     return forward ? tree.nextSibling() : tree.previousSibling();
   };
   for (Entity entity = next(text.entity()); entity != entt::null; entity = next(entity)) {
+    if (!IsXmlNodeEntity(registry, entity)) {
+      continue;
+    }
     const EntityHandle sibling(registry, entity);
     const auto siblingSpan = ResolvedNodeSpan(sibling);
     if (!siblingSpan) {
@@ -439,6 +453,9 @@ std::vector<ResolvedSourceSpan> NonTextChildSpans(EntityHandle parent, std::size
   Registry& registry = *parent.registry();
   for (Entity child = parent.get<TreeComponent>().lastChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).previousSibling()) {
+    if (!IsXmlNodeEntity(registry, child)) {
+      continue;
+    }
     const EntityHandle handle(registry, child);
     if (handle.get<XMLNodeTypeComponent>().type() == XMLNode::Type::Data) {
       continue;
@@ -1318,17 +1335,6 @@ void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
 }
 
 namespace {
-
-/**
- * Returns true if \p entity holds XML node data, i.e. it is part of the authored XML document.
- *
- * @param registry Registry holding the tree.
- * @param entity Entity to test, which may be \c entt::null.
- * @return Whether \p entity is an XML node.
- */
-bool IsXmlNodeEntity(const Registry& registry, Entity entity) {
-  return entity != entt::null && registry.all_of<TreeComponent, XMLNodeTypeComponent>(entity);
-}
 
 /**
  * Advance from \p entity along \p step until reaching an entity that is part of the authored XML
