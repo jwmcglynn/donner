@@ -274,31 +274,62 @@ EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
              : useEntity;
 }
 
-/// Whether \p entity leaves the viewport of its content unchanged although it can have a `viewBox`.
-/// SVG 2 section 8.2: a `pattern` or `marker` does not create a viewport, and a `symbol` does so
-/// only where a `<use>` instantiates it.
-bool KeepsOuterViewport(const Registry& registry, Entity entity) {
+/// The type of the element that \p entity is or mirrors.
+ElementType PresentedElementType(const Registry& registry, Entity entity) {
   const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
   const auto* type = registry.try_get<ElementTypeComponent>(shadow ? shadow->lightEntity : entity);
-  if (!type) {
-    return false;
-  }
-  if (type->type() == ElementType::Symbol) {
-    return !shadow && !registry.all_of<ComputedShadowSizedElementComponent>(entity);
-  }
-  return type->type() == ElementType::Pattern || type->type() == ElementType::Marker;
+  return type ? type->type() : ElementType::Unknown;
 }
 
-/// The nearest ancestor of \p entity whose view box applies to it, or \c entt::null. From the root
-/// of an offscreen branch this continues at the place where the branch stands in the document.
-Entity ViewportAncestor(const Registry& registry, Entity entity) {
-  do {
-    while (const auto* place = registry.try_get<OffscreenBranchPlaceComponent>(entity)) {
-      entity = place->element;
+/// Whether other elements refer to \p entity, whose content then draws or clips with the viewport
+/// around the definition. SVG 2 section 8.8: none of these elements creates a viewport, although a
+/// `pattern` or `marker` can have a `viewBox`.
+bool IsSharedResource(const Registry& registry, Entity entity) {
+  const ElementType type = PresentedElementType(registry, entity);
+  return type == ElementType::ClipPath || type == ElementType::Mask ||
+         type == ElementType::Pattern || type == ElementType::Marker;
+}
+
+/// Returns \p entity, or the parent of the outermost `<symbol>` definition around it up to the
+/// nearest `<svg>`. SVG 2 section 8.8: a `<symbol>` creates a viewport only where a `<use>`
+/// instantiates it, so its `viewBox` does not apply to a resource that is defined in it.
+Entity OutsideSymbolDefinitions(const Registry& registry, Entity entity) {
+  for (Entity ancestor = entity; ancestor != entt::null;) {
+    const Entity parent = registry.get<donner::components::TreeComponent>(ancestor).parent();
+    const ElementType type = PresentedElementType(registry, ancestor);
+    if (type == ElementType::SVG) {
+      break;
     }
-    entity = registry.get<donner::components::TreeComponent>(entity).parent();
-  } while (entity != entt::null && KeepsOuterViewport(registry, entity));
+    if (type == ElementType::Symbol && !registry.all_of<ShadowEntityComponent>(ancestor)) {
+      entity = parent;
+    }
+    ancestor = parent;
+  }
   return entity;
+}
+
+/// The parent of \p entity, or \c entt::null. The root of an offscreen branch has the parent of the
+/// element at whose place the branch stands. If that element is gone, the branch is out of date and
+/// has no parent.
+Entity ParentInDocument(const Registry& registry, Entity entity) {
+  while (const auto* place = registry.try_get<OffscreenBranchPlaceComponent>(entity)) {
+    if (!registry.valid(place->element)) {
+      return entt::null;
+    }
+    entity = place->element;
+  }
+  return registry.get<donner::components::TreeComponent>(entity).parent();
+}
+
+/// The nearest ancestor of \p entity whose view box applies to it, or \c entt::null. The lengths of
+/// a pattern, mask, marker or clipPath itself use the view box around it like any other element;
+/// its content does not use the `viewBox` of a `<symbol>` that it is defined in.
+Entity ViewportAncestor(const Registry& registry, Entity entity) {
+  Entity ancestor = ParentInDocument(registry, entity);
+  while (ancestor != entt::null && IsSharedResource(registry, ancestor)) {
+    ancestor = OutsideSymbolDefinitions(registry, ParentInDocument(registry, ancestor));
+  }
+  return ancestor;
 }
 
 /// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value
@@ -422,8 +453,8 @@ bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
 
 /// Returns the entity whose viewport establishes the `view-box` reference box for \p handle.
 EntityHandle NearestViewportEntity(EntityHandle handle) {
-  const Entity parent = handle.get<donner::components::TreeComponent>().parent();
-  return parent != entt::null ? EntityHandle(*handle.registry(), parent) : handle;
+  const Entity ancestor = ViewportAncestor(*handle.registry(), handle.entity());
+  return ancestor != entt::null ? EntityHandle(*handle.registry(), ancestor) : handle;
 }
 
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
@@ -1745,30 +1776,18 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
 
   // Now traverse the tree from the root down and compute values that inherit from the parent.
   // TODO(jwmcglynn): Also calculate the absolute transform
-  struct ElementContext {
-    Entity entity;
-    std::optional<Box2d> parentViewBox;
-  };
-
-  SmallVector<ElementContext, 16> stack;
-  stack.push_back(ElementContext{rootEntity, std::nullopt});
+  SmallVector<Entity, 16> stack;
+  stack.push_back(rootEntity);
 
   while (!stack.empty()) {
-    ElementContext current = stack[stack.size() - 1];
+    const Entity current = stack[stack.size() - 1];
     stack.pop_back();
 
-    const Box2d currentViewBox =
-        GetViewBoxInternal(registry, rootEntity, current.parentViewBox, current.entity);
-    registry.emplace_or_replace<ComputedViewBoxComponent>(current.entity, currentViewBox);
-
-    const std::optional<Box2d> contentViewBox = KeepsOuterViewport(registry, current.entity)
-                                                    ? current.parentViewBox
-                                                    : std::optional(currentViewBox);
-    for (Entity child =
-             registry.get<donner::components::TreeComponent>(current.entity).firstChild();
+    std::ignore = getViewBox(EntityHandle(registry, current));
+    for (Entity child = registry.get<donner::components::TreeComponent>(current).firstChild();
          child != entt::null;
          child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-      stack.push_back(ElementContext{child, contentViewBox});
+      stack.push_back(child);
     }
   }
 }
