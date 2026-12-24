@@ -322,6 +322,15 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "jpeg_missing_data_tests",
+    srcs = ["tests/JpegMissingData_tests.cc"],
+    deps = [
+        "@com_google_gtest//:gtest_main",
+        "@stb//:image",
+    ],
+)
+
+donner_cc_test(
     name = "png_short_palette_tests",
     srcs = ["tests/PngShortPalette_tests.cc"],
     # Fills local variables without an initial value, so that the test sees every such read.
