@@ -112,8 +112,8 @@ TEST_F(VulkanQueueProgressTest, AWaitSeesASiblingsWorkAheadOfItFinish) {
   (void)SubmitEmptyCommandBuffers(*sibling_, kHeldCommandBuffers);
   const uint64_t serial = SubmitEmptyCommandBuffers(*device_, 1);
 
-  SteppedBacklog backlog = siblingBacklog(
-      {.releases = static_cast<int>(kHeldCommandBuffers), .gap = kReleaseInterval});
+  SteppedBacklog backlog =
+      siblingBacklog({.releases = static_cast<int>(kHeldCommandBuffers), .gap = kReleaseInterval});
   const SerialWaitResult waited = waitBeside(serial, backlog);
 
   EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Completed))
@@ -130,8 +130,8 @@ TEST_F(VulkanQueueProgressTest, AWaitBehindASiblingThatStopsEndsWithinTheBound) 
   (void)SubmitEmptyCommandBuffers(*sibling_, kHeldCommandBuffers);
   const uint64_t serial = SubmitEmptyCommandBuffers(*device_, 1);
 
-  SteppedBacklog backlog = siblingBacklog(
-      {.releases = kReleased, .gap = kReleaseInterval, .stopsFor = kStallBound});
+  SteppedBacklog backlog =
+      siblingBacklog({.releases = kReleased, .gap = kReleaseInterval, .stopsFor = kStallBound});
   const SerialWaitResult waited = waitBeside(serial, backlog);
 
   EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Stalled)) << waited;
