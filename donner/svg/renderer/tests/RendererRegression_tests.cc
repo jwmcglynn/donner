@@ -1241,6 +1241,36 @@ TEST_F(RendererRegressionTests, MarkersOfOneMoveToAlone) {
                                        params);
 }
 
+// A segment directly after a closepath adds no `marker-mid` at the point where the subpath closed.
+// A moveto in between adds one. The markers are half transparent, so two of them are darker than
+// one.
+TEST_F(RendererRegressionTests, MarkersOfSegmentAfterClosePath) {
+  const auto render = [](std::string_view d) {
+    return RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="green" fill-opacity="0.5"/>
+      </marker>
+      <path fill="none" marker-mid="url(#m)" d=")svg" +
+                                   std::string(d) + "\"/>");
+  };
+  const std::string single = R"svg(<g fill="green" fill-opacity="0.5">
+      <rect x="6" y="6" width="8" height="8"/>
+      <rect x="46" y="6" width="8" height="8"/>
+      <rect x="46" y="36" width="8" height="8"/>)svg";
+  const RendererBitmap one = RenderReferenceContract(single + "</g>");
+  const RendererBitmap two =
+      RenderReferenceContract(single + R"svg(<rect x="6" y="6" width="8" height="8"/></g>)svg");
+  const auto params = editor::tests::PixelmatchIdentityParams();
+
+  editor::tests::CompareBitmapToBitmap(render("M10,10 H50 V40 Z L10,55"), one,
+                                       "marker_line_after_close", params);
+  editor::tests::CompareBitmapToBitmap(render("M10,10 H50 V40 Z C5,20 5,40 10,55"), one,
+                                       "marker_curve_after_close", params);
+  editor::tests::CompareBitmapToBitmap(render("M10,10 H50 V40 Z M10,10 L10,55"), two,
+                                       "marker_moveto_after_close", params);
+}
+
 // The start of a rounded rect has a start and an end marker, but no `marker-mid`.
 TEST_F(RendererRegressionTests, RoundedRectHasNoMarkerMidAtItsStart) {
   const auto actual = RenderReferenceContract(R"svg(

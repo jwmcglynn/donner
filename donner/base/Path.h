@@ -116,7 +116,8 @@ public:
     bool isInternal = false;  ///< True if the end point of this command is not a vertex of its own:
                               ///< for each cubic of a decomposed arc except the last, and for the
                               ///< last arc of an ellipse or a rounded rect, which ends where the
-                              ///< shape starts.
+                              ///< shape starts. Also true for a MoveTo that \ref PathBuilder adds
+                              ///< because a segment follows a ClosePath directly.
                               ///< \ref Path::vertices skips those points when placing markers.
     uint16_t repeatedCloses = 0;  ///< For a ClosePath, the number of closepath commands directly
                                   ///< after it, up to the largest value of the type. Each one
@@ -659,13 +660,14 @@ public:
   /// Value equality. Two paths compare equal iff their command verb /
   /// point-index sequences match and their points compare equal with
   /// `Vector2d::operator==`, which allows an absolute difference of machine
-  /// epsilon per coordinate. `Command::repeatedCloses` is compared, because it
-  /// changes the vertices; `Command::isInternal` is not. Used to skip
-  /// redundant updates when shape attributes recompute to the same geometry.
+  /// epsilon per coordinate. `Command::isInternal` and `Command::repeatedCloses`
+  /// are compared too, because they change the vertices. Used to skip redundant
+  /// updates when shape attributes recompute to the same geometry.
   bool operator==(const Path& other) const {
-    return commands_ == other.commands_ && points_ == other.points_ &&
-           std::ranges::equal(commands_, other.commands_, {}, &Command::repeatedCloses,
-                              &Command::repeatedCloses);
+    return points_ == other.points_ &&
+           std::ranges::equal(commands_, other.commands_, [](const Command& a, const Command& b) {
+             return a == b && a.isInternal == b.isInternal && a.repeatedCloses == b.repeatedCloses;
+           });
   }
 
 private:

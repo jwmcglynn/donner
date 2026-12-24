@@ -1699,9 +1699,12 @@ std::vector<Path::Vertex> Path::vertices() const {
     // when it has zero length, so the end of the segment before it is a vertex of its own.
     if (justMoved) {
       // For an open subpath, the orientation is the direction of the first segment. A ClosePath
-      // changes it below.
+      // changes it below. A subpath that goes on after a ClosePath without a MoveTo in the path
+      // data has no vertex here, because the last vertex of the closed subpath is at this point.
       subpathStartDirection = directions.start;
-      result.push_back(Vertex{startPointOfCommand(commands_, points_, i), directions.start});
+      if (!startIsInternal) {
+        result.push_back(Vertex{startPointOfCommand(commands_, points_, i), directions.start});
+      }
     } else if (!startIsInternal) {
       result.push_back(Vertex{endPointOfCommand(commands_, points_, i - 1),
                               InterpolateTangents(previousEnd, directions.start)});
@@ -1715,17 +1718,17 @@ std::vector<Path::Vertex> Path::vertices() const {
       // The first and last vertex of a closed subpath are the same point, and both are oriented
       // half way between the closing direction and the first direction (SVG 2 section 13.7.4).
       const Vector2d orientation = InterpolateTangents(directions.end, subpathStartDirection);
-      result[subpathStartVertex].orientation = orientation;
+      if (!commands_[*openPathCommand].isInternal) {
+        result[subpathStartVertex].orientation = orientation;
+      }
       const Vector2d closePoint = endPointOfCommand(commands_, points_, i);
       result.push_back(Vertex{closePoint, orientation});
 
       // A repeated closepath closes a new subpath at the same point (SVG 2 section 9.3.4). Its only
       // segment has zero length, so its directions are those of a zero-length line after this one.
-      if (command.repeatedCloses > 0) {
-        const SegmentDirections repeated = directionWalk.zeroLengthAfter(i);
-        result.insert(result.end(), command.repeatedCloses,
-                      Vertex{closePoint, InterpolateTangents(repeated.end, repeated.start)});
-      }
+      const SegmentDirections repeated = directionWalk.zeroLengthAfter(i);
+      result.insert(result.end(), command.repeatedCloses,
+                    Vertex{closePoint, InterpolateTangents(repeated.end, repeated.start)});
 
       openPathCommand = std::nullopt;
     }
@@ -4025,7 +4028,12 @@ PathBuilder& PathBuilder::addCircle(const Vector2d& center, double radius) {
 PathBuilder& PathBuilder::addPath(const Path& path) {
   for (const auto& cmd : path.commands_) {
     switch (cmd.verb) {
-      case Path::Verb::MoveTo: moveTo(path.points_[cmd.pointIndex]); break;
+      case Path::Verb::MoveTo:
+        // The command after an internal MoveTo adds it again.
+        if (!cmd.isInternal) {
+          moveTo(path.points_[cmd.pointIndex]);
+        }
+        break;
       case Path::Verb::LineTo: lineTo(path.points_[cmd.pointIndex]); break;
       case Path::Verb::QuadTo:
         quadTo(path.points_[cmd.pointIndex], path.points_[cmd.pointIndex + 1]);
@@ -4073,7 +4081,11 @@ bool PathBuilder::canAppendPoints(std::size_t count) {
 
 void PathBuilder::ensureMoveTo() {
   if (!hasMoveTo_) {
+    const bool afterClosePath = !path_.commands_.empty();
     moveTo(lastMoveTo_);
+    if (hasMoveTo_) {
+      path_.commands_.back().isInternal = afterClosePath;
+    }
   }
 }
 
