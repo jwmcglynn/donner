@@ -228,6 +228,9 @@ TEST(FramePresentationTest,
   auto deselected = Input(app, tool, 2);
   deselected.selection.clear();
   deselected.desired.reset();
+  // The movement is still queued for the document, so the raster is not the final scene.
+  deselected.pendingDocumentMutations = app.document().hasPendingMutations();
+  ASSERT_THAT(deselected.pendingDocumentMutations, IsTrue());
   const auto retained = FramePresentation::Build(resources, deselected, nullptr, moved).frame;
   ASSERT_NE(retained, nullptr);
   EXPECT_TRUE(retained->chrome().paths.empty());
