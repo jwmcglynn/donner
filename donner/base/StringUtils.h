@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/Utils.h"
+
 namespace donner {
 
 namespace details {
@@ -467,7 +469,7 @@ public:
    * @param str The string to trim, which must outlive the returned view.
    * @return A view of the trimmed string.
    */
-  static constexpr std::string_view TrimCssWhitespace(std::string_view str) {
+  static constexpr std::string_view TrimCssWhitespace(std::string_view str UTILS_LIFETIME_BOUND) {
     constexpr std::string_view kWhitespace = " \t\n\r\f";
     const std::size_t start = str.find_first_not_of(kWhitespace);
     return start == std::string_view::npos
