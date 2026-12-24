@@ -32,9 +32,13 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
+using testing::AllOf;
+using testing::Each;
 using testing::Eq;
 using testing::Gt;
 using testing::HasSubstr;
+using testing::IsEmpty;
+using testing::Not;
 using testing::Optional;
 
 namespace donner::svg {
@@ -178,6 +182,50 @@ TEST(ViewFragmentTests, ViewKeepsUnspecifiedRootAttributes) {
   SVGDocument expected = ParseSprites("viewBox=\"0 0 32 8\" preserveAspectRatio=\"none\"");
   CompareBitmapToBitmap(Draw(document), Draw(expected), "view_keeps_root_aspect_ratio",
                         PixelmatchIdentityParams());
+}
+
+/// A zero-size viewBox disables rendering whether the view or the root has it. The usable viewBox
+/// of a view replaces a zero-size one of the root, and an invalid one of a view is ignored.
+TEST(ViewFragmentTests, ZeroSizeViewBoxOfTheViewDrawsNothing) {
+  SVGDocument leftDocument = ParseSprites("viewBox=\"0 0 16 16\"");
+  const RendererBitmap left = Draw(leftDocument);
+  SVGDocument wholeDocument = ParseSprites(kRootAttributes);
+  const RendererBitmap whole = Draw(wholeDocument);
+
+  SVGDocument document = ParseSprites(kRootAttributes);
+  document.setCurrentView("left");
+  SVGViewElement view = Get<SVGViewElement>(document, "#left");
+  for (const std::string_view viewBox : {"0 0 0 16", "0 0 16 0", "0 0 0 0"}) {
+    SCOPED_TRACE(viewBox);
+    view.setAttribute("viewBox", viewBox);
+    EXPECT_THAT(Draw(document).pixels, AllOf(Not(IsEmpty()), Each(0)));
+    view.setAttribute("viewBox", "0 0 16 16");
+    CompareBitmapToBitmap(Draw(document), left, "view_after_zero_size", PixelmatchIdentityParams());
+  }
+
+  for (const std::string_view viewBox : {"0 0 -16 16", "0 0 16", "none"}) {
+    SCOPED_TRACE(viewBox);
+    view.setAttribute("viewBox", viewBox);
+    CompareBitmapToBitmap(Draw(document), whole, "view_invalid_view_box",
+                          PixelmatchIdentityParams());
+  }
+
+  SVGDocument emptyRoot = ParseSprites("viewBox=\"0 0 0 16\"");
+  EXPECT_THAT(Draw(emptyRoot).pixels, AllOf(Not(IsEmpty()), Each(0)));
+  emptyRoot.setCurrentView("left");
+  CompareBitmapToBitmap(Draw(emptyRoot), left, "view_over_zero_size_root",
+                        PixelmatchIdentityParams());
+}
+
+TEST(ViewFragmentTests, ImageOfAViewWithZeroSizeViewBoxDrawsNothing) {
+  const std::string file =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 16\">"
+      "<view id=\"zero\" viewBox=\"0 0 0 16\"/><rect width=\"32\" height=\"16\"/></svg>";
+  const std::string image = "<image width=\"32\" height=\"32\" href=\"sprites.svg";
+  CompareBitmapToBitmap(DrawHost(image + "\"/>", file),
+                        DrawHost("<rect y=\"8\" width=\"32\" height=\"16\"/>", file),
+                        "view_image_before_zero_size", PixelmatchIdentityParams());
+  EXPECT_THAT(DrawHost(image + "#zero\"/>", file).pixels, AllOf(Not(IsEmpty()), Each(0)));
 }
 
 TEST(ViewFragmentTests, OtherIdsShowTheWholeDocument) {
