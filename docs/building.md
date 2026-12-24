@@ -580,6 +580,10 @@ options after it:
   are skipped, as with `--config=re`: only the lane sets the graphics driver variables they need.
   Their targets still report `PASSED`, so a green local run does not cover them. Pull request CI
   does.
+- An editor built with `ci-local` carries a placeholder commit, as in the lane. Its font preview
+  cache on disk tells builds apart only by version and commit, so it can show old previews after a
+  code change. Build without `ci-local` for work on the previews; there too, an uncommitted change
+  keeps the old entries.
 
 Bazel hashes an action's command line, inputs, environment and platform into its key, so a setting
 that differs between two hosts splits their caches even when no tool reads it. `ci-platforms`
