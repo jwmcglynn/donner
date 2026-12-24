@@ -13,6 +13,7 @@
 /// `feDropShadow`, `feImage`, `feTile`. The primitive visitor is exhaustive.
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -332,6 +333,19 @@ public:
   /// @param device The Geode context whose runtime device the engine records and submits through.
   /// @param verbose If true, emit one-shot warnings for unsupported primitives.
   explicit GeodeFilterEngine(GeodeDevice& device, bool verbose = false);
+
+  /// Selects the constructor that builds no program.
+  struct ProgramsBuiltLater {};
+
+  /// Creates an engine without its programs, for a caller that builds them one at a time. It must
+  /// not run a filter until \ref buildNextProgram has returned false.
+  /// @param device The Geode context whose runtime device the engine records and submits through.
+  /// @param verbose If true, emit one-shot warnings for unsupported primitives.
+  GeodeFilterEngine(GeodeDevice& device, bool verbose, ProgramsBuiltLater);
+
+  /// Builds the next missing program. A program the runtime refuses stays null.
+  /// @return False once the engine is complete.
+  bool buildNextProgram();
 
   ~GeodeFilterEngine();
 
@@ -764,7 +778,13 @@ private:
   FilterTexture applyColorSpaceConversion(FilterResourceArena& arena, FilterTexture input,
                                           bool srgbToLinear);
 
+  /// Uploads the table that resolve and color-space conversion share.
+  void createColorTransferTable();
+
   GeodeDevice& device_;
+
+  /// Step \ref buildNextProgram runs next.
+  std::size_t nextProgram_ = 0;
 
   // Gaussian blur pipelines.
   RuntimeComputeProgram blurProgram_;

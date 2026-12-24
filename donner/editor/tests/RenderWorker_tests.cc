@@ -2310,6 +2310,104 @@ TEST(RenderWorkerTest, IdleMaintenanceWakeRunsOnWorkerWithoutAFrame) {
   renderer.shutdown();
 }
 
+TEST(RenderWorkerTest, IdleWarmupRunsAfterTheFirstRenderUntilItIsDone) {
+  svg::SVGDocument document =
+      svg::instantiateSubtree(R"svg(<rect width="16" height="16" fill="blue"/>)svg");
+  document.setCanvasSize(16, 16);
+  svg::Renderer renderer;
+  std::atomic<int> idleCycles{0};
+  std::atomic<int> steps{0};
+  RenderWorker worker;
+  worker.setIdleMaintenance([&] { idleCycles.fetch_add(1, std::memory_order_acq_rel); },
+                            [] { return false; });
+  worker.setIdleWarmup([&] { return steps.fetch_add(1, std::memory_order_acq_rel) + 1 < 3; });
+  const auto waitForIdleCycles = [&](int count) {
+    const int before = idleCycles.load(std::memory_order_acquire);
+    const tests::HangGuard guard;
+    return WaitUntil(
+        [&] {
+          worker.requestIdleMaintenance();
+          return idleCycles.load(std::memory_order_acquire) >= before + count;
+        },
+        guard.deadline());
+  };
+  ASSERT_TRUE(waitForIdleCycles(3));
+  EXPECT_EQ(steps.load(std::memory_order_acquire), 0) << "nothing was rendered yet";
+
+  RenderRequest request(renderer, document);
+  request.version = 1;
+  worker.requestRender(request);
+  ASSERT_TRUE(PollForResult([&] { return worker.pollResult(); }).has_value());
+  const tests::HangGuard guard;
+  ASSERT_TRUE(
+      WaitUntil([&] { return steps.load(std::memory_order_acquire) >= 3; }, guard.deadline()));
+  ASSERT_TRUE(waitForIdleCycles(3));
+  EXPECT_EQ(steps.load(std::memory_order_acquire), 3) << "a finished warmup must not run again";
+}
+
+TEST(RenderWorkerTest, RenderRequestedDuringIdleWarmupRunsBeforeTheNextStep) {
+  svg::SVGDocument document =
+      svg::instantiateSubtree(R"svg(<rect width="16" height="16" fill="blue"/>)svg");
+  document.setCanvasSize(16, 16);
+  svg::Renderer renderer;
+  std::atomic<int> rendersDone{0};
+  std::promise<void> firstStepStarted;
+  std::promise<void> requested;
+  std::promise<int> rendersBeforeSecondStep;
+  int steps = 0;  // Worker thread only.
+  RenderWorker worker;
+  // The deferred compositor warmup would be other work between the two steps.
+  worker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  worker.setWakeCallback([&] { rendersDone.fetch_add(1, std::memory_order_acq_rel); });
+  worker.setIdleWarmup([&] {
+    if (++steps == 1) {
+      firstStepStarted.set_value();
+      requested.get_future().wait();
+      return true;
+    }
+    rendersBeforeSecondStep.set_value(rendersDone.load(std::memory_order_acquire));
+    return false;
+  });
+
+  RenderRequest first(renderer, document);
+  first.version = 1;
+  worker.requestRender(first);
+  const tests::HangGuard guard;
+  ASSERT_EQ(firstStepStarted.get_future().wait_until(guard.deadline()), std::future_status::ready);
+  ASSERT_TRUE(PollForResult([&] { return worker.pollResult(); }).has_value());
+
+  RenderRequest second(renderer, document);
+  second.version = 2;
+  worker.requestRender(second);
+  requested.set_value();
+  std::future<int> done = rendersBeforeSecondStep.get_future();
+  ASSERT_EQ(done.wait_until(guard.deadline()), std::future_status::ready);
+  EXPECT_EQ(done.get(), 2) << "the waiting render must run before the next warmup step";
+}
+
+TEST(RenderWorkerTest, ShutdownDuringIdleWarmupStopsAfterTheRunningStep) {
+  svg::SVGDocument document =
+      svg::instantiateSubtree(R"svg(<rect width="16" height="16" fill="blue"/>)svg");
+  document.setCanvasSize(16, 16);
+  svg::Renderer renderer;
+  std::atomic<int> steps{0};
+  RenderWorker worker;
+  // Never finishes, so only the shutdown can end it.
+  worker.setIdleWarmup([&] {
+    steps.fetch_add(1, std::memory_order_acq_rel);
+    return true;
+  });
+  RenderRequest request(renderer, document);
+  request.version = 1;
+  worker.requestRender(request);
+  const tests::HangGuard guard;
+  ASSERT_TRUE(
+      WaitUntil([&] { return steps.load(std::memory_order_acquire) >= 2; }, guard.deadline()));
+
+  // Joins the worker, which returns only if it looks for the shutdown between two steps.
+  worker.shutdown();
+}
+
 // Preemptive swap-in. When the worker finishes a
 // render, the editor's main loop must learn about the result on the
 // NEXT ImGui frame, not on the next mouse event. The mechanism is the

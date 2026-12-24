@@ -9634,6 +9634,60 @@ TEST(EditorShellTest, CursorRasterizationUsesOnlyTheUiDevice) {
 }
 #endif
 
+#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+// The editor application asks for the filter programs ahead of the first filter: the window's
+// context has them once the shell exists, and the render worker's gets them while the worker is
+// idle. A shell that was not asked leaves both contexts without them.
+TEST(EditorShellTest, FilterProgramsArePreparedOnlyWhenAsked) {
+  for (const bool prepare : {false, true}) {
+    SCOPED_TRACE(prepare ? "asked" : "default");
+    gui::EditorWindow window = MakeHiddenWindow();
+    if (!window.valid()) {
+      GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+    }
+    EditorShellOptions options = OptionsWithSource(kInitialSvg);
+    options.prepareFilterPrograms = prepare;
+    EditorShell shell(window, std::move(options));
+    ASSERT_TRUE(shell.valid());
+    EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt(), nullptr)
+        << "the worker rendered nothing yet";
+    EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt() != nullptr, prepare);
+
+    ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, shell, 3));
+    for (const tests::HangGuard guard;
+         prepare && window.geodeDevice()->filterEngineIfBuilt() == nullptr && guard.active();) {
+      RunShellFrame(window, shell);
+    }
+    EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt() != nullptr, prepare);
+    EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt() != nullptr, prepare);
+  }
+}
+
+// Closing the editor while the worker still builds the programs must not wait for all of them or
+// fail.
+TEST(EditorShellTest, ClosingWhileFilterProgramsAreBuiltIsClean) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  {
+    EditorShellOptions options = OptionsWithSource(kInitialSvg);
+    options.prepareFilterPrograms = true;
+    EditorShell shell(window, std::move(options));
+    ASSERT_TRUE(shell.valid());
+    RunShellFrame(window, shell);
+  }
+  EXPECT_FALSE(window.geodeDevice()->isDeviceLost());
+
+  // The next shell on the window finds the context usable and completes what the first one left.
+  (void)window.geodeDevice()->filterEngine();
+  EXPECT_NE(window.geodeDevice()->filterEngineIfBuilt(), nullptr);
+  EditorShell next(window, OptionsWithSource(kInitialSvg));
+  EXPECT_TRUE(next.valid());
+  ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, next, 1));
+}
+#endif
+
 // INVARIANT: Two live shells would drive a single window's render device from two threads.
 // Reject the second construction before corruption and allow reuse after shutdown.
 TEST(EditorShellDeathTest, SecondLiveShellOverOneWindowAborts) {

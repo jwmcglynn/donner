@@ -157,6 +157,13 @@ struct EditorShellOptions {
   /// Fit.
   bool useLegacyCanvasZoomControls = false;
 
+  /// Have the filter programs ready before the first filter needs them. The window's GPU context,
+  /// which draws layer thumbnails on the UI thread, builds them while the shell is constructed. The
+  /// render worker's context builds them one at a time while the worker is idle after its first
+  /// render. When false, the first filter on each context builds them. Native Geode builds only;
+  /// the browser editor builds its pipelines at startup.
+  bool prepareFilterPrograms = false;
+
   /// Embedded "<version>\n<commit>\n" build metadata displayed in the About
   /// dialog. May be empty when the build did not embed it.
   std::string editorBuildInfo;

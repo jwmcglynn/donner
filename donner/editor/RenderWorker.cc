@@ -858,6 +858,14 @@ void RenderWorker::setIdleMaintenance(std::function<void()> poll, std::function<
   requestIdleMaintenance();
 }
 
+void RenderWorker::setIdleWarmup(std::function<bool()> step) {
+  {
+    std::lock_guard lock(mutex_);
+    idleWarmupStep_ = std::move(step);
+  }
+  requestIdleMaintenance();
+}
+
 void RenderWorker::requestIdleMaintenance() {
   // A retirement may happen while the renderer mutex is held (for example while replacing a
   // staged document). Do not take that mutex from the mailbox callback.
@@ -1598,6 +1606,31 @@ bool NeedsTimedIdleWake(bool hasOwnerPoll) {
 }
 }  // namespace
 
+void RenderWorker::runIdleWarmupStep() {
+  std::function<bool()> step;
+  {
+    std::lock_guard lock(mutex_);
+    const bool workWaits = std::holds_alternative<RenderingState>(workerState_) ||
+                           std::holds_alternative<CancellingState>(workerState_) ||
+                           std::holds_alternative<ShutdownState>(workerState_) ||
+                           (std::holds_alternative<IdleState>(workerState_) &&
+                            (pendingCompositorWarmup_ || pendingSampleThumbnail_.has_value()));
+    if (!idleWarmupStep_ || !renderedOnce_ || workWaits) {
+      return;
+    }
+    step = idleWarmupStep_;
+  }
+  if (step()) {
+    // Return to the worker loop at once for the next step instead of sleeping.
+    idleWakeRequested_.store(true, std::memory_order_release);
+    return;
+  }
+  // Release what the finished step holds outside the lock.
+  std::function<bool()> finished;
+  std::lock_guard lock(mutex_);
+  finished.swap(idleWarmupStep_);
+}
+
 bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<donner::Mutex>& lock,
                                                   RenderResult::WorkerTimingBreakdown& timing) {
   const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
@@ -1623,6 +1656,7 @@ bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<donner::Mutex
     idlePoll();
     timing.idleCallbackMs = elapsedMs(callbackStart);
   }
+  runIdleWarmupStep();
   const bool pollWhileIdle = idleHasWork && idleHasWork();
   const auto lockStart = std::chrono::steady_clock::now();
   lock.lock();
@@ -2837,6 +2871,7 @@ void RenderWorker::workerLoop() {
 #else
     runForegroundIteration(*requestStorage, requestStorage->lease.renderer(), workerTiming);
 #endif
+    renderedOnce_ = true;
   }
 }
 #endif
