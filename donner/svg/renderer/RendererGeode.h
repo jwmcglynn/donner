@@ -582,7 +582,7 @@ public:
 
   /// Deterministic work counts from the transient texture pool's eviction loop, for tests.
   struct TexturePoolEvictionWork {
-    uint64_t evictions = 0;       //!< Pooled textures evicted to fit the budget.
+    uint64_t evictions = 0;       //!< Pooled textures evicted to fit a limit.
     uint64_t bucketScans = 0;     //!< Bucket inspections performed while choosing victims.
     size_t totalBucketCount = 0;  //!< Total buckets currently tracked (including empty ones).
   };

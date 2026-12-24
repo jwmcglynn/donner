@@ -1141,7 +1141,8 @@ public:
    * Register \p listener to hear of every texture this pool destroys, before the destroy. A
    * renderer holding views of textures it returned to the pool releases them there, because any
    * renderer sharing the device can make the pool destroy them: by trimming it, by releasing a
-   * texture that evicts others to fit the budget, or by beginning frames until a bucket goes stale.
+   * texture that evicts others to fit the budget, by creating a texture that evicts others to fit
+   * the frame's limit, or by beginning frames until a bucket goes stale.
    *
    * The listener runs with this pool's lock held, on the thread making that call, which the
    * device's one-thread-at-a-time contract serializes with the listener's own renderer. It must not
@@ -1183,10 +1184,20 @@ public:
     }
   }
 
+  /// Destroys free textures, those of the least recently used size first, until the pool holds at
+  /// most \p maximumBytes. Each destroy tells every listener first.
+  /// @param maximumBytes Most bytes of free textures to keep.
+  void evictDownTo(uint64_t maximumBytes) {
+    std::lock_guard lock(mutex_);
+    evictPoolEntriesDownTo(maximumBytes);
+  }
+
   /// Takes a pooled texture matching \p desc, or creates one on a miss. The runtime counts the
-  /// creation itself, so a hit ticks no counter and a miss ticks exactly one.
+  /// creation itself, so a hit ticks no counter and a miss ticks exactly one. A miss first evicts
+  /// free textures down to \p maximumFreeBytes, so the new texture does not add to them.
   /// @param desc Descriptor the texture must match exactly.
-  gpu::Texture acquire(const gpu::TextureDescriptor& desc) {
+  /// @param maximumFreeBytes Most bytes of free textures that may stay beside a created one.
+  gpu::Texture acquire(const gpu::TextureDescriptor& desc, uint64_t maximumFreeBytes) {
     const RendererGeodeTextureKey key = RendererGeodeTextureKey::From(desc);
     {
       std::lock_guard lock(mutex_);
@@ -1207,6 +1218,7 @@ public:
           return texture;
         }
       }
+      evictPoolEntriesDownTo(maximumFreeBytes);
     }
 
     gpu::Result<gpu::Texture> created = device_->runtimeDevice().createTexture(desc);
@@ -1357,11 +1369,15 @@ private:
     if (incomingBytes > budgetBytes_) {
       return false;
     }
+    evictPoolEntriesDownTo(budgetBytes_ - incomingBytes);
+    return true;
+  }
 
-    while (pooledTextureBytes_ > budgetBytes_ - incomingBytes) {
-      if (nonEmptyBuckets_.empty()) {
-        return false;
-      }
+  /// Evicts free textures until the pool holds at most \p maximumBytes. Each eviction takes the
+  /// first entry of \ref nonEmptyBuckets_ instead of scanning the buckets.
+  void evictPoolEntriesDownTo(uint64_t maximumBytes) {
+    while (pooledTextureBytes_ > maximumBytes) {
+      UTILS_RELEASE_ASSERT_MSG(!nonEmptyBuckets_.empty(), "texture pool holds uncounted bytes");
       auto victimOrderIt = nonEmptyBuckets_.begin();
       BucketMap::iterator victim = victimOrderIt->second;
       ++evictionBucketScansForTesting_;
@@ -1376,7 +1392,6 @@ private:
       }
       destroyPooledTexture(std::move(evicted));
     }
-    return true;
   }
 
   void evictStalePoolBuckets() {
@@ -3546,6 +3561,22 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return true;
   }
 
+  /**
+   * Most bytes of free pooled textures that may stay while this renderer creates a texture it has
+   * already charged to \ref surfaceBudget.
+   *
+   * Splitting a frame moves the submitted part's textures from the surface budget to the pool,
+   * where they stay allocated. Without this bound, the rest of the frame could charge the whole
+   * budget again beside them. The bound is the frame's filter byte limit, 128 MiB in WebAssembly
+   * builds and 256 MiB elsewhere, or the surface limit if a test made that smaller. It covers this
+   * renderer's charge and the shared pool, not what other renderers on the device have charged.
+   */
+  uint64_t maximumFreeTextureBytes() const {
+    const uint64_t limit =
+        std::min<uint64_t>(components::kMaximumFilterFrameBytes, surfaceBudget->limitBytes());
+    return limit - std::min(limit, surfaceBudget->bytes());
+  }
+
   /// Acquire a pooled texture matching `desc`, or create a fresh one
   /// on miss. Always increments the `textureCreates` counter on miss;
   /// never on hit. Returns an invalid texture on device failure.
@@ -3560,7 +3591,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!reserveTextureSurface(desc.size, desc.format)) {
       return gpu::Texture{};
     }
-    return texturePool->acquire(desc);
+    return texturePool->acquire(desc, maximumFreeTextureBytes());
   }
 
   /// Takes a texture this renderer parked in its open frame with exactly \p desc, if any.
@@ -4197,9 +4228,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /**
    * Release every retained composite view of \p texture, which the shared texture pool is about to
    * destroy. A retained entry's views outlive the frame that made them, while its textures return
-   * to the pool at that frame's end, so the pool may destroy one at a call from any renderer on
-   * this device. Textures the open frame recorded draws from stay out of the pool until it ends,
-   * so this never touches a bind group a pending command names.
+   * to the pool once the work naming them is submitted, so the pool may destroy one at a call from
+   * any renderer on this device, including while this one records the rest of the same frame.
+   * Textures that unsubmitted commands draw from stay out of the pool, so this never touches a bind
+   * group such a command names.
    */
   void releaseRetainedViewsOf(const gpu::ResourceIdentity& texture) {
     for (RetainedCompositeSequence* sequence : retainedCompositeSequences()) {
@@ -9877,6 +9909,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         ownedTarget.isValid() && targetWidth == pixelWidth && targetHeight == pixelHeight;
     if (!canReuseTargets) {
       retireOwnedTargetAtFrameBoundary();
+      if (texturePool) {
+        texturePool->evictDownTo(maximumFreeTextureBytes());
+      }
       gpu::Result<gpu::Texture> created =
           device->runtimeDevice().createTexture(gpu::TextureDescriptor{
               "RendererGeodeTarget",
