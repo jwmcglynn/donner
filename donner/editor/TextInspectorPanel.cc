@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,18 +14,11 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/resources/FontCatalog.h"
+#include "misc/cpp/imgui_stdlib.h"
 
 namespace donner::editor {
 
 namespace internal {
-
-/// Copies `value` into a fixed-size, null-terminated buffer.
-template <std::size_t N>
-void AssignBuffer(std::array<char, N>& buffer, std::string_view value) {
-  const std::size_t count = std::min(value.size(), N - 1u);
-  std::memcpy(buffer.data(), value.data(), count);
-  buffer[count] = '\0';
-}
 
 /// Formats an RGBA float color (each component 0..1) as `#rrggbb` (opaque) or
 /// `#rrggbbaa` (translucent).
@@ -81,7 +73,6 @@ void RenderFontAvailability(const svg::FontCatalog* fontCatalog, std::string_vie
 
 }  // namespace internal
 
-using internal::AssignBuffer;
 using internal::FormatColor;
 using internal::SingleSelectedText;
 
@@ -90,30 +81,17 @@ void TextInspectorPanel::syncBuffersFromSelection(const svg::SVGElement& text) {
   // textContent()/attributes (raw ECS access) from this UI-thread render path needs a scoped read
   // access - without it `SVGTextContentElement::textContent()` trips the access assert and aborts.
   text.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
-    if (text.isa<svg::SVGTextElement>()) {
-      AssignBuffer(contentBuffer_,
-                   std::string_view(text.cast<svg::SVGTextElement>().textContent()));
-    } else {
-      AssignBuffer(contentBuffer_, "");
-    }
+    contentText_ = text.isa<svg::SVGTextElement>()
+                       ? text.cast<svg::SVGTextElement>().textContent().str()
+                       : std::string();
 
-    if (auto family = text.getAttribute(xml::XMLQualifiedNameRef("font-family"))) {
-      AssignBuffer(fontFamilyBuffer_, std::string_view(*family));
-    } else {
-      AssignBuffer(fontFamilyBuffer_, "");
-    }
-
-    if (auto size = text.getAttribute(xml::XMLQualifiedNameRef("font-size"))) {
-      AssignBuffer(fontSizeBuffer_, std::string_view(*size));
-    } else {
-      AssignBuffer(fontSizeBuffer_, "");
-    }
-
-    if (auto strokeWidth = text.getAttribute(xml::XMLQualifiedNameRef("stroke-width"))) {
-      AssignBuffer(strokeWidthBuffer_, std::string_view(*strokeWidth));
-    } else {
-      AssignBuffer(strokeWidthBuffer_, "");
-    }
+    const auto attributeText = [&text](std::string_view name) {
+      const auto value = text.getAttribute(xml::XMLQualifiedNameRef(name));
+      return value.has_value() ? value->str() : std::string();
+    };
+    fontFamilyText_ = attributeText("font-family");
+    fontSizeText_ = attributeText("font-size");
+    strokeWidthText_ = attributeText("stroke-width");
   });
 
   contentDirty_ = false;
@@ -126,8 +104,7 @@ bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
     return false;
   }
   const std::string beforeSource(liveApp.document().document().source());
-  liveApp.applyMutation(
-      EditorCommand::SetTextContentCommand(*trackedElement_, std::string(contentBuffer_.data())));
+  liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, contentText_));
   liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource);
   contentDirty_ = false;
   return true;
@@ -174,11 +151,11 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
 
 bool RenderTrackedTextField(EditorApp& liveApp,
                             const std::optional<svg::SVGElement>& trackedElement, const char* title,
-                            char* buffer, size_t bufferSize, ImGuiInputTextFlags flags,
+                            std::string* value, ImGuiInputTextFlags flags,
                             std::string_view undoLabel, std::string_view attrName) {
-  ImGui::InputText(title, buffer, bufferSize, flags);
+  ImGui::InputText(title, value, flags);
   if (ImGui::IsItemDeactivatedAfterEdit()) {
-    return ApplyTrackedAttribute(liveApp, trackedElement, undoLabel, attrName, buffer);
+    return ApplyTrackedAttribute(liveApp, trackedElement, undoLabel, attrName, *value);
   }
   return false;
 }
@@ -242,7 +219,7 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
   ImGui::SeparatorText("Text");
 
   // Content: debounced into one undo entry on focus loss or idle.
-  if (ImGui::InputText("Content", contentBuffer_.data(), contentBuffer_.size())) {
+  if (ImGui::InputText("Content", &contentText_)) {
     contentDirty_ = true;
     contentLastEditSeconds_ = nowSeconds;
   }
@@ -253,15 +230,14 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
   }
 
   queuedMutation =
-      RenderTrackedTextField(*liveApp, trackedElement_, "Font family", fontFamilyBuffer_.data(),
-                             fontFamilyBuffer_.size(), 0, "Change font family", "font-family") ||
+      RenderTrackedTextField(*liveApp, trackedElement_, "Font family", &fontFamilyText_, 0,
+                             "Change font family", "font-family") ||
       queuedMutation;
-  internal::RenderFontAvailability(fontCatalog, fontFamilyBuffer_.data());
+  internal::RenderFontAvailability(fontCatalog, fontFamilyText_);
 
   queuedMutation =
-      RenderTrackedTextField(*liveApp, trackedElement_, "Font size", fontSizeBuffer_.data(),
-                             fontSizeBuffer_.size(), ImGuiInputTextFlags_CharsDecimal,
-                             "Change font size", "font-size") ||
+      RenderTrackedTextField(*liveApp, trackedElement_, "Font size", &fontSizeText_,
+                             ImGuiInputTextFlags_CharsDecimal, "Change font size", "font-size") ||
       queuedMutation;
   queuedMutation = RenderTrackedColorField(*liveApp, trackedElement_, "Fill", fillColor_,
                                            fillDragBeforeSource_, "Change text fill", "fill") ||
@@ -270,11 +246,10 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
       RenderTrackedColorField(*liveApp, trackedElement_, "Stroke", strokeColor_,
                               strokeDragBeforeSource_, "Change text stroke", "stroke") ||
       queuedMutation;
-  queuedMutation =
-      RenderTrackedTextField(*liveApp, trackedElement_, "Stroke width", strokeWidthBuffer_.data(),
-                             strokeWidthBuffer_.size(), ImGuiInputTextFlags_CharsDecimal,
-                             "Change stroke width", "stroke-width") ||
-      queuedMutation;
+  queuedMutation = RenderTrackedTextField(*liveApp, trackedElement_, "Stroke width",
+                                          &strokeWidthText_, ImGuiInputTextFlags_CharsDecimal,
+                                          "Change stroke width", "stroke-width") ||
+                   queuedMutation;
 
   return queuedMutation;
 }
