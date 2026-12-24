@@ -1473,7 +1473,9 @@ std::shared_ptr<RendererGeodeTexturePool> TexturePoolForDevice(
   // entry naming a texture before the pool (or handle retirement) destroys that texture.
   geode::GeodeDevice* rawDevice = device.get();
   (void)pool->addDestroyListener([rawDevice](const gpu::ResourceIdentity& texture) {
-    rawDevice->filterEngine().forgetTexture(texture);
+    if (geode::GeodeFilterEngine* engine = rawDevice->filterEngineIfBuilt()) {
+      engine->forgetTexture(texture);
+    }
   });
   // Textures the device's retirement releases, such as decoded images kept across frames, reach
   // the same listeners as the pool's own, so every renderer drops its views of them first.
@@ -3798,7 +3800,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                        : std::pair<std::uint64_t, std::size_t>{0, 0};
     std::optional<GeodeFilterAdmission> admission =
         AdmitGeodeFilter(filterGraph, filterRegion, deviceFromLocalTransform, outerWidth,
-                         outerHeight, *filterExecutionBudget, *surfaceBudget, *filterEngine,
+                         outerHeight, *filterExecutionBudget, *surfaceBudget, filterEngine(),
                          chunkAvailable, releasableBytes, releasableSurfaces);
     if (admission.has_value() || !chunkAvailable) {
       return admission;
@@ -3808,7 +3810,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return std::nullopt;
     }
     return AdmitGeodeFilter(filterGraph, filterRegion, deviceFromLocalTransform, outerWidth,
-                            outerHeight, *filterExecutionBudget, *surfaceBudget, *filterEngine,
+                            outerHeight, *filterExecutionBudget, *surfaceBudget, filterEngine(),
                             /*mayRequestChunk=*/false, 0, 0);
   }
 
@@ -4211,8 +4213,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     clipMaskViews.forget(texture, [this](const gpu::ResourceIdentity& view) {
       releaseCompositeBindingsOfClipMaskView(view);
     });
-    if (filterEngine) {
-      filterEngine->forgetTexture(texture);
+    if (geode::GeodeFilterEngine* engine = device->filterEngineIfBuilt()) {
+      engine->forgetTexture(texture);
     }
   }
 
@@ -4228,9 +4230,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     clipMaskViews.clear();
   }
 
-  /// GPU filter-graph executor. Non-owning pointer into the
-  /// shared GeodeDevice - see pipeline field comment above for why.
-  geode::GeodeFilterEngine* filterEngine = nullptr;
+  /// The device's shared GPU filter-graph executor. The first call on a device compiles every
+  /// filter program, so only code that is about to plan or run a filter may call this; cache
+  /// upkeep uses \ref geode::GeodeDevice::filterEngineIfBuilt.
+  geode::GeodeFilterEngine& filterEngine() const { return device->filterEngine(); }
 
   /// State for an in-progress `<mask>` element. Two offscreen
   /// textures, one capturing the mask element's content and one
@@ -5086,7 +5089,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   bool readyForFilterCapture() const {
-    return device && pipeline && gradientPipeline && imagePipeline && encoder && filterEngine;
+    return device && pipeline && gradientPipeline && imagePipeline && encoder;
   }
 
   void pushRejectedFilterFrame() {
@@ -5379,7 +5382,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   std::optional<GeodeLocalRasterGeometry> transformedFilterGeometry(
       const FilterStackFrame& frame) const {
-    if (!frame.transformedCaptureReserved || !frame.localFilterPlan || !filterEngine ||
+    if (!frame.transformedCaptureReserved || !frame.localFilterPlan || !device ||
         frame.filterGraph.empty()) {
       return std::nullopt;
     }
@@ -5441,9 +5444,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                          static_cast<int>(frame.layerDesc.size.height),
                                          frame.filterBufferOffsetX, frame.filterBufferOffsetY};
     const GeodeFilterPlan shadow =
-        PlanGeodeFilter(graphs.shadow, shadowRegion, localFromFilter, localBuffer, *filterEngine);
+        PlanGeodeFilter(graphs.shadow, shadowRegion, localFromFilter, localBuffer, filterEngine());
     const GeodeFilterPlan merge = PlanGeodeFilter(graphs.merge, frame.filterRegion,
-                                                  bufferFromFilter, deviceBuffer, *filterEngine);
+                                                  bufferFromFilter, deviceBuffer, filterEngine());
     if (!shadow.fullExecutionFits || !merge.fullExecutionFits || !shadow.costKnown ||
         !merge.costKnown) {
       return std::nullopt;
@@ -5457,12 +5460,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         -> std::optional<components::FilterExecutionBudget::Reservation> {
       plan.captureBytes -= existingPixels * 4;
       --plan.surfaces;  // The existing source capture was reserved when the layer opened.
-      if (!GeodeFilterPlanFits(graph, plan, budget, *surfaceBudget, *filterEngine)) {
+      if (!GeodeFilterPlanFits(graph, plan, budget, *surfaceBudget, filterEngine())) {
         return std::nullopt;
       }
       return budget.reserve(
           graph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
-          plan.captureBytes, filterEngine->retainedBufferBytes(), plan.bounds.memoryPixels,
+          plan.captureBytes, filterEngine().retainedBufferBytes(), plan.bounds.memoryPixels,
           plan.bounds.executions, plan.surfaces, plan.pixelScale, plan.bounds.workDimensions());
     };
     auto shadowReservation =
@@ -5516,9 +5519,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return std::nullopt;
     }
     auto result =
-        filterEngine->execute(pass.graphs.merge, frame.layerTexture, frame.layerDesc,
-                              frame.filterRegion, bufferFromFilter, *this, nullptr, pass.mergePlan,
-                              this, &pass.projectedShadow, &pass.projectionDesc, nullptr, this);
+        filterEngine().execute(pass.graphs.merge, frame.layerTexture, frame.layerDesc,
+                               frame.filterRegion, bufferFromFilter, *this, nullptr, pass.mergePlan,
+                               this, &pass.projectedShadow, &pass.projectionDesc, nullptr, this);
     if (!restoreFrameAfterFilter()) {
       device->markDeviceLost("frame encoder could not be restored after shadow merge");
       retainTextureWithoutCompletionProof(std::move(result.texture), result.desc);
@@ -5672,15 +5675,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                          const Transform2d& localFromFilter,
                                                          const SharpShadowPass* sharp) {
     if (!sharp) {
-      return filterEngine->execute(frame.filterGraph, localTexture, localDesc, localFilterRegion,
-                                   localFromFilter, *this, nullptr, frame.localFilterPlan, this,
-                                   nullptr, nullptr, nullptr, this, filterAuxiliaryInputs(frame));
+      return filterEngine().execute(frame.filterGraph, localTexture, localDesc, localFilterRegion,
+                                    localFromFilter, *this, nullptr, frame.localFilterPlan, this,
+                                    nullptr, nullptr, nullptr, this, filterAuxiliaryInputs(frame));
     }
     // The source resample already uses the authored clip. An explicit drop shadow can work over
     // the padding so its blur crosses the authored region until the offset has moved it.
-    return filterEngine->execute(sharp->graphs.shadow, localTexture, localDesc, sharp->shadowRegion,
-                                 localFromFilter, *this, nullptr, sharp->localPlan, this, nullptr,
-                                 nullptr, &localFilterRegion, this);
+    return filterEngine().execute(
+        sharp->graphs.shadow, localTexture, localDesc, sharp->shadowRegion, localFromFilter, *this,
+        nullptr, sharp->localPlan, this, nullptr, nullptr, &localFilterRegion, this);
   }
 
   std::optional<geode::FilterExecutionResult> executeLocalRasterFilter(
@@ -5823,7 +5826,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       filtered.kind = geode::FilterExecutionResult::Kind::Failed;
       return filtered;
     }
-    if (!filterEngine || frame.filterGraph.empty() ||
+    if (!device || frame.filterGraph.empty() ||
         static_cast<std::uint64_t>(frame.layerDesc.size.width) * frame.layerDesc.size.height >
             components::kMaximumFilterSurfacePixels) {
       return filtered;
@@ -5840,7 +5843,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       retainTextureWithoutCompletionProof(std::move(frame.layerTexture), frame.layerDesc);
       filtered.kind = geode::FilterExecutionResult::Kind::Failed;
     } else {
-      filtered = filterEngine->execute(
+      filtered = filterEngine().execute(
           frame.filterGraph, frame.layerTexture, frame.layerDesc, frame.filterRegion,
           bufferDeviceFromFilter, *this, nullptr, frame.fullFilterPlan, this,
           frame.backdropTexture.isValid() ? &frame.backdropTexture : nullptr, &frame.backdropDesc,
@@ -9727,6 +9730,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     documentGeometryFrameState->settle(touchedDocumentBudgets);
   }
 
+  /// Starts a frame in the device's shared filter scratch, if a filter has built the engine.
+  void beginSharedFilterFrame() {
+    // A sibling renderer may still have unsubmitted reads of the shared filter scratch.
+    if (!device || device->oldestOpenFrameGeneration() != std::numeric_limits<uint64_t>::max()) {
+      return;
+    }
+    if (geode::GeodeFilterEngine* engine = device->filterEngineIfBuilt()) {
+      engine->beginFrame();
+    }
+  }
+
   void resetForBeginFrame(const RenderViewport& nextViewport) {
     // A frame that never reached endFrame submits nothing, and what it touched is retained or
     // returned below; its entries' views go first, with the bind groups naming its clip masks.
@@ -9767,10 +9781,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       resetOwnedFrameBudgets();
     }
     closeFrameGeneration();
-    // A sibling renderer may still have unsubmitted reads of the shared filter scratch.
-    if (device && device->oldestOpenFrameGeneration() == std::numeric_limits<uint64_t>::max()) {
-      device->filterEngine().beginFrame();
-    }
+    beginSharedFilterFrame();
     if (texturePool) {
       texturePool->beginFrame();
     }
@@ -10047,7 +10058,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     pipeline = &device->pipeline();
     gradientPipeline = &device->gradientPipeline();
     imagePipeline = &device->imagePipeline();
-    filterEngine = &device->filterEngine();
   }
 };
 

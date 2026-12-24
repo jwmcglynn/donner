@@ -1417,6 +1417,35 @@ donner_cc_test(
     ],
 )
 
+# A filter engine whose programs the runtime refuses. Runs over a device of its own that accepts
+# everything else, so it needs no GPU.
+donner_cc_test(
+    name = "geode_filter_engine_failure_tests_impl",
+    srcs = ["tests/GeodeFilterEngineFailure_tests.cc"],
+    target_compatible_with = _GEODE_ONLY,
+    deps = [
+        ":geode_device",
+        ":geode_runtime_device_source",
+        "//donner/base",
+        "//donner/base:gtest_timeout_main",
+        "//donner/css:core",
+        "//donner/gpu",
+        "//donner/svg",
+        "//donner/svg/components/filter:components",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer:stroke_params",
+    ] + wgsl_alternate_projections_for_tests(),
+)
+
+donner_multi_transitioned_test(
+    name = "geode_filter_engine_failure_tests",
+    size = "small",
+    testonly = 1,
+    dep = ":geode_filter_engine_failure_tests_impl",
+    renderer_backend = "geode",
+)
+
 # Heap allocations of a filter execution's result-name bookkeeping, over a recording device. The
 # binary replaces the global allocator (AllocationTracker.h). It is manual so a sanitizer lane that
 # runs this package whole never builds it; the wrapper that runs it lives in

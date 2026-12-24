@@ -1785,6 +1785,52 @@ RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTi
   return renderer.takeSnapshot();
 }
 
+// Compiling every filter program is expensive, so a device pays for it only when a filter runs.
+// Renderers, frames, and texture releases on a device that never filtered leave the engine unbuilt;
+// the first filter builds it, in the middle of its frame, and draws what it would have drawn on a
+// device whose engine existed from the start.
+TEST_F(RendererGeodeTest, OnlyAFilterBuildsTheFilterEngine) {
+  const std::string filtered = FilteredShapesSvg(R"(<feGaussianBlur stdDeviation="2" result="b"/>
+      <feColorMatrix in="SourceGraphic" type="hueRotate" values="90"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode/></feMerge>)");
+  std::optional<SVGDocument> plain = ParseFilterDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="96" height="80"><g opacity="0.5">
+      <rect x="8" y="10" width="40" height="44" fill="#3973ad"/>
+      <circle cx="58" cy="44" r="22" fill="#b75d23"/></g></svg>)svg");
+  std::optional<SVGDocument> document = ParseFilterDocument(filtered);
+  std::optional<SVGDocument> referenceDocument = ParseFilterDocument(filtered);
+  ASSERT_TRUE(plain && document && referenceDocument);
+  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  ASSERT_THAT(referenceDevice, testing::NotNull());
+
+  RendererGeode renderer(device);
+  EXPECT_EQ(device->filterEngineIfBuilt(), nullptr) << "creating a renderer";
+  for (int frame = 0; frame < 2; ++frame) {
+    renderer.draw(*plain);
+  }
+  EXPECT_FALSE(renderer.takeSnapshot().empty());
+  EXPECT_EQ(device->filterEngineIfBuilt(), nullptr) << "frames without a filter";
+  ASSERT_THAT(renderer.texturePoolStats().textureCount, testing::Gt(0u))
+      << "Premise: the pool must hold a texture to destroy";
+  renderer.trimTexturePool(RendererGeodeTexturePoolTrim::All);
+  ASSERT_THAT(renderer.texturePoolStats().textureCount, testing::Eq(0u));
+  EXPECT_EQ(device->filterEngineIfBuilt(), nullptr) << "destroying pooled textures";
+
+  renderer.draw(*document);
+  EXPECT_NE(device->filterEngineIfBuilt(), nullptr) << "drawing a filter";
+  EXPECT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
+
+  (void)referenceDevice->filterEngine();
+  RendererGeode reference(referenceDevice);
+  reference.draw(*plain);
+  reference.draw(*referenceDocument);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference.takeSnapshot(),
+                                       "filter_engine_built_mid_frame",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 /// Primitives that flood sixteen opaque squares of distinct colors that do not overlap, each with
 /// the result `square<i>`.
 std::string SixteenFloodedSquares() {

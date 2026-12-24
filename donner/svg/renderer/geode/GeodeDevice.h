@@ -959,7 +959,12 @@ public:
   /// GPU filter-graph executor. Owns ~18 compute pipelines for SVG
   /// filter primitives. Built lazily on first access so contexts that
   /// never execute SVG filters avoid compiling filter shaders at startup.
+  /// Threads that race for the first access get the same engine. A filter program the runtime
+  /// refuses stays null, and a filter that needs it fails when it executes.
   GeodeFilterEngine& filterEngine() const;
+  /// The filter engine if something already built it, null otherwise. Never builds it: for cache
+  /// upkeep that has nothing to do before the first filter.
+  GeodeFilterEngine* filterEngineIfBuilt() const;
   /// Framebuffer checkerboard underlay pipeline used by the editor's direct
   /// presentation path. Built lazily on first access - only the editor draws
   /// it, so headless/WASM consumers never pay the compile cost.
