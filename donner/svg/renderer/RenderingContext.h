@@ -78,26 +78,31 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
 Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
                          const ConditionalProcessingContext& context);
 
-/// Limits the stroke outlines that one hit test builds. Once it is spent, the strokes left are
-/// tested by their distance to the path, which ignores caps and joins.
+/// Limits the work that one hit test does to build stroke outlines. A stroke whose path has more
+/// commands than there is budget left is tested by its distance to the path, which ignores caps and
+/// joins.
 class StrokeHitBudget {
 public:
-  /// Outline points that one hit test may build. The stroke that crosses the limit is completed,
-  /// with a second outline if the hit test has a tolerance.
+  /// Path commands that one hit test may look at to build outlines, plus the points of those
+  /// outlines. The stroke that crosses the limit is completed, with a second outline if the hit
+  /// test has a tolerance. Tests by distance are not charged.
   static constexpr std::size_t kMaximumPoints = 256 * 1024;
 
   /// Constructor.
-  /// @param maximumPoints Lowerable point budget, capped at \ref kMaximumPoints.
+  /// @param maximumPoints Lowerable budget, capped at \ref kMaximumPoints.
   explicit StrokeHitBudget(std::size_t maximumPoints = kMaximumPoints)
       : remaining_(std::min(maximumPoints, kMaximumPoints)) {}
 
-  /// Charges the points of one outline.
+  /// Charges the commands of a path before they are looked at, or the points of one outline.
   void spend(std::size_t points) { remaining_ -= std::min(points, remaining_); }
+
+  /// Whether an outline may be built for a path with this many commands.
+  [[nodiscard]] bool allowsOutlineOf(std::size_t commands) const { return commands <= remaining_; }
 
   /// Whether no more outlines may be built.
   [[nodiscard]] bool spent() const { return remaining_ == 0; }
 
-  /// Counts the path commands that a stroke test looks at. They are not charged to the budget.
+  /// Counts the path commands that a stroke test looks at. This does not charge them.
   void countVisitedCommands(std::size_t commands) { visitedCommands_ += commands; }
 
   /// Path commands that the stroke tests looked at so far.

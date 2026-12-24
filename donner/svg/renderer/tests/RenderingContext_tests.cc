@@ -1973,7 +1973,7 @@ TEST_F(RenderingContextTest, StrokeToleranceChargesTheBudgetAndKeepsOneMethod) {
 
   // The first outline spends the budget. The test with the tolerance still uses an outline, which
   // ends at the butt cap.
-  StrokeHitBudget budget(1);
+  StrokeHitBudget budget(path.commands().size());
   EXPECT_THAT(geometry.contains(Vector2d(83, 20), &path, 2.0, budget), testing::IsFalse());
   EXPECT_THAT(budget.spent(), testing::IsTrue());
 
@@ -1983,8 +1983,10 @@ TEST_F(RenderingContextTest, StrokeToleranceChargesTheBudgetAndKeepsOneMethod) {
   EXPECT_THAT(geometry.contains(Vector2d(50, 12.9), &path, 2.0, budget), testing::IsFalse());
 
   // The document draws x at a hundredth, so the tolerance alone reaches the line and is charged.
+  // The bounds keep the test without a tolerance from charging anything.
   geometry.entityFromDocumentTransform = Transform2d::Scale(100, 1);
-  StrokeHitBudget unevenBudget(1);
+  geometry.pathBounds = path.bounds();
+  StrokeHitBudget unevenBudget(path.commands().size());
   EXPECT_THAT(geometry.contains(Vector2d(0.5, 55), &path, 2.0, unevenBudget), testing::IsFalse());
   EXPECT_THAT(unevenBudget.spent(), testing::IsTrue());
 }
@@ -1998,13 +2000,186 @@ TEST_F(RenderingContextTest, StrokeHitUsesDistanceOnceItsBudgetIsSpent) {
   const Vector2d outside(50, 14.5);
   const Vector2d miterCorner(15.5, 15.5);
 
-  StrokeHitBudget budget(1);
+  StrokeHitBudget budget(path.commands().size());
   EXPECT_THAT(geometry.contains(miterCorner, &path, 0.0, budget), testing::IsTrue());
   EXPECT_THAT(budget.spent(), testing::IsTrue());
 
   EXPECT_THAT(geometry.contains(miterCorner, &path, 0.0, budget), testing::IsFalse());
   EXPECT_THAT(geometry.contains(edge, &path, 0.0, budget), testing::IsTrue());
   EXPECT_THAT(geometry.contains(outside, &path, 0.0, budget), testing::IsFalse());
+}
+
+/// A path that turns at every one of its \p segments lines, between y = 100 and y = 200.
+Path ZigzagPath(int segments) {
+  PathBuilder builder;
+  builder.moveTo({100, 100});
+  for (int i = 1; i <= segments; ++i) {
+    builder.lineTo({100.0 + 100.0 * i / segments, i % 2 == 1 ? 200.0 : 100.0});
+  }
+  return builder.build();
+}
+
+/// The hit geometry of a \p path with a 10 units wide stroke.
+RenderingContext::HitGeometry StrokeGeometryOf(const Path& path) {
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke.width = 10.0;
+  geometry.pathBounds = path.bounds();
+  return geometry;
+}
+
+TEST_F(RenderingContextTest, StrokeHitReachIgnoresTheMiterLimitOfOtherJoins) {
+  const Path path = ZigzagPath(5000);
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  for (const double miterLimit : {4.0, 1e308, std::numeric_limits<double>::max()}) {
+    SCOPED_TRACE(miterLimit);
+    geometry.stroke.miterLimit = miterLimit;
+    for (const LineJoin join : {LineJoin::Bevel, LineJoin::Round}) {
+      SCOPED_TRACE(static_cast<int>(join));
+      geometry.stroke.join = join;
+      // The stroke ends 5 units from the path, and the tolerance 2 units further.
+      for (const Vector2d& farPoint : {Vector2d(150, 92), Vector2d(150, 208), Vector2d(92, 150),
+                                       Vector2d(208, 150), Vector2d(1e9, 150)}) {
+        SCOPED_TRACE(farPoint);
+        StrokeHitBudget budget;
+        EXPECT_THAT(geometry.contains(farPoint, &path, 2.0, budget), testing::IsFalse());
+        EXPECT_THAT(budget.visitedCommands(), Eq(0u));
+      }
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitReachesTheCornersOfSquareCaps) {
+  const Path path = PathBuilder().moveTo({20, 20}).lineTo({80, 80}).build();
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  geometry.stroke.join = LineJoin::Bevel;
+  geometry.stroke.cap = LineCap::Square;
+  // The end of the stroke has a corner at (87.07, 80).
+  StrokeHitBudget budget;
+  EXPECT_THAT(geometry.contains(Vector2d(86.9, 80), &path, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(geometry.contains(Vector2d(87.2, 80), &path, 0.0, budget), testing::IsFalse());
+}
+
+TEST_F(RenderingContextTest, StrokeHitReachesMiterTipsWithHugeMiterLimits) {
+  // The tip is at y = 90 - 5 / sin(atan(0.01)) = -410.02.
+  const Path path = PathBuilder().moveTo({99, 190}).lineTo({100, 90}).lineTo({101, 190}).build();
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  for (const double miterLimit : {101.0, 1e308, std::numeric_limits<double>::max(),
+                                  std::numeric_limits<double>::infinity()}) {
+    SCOPED_TRACE(miterLimit);
+    geometry.stroke.miterLimit = miterLimit;
+    StrokeHitBudget budget;
+    EXPECT_THAT(geometry.contains(Vector2d(100, -400), &path, 0.0, budget), testing::IsTrue());
+    EXPECT_THAT(geometry.contains(Vector2d(100, -411), &path, 0.0, budget), testing::IsFalse());
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitChargesThePathsThatAHugeMiterLimitReaches) {
+  const Path path = ZigzagPath(5000);
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  geometry.stroke.miterLimit = 1e308;
+  constexpr std::size_t kBudget = 20000;
+  StrokeHitBudget budget(kBudget);
+  for (int i = 0; i < 100; ++i) {
+    EXPECT_THAT(geometry.contains(Vector2d(1e9, 150), &path, 2.0, budget), testing::IsFalse());
+  }
+  // The path that crosses the limit is still looked at, once for each of the two distances.
+  EXPECT_THAT(budget.visitedCommands(), testing::Le(kBudget + 2 * path.commands().size()));
+}
+
+TEST_F(RenderingContextTest, StrokeHitOfPathOverItsBudgetUsesDistance) {
+  // More diagonals than are copied at once, whose bounds contain every point below, and then a
+  // line, a curve and a closed shape.
+  PathBuilder builder;
+  builder.moveTo({0, 0});
+  for (int i = 0; i < 40000; ++i) {
+    builder.lineTo(i % 2 == 0 ? Vector2d(100, 100) : Vector2d(0, 0));
+  }
+  builder.moveTo({70, 20}).lineTo({90, 20});
+  builder.moveTo({10, 60}).quadTo({20, 100}, {30, 60});
+  builder.moveTo({60, 5}).lineTo({80, 5}).lineTo({80, 1}).lineTo({60, 1}).closePath();
+  const Path path = builder.build();
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  geometry.stroke.width = 2.0;
+  geometry.stroke.join = LineJoin::Bevel;
+
+  struct TestCase {
+    Vector2d point;
+    bool hit;
+    bool hitWithTolerance;  //!< With a tolerance of 1 unit.
+  };
+  const TestCase kCases[] = {
+      {{50, 50}, true, true},     // On the diagonals.
+      {{80, 20.9}, true, true},   // On the line.
+      {{80, 21.9}, false, true},  // Next to it.
+      {{90.9, 20}, true, true},   // Past its butt cap, which the distance does not know.
+      {{20, 80.9}, true, true},   // On the curve.
+      {{20, 81.9}, false, true},  // Next to it.
+      {{59.1, 3}, true, true},    // On the closing line.
+      {{58.1, 3}, false, true},   // Next to it.
+      {{80, 40}, false, false},   // Not near the path, but inside the bounds of the diagonals.
+  };
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.point);
+    StrokeHitBudget budget(path.commands().size() - 1);
+    EXPECT_THAT(geometry.contains(testCase.point, &path, 0.0, budget), Eq(testCase.hit));
+    EXPECT_THAT(geometry.contains(testCase.point, &path, 1.0, budget),
+                Eq(testCase.hitWithTolerance));
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitByDistanceMeasuresTheToleranceInTheDocument) {
+  // The document draws the path mirrored and at a hundredth of its length, from x = 3 to x = 1.
+  const Path path = PathBuilder().moveTo({100, 50}).lineTo({300, 50}).build();
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  geometry.entityFromDocumentTransform.data[0] = -100.0;
+  geometry.entityFromDocumentTransform.data[4] = 400.0;
+  const auto hits = [&](const Vector2d& point) {
+    StrokeHitBudget budget(0);
+    return geometry.contains(point, &path, 2.0, budget);
+  };
+  // Half the stroke width is 0.05 units there, and the tolerance adds 2.
+  EXPECT_THAT(hits({5.04, 50}), testing::IsTrue());
+  EXPECT_THAT(hits({5.06, 50}), testing::IsFalse());
+  EXPECT_THAT(hits({-1.04, 50}), testing::IsTrue());
+  EXPECT_THAT(hits({-1.06, 50}), testing::IsFalse());
+}
+
+TEST_F(RenderingContextTest, StrokeHitDoesNotLookAtThePathForInvalidPoints) {
+  const Path path = ZigzagPath(10);
+  RenderingContext::HitGeometry geometry = StrokeGeometryOf(path);
+  // The inverse of a transform that scales by zero.
+  geometry.entityFromDocumentTransform = Transform2d::Scale(0.0, 0.0).inverse();
+  // Charging the path once would spend the second budget.
+  for (const std::size_t points :
+       {std::size_t(0), path.commands().size(), StrokeHitBudget::kMaximumPoints}) {
+    SCOPED_TRACE(points);
+    StrokeHitBudget budget(points);
+    EXPECT_THAT(geometry.contains(Vector2d(150, 150), &path, 2.0, budget), testing::IsFalse());
+    EXPECT_THAT(budget.visitedCommands(), Eq(0u));
+    EXPECT_THAT(budget.spent(), Eq(points == 0));
+  }
+}
+
+TEST_F(RenderingContextTest, FarPathsDoNotUseTheBudgetOfFindAllIntersecting) {
+  // The outline of the path in front has more points than one hit test may build.
+  std::string zigzag = "M 0 300";
+  for (int i = 0; i < 25000; ++i) {
+    zigzag += "l.01 9l.01-9";
+  }
+  for (const std::string_view join : {"bevel", "round"}) {
+    SCOPED_TRACE(join);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" fill="none" stroke="black"
+           stroke-width="10">
+        <path id="back" d="M 20 80 V 20 H 80"/>
+        <path stroke-miterlimit="1e308" stroke-linejoin=")svg" +
+                             std::string(join) + "\" d=\"" + zigzag + "\"/></svg>");
+    RenderingContext ctx(document.registry());
+    const Entity back = document.querySelector("#back")->unsafeEntityHandle().entity();
+    const Vector2d miterCorner(15.5, 15.5);
+    EXPECT_THAT(ctx.findAllIntersecting(miterCorner), testing::ElementsAre(back));
+  }
 }
 
 TEST_F(RenderingContextTest, FindIntersectingRectReturnsFrontToBackOrder) {

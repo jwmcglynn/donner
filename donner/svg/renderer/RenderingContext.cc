@@ -2854,19 +2854,35 @@ bool IsFurtherFromBox(const Box2d& box, const Vector2d& point, double distance) 
          point.y < box.topLeft.y - distance || point.y > box.bottomRight.y + distance;
 }
 
-/// Returns the part of a stroke that is at most \p margin away from \p point. Its outline is
-/// charged to \p budget, and is only built if \p buildOutline is set.
+/// Whether \p point is not finite, or too far from the bounds of a path to be within \p reach of
+/// it.
+bool IsOutOfReach(const StrokeHitPath& hitPath, const Vector2d& point, double reach) {
+  return !std::isfinite(point.x) || !std::isfinite(point.y) ||
+         (hitPath.bounds && IsFurtherFromBox(*hitPath.bounds, point, reach));
+}
+
+/// Furthest that a stroke paints from its path, or infinity if that is too far for a number.
+double StrokeReach(const StrokeStyle& stroke) {
+  // Round caps and joins reach as far as butt caps and bevel joins.
+  return StrokeCullHalfExtent(
+      stroke.width, stroke.cap == LineCap::Square ? StrokeLinecap::Square : StrokeLinecap::Butt,
+      stroke.join == LineJoin::Miter ? StrokeLinejoin::Miter : StrokeLinejoin::Bevel,
+      stroke.miterLimit);
+}
+
+/// Returns the part of a stroke that is at most \p margin away from \p point, with its outline. The
+/// commands of the path and the outline are charged to \p budget.
 StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& stroke,
-                               const Vector2d& point, double margin, bool buildOutline,
-                               StrokeHitBudget& budget) {
+                               const Vector2d& point, double margin, StrokeHitBudget& budget) {
   // No cap or join reaches past this distance, so the rest of the path cannot affect the result.
-  const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + margin;
-  if (hitPath.bounds && IsFurtherFromBox(*hitPath.bounds, point, reach)) {
+  const double reach = StrokeReach(stroke) + margin;
+  if (IsOutOfReach(hitPath, point, reach)) {
     return StrokePart{};
   }
   budget.countVisitedCommands(hitPath.path.commands().size());
+  budget.spend(hitPath.path.commands().size());
   StrokePart part{.centerline = PathPartNearPoint(hitPath.path, point, reach)};
-  if (part.centerline.empty() || !buildOutline) {
+  if (part.centerline.empty()) {
     return part;
   }
   Path outline = part.centerline.strokeToFill(
@@ -2882,21 +2898,85 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
   return part;
 }
 
+/// Largest factor by which \p destFromSource stretches a distance.
+double LargestScale(const Transform2d& destFromSource) {
+  const auto& m = destFromSource.data;
+  return 0.5 * (std::hypot(m[0] + m[3], m[1] - m[2]) + std::hypot(m[0] - m[3], m[1] + m[2]));
+}
+
+/// Bounds of the control points of a segment.
+Box2d SegmentHull(const Vector2d& start, std::span<const Vector2d> points) {
+  Box2d hull = Box2d::CreateEmpty(start);
+  for (const Vector2d& point : points) {
+    hull.addPoint(point);
+  }
+  return hull;
+}
+
+/// Appends one segment as a subpath of its own.
+void AppendSegment(PathBuilder& builder, Path::Verb verb, const Vector2d& start,
+                   std::span<const Vector2d> points) {
+  builder.moveTo(start);
+  switch (verb) {
+    case Path::Verb::QuadTo: builder.quadTo(points[0], points[1]); break;
+    case Path::Verb::CurveTo: builder.curveTo(points[0], points[1], points[2]); break;
+    default: builder.lineTo(points[0]); break;
+  }
+}
+
+/// Whether a path passes within \p distance of \p documentPoint, as a distance in the document.
+/// Used without budget, so it copies a limited number of segments near the point at a time.
+bool PathIsWithinDocumentDistance(const StrokeHitPath& hitPath, const Vector2d& documentPoint,
+                                  const Transform2d& entityFromDocument, double distance,
+                                  StrokeHitBudget& budget) {
+  constexpr std::size_t kMaximumCopiedPoints = 64 * 1024;
+  const Vector2d point = entityFromDocument.transformPosition(documentPoint);
+  const double reach = distance * LargestScale(entityFromDocument);
+  if (IsOutOfReach(hitPath, point, reach)) {
+    return false;
+  }
+  budget.countVisitedCommands(hitPath.path.commands().size());
+
+  const Transform2d documentFromEntity = entityFromDocument.inverse();
+  PathBuilder nearSegments;
+  std::size_t copiedPoints = 0;
+  const auto copiedSegmentsAreNear = [&] {
+    copiedPoints = 0;
+    return std::exchange(nearSegments, PathBuilder())
+        .build()
+        .transformed(documentFromEntity)
+        .isOnPath(documentPoint, distance);
+  };
+  Vector2d current;
+  for (const Path::Command& command : hitPath.path.commands()) {
+    // A ClosePath has no points of its own, but refers to the start of its subpath.
+    const std::span<const Vector2d> points = hitPath.path.points().subspan(
+        command.pointIndex, std::max<std::size_t>(1, Path::pointsPerVerb(command.verb)));
+    if (command.verb != Path::Verb::MoveTo &&
+        !IsFurtherFromBox(SegmentHull(current, points), point, reach)) {
+      AppendSegment(nearSegments, command.verb, current, points);
+      copiedPoints += points.size() + 1;
+    }
+    current = points.back();
+    if (copiedPoints >= kMaximumCopiedPoints && copiedSegmentsAreNear()) {
+      return true;
+    }
+  }
+  return copiedSegmentsAreNear();
+}
+
 /// Whether \p point, in the space of \p path, is in the area of a stroke.
 bool StrokeContains(const StrokeHitPath& path, const StrokeStyle& stroke, const Vector2d& point,
                     bool buildOutline, StrokeHitBudget& budget) {
-  const StrokePart part = StrokePartNearPoint(path, stroke, point, 0.0, buildOutline, budget);
+  if (!buildOutline) {
+    return PathIsWithinDocumentDistance(path, point, Transform2d(), stroke.width * 0.5, budget);
+  }
+  const StrokePart part = StrokePartNearPoint(path, stroke, point, 0.0, budget);
   if (part.centerline.empty()) {
     return false;
   }
   return part.outline ? part.outline->isInside(point, FillRule::NonZero, 0.0)
                       : part.centerline.isOnPath(point, stroke.width * 0.5);
-}
-
-/// Largest factor by which \p destFromSource stretches a distance.
-double LargestScale(const Transform2d& destFromSource) {
-  const auto& m = destFromSource.data;
-  return 0.5 * (std::hypot(m[0] + m[3], m[1] - m[2]) + std::hypot(m[0] - m[3], m[1] + m[2]));
 }
 
 /// Whether \p documentPoint is at most \p tolerance outside the area of a stroke, as a distance in
@@ -2912,9 +2992,17 @@ bool StrokeIsWithinDocumentDistance(const StrokeHitPath& path, const StrokeStyle
   if (!std::isnormal(entityFromDocument.determinant()) || !std::isfinite(margin) || margin <= 0.0) {
     return false;
   }
-  const StrokePart part =
-      StrokePartNearPoint(path, stroke, entityFromDocument.transformPosition(documentPoint), margin,
-                          buildOutline, budget);
+  // Without an outline, take the stroke as equally wide in all directions, at its narrowest in the
+  // document. This leaves out caps and joins. Under an uneven scale it can miss a point near a wide
+  // side of the stroke, but it hits nothing further than the tolerance from a stroke with round
+  // caps.
+  const double distanceWithoutOutline = stroke.width * 0.5 / largestScale + tolerance;
+  if (!buildOutline) {
+    return PathIsWithinDocumentDistance(path, documentPoint, entityFromDocument,
+                                        distanceWithoutOutline, budget);
+  }
+  const StrokePart part = StrokePartNearPoint(
+      path, stroke, entityFromDocument.transformPosition(documentPoint), margin, budget);
   if (part.centerline.empty()) {
     return false;
   }
@@ -2924,12 +3012,8 @@ bool StrokeIsWithinDocumentDistance(const StrokeHitPath& path, const StrokeStyle
     return part.outline->transformed(documentFromEntity)
         .isInside(documentPoint, FillRule::NonZero, tolerance);
   }
-  // Without an outline, take the stroke as equally wide in all directions, at its narrowest in the
-  // document. This leaves out caps and joins. Under an uneven scale it can miss a point near a wide
-  // side of the stroke, but it hits nothing further than the tolerance from a stroke with round
-  // caps.
   return part.centerline.transformed(documentFromEntity)
-      .isOnPath(documentPoint, stroke.width * 0.5 / largestScale + tolerance);
+      .isOnPath(documentPoint, distanceWithoutOutline);
 }
 
 }  // namespace
@@ -2957,7 +3041,7 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
     return false;
   }
   // Both tests below use the same method, also if the first one spends the budget.
-  const bool buildOutline = !budget.spent();
+  const bool buildOutline = budget.allowsOutlineOf(path->commands().size());
   const StrokeHitPath hitPath{.path = *path, .bounds = pathBounds};
   if (StrokeContains(hitPath, stroke, localPoint, buildOutline, budget)) {
     return true;
