@@ -67,7 +67,7 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 263 files listed in resvg-v0.50.0.sha256 (187 PNGs, each 300x300, and 76 SVGs) are
+The 291 files listed in resvg-v0.50.0.sha256 (201 PNGs, each 300x300, and 90 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
@@ -85,7 +85,7 @@ SVG and PNG of the 19 tests listed below, which upstream added after v0.49.0. Th
 takes each case's canvas from its reference image, so these cases render on the 300x300
 canvas of their references.
 
-62 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
+76 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
 resvg-v0.50.0-additions.txt. They have no results.csv row; the head-to-head report leaves them
 unscored, and fails for any other case without a row. These 19 of them are newer than resvg
 v0.49.0:
@@ -159,6 +159,17 @@ TwitterColorEmoji-LICENSE-MIT.txt is the archive's distinct code notice.
   SHA256: ca385f15f0bf489798646f4a996db4f50a1a93fb9689b726b9f27656e821fc3e
   fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji-LICENSE-MIT.txt
   SHA256: 09ba14242a7bb72b62a74bfbf345549b4b85dde1ae36889166f7e0599b739e87
+
+fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf and
+RobotoFlex-LICENSE-OFL.txt are byte-identical to crates/resvg/tests/fonts/ at the same v0.50.0
+tag. The subset is kept case-scoped to the fourteen font-variation-settings rows, so its
+"Roboto Flex" family does not change unrelated font selection. Upstream licenses it under the
+SIL Open Font License 1.1 in the notice beside it.
+
+  fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf
+  SHA256: 724582eca27d1159d06bf62f5f9cb10322e6c2229db28850c42be79a4d8f496e
+  fonts/case-scoped/text/font-variation-settings/RobotoFlex-LICENSE-OFL.txt
+  SHA256: 454ec26838f2b8f2e2588e759dd3742577e0d305d3359a7b81c86641fcab7d21
 
 One more 300x300 PNG is byte-identical to crates/resvg/tests/<path> at the resvg v0.49.0
 release tag (revision 66ee0dc7d787d7e0b0ab3085b7849f78838cf2ba), under the same license, and

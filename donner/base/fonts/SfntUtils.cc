@@ -621,6 +621,14 @@ bool SfntFont::hasTable(std::string_view tag) const {
   return tag.size() == 4 && findRecord(SfntTag(tag)) != nullptr;
 }
 
+bool SfntFont::tablesFollowDirectory() const {
+  const size_t directoryEnd = 12 + numTables_ * 16;
+  return std::all_of(tables_.get(), tables_.get() + numTables_,
+                     [directoryEnd](const TableRecord& table) {
+                       return table.length == 0 || table.offset >= directoryEnd;
+                     });
+}
+
 std::optional<SfntFont::GlyphOutlineComplexity> SfntFont::glyphOutlineComplexity(
     size_t glyphIndex) const {
   if (!glyphComplexities_ || glyphIndex >= numGlyphs_) {

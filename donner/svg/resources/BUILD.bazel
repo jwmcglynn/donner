@@ -125,6 +125,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/fonts:sfnt_utils",
         "//donner/css:core",
+        "//donner/svg/core",
     ],
 )
 
@@ -152,6 +153,7 @@ donner_cc_library(
         "//donner/base/fonts",
         "//donner/base/fonts:sfnt_utils",
         "//donner/css:core",
+        "//donner/svg/core",
         "//third_party/public-sans",
         "@stb//:truetype",
     ],

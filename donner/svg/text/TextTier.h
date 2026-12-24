@@ -22,7 +22,7 @@ namespace donner::svg {
  */
 enum class TextTier : uint8_t {
   None,   ///< Text rendering is compiled out; `<text>` content draws nothing.
-  Basic,  ///< stb_truetype glyph outlines with kern-table kerning; TTF, OTF and WOFF1 fonts.
+  Basic,  ///< stb_truetype outlines with bounded kern/GPOS pairs; TTF, OTF and WOFF1 fonts.
   Full,   ///< FreeType outlines and HarfBuzz shaping.
 };
 

@@ -735,6 +735,29 @@ TEST(StylesheetParser, FontFaceRangeIdentityIncludesBothEndpoints) {
               testing::Eq(FontFaceIdentityKey(sheet.fontFaces()[3])));
 }
 
+TEST(StylesheetParser, FontFaceRecordsWhichRangesAreDeclared) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(R"(
+    @font-face { font-family: Test; src: url(font.woff); }
+    @font-face { font-family: Test; src: url(font.woff); font-weight: 400; }
+    @font-face { font-family: Test; src: url(font.woff); font-stretch: normal; }
+    @font-face { font-family: Test; src: url(font.woff); font-weight: auto; font-stretch: none; }
+  )",
+                                                   disabled);
+  ASSERT_THAT(sheet.fontFaces(), testing::SizeIs(4));
+  const auto declares = [](bool weight, bool stretch) {
+    return testing::AllOf(testing::Field(&FontFace::fontWeightDeclared, weight),
+                          testing::Field(&FontFace::fontStretchDeclared, stretch));
+  };
+  EXPECT_THAT(sheet.fontFaces(),
+              testing::ElementsAre(declares(false, false), declares(true, false),
+                                   declares(false, true), declares(false, false)));
+  EXPECT_THAT(FontFaceIdentityKey(sheet.fontFaces()[0]),
+              testing::Ne(FontFaceIdentityKey(sheet.fontFaces()[1])));
+  EXPECT_THAT(FontFaceIdentityKey(sheet.fontFaces()[0]),
+              testing::Eq(FontFaceIdentityKey(sheet.fontFaces()[3])));
+}
+
 TEST(StylesheetParser, FontFaceWeightRangeUpdatesAreAtomic) {
   for (const std::string_view invalid :
        {"0 800", "100 1001", "100.5 700", "100 700 garbage", "100 700 900", "100,700",

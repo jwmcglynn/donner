@@ -659,6 +659,22 @@ TEST(SfntUtils, RejectsDuplicateAndOutOfBoundsTables) {
   EXPECT_FALSE(SfntFont::Validate(outOfBounds).has_value());
 }
 
+TEST(SfntUtils, ReportsTablesThatOverlapTheDirectory) {
+  constexpr size_t kSecondOffsetField = 12 + 16 + 8;
+  constexpr size_t kDirectoryEnd = 12 + 2 * 16;
+  std::vector<uint8_t> data = MakeSfnt({{"head", {1, 2, 3, 4}}, {"name", {5}}});
+  const auto followsDirectory = [&](size_t offset, uint32_t length) {
+    WriteBe32(&data, kSecondOffsetField, static_cast<uint32_t>(offset));
+    WriteBe32(&data, kSecondOffsetField + 4, length);
+    const auto font = SfntFont::Validate(data);
+    return font && font->tablesFollowDirectory();
+  };
+  EXPECT_THAT(followsDirectory(kDirectoryEnd, 1), testing::IsTrue());
+  EXPECT_THAT(followsDirectory(kDirectoryEnd - 1, 1), testing::IsFalse());
+  EXPECT_THAT(followsDirectory(0, 1), testing::IsFalse());
+  EXPECT_THAT(followsDirectory(0, 0), testing::IsTrue()) << "An empty table has no data";
+}
+
 TEST(SfntUtils, RejectsSelfAndTwoNodeCompoundCycles) {
   const uint16_t self = 0;
   EXPECT_FALSE(SfntFont::Validate(MakeTrueType({CompoundGlyph({&self, 1})})).has_value());

@@ -21,6 +21,7 @@
 #endif
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/OpenTypeVariations.h"
 
 namespace donner::svg {
 namespace {
@@ -107,6 +108,100 @@ std::vector<uint8_t> MakeSfnt(std::vector<TableSpec> tables, uint32_t magic = 0x
     dataOffset += tables[i].bytes.size();
   }
   return result;
+}
+
+/// The variable fixture with a `cvt ` table, a `cvar` table that varies it, and \p copies more
+/// copies of its last named instance.
+std::vector<uint8_t> MakeVariableSeed(size_t copies) {
+  std::ifstream file(Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/"
+                                                    "case-scoped/text/font-variation-settings/"
+                                                    "RobotoFlex.subset.ttf"),
+                     std::ios::binary);
+  const std::vector<uint8_t> source((std::istreambuf_iterator<char>(file)),
+                                    std::istreambuf_iterator<char>());
+  constexpr std::array<std::string_view, 17> kTables = {
+      "GDEF", "GPOS", "GSUB", "HVAR", "MVAR", "OS/2", "avar", "cmap", "fvar",
+      "glyf", "gvar", "head", "hhea", "hmtx", "loca", "maxp", "post"};
+  constexpr size_t kAxisCount = 13;
+  constexpr size_t kPeakSize = kAxisCount * 2;
+  std::vector<uint8_t> cvar(12 + kPeakSize, 0);
+  WriteBe16(&cvar, 0, 1);
+  WriteBe16(&cvar, 4, 1);  // One tuple.
+  WriteBe16(&cvar, 6, static_cast<uint16_t>(cvar.size()));
+  WriteBe16(&cvar, 8, 4);
+  WriteBe16(&cvar, 10, 0xa000);  // Embedded peak and own point list.
+  WriteBe16(&cvar, 14, 0xc000);  // The lightest weight.
+  cvar.insert(cvar.end(), {0, 1, 16, 16});
+  std::vector<TableSpec> tables = {{"cvar", std::move(cvar)}, {"cvt ", {0, 100, 0, 100}}};
+  for (const std::string_view tag : kTables) {
+    if (const auto table = fonts::FindSfntTable(source, tag)) {
+      tables.push_back({tag, std::vector<uint8_t>(table->begin(), table->end())});
+    }
+  }
+  for (TableSpec& table : tables) {
+    if (table.tag == "fvar") {
+      const size_t size = size_t{table.bytes[14]} << 8 | table.bytes[15];
+      const std::vector<uint8_t> instance(table.bytes.end() - static_cast<ptrdiff_t>(size),
+                                          table.bytes.end());
+      const size_t count = (size_t{table.bytes[12]} << 8 | table.bytes[13]) + copies;
+      WriteBe16(&table.bytes, 12, static_cast<uint16_t>(count));
+      for (size_t copy = 0; copy < copies; ++copy) {
+        table.bytes.insert(table.bytes.end(), instance.begin(), instance.end());
+      }
+    }
+  }
+  std::sort(tables.begin(), tables.end(),
+            [](const TableSpec& a, const TableSpec& b) { return a.tag < b.tag; });
+  return MakeSfnt(std::move(tables));
+}
+
+/// A variable font with too many named instances, whose `avar` table starts at the directory record
+/// that the limits would edit.
+std::vector<uint8_t> MakeSeedWithTableInDirectory() {
+  std::vector<uint8_t> bytes = MakeVariableSeed(1024);
+  const auto record = [&](std::string_view tag) {
+    size_t offset = 12;
+    while (offset + 16 < bytes.size() && !std::equal(tag.begin(), tag.end(), &bytes[offset])) {
+      offset += 16;
+    }
+    return offset;
+  };
+  WriteBe32(&bytes, record("avar") + 8, static_cast<uint32_t>(record("fvar")));
+  return bytes;
+}
+
+/// Returns the variable face that \p selector names, or null when it names none. 'V' is the plain
+/// face, 'I' has as many named instances as a document font may have, and 'O' has a table in the
+/// directory.
+const std::vector<uint8_t>* FindVariableSeed(uint8_t selector) {
+  static const std::vector<uint8_t> kVariable = MakeVariableSeed(0);
+  static const std::vector<uint8_t> kManyInstances = MakeVariableSeed(1004);
+  static const std::vector<uint8_t> kTableInDirectory = MakeSeedWithTableInDirectory();
+  switch (selector) {
+    case 'V': return &kVariable;
+    case 'I': return &kManyInstances;
+    case 'O': return &kTableInDirectory;
+    default: return nullptr;
+  }
+}
+
+/// The variable \p seed with each four-byte group of \p mutations (a table selector, a big-endian
+/// position modulo the table size, and an XOR mask) applied inside its variation, GDEF and GPOS
+/// tables only, so the face keeps loading and mutations reach those readers.
+std::vector<uint8_t> MutateVariableSeed(const std::vector<uint8_t>& seed,
+                                        std::span<const uint8_t> mutations) {
+  constexpr std::array<const char*, 8> kTables = {"GPOS", "GDEF", "HVAR", "avar",
+                                                  "fvar", "gvar", "MVAR", "cvar"};
+  std::vector<uint8_t> bytes = seed;
+  for (size_t i = 0; i + 4 <= mutations.size(); i += 4) {
+    const auto table = fonts::FindSfntTable(seed, kTables[mutations[i] % kTables.size()]);
+    if (table && !table->empty()) {
+      const size_t offset = static_cast<size_t>(table->data() - seed.data());
+      const size_t position = ((size_t{mutations[i + 1]} << 8) | mutations[i + 2]) % table->size();
+      bytes[offset + position] ^= mutations[i + 3];
+    }
+  }
+  return bytes;
 }
 
 std::vector<uint8_t> CompoundGlyph(std::span<const uint16_t> dependencies) {
@@ -328,6 +423,26 @@ void ExerciseBitmapAdmission(const TextBackend& backend, FontHandle font, int gl
   (void)backend.bitmapGlyph(font, glyphIndex, scale, *metrics, metrics->rgbaBytes);
 }
 
+/// Shapes, measures, kerns and decodes at one variation instance, with one layout allowance.
+void ExerciseVariations(const FuzzTextBackend& backend, FontHandle font, int outlineGlyph,
+                        const FontVariationSettings& variations) {
+  constexpr std::string_view kText = "AVz";
+  TextBackend::VariationWork layout;
+  for (const bool vertical : {false, true}) {
+    const TextBackend::ShapedRun shaped = backend.shapeRunWithVariations(
+        font, 16.0f, kText, 0, kText.size(), vertical, TextOrientation::Upright,
+        FontVariant::Normal, false, {variations, &layout});
+    for (const TextBackend::ShapedGlyph& glyph : shaped.glyphs) {
+      (void)backend.variableGlyphOutlineComplexity(font, glyph.glyphIndex, variations);
+      (void)backend.glyphOutlineWithVariations(font, glyph.glyphIndex, 1.0f, true, variations);
+    }
+  }
+  (void)backend.crossSpanKernWithVariations(font, 16.0f, font, 16.0f, 'A', 'V', false,
+                                            TextOrientation::Mixed, nullptr, {variations, &layout});
+  (void)backend.variableGlyphOutlineComplexity(font, outlineGlyph, variations);
+  (void)backend.glyphOutlineWithVariations(font, outlineGlyph, 1.0f, true, variations);
+}
+
 void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle font,
                         int outlineGlyph = 0) {
   FuzzTextBackend backend(fontManager, registry);
@@ -345,6 +460,14 @@ void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle
   // Exercise the selected compound root directly even when cmap has no mapping for it. The
   // shared-tail seed deliberately selects a high glyph index at the exact depth-32 boundary.
   (void)backend.glyphOutline(font, outlineGlyph, 1.0f);
+  FontVariationSettings variations;
+  (void)variations.set(0x47524144u, -200.0);
+  (void)variations.set(0x6f70737au, 40.0);
+  (void)variations.set(0x77676874u, 100.0);
+  (void)DecodeVariableTrueTypeOutline(fontManager, font, outlineGlyph, 1.0f, variations);
+  (void)VariableHorizontalAdvanceDelta(fontManager, font, outlineGlyph, variations);
+  (void)CoherentVariablePairAdvanceAdjustment(fontManager, font, 0, outlineGlyph, variations);
+  ExerciseVariations(backend, font, outlineGlyph, variations);
 
   constexpr std::string_view kText = "Az\xF0\x9F\x98\x81";
   (void)backend.shapeRun(font, 16.0f, kText, 0, kText.size(), false, FontVariant::SmallCaps, false);
@@ -361,6 +484,21 @@ void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle
     ExerciseBitmapAdmission(backend, font, glyph.glyphIndex, 1.0f);
   }
   (void)backend.crossSpanKern(font, 16.0f, font, 16.0f, 'A', 'z', false);
+}
+
+/// Loads and exercises \p bytes, which come from the variable face that \p selector names.
+void ExerciseVariableSeed(uint8_t selector, std::span<const uint8_t> bytes) {
+  // The simple tier reads only trusted faces; the full tier bounds untrusted ones.
+  for (const FontDataTrust trust : {FontDataTrust::Trusted, FontDataTrust::Untrusted}) {
+    if (selector == 'O' && trust == FontDataTrust::Trusted) {
+      continue;  // Only document fonts reject a table in the directory.
+    }
+    Registry registry;
+    FontManager fontManager(registry);
+    if (const FontHandle font = fontManager.loadFontData(bytes, trust)) {
+      ExerciseLoadedFont(fontManager, registry, font, 1);
+    }
+  }
 }
 
 void ExerciseAccounting(std::span<const uint8_t> fontBytes) {
@@ -406,6 +544,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // 'G' selects the trusted small-caps face with the remaining bytes as GSUB mutations; the
   // unmutated seed must report its smcp feature.
   const bool isTrustedSmallCapsSeed = size >= 1 && data[0] == 'G';
+  // A variable face takes the remaining bytes as mutations of its variation tables.
+  if (const std::vector<uint8_t>* seed = size >= 1 ? FindVariableSeed(data[0]) : nullptr) {
+    ExerciseVariableSeed(
+        data[0], MutateVariableSeed(*seed, std::span<const uint8_t>(data, size).subspan(1)));
+    return 0;
+  }
   const bool isTrustedSmallCapsOracle = isTrustedSmallCapsSeed && isStructuredSeed;
   if (isTrustedSmallCapsSeed) {
     structured.bytes = MutateSmallCapsSeed(std::span<const uint8_t>(data, size).subspan(1));

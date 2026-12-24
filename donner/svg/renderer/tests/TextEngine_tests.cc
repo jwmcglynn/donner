@@ -15,6 +15,7 @@
 #include <span>
 #include <sstream>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/MathUtils.h"
@@ -975,6 +976,110 @@ TEST(TextEngineTest, ScriptedHorizontalLayoutCoversChunkAndSpanPositioningBranch
                       AllOf(GlyphXPositionIs(DoubleEq(38.0)), GlyphRotateDegreesIs(DoubleEq(15.0))),
                       AllOf(GlyphXPositionIs(DoubleEq(82.0)), GlyphYPositionIs(DoubleEq(44.0)),
                             GlyphRotateDegreesIs(DoubleEq(15.0)))))));
+}
+
+TEST(TextEngineTest, OnlyAppliedVariationChangesBreakCrossSpanKerning) {
+  Registry registry;
+  FontManager fontManager(registry);
+  fontManager.addFontFace(LoadResvgFontFace(
+      "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf", "Variable Face"));
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  constexpr uint32_t kWeight = 0x77676874u;
+  constexpr uint32_t kUnknownAxis = 0x5a5a5a5au;
+
+  const auto secondGlyphPosition = [&](const char* family, uint32_t axis, double firstValue,
+                                       double secondValue) {
+    components::ComputedTextComponent text;
+    auto first = MakeSpan("A");
+    EXPECT_THAT(first.fontVariationSettings.set(axis, firstValue), testing::IsTrue());
+    text.spans.push_back(std::move(first));
+    auto second = MakeSpan("V");
+    second.startsNewChunk = false;
+    EXPECT_THAT(second.fontVariationSettings.set(axis, secondValue), testing::IsTrue());
+    text.spans.push_back(std::move(second));
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString(family)};
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(
+        runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(ElementsAre(GlyphXPositionIs(_)))));
+    return runs.size() == 2 && runs[1].glyphs.size() == 1 ? runs[1].glyphs[0].xPosition : -1.0;
+  };
+
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kWeight, 100.0, 100.0), DoubleEq(13.0));
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kWeight, 100.0, 700.0), DoubleEq(10.0));
+  // Both values clamp to the axis maximum of 1000.
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kWeight, 1000.0, 2000.0), DoubleEq(13.0));
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kUnknownAxis, 1.0, 2.0), DoubleEq(13.0));
+  // The built-in fallback face is static.
+  EXPECT_THAT(secondGlyphPosition("Missing Face", kWeight, 100.0, 700.0), DoubleEq(13.0));
+}
+
+// CSS Fonts 4 limits font-weight and font-stretch to the ranges that the matched rule declares.
+// font-variation-settings is not limited, and an omitted descriptor allows the font's own range.
+TEST(TextEngineTest, DeclaredFaceRangesLimitAutomaticVariations) {
+  constexpr uint32_t kWeight = 0x77676874u;
+  constexpr uint32_t kWidth = 0x77647468u;
+  const auto applied = [&](bool declared, std::optional<double> explicitWeight) {
+    Registry registry;
+    FontManager fontManager(registry);
+    css::FontFace face = LoadResvgFontFace(
+        "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf", "Variable Face");
+    face.fontWeight = 300;
+    face.fontWeightMaximum = 500;
+    face.fontStretchPercentRange = std::pair{90.0, 110.0};
+    face.fontWeightDeclared = declared;
+    face.fontStretchDeclared = declared;
+    fontManager.addFontFace(face);
+    TextEngine engine = MakeScriptedEngine(registry, fontManager);
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A");
+    span.fontWeight = 900;
+    span.fontStretch = FontStretch::Condensed;
+    if (explicitWeight) {
+      EXPECT_THAT(span.fontVariationSettings.set(kWeight, *explicitWeight), testing::IsTrue());
+    }
+    text.spans.push_back(std::move(span));
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString("Variable Face")};
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, testing::SizeIs(1));
+    const FontVariationSettings result =
+        runs.empty()
+            ? FontVariationSettings{}
+            : engine.appliedFontVariations(runs.front().font, runs.front().fontVariationSettings);
+    return std::pair{result.value(kWeight), result.value(kWidth)};
+  };
+  EXPECT_THAT(applied(true, std::nullopt),
+              testing::Pair(testing::Optional(500.0), testing::Optional(90.0)));
+  EXPECT_THAT(applied(true, 900.0),
+              testing::Pair(testing::Optional(900.0), testing::Optional(90.0)));
+  EXPECT_THAT(applied(false, std::nullopt),
+              testing::Pair(testing::Optional(900.0), testing::Optional(75.0)));
+}
+
+TEST(TextEngineTest, OpticalSizingControlsAutomaticButNotExplicitAxis) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  constexpr uint32_t kOpticalSize = 0x6f70737au;
+
+  const auto effectiveVariations = [&](bool automatic, std::optional<double> explicitValue) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A");
+    span.fontOpticalSizing = automatic;
+    if (explicitValue) {
+      EXPECT_THAT(span.fontVariationSettings.set(kOpticalSize, *explicitValue), testing::IsTrue());
+    }
+    text.spans.push_back(std::move(span));
+    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    return runs.empty() ? FontVariationSettings{} : runs.front().fontVariationSettings;
+  };
+
+  EXPECT_THAT(effectiveVariations(true, std::nullopt).value(kOpticalSize), testing::Optional(20.0));
+  EXPECT_THAT(effectiveVariations(false, std::nullopt).value(kOpticalSize), Eq(std::nullopt));
+  EXPECT_THAT(effectiveVariations(false, 144.0).value(kOpticalSize), testing::Optional(144.0));
 }
 
 TEST(TextEngineTest, ScriptedSupplementaryCoordinatesUseCodepointSlot) {
@@ -5513,6 +5618,73 @@ TEST(TextEngineTest, WhiteSpaceTabMinimumUsesZeroAdvanceRatherThanSpace) {
   ASSERT_THAT(runs, SizeIs(1));
   ASSERT_THAT(runs[0].glyphs, SizeIs(3));
   EXPECT_THAT(runs[0].glyphs[1].xAdvance, DoubleEq(87.0));
+}
+
+/// Draws a wider zero at a `wdth` of 151 or when upright, and reports sideways advances on the x
+/// axis.
+class VariableZeroTextBackend : public TabStopTextBackend {
+public:
+  VariableZeroTextBackend() : TabStopTextBackend(/*leadingAdvance=*/72, /*zeroAdvance=*/10) {}
+
+  ShapedRun shapeRunWithVariations(FontHandle font, float size, std::string_view text,
+                                   size_t offset, size_t length, bool vertical,
+                                   TextOrientation orientation, FontVariant variant, bool logical,
+                                   const VariationRequest& variations) const override {
+    auto run = TabStopTextBackend::shapeRunWithVariations(
+        font, size, text, offset, length, vertical, orientation, variant, logical, variations);
+    for (auto& glyph : run.glyphs) {
+      const bool upright = vertical && orientation == TextOrientation::Upright;
+      if (text[glyph.cluster] == '0' && (upright || variations.settings.value(kWidth) == 151.0)) {
+        glyph.xAdvance = 20.0;
+      }
+      if (vertical) {
+        glyph.yAdvance = 0.0;
+      }
+      if (upright) {
+        std::swap(glyph.xAdvance, glyph.yAdvance);
+      }
+    }
+    return run;
+  }
+
+  static constexpr uint32_t kWidth = 0x77647468u;
+};
+
+TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstanceAndOrientation) {
+  const auto tabAdvance = [](double width, WritingMode mode, TextOrientation orientation) {
+    Registry registry;
+    FontManager fontManager(registry);
+    TextEngine engine(fontManager, registry, std::make_unique<VariableZeroTextBackend>());
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A\tB");
+    span.whiteSpace = WhiteSpace::Pre;
+    span.textOrientation = orientation;
+    EXPECT_THAT(span.fontVariationSettings.set(VariableZeroTextBackend::kWidth, width),
+                testing::IsTrue());
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20.0);
+    params.writingMode = mode;
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(3))));
+    if (runs.size() != 1 || runs[0].glyphs.size() != 3) {
+      return -1.0;
+    }
+    const TextGlyph& tab = runs[0].glyphs[1];
+    return isVertical(mode) ? tab.yAdvance : tab.xAdvance;
+  };
+  // The next stop is more than half of a narrow zero away, but less than half of a wide one. The
+  // scripted kerning after the first letter is 1 pixel in horizontal text and 2 in vertical text.
+  for (const WritingMode mode : {WritingMode::HorizontalTb, WritingMode::VerticalRl}) {
+    SCOPED_TRACE(testing::Message() << mode);
+    const double nextStop = isVertical(mode) ? 6.0 : 7.0;
+    EXPECT_THAT(tabAdvance(100.0, mode, TextOrientation::Mixed), DoubleEq(nextStop));
+    EXPECT_THAT(tabAdvance(151.0, mode, TextOrientation::Mixed), DoubleEq(nextStop + 80.0));
+  }
+  // An upright zero is as wide as the wide one here. Horizontal text has no upright zero.
+  EXPECT_THAT(tabAdvance(100.0, WritingMode::VerticalRl, TextOrientation::Upright), DoubleEq(86.0));
+  EXPECT_THAT(tabAdvance(100.0, WritingMode::VerticalRl, TextOrientation::Sideways), DoubleEq(6.0));
+  EXPECT_THAT(tabAdvance(100.0, WritingMode::HorizontalTb, TextOrientation::Upright),
+              DoubleEq(7.0));
 }
 
 TEST(TextEngineTest, WrappedNestedSpanOwnsLineAnchors) {

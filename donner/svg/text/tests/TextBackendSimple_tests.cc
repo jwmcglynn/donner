@@ -5,23 +5,34 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/Runfiles.h"
+#include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
+#include "donner/svg/text/tests/VariableFontTestUtils.h"
 
 namespace donner::svg {
 namespace {
 
+using ::testing::_;
 using ::testing::AllOf;
 using ::testing::DoubleEq;
 using ::testing::DoubleNear;
 using ::testing::ElementsAre;
+using ::testing::Eq;
 using ::testing::Field;
 using ::testing::FloatEq;
+using ::testing::Gt;
 using ::testing::IsEmpty;
+using ::testing::Not;
 using ::testing::SizeIs;
 
 auto GlyphIndexIs(auto matcher) {
@@ -48,6 +59,38 @@ auto GlyphFontSizeScaleIs(auto matcher) {
   return Field("fontSizeScale", &TextBackend::ShapedGlyph::fontSizeScale, matcher);
 }
 
+std::vector<uint8_t> LoadVariableFontFixture() {
+  const std::string path = Runfiles::instance().Rlocation(
+      "third_party/resvg-test-suite/fonts/case-scoped/text/font-variation-settings/"
+      "RobotoFlex.subset.ttf");
+  std::ifstream file(path, std::ios::binary);
+  return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
+                              std::istreambuf_iterator<char>());
+}
+
+std::optional<std::size_t> FindSfntTableOffset(const std::vector<uint8_t>& font,
+                                               std::string_view tag) {
+  if (font.size() < 12 || tag.size() != 4) {
+    return std::nullopt;
+  }
+  const std::size_t count = (static_cast<std::size_t>(font[4]) << 8) | font[5];
+  if (count > (font.size() - 12) / 16) {
+    return std::nullopt;
+  }
+  for (std::size_t table = 0; table < count; ++table) {
+    const std::size_t record = 12 + table * 16;
+    if (!std::equal(tag.begin(), tag.end(), font.begin() + record)) {
+      continue;
+    }
+    const std::size_t offset = (static_cast<std::size_t>(font[record + 8]) << 24) |
+                               (static_cast<std::size_t>(font[record + 9]) << 16) |
+                               (static_cast<std::size_t>(font[record + 10]) << 8) |
+                               font[record + 11];
+    return offset < font.size() ? std::optional(offset) : std::nullopt;
+  }
+  return std::nullopt;
+}
+
 // -- Synthetic sfnt builder ---------------------------------------------------
 // Builds a minimal TrueType font that stb_truetype accepts, with hand-authored
 // metric tables so every table-derived value asserted below is deterministic.
@@ -67,6 +110,13 @@ void AppendBE32(std::vector<uint8_t>* out, uint32_t value) {
 void WriteBE16(std::vector<uint8_t>* out, size_t offset, uint16_t value) {
   (*out)[offset + 0] = static_cast<uint8_t>((value >> 8) & 0xFF);
   (*out)[offset + 1] = static_cast<uint8_t>(value & 0xFF);
+}
+
+void WriteBE32(std::vector<uint8_t>* out, size_t offset, uint32_t value) {
+  (*out)[offset + 0] = static_cast<uint8_t>((value >> 24) & 0xFF);
+  (*out)[offset + 1] = static_cast<uint8_t>((value >> 16) & 0xFF);
+  (*out)[offset + 2] = static_cast<uint8_t>((value >> 8) & 0xFF);
+  (*out)[offset + 3] = static_cast<uint8_t>(value & 0xFF);
 }
 
 struct TableSpec {
@@ -138,6 +188,161 @@ std::vector<uint8_t> HmtxTable(const std::vector<uint16_t>& advances) {
   return table;
 }
 
+std::vector<uint8_t> FvarWeightTable() {
+  std::vector<uint8_t> table;
+  AppendBE16(&table, 1);            // Major version.
+  AppendBE16(&table, 0);            // Minor version.
+  AppendBE16(&table, 16);           // Axis array offset.
+  AppendBE16(&table, 2);            // Reserved count field.
+  AppendBE16(&table, 1);            // Axis count.
+  AppendBE16(&table, 20);           // Axis record size.
+  AppendBE16(&table, 0);            // Instance count.
+  AppendBE16(&table, 8);            // Instance record size.
+  AppendBE32(&table, 0x77676874u);  // `wght`.
+  AppendBE32(&table, 100u << 16);
+  AppendBE32(&table, 400u << 16);
+  AppendBE32(&table, 900u << 16);
+  AppendBE16(&table, 0);    // Flags.
+  AppendBE16(&table, 256);  // Name ID.
+  return table;
+}
+
+struct VariationRegion {
+  uint16_t start = 0;
+  uint16_t peak = 0x4000;
+  uint16_t end = 0x4000;
+};
+
+/// Appends a one-axis store whose delta rows 0 and 1 hold 0 and 1000 for one region.
+void AppendWeightVariationStore(std::vector<uint8_t>* table, bool longWords,
+                                VariationRegion region) {
+  AppendBE16(table, 1);                       // Item variation store format.
+  AppendBE32(table, 12);                      // Variation region list offset from the store.
+  AppendBE16(table, 1);                       // Item variation data count.
+  AppendBE32(table, 22);                      // Item variation data offset from the store.
+  AppendBE16(table, 1);                       // Region axis count.
+  AppendBE16(table, 1);                       // Region count.
+  AppendBE16(table, region.start);            // Region start coordinate.
+  AppendBE16(table, region.peak);             // Region peak coordinate.
+  AppendBE16(table, region.end);              // Region end coordinate.
+  AppendBE16(table, 2);                       // Item count, one row for each glyph.
+  AppendBE16(table, longWords ? 0x8001 : 1);  // One wide delta with optional LONG_WORDS.
+  AppendBE16(table, 1);                       // Region index count.
+  AppendBE16(table, 0);                       // Region index.
+  if (longWords) {
+    AppendBE32(table, 0);
+    AppendBE32(table, 1000);
+  } else {
+    AppendBE16(table, 0);
+    AppendBE16(table, 1000);
+  }
+}
+
+std::vector<uint8_t> HvarWeightTable(bool longWords, bool formatOneMap,
+                                     VariationRegion region = {}) {
+  std::vector<uint8_t> table(20, 0);
+  WriteBE16(&table, 0, 1);   // Major version.
+  WriteBE32(&table, 4, 20);  // Item variation store offset.
+  AppendWeightVariationStore(&table, longWords, region);
+  if (formatOneMap) {
+    WriteBE32(&table, 8, static_cast<uint32_t>(table.size()));
+    table.push_back(1);  // DeltaSetIndexMap format 1.
+    table.push_back(0);  // One-byte entries with one inner-index bit.
+    AppendBE32(&table, 2);
+    table.push_back(0);
+    table.push_back(1);
+  }
+  return table;
+}
+
+/// HVAR whose advance map gives every glyph one packed (outer << 16 | inner) delta-set index.
+std::vector<uint8_t> HvarMappedTable(uint32_t index) {
+  std::vector<uint8_t> table = HvarWeightTable(/*longWords=*/false, /*formatOneMap=*/false);
+  WriteBE32(&table, 8, static_cast<uint32_t>(table.size()));
+  table.push_back(0);     // DeltaSetIndexMap format 0.
+  table.push_back(0x3f);  // Four-byte entries with sixteen inner-index bits.
+  AppendBE16(&table, 1);
+  AppendBE32(&table, index);
+  return table;
+}
+
+std::vector<uint8_t> AvarTable(const std::vector<std::pair<uint16_t, uint16_t>>& mappings) {
+  std::vector<uint8_t> table;
+  AppendBE16(&table, 1);  // Major version.
+  AppendBE16(&table, 0);  // Minor version.
+  AppendBE16(&table, 0);  // Reserved.
+  AppendBE16(&table, 1);  // Axis count.
+  AppendBE16(&table, static_cast<uint16_t>(mappings.size()));
+  for (const auto& [from, to] : mappings) {
+    AppendBE16(&table, from);
+    AppendBE16(&table, to);
+  }
+  return table;
+}
+
+std::vector<uint8_t> GdefVariationStoreTable() {
+  std::vector<uint8_t> table(18, 0);
+  WriteBE16(&table, 0, 1);    // Major version.
+  WriteBE16(&table, 2, 3);    // Minor version, the first with a variation store.
+  WriteBE32(&table, 14, 18);  // Item variation store offset.
+  AppendWeightVariationStore(&table, /*longWords=*/false, {});
+  return table;
+}
+
+/// GPOS with one PairPosFormat1 pair, glyph 1 before glyph 1, adjusted by -50 units.
+///
+/// The VariationIndex offset is relative to the PairSet table, as OpenType requires. Each entry of
+/// \p kernLookups adds a `kern` feature that lists that many copies of lookup 0.
+std::vector<uint8_t> GposFormatOneTable(uint16_t outer, uint16_t inner,
+                                        const std::vector<uint16_t>& kernLookups) {
+  const auto featureCount = static_cast<uint16_t>(kernLookups.size());
+  std::vector<uint8_t> features;
+  std::vector<uint8_t> featureList;
+  AppendBE16(&featureList, featureCount);
+  for (const uint16_t lookups : kernLookups) {
+    AppendBE32(&featureList, 0x6b65726eu);  // `kern`.
+    AppendBE16(&featureList, static_cast<uint16_t>(2 + featureCount * 6 + features.size()));
+    AppendBE16(&features, 0);        // Feature parameters.
+    AppendBE16(&features, lookups);  // Feature lookup count.
+    for (uint16_t lookup = 0; lookup < lookups; ++lookup) {
+      AppendBE16(&features, 0);  // Lookup index.
+    }
+  }
+  featureList.insert(featureList.end(), features.begin(), features.end());
+
+  std::vector<uint8_t> table;
+  AppendBE16(&table, 1);                                               // Major version.
+  AppendBE16(&table, 0);                                               // Minor version.
+  AppendBE16(&table, 10);                                              // Script list offset.
+  AppendBE16(&table, 12);                                              // Feature list offset.
+  AppendBE16(&table, static_cast<uint16_t>(12 + featureList.size()));  // Lookup list offset.
+  AppendBE16(&table, 0);                                               // Script count.
+  table.insert(table.end(), featureList.begin(), featureList.end());
+  AppendBE16(&table, 1);       // Lookup count.
+  AppendBE16(&table, 4);       // Lookup offset from the lookup list.
+  AppendBE16(&table, 2);       // Pair adjustment lookup.
+  AppendBE16(&table, 0);       // Lookup flags.
+  AppendBE16(&table, 1);       // Subtable count.
+  AppendBE16(&table, 8);       // Subtable offset from the lookup.
+  AppendBE16(&table, 1);       // PairPosFormat1.
+  AppendBE16(&table, 26);      // Coverage offset from the subtable.
+  AppendBE16(&table, 0x0044);  // First value: advance and its device offset.
+  AppendBE16(&table, 0);       // Second value: empty.
+  AppendBE16(&table, 1);       // Pair set count.
+  AppendBE16(&table, 12);      // Pair set offset from the subtable.
+  AppendBE16(&table, 1);       // Pair count.
+  AppendBE16(&table, 1);       // Second glyph.
+  AppendBE16(&table, static_cast<uint16_t>(-50));
+  AppendBE16(&table, 8);       // VariationIndex offset from the pair set.
+  AppendBE16(&table, outer);   // Outer delta-set index.
+  AppendBE16(&table, inner);   // Inner delta-set index.
+  AppendBE16(&table, 0x8000);  // VariationIndex format.
+  AppendBE16(&table, 1);       // Coverage format 1.
+  AppendBE16(&table, 1);       // Covered glyph count.
+  AppendBE16(&table, 1);       // Covered glyph.
+  return table;
+}
+
 /// Glyph 1's outline: one contour of (0,0) on-curve, (50,100) off-curve, (100,0)
 /// on-curve, decoding to a quadratic curve segment. Padded to 24 bytes.
 std::vector<uint8_t> QuadGlyphData() {
@@ -190,6 +395,26 @@ std::vector<uint8_t> CmapTable(
     AppendBE32(&table, startGlyph);
   }
   return table;
+}
+
+/// A two-glyph face with a `wght` axis and the given variation tables.
+std::vector<uint8_t> MakeWeightAxisTestFont(std::vector<TableSpec> variationTables) {
+  std::vector<TableSpec> tables = {
+      {"cmap", CmapTable({{'A', 'A', 1}})},
+      {"fvar", FvarWeightTable()},
+      {"glyf", QuadGlyphData()},
+      {"head", HeadTable(1000)},
+      {"hhea", HheaTable(800, -200, 100, 2)},
+      {"hmtx", HmtxTable({400, 500})},
+      {"loca", LocaTable()},
+      {"maxp", MaxpTable(2)},
+  };
+  for (TableSpec& table : variationTables) {
+    tables.push_back(std::move(table));
+  }
+  std::sort(tables.begin(), tables.end(),
+            [](const TableSpec& a, const TableSpec& b) { return a.tag < b.tag; });
+  return MakeSfnt(tables);
 }
 
 /// Format-0 kern table with (left glyph, right glyph, value) pairs sorted by key.
@@ -1137,6 +1362,437 @@ TEST_F(TextBackendSimpleTest, GlyphOutlineDecodesQuadraticSegmentsWithFlippedY) 
   EXPECT_NEAR(bounds.bottomRight.x, 10.0, 1e-4);
   EXPECT_LT(bounds.topLeft.y, 0.0);  // Above the baseline in SVG coordinates.
   EXPECT_NEAR(bounds.bottomRight.y, 0.0, 1e-4);
+}
+
+TEST_F(TextBackendSimpleTest, VariableAdvancesAndInkMatchRobotoFlexDesignUnits) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  tests::ExpectRobotoFlexMetrics(backend_, font);
+}
+
+TEST_F(TextBackendSimpleTest, VariableGposPairAdjustmentMatchesNoKerningAndCrossSpanControls) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x6f70737au, 40.0), testing::IsTrue());
+  ASSERT_THAT(settings.set(0x47524144u, -200.0), testing::IsTrue());
+  constexpr std::string_view kText = "Grade";
+  const auto paired =
+      backend_.shapeRunWithVariations(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false, settings);
+  const auto unkerned = backend_.shapeRunNoKerningWithVariations(
+      font, 40.0f, kText, 0, kText.size(), false, TextOrientation::Mixed, FontVariant::Normal,
+      false, settings);
+  ASSERT_THAT(paired.glyphs, SizeIs(kText.size()));
+  ASSERT_THAT(unkerned.glyphs, SizeIs(kText.size()));
+  constexpr double kDesignUnitsPerPixel = 51.2;
+  EXPECT_THAT(paired.glyphs[2].xKern * kDesignUnitsPerPixel, DoubleNear(-37.0, 1.0));
+  EXPECT_THAT(unkerned.glyphs[2].xKern, DoubleEq(0.0));
+  const double crossSpan = backend_.crossSpanKernWithVariations(
+      font, 40.0f, font, 40.0f, 'r', 'a', false, TextOrientation::Mixed, nullptr, settings);
+  EXPECT_THAT(crossSpan * kDesignUnitsPerPixel, DoubleNear(-37.0, 1.0));
+}
+
+TEST_F(TextBackendSimpleTest, RepeatedVariableGlyphSharesOneShapingWorkAdmission) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "aaaa";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  ASSERT_THAT(base.glyphs, SizeIs(kText.size()));
+  const auto complexity =
+      backend_.variableGlyphOutlineComplexity(font, base.glyphs.front().glyphIndex, settings);
+  ASSERT_THAT(complexity, testing::Optional(testing::_));
+
+  TextBackend::ShapingContext::WorkBudget work{4096, 64};
+  work.glyphOutlineVertices = complexity->maximumVertices;
+  work.glyphOutlineWork = complexity->work;
+  TextBackend::ShapingContext context{0, kText.size()};
+  context.work = &work;
+  const auto varied = backend_.shapeRunInContextWithVariations(
+      font, 40.0f, kText, context, 0, kText.size(), false, TextOrientation::Mixed,
+      FontVariant::Normal, /*kerning=*/true, settings);
+
+  EXPECT_THAT(work.rejected, testing::IsFalse());
+  EXPECT_THAT(varied.glyphs, SizeIs(kText.size()));
+  EXPECT_THAT(work.glyphOutlineVertices, testing::Eq(0u));
+  EXPECT_THAT(work.glyphOutlineWork, testing::Eq(0u));
+}
+
+TEST_F(TextBackendSimpleTest, DistinctVariableGlyphsRejectAtAggregateShapingWorkLimit) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "ab";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  ASSERT_THAT(base.glyphs, SizeIs(kText.size()));
+  ASSERT_THAT(base.glyphs[0].glyphIndex, testing::Ne(base.glyphs[1].glyphIndex));
+  const auto first =
+      backend_.variableGlyphOutlineComplexity(font, base.glyphs.front().glyphIndex, settings);
+  ASSERT_THAT(first, testing::Optional(testing::_));
+
+  TextBackend::ShapingContext::WorkBudget work{4096, 64};
+  work.glyphOutlineVertices = first->maximumVertices;
+  work.glyphOutlineWork = first->work;
+  TextBackend::ShapingContext context{0, kText.size()};
+  context.work = &work;
+  const auto varied = backend_.shapeRunInContextWithVariations(
+      font, 40.0f, kText, context, 0, kText.size(), false, TextOrientation::Mixed,
+      FontVariant::Normal, /*kerning=*/true, settings);
+
+  EXPECT_THAT(work.rejected, testing::IsTrue());
+  EXPECT_THAT(varied.glyphs, testing::IsEmpty());
+}
+
+TEST_F(TextBackendSimpleTest, LayoutChargesEachVariableGlyphOnceAcrossCalls) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+  const auto shape = [&](std::string_view text, TextBackend::VariationWork* layout) {
+    // Each call has its own context, as each bidirectional or line-breaking fragment does.
+    TextBackend::ShapingContext::WorkBudget calls{4096, 64};
+    TextBackend::ShapingContext context{0, text.size()};
+    context.work = &calls;
+    auto run = backend_.shapeRunInContextWithVariations(
+        font, 40.0f, text, context, 0, text.size(), false, TextOrientation::Mixed,
+        FontVariant::Normal, /*kerning=*/true, {settings, layout});
+    EXPECT_THAT(calls.rejected, testing::IsFalse());
+    return run;
+  };
+  const auto reference = shape("a", nullptr);
+  ASSERT_THAT(reference.glyphs, SizeIs(1));
+  const auto complexity =
+      backend_.variableGlyphOutlineComplexity(font, reference.glyphs[0].glyphIndex, settings);
+  ASSERT_THAT(complexity, testing::Optional(_));
+
+  TextBackend::VariationWork layout;
+  layout.budget.glyphOutlineVertices = complexity->maximumVertices;
+  layout.budget.glyphOutlineWork = complexity->work;
+  EXPECT_THAT(shape("a", &layout).glyphs, SizeIs(1));
+  EXPECT_THAT(layout.budget.glyphOutlineWork, Eq(0u));
+  const auto repeated = shape("aa", &layout);
+  ASSERT_THAT(repeated.glyphs, SizeIs(2));
+  EXPECT_THAT(repeated.glyphs[0].xAdvance, DoubleEq(reference.glyphs[0].xAdvance));
+  EXPECT_THAT(layout.budget.rejected, testing::IsFalse());
+
+  // The allowance is spent, so neither a new shaping call nor a kerning call gets another one.
+  EXPECT_THAT(shape("b", &layout).glyphs, testing::IsEmpty());
+  EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
+  layout.budget.rejected = false;
+  EXPECT_THAT(
+      backend_.crossSpanKernWithVariations(font, 40.0f, font, 40.0f, 'r', 'a', false,
+                                           TextOrientation::Mixed, nullptr, {settings, &layout}),
+      DoubleEq(0.0));
+  EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
+}
+
+TEST_F(TextBackendSimpleTest, VariableGposPairFallsBackWhenHvarCannotKeepTheInstanceCoherent) {
+  std::vector<uint8_t> bytes = LoadVariableFontFixture();
+  const auto hvar = FindSfntTableOffset(bytes, "HVAR");
+  ASSERT_THAT(hvar, testing::Optional(_));
+  WriteBE16(&bytes, *hvar, 2u);
+  const FontHandle font = loadFont(bytes);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x6f70737au, 40.0), testing::IsTrue());
+  ASSERT_THAT(settings.set(0x47524144u, -200.0), testing::IsTrue());
+  constexpr std::string_view kText = "ra";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  const auto varied =
+      backend_.shapeRunWithVariations(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false, settings);
+  ASSERT_THAT(base.glyphs, SizeIs(2u));
+  ASSERT_THAT(varied.glyphs, SizeIs(base.glyphs.size()));
+  EXPECT_THAT(varied.glyphs[0].xAdvance, DoubleEq(base.glyphs[0].xAdvance));
+  EXPECT_THAT(varied.glyphs[1].xAdvance, DoubleEq(base.glyphs[1].xAdvance));
+  EXPECT_THAT(base.glyphs[1].xKern, DoubleEq(0.0));
+  EXPECT_THAT(varied.glyphs[1].xKern, DoubleEq(base.glyphs[1].xKern));
+
+  const double defaultCrossSpan = backend_.crossSpanKern(font, 40.0f, font, 40.0f, 'r', 'a', false);
+  const double variedCrossSpan = backend_.crossSpanKernWithVariations(
+      font, 40.0f, font, 40.0f, 'r', 'a', false, TextOrientation::Mixed, nullptr, settings);
+  EXPECT_THAT(defaultCrossSpan, DoubleEq(0.0));
+  EXPECT_THAT(variedCrossSpan, DoubleEq(defaultCrossSpan));
+}
+
+TEST_F(TextBackendSimpleTest, VariableTrueTypeAxesChangeAdvanceAndOutlineWithoutStateLeak) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  constexpr uint32_t kWeight = 0x77676874u;
+  constexpr uint32_t kWidth = 0x77647468u;
+  FontVariationSettings narrow;
+  FontVariationSettings wide;
+  FontVariationSettings light;
+  FontVariationSettings bold;
+  ASSERT_THAT(narrow.set(kWidth, 25.0), testing::IsTrue());
+  ASSERT_THAT(wide.set(kWidth, 151.0), testing::IsTrue());
+  ASSERT_THAT(light.set(kWeight, 100.0), testing::IsTrue());
+  ASSERT_THAT(bold.set(kWeight, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "Variable";
+  const auto narrowRun =
+      backend_.shapeRunWithVariations(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false, narrow);
+  const auto wideRun =
+      backend_.shapeRunWithVariations(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false, wide);
+  ASSERT_THAT(narrowRun.glyphs, SizeIs(wideRun.glyphs.size()));
+  const auto advance = [](const TextBackend::ShapedRun& run) {
+    double sum = 0.0;
+    for (const auto& glyph : run.glyphs) {
+      sum += glyph.xAdvance;
+    }
+    return sum;
+  };
+  EXPECT_THAT(advance(narrowRun), testing::Ne(advance(wideRun)));
+  ASSERT_THAT(narrowRun.glyphs, testing::Not(testing::IsEmpty()));
+  const int glyph = narrowRun.glyphs.front().glyphIndex;
+  const float scale = backend_.scaleForEmToPixels(font, 40.0f);
+  const Path lightOutline = backend_.glyphOutlineWithVariations(font, glyph, scale, true, light);
+  const Path boldOutline = backend_.glyphOutlineWithVariations(font, glyph, scale, true, bold);
+  ASSERT_THAT(lightOutline.commands(), testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(boldOutline.commands(), testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(lightOutline.points(), testing::Not(testing::ElementsAreArray(boldOutline.points())));
+  const auto baseComplexity = fontManager_.glyphOutlineComplexity(font, glyph);
+  const auto variableComplexity = backend_.variableGlyphOutlineComplexity(font, glyph, light);
+  ASSERT_THAT(baseComplexity, testing::Optional(_));
+  ASSERT_THAT(variableComplexity, testing::Optional(_));
+  EXPECT_THAT(variableComplexity->maximumVertices, Eq(baseComplexity->maximumVertices));
+  EXPECT_THAT(variableComplexity->work, Gt(baseComplexity->work));
+}
+
+TEST_F(TextBackendSimpleTest, HvarSupportsFormatOneMapsAndLongWordDeltas) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr double kExpectedDelta = 599.9755859375;
+  for (const auto& [label, longWords, formatOneMap] :
+       std::vector<std::tuple<const char*, bool, bool>>{{"format zero", false, false},
+                                                        {"format one", false, true},
+                                                        {"long words", true, false}}) {
+    SCOPED_TRACE(label);
+    const FontHandle font =
+        loadFont(MakeWeightAxisTestFont({{"HVAR", HvarWeightTable(longWords, formatOneMap)}}));
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight),
+                testing::Optional(DoubleNear(kExpectedDelta, 1e-9)));
+  }
+}
+
+TEST_F(TextBackendSimpleTest, ExcessiveCoordinatesClampToTheDeclaredAxisRange) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings maximum;
+  FontVariationSettings excessive;
+  ASSERT_THAT(maximum.set(0x77647468u, 151.0), testing::IsTrue());
+  ASSERT_THAT(excessive.set(0x77647468u, 1e30), testing::IsTrue());
+  const auto expected = VariableHorizontalAdvanceDelta(fontManager_, font, 53, maximum);
+  ASSERT_THAT(expected, testing::Optional(Not(DoubleEq(0.0))));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 53, excessive), Eq(expected));
+}
+
+// OpenType gives an item without variation data the index 0xFFFF/0xFFFF. HarfBuzz and FreeType
+// read every other index outside the store as a zero delta too.
+TEST_F(TextBackendSimpleTest, HvarIndexOutsideTheStoreMeansNoVariation) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  for (const uint32_t index : {0xffffffffu, 0x00000002u, 0x00010000u}) {
+    SCOPED_TRACE(index);
+    const FontHandle font = loadFont(MakeWeightAxisTestFont({{"HVAR", HvarMappedTable(index)}}));
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight),
+                testing::Optional(DoubleEq(0.0)));
+  }
+}
+
+// OpenType ignores an axis whose region coordinates are out of order or cross zero.
+TEST_F(TextBackendSimpleTest, InvalidVariationRegionAxisIsIgnored) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  for (const auto& [label, region] : std::vector<std::pair<const char*, VariationRegion>>{
+           {"crosses zero", {.start = 0xc000, .peak = 0x4000, .end = 0x4000}},
+           {"start after peak", {.start = 0x4000, .peak = 0x2000, .end = 0x4000}},
+           {"peak after end", {.start = 0, .peak = 0x4000, .end = 0x1000}}}) {
+    SCOPED_TRACE(label);
+    const FontHandle font =
+        loadFont(MakeWeightAxisTestFont({{"HVAR", HvarWeightTable(false, false, region)}}));
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight),
+                testing::Optional(DoubleEq(1000.0)));
+  }
+}
+
+TEST_F(TextBackendSimpleTest, FormatOnePairVariationIsRelativeToThePairSet) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  const auto adjustment = [&](uint16_t outer, uint16_t inner,
+                              const std::vector<uint16_t>& kernLookups) {
+    const FontHandle font =
+        loadFont(MakeWeightAxisTestFont({{"GDEF", GdefVariationStoreTable()},
+                                         {"GPOS", GposFormatOneTable(outer, inner, kernLookups)}}));
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+    return VariablePairAdvanceAdjustmentForCoherentGlyphs(fontManager_, font, 1, 1, weight);
+  };
+  constexpr double kVaried = -50.0 + 599.9755859375;
+  EXPECT_THAT(adjustment(0, 1, {1}), testing::Optional(DoubleNear(kVaried, 1e-9)));
+  EXPECT_THAT(adjustment(0xffff, 0xffff, {1}), testing::Optional(DoubleEq(-50.0)));
+  // Fonts often repeat one kern feature for each script. Features that list different lookups
+  // need script selection, which the basic tier does not do.
+  EXPECT_THAT(adjustment(0, 1, {1, 1}), testing::Optional(DoubleNear(kVaried, 1e-9)));
+  EXPECT_THAT(adjustment(0, 1, {1, 0}), Eq(std::nullopt));
+}
+
+TEST_F(TextBackendSimpleTest, AvarAxisWithoutMappingsIsUnchanged) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  const auto delta = [&](const std::vector<std::pair<uint16_t, uint16_t>>& mappings) {
+    const FontHandle font = loadFont(MakeWeightAxisTestFont(
+        {{"HVAR", HvarWeightTable(false, false)}, {"avar", AvarTable(mappings)}}));
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+    return VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight);
+  };
+  EXPECT_THAT(delta({}), testing::Optional(DoubleNear(599.9755859375, 1e-9)));
+  EXPECT_THAT(delta({{0xc000, 0xc000}, {0, 0}, {0x4000, 0x4000}}),
+              testing::Optional(DoubleNear(599.9755859375, 1e-9)));
+}
+
+TEST_F(TextBackendSimpleTest, CompositeGlyphFallsBackAsOneCoherentInstance) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "%";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  const auto varied =
+      backend_.shapeRunWithVariations(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false, weight);
+  ASSERT_THAT(base.glyphs, SizeIs(1));
+  ASSERT_THAT(varied.glyphs, SizeIs(1));
+  EXPECT_THAT(base.glyphs.front().glyphIndex, Eq(6));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 6, weight),
+              testing::Optional(Not(DoubleEq(0.0))));
+  EXPECT_THAT(DecodeVariableTrueTypeOutline(fontManager_, font, 6, 1.0f, weight), Eq(std::nullopt));
+  EXPECT_THAT(backend_.variableGlyphOutlineComplexity(font, 6, weight), Eq(std::nullopt));
+  EXPECT_THAT(varied.glyphs.front().xAdvance, DoubleEq(base.glyphs.front().xAdvance));
+
+  const float scale = backend_.scaleForEmToPixels(font, 40.0f);
+  const Path baseOutline = backend_.glyphOutline(font, 6, scale);
+  const Path variedOutline = backend_.glyphOutlineWithVariations(font, 6, scale, true, weight);
+  EXPECT_THAT(variedOutline.points(), testing::ElementsAreArray(baseOutline.points()));
+}
+
+TEST_F(TextBackendSimpleTest, UnsupportedHvarFallsBackForBothOutlineAndAdvance) {
+  std::vector<uint8_t> bytes = LoadVariableFontFixture();
+  const auto hvar = FindSfntTableOffset(bytes, "HVAR");
+  ASSERT_THAT(hvar, testing::Optional(_));
+  WriteBE16(&bytes, *hvar, 2u);
+  const FontHandle font = loadFont(bytes);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "T";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  const auto varied =
+      backend_.shapeRunWithVariations(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false, weight);
+  ASSERT_THAT(base.glyphs, SizeIs(1));
+  ASSERT_THAT(varied.glyphs, SizeIs(1));
+  EXPECT_THAT(varied.glyphs.front().xAdvance, DoubleEq(base.glyphs.front().xAdvance));
+  EXPECT_THAT(backend_.variableGlyphOutlineComplexity(font, base.glyphs.front().glyphIndex, weight),
+              Eq(std::nullopt));
+  const float scale = backend_.scaleForEmToPixels(font, 40.0f);
+  const Path baseOutline = backend_.glyphOutline(font, base.glyphs.front().glyphIndex, scale);
+  const Path variedOutline = backend_.glyphOutlineWithVariations(
+      font, varied.glyphs.front().glyphIndex, scale, true, weight);
+  EXPECT_THAT(variedOutline.points(), testing::ElementsAreArray(baseOutline.points()));
+}
+
+TEST_F(TextBackendSimpleTest, VariableTableDecodersRejectMalformedHeaders) {
+  std::vector<uint8_t> bytes = LoadVariableFontFixture();
+  const auto gvar = FindSfntTableOffset(bytes, "gvar");
+  const auto hvar = FindSfntTableOffset(bytes, "HVAR");
+  ASSERT_THAT(gvar, testing::Optional(testing::_));
+  ASSERT_THAT(hvar, testing::Optional(testing::_));
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+
+  const FontHandle valid = loadFont(bytes);
+  ASSERT_THAT(static_cast<bool>(valid), testing::IsTrue());
+  const auto shaped = backend_.shapeRun(valid, 40.0f, "A", 0, 1, false, FontVariant::Normal, false);
+  ASSERT_THAT(shaped.glyphs, SizeIs(1));
+  const int glyph = shaped.glyphs.front().glyphIndex;
+  const float scale = backend_.scaleForEmToPixels(valid, 40.0f);
+  EXPECT_THAT(DecodeVariableTrueTypeOutline(fontManager_, valid, glyph, scale, settings),
+              testing::Optional(testing::_));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, valid, glyph, settings),
+              testing::Optional(testing::_));
+
+  WriteBE16(&bytes, *gvar, 2u);
+  WriteBE16(&bytes, *hvar, 2u);
+  const FontHandle malformed = loadFont(bytes);
+  ASSERT_THAT(static_cast<bool>(malformed), testing::IsTrue());
+  EXPECT_THAT(DecodeVariableTrueTypeOutline(fontManager_, malformed, glyph, scale, settings),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, malformed, glyph, settings),
+              testing::Eq(std::nullopt));
+}
+
+TEST_F(TextBackendSimpleTest, VariableCoordinatesApplyFixedPointAvarMapping) {
+  std::vector<uint8_t> bytes = LoadVariableFontFixture();
+  const auto avar = FindSfntTableOffset(bytes, "avar");
+  ASSERT_THAT(avar, testing::Optional(testing::_));
+  FontVariationSettings opticalSize;
+  ASSERT_THAT(opticalSize.set(0x6f70737au, 40.0), testing::IsTrue());
+  constexpr int kCapitalTGlyph = 53;
+
+  const FontHandle mapped = loadFont(bytes);
+  ASSERT_THAT(static_cast<bool>(mapped), testing::IsTrue());
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, mapped, kCapitalTGlyph, opticalSize),
+              testing::Optional(DoubleNear(-112.314453125, 1e-9)));
+
+  WriteBE16(&bytes, *avar, 2u);
+  const FontHandle withoutValidAvar = loadFont(bytes);
+  ASSERT_THAT(static_cast<bool>(withoutValidAvar), testing::IsTrue());
+  EXPECT_THAT(
+      VariableHorizontalAdvanceDelta(fontManager_, withoutValidAvar, kCapitalTGlyph, opticalSize),
+      testing::Optional(DoubleNear(-42.402587890625, 1e-9)));
+}
+
+TEST_F(TextBackendSimpleTest, VariableCoordinatesMatchIndependentDesignOracle) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  const float scale = backend_.scaleForEmToPixels(font, 40.0f);
+
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x6f70737au, 40.0), testing::IsTrue());
+  ASSERT_THAT(weight.set(0x77647468u, 100.0), testing::IsTrue());
+  ASSERT_THAT(weight.set(0x77676874u, 100.0), testing::IsTrue());
+  const auto weightOutline = DecodeVariableTrueTypeOutline(fontManager_, font, 53, scale, weight);
+  ASSERT_THAT(weightOutline, testing::Optional(testing::_));
+  ASSERT_THAT(weightOutline->points(), SizeIs(8));
+  EXPECT_THAT(weightOutline->points().front().x, DoubleNear(0.32388687133789062, 1e-12));
+  EXPECT_THAT(weightOutline->points().front().y, DoubleNear(-27.525844573974609, 1e-12));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 53, weight),
+              testing::Optional(DoubleNear(-136.314453125, 1e-9)));
+
+  FontVariationSettings grade;
+  ASSERT_THAT(grade.set(0x47524144u, -200.0), testing::IsTrue());
+  ASSERT_THAT(grade.set(0x6f70737au, 40.0), testing::IsTrue());
+  ASSERT_THAT(grade.set(0x77647468u, 100.0), testing::IsTrue());
+  ASSERT_THAT(grade.set(0x77676874u, 400.0), testing::IsTrue());
+  const auto gradeOutline = DecodeVariableTrueTypeOutline(fontManager_, font, 40, scale, grade);
+  ASSERT_THAT(gradeOutline, testing::Optional(testing::_));
+  ASSERT_THAT(gradeOutline->points(), SizeIs(42));
+  EXPECT_THAT(gradeOutline->points().front().x, DoubleNear(2.3366451263427734, 1e-12));
+  EXPECT_THAT(gradeOutline->points().front().y, DoubleNear(-13.666181564331055, 1e-12));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 40, grade),
+              testing::Optional(DoubleNear(-151.5185546875, 1e-9)));
 }
 
 TEST_F(TextBackendSimpleTest, TrustedCffFallbackDecodesCurveSegments) {

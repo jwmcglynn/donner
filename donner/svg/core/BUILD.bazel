@@ -29,6 +29,7 @@ cc_library(
         "FontStyle.h",
         "FontSynthesisSmallCaps.h",
         "FontSynthesisStyle.h",
+        "FontVariationSettings.h",
         "FontVariant.h",
         "Gradient.h",
         "HitTestMode.h",

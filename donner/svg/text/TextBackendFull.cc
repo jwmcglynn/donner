@@ -6,9 +6,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include FT_FREETYPE_H
@@ -23,6 +25,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
+#include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
 
 namespace donner::svg {
@@ -96,9 +99,11 @@ bool CanDecodeGlyphOutline(const FontManager& fontManager, FontHandle font, int 
           fontManager.glyphOutlineComplexity(font, glyphIndex).has_value());
 }
 
+/// Decides whether one glyph of the current face may be loaded.
+using GlyphLoadAdmission = std::function<bool(int)>;
+
 /// Measure a glyph's top bearing in unscaled design units.
-int MeasureGlyphTopBearing(const FontManager& manager, FontHandle handle, hb_font_t* font,
-                           FT_ULong codepoint) {
+int MeasureGlyphTopBearing(const GlyphLoadAdmission& admit, hb_font_t* font, FT_ULong codepoint) {
   if (!font) {
     return 0;
   }
@@ -107,7 +112,7 @@ int MeasureGlyphTopBearing(const FontManager& manager, FontHandle handle, hb_fon
     return 0;
   }
   const FT_UInt glyph = FT_Get_Char_Index(face, codepoint);
-  if (glyph == 0 || !CanDecodeGlyphOutline(manager, handle, static_cast<int>(glyph), 1.0f)) {
+  if (glyph == 0 || !admit(static_cast<int>(glyph))) {
     return 0;
   }
   if (FT_Load_Glyph(face, glyph, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP)) {
@@ -118,13 +123,13 @@ int MeasureGlyphTopBearing(const FontManager& manager, FontHandle handle, hb_fon
 }
 
 /// Measure the lowercase x top in unscaled design units when the font omits sxHeight.
-int MeasureXHeight(const FontManager& manager, FontHandle handle, hb_font_t* font) {
-  return MeasureGlyphTopBearing(manager, handle, font, 'x');
+int MeasureXHeight(const GlyphLoadAdmission& admit, hb_font_t* font) {
+  return MeasureGlyphTopBearing(admit, font, 'x');
 }
 
 /// Measure the uppercase O top in unscaled design units when the font omits sCapHeight.
-int MeasureCapHeight(const FontManager& manager, FontHandle handle, hb_font_t* font) {
-  return MeasureGlyphTopBearing(manager, handle, font, 'O');
+int MeasureCapHeight(const GlyphLoadAdmission& admit, hb_font_t* font) {
+  return MeasureGlyphTopBearing(admit, font, 'O');
 }
 
 /// Checks the exclusive fixed-point bound before converting to FreeType's signed integer type.
@@ -186,6 +191,34 @@ double ScalableFaceOversample(FT_Face face, float textSizePx) {
   return std::clamp(desiredOversample, 1.0, maxOversample);
 }
 
+/// Applies HarfBuzz's pending update of the FreeType face now. The update clears the transform,
+/// which holds a synthetic slant, so this restores it.
+void UpdateFaceFromHarfBuzz(hb_font_t* font, FT_Face face) {
+  FT_Matrix matrix;
+  FT_Vector offset;
+  FT_Get_Transform(face, &matrix, &offset);
+  hb_ft_hb_font_changed(font);
+  FT_Set_Transform(face, &matrix, &offset);
+}
+
+/// Gives HarfBuzz the size of \p face.
+void UpdateHarfBuzzSize(hb_font_t* font, FT_Face face) {
+  if (!FT_HAS_MULTIPLE_MASTERS(face)) {
+    hb_ft_font_changed(font);
+    return;
+  }
+  // `hb_ft_font_changed` computes the same scale. When HarfBuzz is built with
+  // `HAVE_FT_GET_VAR_BLEND_COORDINATES`, it also copies every named instance and replaces
+  // HarfBuzz's coordinates.
+  const auto scale = [&](FT_Fixed value) {
+    const std::uint64_t product =
+        static_cast<std::uint64_t>(value) * static_cast<std::uint64_t>(face->units_per_EM);
+    return static_cast<int>((product + (1u << 15u)) >> 16u);
+  };
+  hb_font_set_scale(font, scale(face->size->metrics.x_scale), scale(face->size->metrics.y_scale));
+  UpdateFaceFromHarfBuzz(font, face);
+}
+
 /**
  * Sets a scalable face's checked size and refreshes HarfBuzz only after FreeType accepts it.
  *
@@ -203,7 +236,7 @@ bool SetScalableFaceSize(hb_font_t* font, FT_Face face, float sizePx, float text
     if (!characterSize || FT_Set_Char_Size(face, 0, *characterSize, 72, 72) != 0) {
       return false;
     }
-    hb_ft_font_changed(font);
+    UpdateHarfBuzzSize(font, face);
   }
   return true;
 }
@@ -289,6 +322,12 @@ double pixelScaleForFaceSize(hb_font_t* hbFont, FT_Face ftFace, float fontSizePx
 /// FT_Face. We also hold our own reference (from FT_Open_Face). Destruction order: destroy
 /// hb_font first (decrefs FT_Face from 2->1), then FT_Done_Face (decrefs 1->0, frees).
 struct TextBackendFull::HbFontEntry {
+  struct AxisRange {
+    FT_ULong tag = 0;
+    double minimum = 0.0;
+    double maximum = 0.0;
+  };
+
   HbFontEntry() = default;
   HbFontEntry(const HbFontEntry&) = delete;
   HbFontEntry& operator=(const HbFontEntry&) = delete;
@@ -297,7 +336,16 @@ struct TextBackendFull::HbFontEntry {
       : font(other.font),
         ftFace(other.ftFace),
         syntheticBold(other.syntheticBold),
-        syntheticOblique(other.syntheticOblique) {
+        syntheticOblique(other.syntheticOblique),
+        blended(other.blended),
+        variations(other.variations),
+        axes(std::move(other.axes)),
+        coordinateChanges(other.coordinateChanges),
+        fontData(std::move(other.fontData)),
+        declaredRanges(other.declaredRanges),
+        loadComplexities(std::move(other.loadComplexities)),
+        loadComplexityCoordinates(std::move(other.loadComplexityCoordinates)),
+        loadComplexityVariations(std::move(other.loadComplexityVariations)) {
     other.font = nullptr;
     other.ftFace = nullptr;
   }
@@ -313,6 +361,15 @@ struct TextBackendFull::HbFontEntry {
     ftFace = other.ftFace;
     syntheticBold = other.syntheticBold;
     syntheticOblique = other.syntheticOblique;
+    blended = other.blended;
+    variations = other.variations;
+    axes = std::move(other.axes);
+    coordinateChanges = other.coordinateChanges;
+    fontData = std::move(other.fontData);
+    declaredRanges = other.declaredRanges;
+    loadComplexities = std::move(other.loadComplexities);
+    loadComplexityCoordinates = std::move(other.loadComplexityCoordinates);
+    loadComplexityVariations = std::move(other.loadComplexityVariations);
     other.font = nullptr;
     other.ftFace = nullptr;
     return *this;
@@ -340,8 +397,165 @@ struct TextBackendFull::HbFontEntry {
   FT_Face ftFace = nullptr;
   bool syntheticBold = false;
   bool syntheticOblique = false;
+  /// Whether FreeType has coordinates for this face. It then applies variation data to every glyph
+  /// it loads, also after the coordinates return to their defaults.
+  bool blended = false;
+  /// Font-wide variation work of a document font; zero for a trusted one.
+  fonts::FontVariationProfile variations;
+  /// Tags and ranges of the face's axes, read when an instance is first selected.
+  std::vector<AxisRange> axes;
+  /// Number of times that coordinates were set.
+  std::size_t coordinateChanges = 0;
+  /// Bytes that FreeType reads when they are not the font manager's own.
+  std::vector<std::uint8_t> fontData;
+  /// Ranges of the face's `@font-face` rule, which limit automatic coordinates.
+  DeclaredAxisRanges declaredRanges;
+  /// Load complexities measured at \ref loadComplexityCoordinates, including rejected glyphs.
+  std::unordered_map<int, std::optional<FontManager::GlyphOutlineComplexity>> loadComplexities;
+  /// Normalized 16.16 coordinates of the face when it was measured.
+  std::vector<std::int32_t> loadComplexityCoordinates;
+  /// Last request that selected \ref loadComplexityCoordinates.
+  FontVariationSettings loadComplexityVariations;
+
+  /// Selects the measurements for \p coordinates and discards those for any other instance.
+  void selectComplexities(std::vector<std::int32_t> coordinates,
+                          const FontVariationSettings& variations) {
+    if (loadComplexityCoordinates != coordinates) {
+      loadComplexities.clear();
+      loadComplexityCoordinates = std::move(coordinates);
+    }
+    loadComplexityVariations = variations;
+  }
 
   ~HbFontEntry() { reset(); }
+};
+
+struct TextBackendFull::VariationGuard {
+  VariationGuard(HbFontEntry* entry, const FontVariationSettings* settings)
+      : entry(entry), active(apply(settings)) {}
+  VariationGuard(const VariationGuard&) = delete;
+  VariationGuard& operator=(const VariationGuard&) = delete;
+
+  static bool eligible(const HbFontEntry* entry, const FontVariationSettings* settings) {
+    return entry && entry->font && entry->ftFace && settings && !settings->empty() &&
+           FT_HAS_MULTIPLE_MASTERS(entry->ftFace);
+  }
+
+  /// Steps to select an instance and to restore the previous one.
+  static std::size_t work(const HbFontEntry& entry, const FontVariationSettings& settings) {
+    return eligible(&entry, &settings) ? 2 * entry.variations.instanceSteps : 0;
+  }
+
+  /// Charges \ref work before a guard is made.
+  static bool admit(const HbFontEntry& entry, const FontVariationSettings& settings,
+                    ShapingContext::WorkBudget& budget) {
+    const std::size_t steps = work(entry, settings);
+    return steps == 0 || budget.consumeGlyphOutline(0, steps);
+  }
+
+  bool apply(const FontVariationSettings* settings) {
+    if (!eligible(entry, settings)) {
+      return false;
+    }
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    if (entry->axes.empty() && !readAxes(entry)) {
+      return false;
+    }
+    return applyAxes(*settings);
+  }
+
+  /// Reads the axis ranges once, because FreeType copies every named instance with them.
+  static bool readAxes(HbFontEntry* entry) {
+    FT_MM_Var* variation = nullptr;
+    if (FT_Get_MM_Var(entry->ftFace, &variation) != 0 || !variation) {
+      return false;
+    }
+    if (variation->num_axis <= FontVariationSettings::kMaximumAxes) {
+      for (FT_UInt index = 0; index < variation->num_axis; ++index) {
+        const FT_Var_Axis& axis = variation->axis[index];
+        entry->axes.push_back({axis.tag, static_cast<double>(axis.minimum) / 65536.0,
+                               static_cast<double>(axis.maximum) / 65536.0});
+      }
+    }
+    FT_Done_MM_Var(getFtLibrary(), variation);
+    return !entry->axes.empty();
+  }
+
+  bool applyAxes(const FontVariationSettings& settings) {
+    previous.resize(entry->axes.size());
+    if (FT_Get_Var_Design_Coordinates(entry->ftFace, static_cast<FT_UInt>(previous.size()),
+                                      previous.data()) != 0) {
+      previous.clear();
+      return false;
+    }
+    current = previous;
+    for (std::size_t index = 0; index < entry->axes.size(); ++index) {
+      const HbFontEntry::AxisRange& axis = entry->axes[index];
+      if (const FontVariationAxis* requested = settings.find(axis.tag)) {
+        const double clamped =
+            std::clamp(entry->declaredRanges.resolve(*requested), axis.minimum, axis.maximum);
+        current[index] = static_cast<FT_Fixed>(std::llround(clamped * 65536.0));
+      }
+    }
+    entry->blended = true;
+    if (!select(entry, current)) {
+      (void)select(entry, previous);
+      previous.clear();
+      current.clear();
+      return false;
+    }
+    return true;
+  }
+
+  void syncHarfBuzz() const {
+    if (active) {
+      settle(entry, current);
+    }
+  }
+
+  ~VariationGuard() {
+    if (!active) {
+      return;
+    }
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    (void)select(entry, previous);
+  }
+
+  /// Sets FreeType and HarfBuzz to the same instance.
+  static bool select(HbFontEntry* entry, std::vector<FT_Fixed>& coordinates) {
+    if (FT_Set_Var_Design_Coordinates(entry->ftFace, static_cast<FT_UInt>(coordinates.size()),
+                                      coordinates.data()) != 0) {
+      return false;
+    }
+    settle(entry, coordinates);
+    return true;
+  }
+
+  /// Applies HarfBuzz's pending update of the FreeType face now, and sets HarfBuzz's coordinates
+  /// unless it already has them.
+  ///
+  /// HarfBuzz otherwise makes that update in its next metric callback, after the first glyph is
+  /// measured. A HarfBuzz built with `HAVE_FT_GET_VAR_BLEND_COORDINATES` also sets the face's
+  /// coordinates in that update.
+  static void settle(HbFontEntry* entry, const std::vector<FT_Fixed>& coordinates) {
+    std::array<float, FontVariationSettings::kMaximumAxes> requested{};
+    std::transform(coordinates.begin(), coordinates.end(), requested.begin(),
+                   [](FT_Fixed value) { return static_cast<float>(value) / 65536.0f; });
+    unsigned int count = 0;
+    const float* selected = hb_font_get_var_coords_design(entry->font, &count);
+    if (!selected || !std::equal(selected, selected + count, requested.begin(),
+                                 requested.begin() + coordinates.size())) {
+      hb_font_set_var_coords_design(entry->font, requested.data(),
+                                    static_cast<unsigned int>(coordinates.size()));
+      ++entry->coordinateChanges;
+    }
+    UpdateFaceFromHarfBuzz(entry->font, entry->ftFace);
+  }
+
+  HbFontEntry* entry = nullptr;
+  std::vector<FT_Fixed> previous;
+  std::vector<FT_Fixed> current;
+  bool active = false;
 };
 
 namespace {
@@ -367,6 +581,20 @@ FT_Error OpenShapingFace(std::span<const uint8_t> data, bool useOutlineMetrics, 
   }
   std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
   return FT_Open_Face(getFtLibrary(), &args, 0, face);
+}
+
+/// Copies a font without the variation data that \p profile clears. Returns an empty list when it
+/// clears none.
+std::vector<std::uint8_t> CopyWithoutClearedBytes(std::span<const std::uint8_t> source,
+                                                  const fonts::FontVariationProfile& profile) {
+  if (profile.cleared.empty()) {
+    return {};
+  }
+  std::vector<std::uint8_t> data(source.begin(), source.end());
+  for (const auto& [offset, length] : profile.cleared) {
+    std::fill_n(data.begin() + static_cast<std::ptrdiff_t>(offset), length, std::uint8_t{0});
+  }
+  return data;
 }
 
 void SetInitialFaceSize(FT_Face face) {
@@ -475,11 +703,16 @@ void ConfigureProviderFace(const FontManager& fontManager, FontHandle handle, FT
 // ---------------------------------------------------------------------------
 
 hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
+  HbFontEntry* entry = getOrCreateHbFontEntry(handle);
+  return entry ? entry->font : nullptr;
+}
+
+TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle handle) const {
   if (!handle) {
     return nullptr;
   }
-  if (const auto* entry = registry_.try_get<HbFontEntry>(handle.entity())) {
-    return entry->font;
+  if (auto* entry = registry_.try_get<HbFontEntry>(handle.entity())) {
+    return entry;
   }
   if (!CanCreateHbFont(fontManager_, handle)) {
     // Bitmap-only fonts can cause FreeType to decompress embedded PNG strikes from HarfBuzz
@@ -490,14 +723,16 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   // Create a FreeType face from the raw font data, then wrap it with HarfBuzz. This exact
   // whole-font span is also the safe CFF boundary; unlike stb_truetype, FreeType does not invent a
   // larger CFF table span past the caller-owned allocation.
-  const auto data = fontManager_.fontData(handle);
+  HbFontEntry entry;
+  entry.variations = fontManager_.variationProfile(handle);
+  entry.fontData = CopyWithoutClearedBytes(fontManager_.fontData(handle), entry.variations);
+  const auto data = entry.fontData.empty() ? fontManager_.fontData(handle)
+                                           : std::span<const uint8_t>(entry.fontData);
   if (data.empty() || data.size() > static_cast<size_t>(std::numeric_limits<FT_Long>::max())) {
     return nullptr;
   }
 
-  HbFontEntry entry;
-
-  // The memory face borrows its input. FontManager owns the data for the face's lifetime.
+  // The memory face borrows its input. FontManager or the entry owns it for the face's lifetime.
   const bool useOutlineMetrics = fontManager_.sfntTable(handle, "sbix").has_value() &&
                                  HasCachedOutlineTables(fontManager_, handle);
   const FT_Error err = OpenShapingFace(data, useOutlineMetrics, &entry.ftFace);
@@ -506,6 +741,9 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   }
   ConfigureProviderFace(fontManager_, handle, entry.ftFace, &entry.syntheticBold,
                         &entry.syntheticOblique);
+  entry.declaredRanges = fontManager_.declaredAxisRanges(handle);
+  entry.blended =
+      FT_HAS_MULTIPLE_MASTERS(entry.ftFace) && fontManager_.providerFaceRequest(handle).has_value();
 
   // Set a default size (will be overridden per shaping call).
   // For bitmap-only fonts (CBDT), use FT_Select_Size to pick the first strike;
@@ -523,7 +761,7 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   // proportions, causing width/height mismatches against reference renderers.
   hb_ft_font_set_load_flags(entry.font, FreeTypeLoadFlags(fontManager_, handle));
   auto& cached = registry_.emplace<HbFontEntry>(handle.entity(), std::move(entry));
-  return cached.font;
+  return &cached;
 }
 
 // ---------------------------------------------------------------------------
@@ -549,13 +787,13 @@ void PopulateOs2Heights(const FontManager& fontManager, FontHandle font, FontVMe
   }
 }
 
-void FillMissingXAndCapHeights(const FontManager& fontManager, FontHandle font, hb_font_t* hbFont,
+void FillMissingXAndCapHeights(const GlyphLoadAdmission& admit, hb_font_t* hbFont,
                                FontVMetrics& metrics) {
   if (metrics.xHeight <= 0) {
-    metrics.xHeight = MeasureXHeight(fontManager, font, hbFont);
+    metrics.xHeight = MeasureXHeight(admit, hbFont);
   }
   if (metrics.capHeight <= 0) {
-    metrics.capHeight = MeasureCapHeight(fontManager, font, hbFont);
+    metrics.capHeight = MeasureCapHeight(admit, hbFont);
   }
   if (metrics.capHeight <= 0 && metrics.ascent > 0) {
     metrics.capHeight = metrics.ascent;
@@ -571,6 +809,11 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
     return {};
   }
 
+  const auto admit = [&](int glyphIndex) {
+    HbFontEntry* entry = getOrCreateHbFontEntry(font);
+    return entry && CanDecodeGlyphOutline(fontManager_, font, glyphIndex, 1.0f) &&
+           admitGlyphLoad(font, *entry, glyphIndex, {});
+  };
   const auto hhea = fontManager_.sfntTable(font, "hhea");
   if (hhea && hhea->size() >= 10) {
     FontVMetrics metrics;
@@ -580,7 +823,7 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
     metrics.unitsPerEm = ReadUnitsPerEm(fontManager_, font);
     PopulateOs2Heights(fontManager_, font, metrics);
     if (metrics.xHeight <= 0 || metrics.capHeight <= 0) {
-      FillMissingXAndCapHeights(fontManager_, font, getOrCreateHbFont(font), metrics);
+      FillMissingXAndCapHeights(admit, getOrCreateHbFont(font), metrics);
     }
     return metrics;
   }
@@ -596,7 +839,7 @@ FontVMetrics TextBackendFull::fontVMetrics(FontHandle font) const {
   metrics.descent = ftFace->descender;
   metrics.lineGap = ftFace->height - (ftFace->ascender - ftFace->descender);
   metrics.unitsPerEm = ftFace->units_per_EM;
-  FillMissingXAndCapHeights(fontManager_, font, hbFont, metrics);
+  FillMissingXAndCapHeights(admit, hbFont, metrics);
   return metrics;
 }
 
@@ -693,6 +936,114 @@ std::optional<SubSuperMetrics> TextBackendFull::subSuperMetrics(FontHandle font)
 // Glyph outline
 // ---------------------------------------------------------------------------
 
+namespace {
+
+/// Current normalized 16.16 coordinates of a face, one for each `fvar` axis.
+std::optional<std::vector<std::int32_t>> NormalizedCoordinates(const FontManager& manager,
+                                                               FontHandle font, FT_Face face) {
+  const auto fvar = manager.sfntTable(font, "fvar");
+  if (!fvar || fvar->size() < 10) {
+    return std::nullopt;
+  }
+  std::vector<FT_Fixed> normalized(static_cast<uint16_t>(ReadInt16Be(*fvar, 8)));
+  if (FT_Get_Var_Blend_Coordinates(face, static_cast<FT_UInt>(normalized.size()),
+                                   normalized.data()) != 0) {
+    return std::nullopt;
+  }
+  return std::vector<std::int32_t>(normalized.begin(), normalized.end());
+}
+
+/// Emboldens the loaded outline by 3% of the text size, at most 64 pixels, in face units.
+void EmboldenOutline(FT_Face face, float fontSizePx, double pixelScale) {
+  const double strengthPx = std::clamp(static_cast<double>(fontSizePx) * 0.03, 0.0, 64.0);
+  FT_Outline_Embolden(&face->glyph->outline, static_cast<FT_Pos>(strengthPx / pixelScale));
+}
+
+}  // namespace
+
+std::optional<FontManager::GlyphOutlineComplexity> TextBackendFull::glyphLoadComplexity(
+    FontHandle font, HbFontEntry& entry, int glyphIndex,
+    const FontVariationSettings& variations) const {
+  auto base = fontManager_.glyphOutlineComplexity(font, glyphIndex);
+  if (!base || !entry.blended || !fontManager_.sfntTable(font, "gvar")) {
+    return base;
+  }
+  auto coordinates = NormalizedCoordinates(fontManager_, font, entry.ftFace);
+  if (!coordinates) {
+    return std::nullopt;
+  }
+  entry.selectComplexities(std::move(*coordinates), variations);
+  const auto [found, inserted] = entry.loadComplexities.try_emplace(glyphIndex);
+  if (!inserted) {
+    return found->second;
+  }
+  const auto work =
+      VariableGlyphLoadWork(fontManager_, font, glyphIndex, entry.loadComplexityCoordinates,
+                            entry.variations.glyphMetricSteps);
+  if (work && base->work <= fonts::kMaximumGlyphOutlineWork &&
+      *work <= fonts::kMaximumGlyphOutlineWork - base->work) {
+    base->work += *work;
+    found->second = base;
+  }
+  return found->second;
+}
+
+std::function<std::optional<FontManager::GlyphOutlineComplexity>(int)>
+TextBackendFull::variableLoadComplexity(FontHandle font, HbFontEntry& entry,
+                                        const FontVariationSettings& variations) const {
+  if (fontManager_.isTrustedFont(font) || !entry.blended || !fontManager_.sfntTable(font, "gvar")) {
+    return nullptr;
+  }
+  return [this, font, &entry, &variations](int glyphIndex) {
+    return glyphLoadComplexity(font, entry, glyphIndex, variations);
+  };
+}
+
+bool TextBackendFull::admitGlyphLoad(FontHandle font, HbFontEntry& entry, int glyphIndex,
+                                     const FontVariationSettings& variations) const {
+  if (fontManager_.isTrustedFont(font) || !entry.blended) {
+    return true;
+  }
+  if (!glyphLoadComplexity(font, entry, glyphIndex, variations)) {
+    return false;
+  }
+  ++variableGlyphLoads_;
+  return true;
+}
+
+std::optional<FontManager::GlyphOutlineComplexity> TextBackendFull::variableGlyphOutlineComplexity(
+    FontHandle font, int glyphIndex, const FontVariationSettings& variations) const {
+  HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  if (!entry || !FT_HAS_MULTIPLE_MASTERS(entry->ftFace)) {
+    return std::nullopt;
+  }
+  std::optional<FontManager::GlyphOutlineComplexity> complexity;
+  const auto found = entry->loadComplexities.find(glyphIndex);
+  if (entry->loadComplexityVariations == variations && found != entry->loadComplexities.end()) {
+    complexity = found->second;
+  } else {
+    const VariationGuard variationGuard(entry, &variations);
+    complexity = glyphLoadComplexity(font, *entry, glyphIndex, variations);
+  }
+  if (complexity) {
+    // Both this measurement and the outline load may select the instance.
+    complexity->work += 2 * VariationGuard::work(*entry, variations);
+  }
+  return complexity;
+}
+
+bool TextBackendFull::appliesControlValueVariationsForTesting(FontHandle font) const {
+  const HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  FT_ULong length = 0;
+  return entry && FT_Load_Sfnt_Table(entry->ftFace, FT_MAKE_TAG('c', 'v', 'a', 'r'), 0, nullptr,
+                                     &length) == 0;
+}
+
+std::size_t TextBackendFull::coordinateChangesForTesting(FontHandle font) const {
+  const auto* entry = registry_.try_get<HbFontEntry>(font.entity());
+  return entry ? entry->coordinateChanges : 0;
+}
+
 int TextBackendFull::outlineLoadFlags(FontHandle font, bool allowSyntheticOblique) const {
   const auto* entry = registry_.try_get<HbFontEntry>(font.entity());
   const bool suppressOblique = !allowSyntheticOblique && entry && entry->syntheticOblique;
@@ -708,13 +1059,26 @@ Path TextBackendFull::glyphOutline(FontHandle font, int glyphIndex, float scale)
 
 Path TextBackendFull::glyphOutline(FontHandle font, int glyphIndex, float scale,
                                    bool allowSyntheticOblique) const {
+  static const FontVariationSettings kDefaultVariations;
+  return glyphOutlineWithVariations(font, glyphIndex, scale, allowSyntheticOblique,
+                                    kDefaultVariations);
+}
+
+Path TextBackendFull::glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
+                                                 bool allowSyntheticOblique,
+                                                 const FontVariationSettings& variations) const {
   if (!CanDecodeGlyphOutline(fontManager_, font, glyphIndex, scale)) {
     return {};
   }
-  hb_font_t* hbFont = getOrCreateHbFont(font);
-  if (!hbFont) {
+  HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  if (!entry) {
     return {};
   }
+  VariationGuard variationGuard(entry, &variations);
+  if (!admitGlyphLoad(font, *entry, glyphIndex, variations)) {
+    return {};
+  }
+  hb_font_t* hbFont = entry->font;
 
   // The `scale` parameter is fontSizePx / upem (same as stbtt_ScaleForMappingEmToPixels).
   // Convert back to fontSizePx for FreeType.
@@ -745,11 +1109,8 @@ Path TextBackendFull::glyphOutline(FontHandle font, int glyphIndex, float scale,
   // convert them to pixels at the requested size.
   const double ftScaleX = pixelScaleForFaceSize(hbFont, ftFace, *fontSizePx, true);
   const double ftScaleY = pixelScaleForFaceSize(hbFont, ftFace, *fontSizePx, false);
-  if (const auto* entry = registry_.try_get<HbFontEntry>(font.entity());
-      entry && entry->syntheticBold) {
-    // Embolden by 3% of the text size, at most 64 pixels, in face units.
-    const double strengthPx = std::clamp(static_cast<double>(*fontSizePx) * 0.03, 0.0, 64.0);
-    FT_Outline_Embolden(&ftFace->glyph->outline, static_cast<FT_Pos>(strengthPx / ftScaleX));
+  if (entry->syntheticBold) {
+    EmboldenOutline(ftFace, *fontSizePx, ftScaleX);
   }
 
   // Decompose the outline into a Path via PathBuilder.
@@ -1151,6 +1512,30 @@ TextBackend::ShapedRun TextBackendFull::shapeRunInContext(
                       textOrientation, fontVariant, kerning, false, &context);
 }
 
+TextBackend::ShapedRun TextBackendFull::shapeRunWithVariations(
+    FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
+    size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
+    bool forceLogicalOrder, const VariationRequest& variations) const {
+  return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                      textOrientation, fontVariant, true, forceLogicalOrder, nullptr, &variations);
+}
+
+TextBackend::ShapedRun TextBackendFull::shapeRunNoKerningWithVariations(
+    FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
+    size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
+    bool forceLogicalOrder, const VariationRequest& variations) const {
+  return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                      textOrientation, fontVariant, false, forceLogicalOrder, nullptr, &variations);
+}
+
+TextBackend::ShapedRun TextBackendFull::shapeRunInContextWithVariations(
+    FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
+    size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
+    FontVariant fontVariant, bool kerning, const VariationRequest& variations) const {
+  return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                      textOrientation, fontVariant, kerning, false, &context, &variations);
+}
+
 namespace {
 
 struct RunScriptProperties {
@@ -1385,15 +1770,17 @@ bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
          (orientation == TextOrientation::Mixed && codepoint > 0 && codepoint < 0x2E80);
 }
 
+/// Font-scaled horizontal advance of one glyph.
+using HorizontalAdvance = std::function<hb_position_t(hb_codepoint_t)>;
+
 /// Converts sideways glyph metrics while retaining upright vertical shaping offsets.
 void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo& sg,
-                         hb_font_t* hbFont, double pixelScaleX, std::string_view spanText,
-                         TextOrientation textOrientation) {
+                         const HorizontalAdvance& horizontalAdvance, double pixelScaleX,
+                         std::string_view spanText, TextOrientation textOrientation) {
   const uint32_t codepoint = decodeCodepointAt(spanText, glyph.cluster);
   const bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
   if (sideways) {
-    glyph.xAdvance =
-        static_cast<double>(hb_font_get_glyph_h_advance(hbFont, sg.info.codepoint)) * pixelScaleX;
+    glyph.xAdvance = static_cast<double>(horizontalAdvance(sg.info.codepoint)) * pixelScaleX;
     glyph.yAdvance = 0.0;
     glyph.xOffset = 0.0;
     glyph.yOffset = 0.0;
@@ -1402,7 +1789,8 @@ void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo&
 
 /// Converts font-scaled shaping output to document-pixel advances, offsets, and clusters.
 TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allGlyphs,
-                                        hb_font_t* hbFont, double pixelScaleX, double pixelScaleY,
+                                        const HorizontalAdvance& horizontalAdvance,
+                                        double pixelScaleX, double pixelScaleY,
                                         std::string_view spanText, size_t byteOffset,
                                         bool isVertical, bool useVerticalShaping,
                                         TextOrientation textOrientation, bool forceLogicalOrder) {
@@ -1423,7 +1811,7 @@ TextBackend::ShapedRun ConvertShapedRun(const std::vector<ShapedGlyphInfo>& allG
     glyph.fontSizeScale = sg.isSynthSmallCap ? kSmallCapScale : 1.0f;
 
     if (isVertical && useVerticalShaping) {
-      AdjustVerticalGlyph(glyph, sg, hbFont, pixelScaleX, spanText, textOrientation);
+      AdjustVerticalGlyph(glyph, sg, horizontalAdvance, pixelScaleX, spanText, textOrientation);
     }
 
     result.glyphs.push_back(glyph);
@@ -1508,24 +1896,93 @@ bool ShapeVariantRanges(FT_Face ftFace, hb_font_t* hbFont, float fontSizePx, con
 
 namespace {
 
+/// Requested instance and allowances of one shaping or kerning call.
+struct VariationCall {
+  /// @param request Coordinates and layout, or null for the face's initial instance.
+  /// @param metricWork Allowance to use when the call belongs to no layout.
+  VariationCall(const TextBackend::VariationRequest* request,
+                TextBackend::ShapingContext::WorkBudget& metricWork)
+      : settings(request ? request->settings : initialInstance()),
+        measurements(request && request->layout ? *request->layout : ownMeasurements),
+        budget(request && request->layout ? request->layout->budget : metricWork) {}
+  VariationCall(const VariationCall&) = delete;
+  VariationCall& operator=(const VariationCall&) = delete;
+
+  static const FontVariationSettings& initialInstance() {
+    static const FontVariationSettings settings;
+    return settings;
+  }
+
+  TextBackend::VariationWork ownMeasurements;
+  const FontVariationSettings& settings;
+  TextBackend::VariationWork& measurements;
+  TextBackend::ShapingContext::WorkBudget& budget;
+};
+
 /// Synchronous callback state borrowed only by a range-local HarfBuzz child font.
-struct VerticalMetricAdmission {
+struct GlyphMetricAdmission {
+  using Metrics = std::array<std::int32_t, 4>;
+  enum class Kind : std::uint8_t { HorizontalAdvance, VerticalAdvance, VerticalOrigin, Extents };
+
   const FontManager& manager;
   FontHandle handle;
   TextBackend::ShapingContext::WorkBudget& work;
   std::size_t& originCalls;
   std::size_t& advanceCalls;
+  std::size_t& variableLoads;
+  /// Loads of an untrusted face that apply variation data, measured with that data. Empty when the
+  /// face applies none.
+  std::function<std::optional<FontManager::GlyphOutlineComplexity>(int)> variableComplexity;
+  /// Work and measurements of variable loads, shared by a layout when there is one.
+  TextBackend::ShapingContext::WorkBudget& variableWork;
+  TextBackend::VariationWork& measurements;
+  FontVariationSettings appliedVariations;
   std::optional<hb_position_t> synthesizedOrigin = std::nullopt;
   bool bounded = true;
+  /// Measurements at the size of the current shaping range.
+  TextBackend::VariationWork::Instance* instance = nullptr;
+
+  bool rejected() const { return work.rejected || variableWork.rejected; }
+
+  /// Charges the variation data of the layout tables for \p calls shaping calls and \p glyphs
+  /// positioned glyphs.
+  bool admitLayoutVariations(std::size_t calls, std::size_t glyphs) {
+    const fonts::FontVariationProfile& profile = manager.variationProfile(handle);
+    const std::size_t regions = appliedVariations.empty() ? 0 : profile.positionRegions;
+    const std::size_t steps = calls * profile.shapingSteps + glyphs * regions;
+    return steps == 0 || variableWork.consumeGlyphOutline(0, steps);
+  }
+
+  void selectSize(hb_font_t* parent) {
+    const FT_Face face = hb_ft_font_get_ft_face(parent);
+    if (variableComplexity && face && face->size) {
+      instance = &measurements.instance(handle, appliedVariations, face->size->metrics.x_scale);
+    }
+  }
 
   bool admit(hb_codepoint_t glyph) {
-    if (work.rejected) {
+    if (rejected()) {
       return false;
     }
     if (!bounded) {
       return true;
     }
-    const auto complexity = glyph <= static_cast<hb_codepoint_t>(std::numeric_limits<int>::max())
+    const bool representable =
+        glyph <= static_cast<hb_codepoint_t>(std::numeric_limits<int>::max());
+    if (variableComplexity) {
+      const auto complexity =
+          representable ? variableComplexity(static_cast<int>(glyph)) : std::nullopt;
+      if (!complexity) {
+        variableWork.rejected = true;
+        return false;
+      }
+      if (!variableWork.consumeGlyphOutline(complexity->maximumVertices, complexity->work)) {
+        return false;
+      }
+      ++variableLoads;
+      return true;
+    }
+    const auto complexity = representable
                                 ? manager.glyphOutlineComplexity(handle, static_cast<int>(glyph))
                                 : std::nullopt;
     if (!complexity || complexity->maximumVertices > work.glyphOutlineVertices ||
@@ -1537,38 +1994,108 @@ struct VerticalMetricAdmission {
     work.glyphOutlineWork -= complexity->work;
     return true;
   }
+
+  /// Runs \p load once for each variable glyph and size, or for every call of a static face.
+  /// @return The metrics, or nullopt when the glyph was not admitted or did not load.
+  template <typename Load>
+  std::optional<Metrics> measure(Kind kind, hb_codepoint_t glyph, Load&& load) {
+    const std::uint64_t key = (static_cast<std::uint64_t>(kind) << 32u) | glyph;
+    if (instance) {
+      if (const auto found = instance->metrics.find(key); found != instance->metrics.end()) {
+        return found->second;
+      }
+    }
+    Metrics metrics{};
+    if (!admit(glyph) || !load(metrics)) {
+      return std::nullopt;
+    }
+    if (instance) {
+      instance->metrics.emplace(key, metrics);
+    }
+    return metrics;
+  }
+
+  /// Charges a glyph load even when FreeType can read the advance from `HVAR` alone.
+  hb_position_t horizontalAdvance(hb_font_t* parent, hb_codepoint_t glyph) {
+    if (!variableComplexity) {
+      return hb_font_get_glyph_h_advance(parent, glyph);
+    }
+    const auto metrics = measure(Kind::HorizontalAdvance, glyph, [&](Metrics& result) {
+      result[0] = hb_font_get_glyph_h_advance(parent, glyph);
+      return true;
+    });
+    return metrics ? (*metrics)[0] : 0;
+  }
 };
 
 hb_bool_t BoundedVerticalOrigin(hb_font_t* font, void* data, hb_codepoint_t glyph, hb_position_t* x,
                                 hb_position_t* y, void*) {
-  auto& admission = *static_cast<VerticalMetricAdmission*>(data);
+  auto& admission = *static_cast<GlyphMetricAdmission*>(data);
   *x = *y = 0;
-  if (admission.admit(glyph)) {
-    admission.originCalls += admission.bounded;
-    if (!hb_font_get_glyph_v_origin(hb_font_get_parent(font), glyph, x, y)) {
-      admission.work.rejected = true;
-      *x = *y = 0;
-    } else if (admission.synthesizedOrigin) {
-      *y = *admission.synthesizedOrigin;
-    }
+  const auto origin = admission.measure(
+      GlyphMetricAdmission::Kind::VerticalOrigin, glyph,
+      [&](GlyphMetricAdmission::Metrics& result) {
+        admission.originCalls += admission.bounded;
+        if (!hb_font_get_glyph_v_origin(hb_font_get_parent(font), glyph, &result[0], &result[1])) {
+          admission.work.rejected = true;
+          return false;
+        }
+        return true;
+      });
+  if (origin) {
+    *x = (*origin)[0];
+    *y = admission.synthesizedOrigin.value_or((*origin)[1]);
   }
   // Success suppresses HarfBuzz's outline-extents fallback; the entire result is rejected later.
   return true;
 }
 
 hb_position_t BoundedVerticalAdvance(hb_font_t* font, void* data, hb_codepoint_t glyph, void*) {
-  auto& admission = *static_cast<VerticalMetricAdmission*>(data);
-  if (!admission.admit(glyph)) {
-    return 0;
+  auto& admission = *static_cast<GlyphMetricAdmission*>(data);
+  const auto advance =
+      admission.measure(GlyphMetricAdmission::Kind::VerticalAdvance, glyph,
+                        [&](GlyphMetricAdmission::Metrics& result) {
+                          admission.advanceCalls += admission.bounded;
+                          result[0] = hb_font_get_glyph_v_advance(hb_font_get_parent(font), glyph);
+                          return true;
+                        });
+  return advance ? (*advance)[0] : 0;
+}
+
+hb_position_t BoundedHorizontalAdvance(hb_font_t* font, void* data, hb_codepoint_t glyph, void*) {
+  return static_cast<GlyphMetricAdmission*>(data)->horizontalAdvance(hb_font_get_parent(font),
+                                                                     glyph);
+}
+
+hb_bool_t BoundedExtents(hb_font_t* font, void* data, hb_codepoint_t glyph,
+                         hb_glyph_extents_t* extents, void*) {
+  auto& admission = *static_cast<GlyphMetricAdmission*>(data);
+  const auto box = admission.measure(
+      GlyphMetricAdmission::Kind::Extents, glyph, [&](GlyphMetricAdmission::Metrics& result) {
+        hb_glyph_extents_t loaded{};
+        const bool success = hb_font_get_glyph_extents(hb_font_get_parent(font), glyph, &loaded);
+        result = {loaded.x_bearing, loaded.y_bearing, loaded.width, loaded.height};
+        return success;
+      });
+  *extents = {};
+  if (box) {
+    *extents = {(*box)[0], (*box)[1], (*box)[2], (*box)[3]};
   }
-  admission.advanceCalls += admission.bounded;
-  return hb_font_get_glyph_v_advance(hb_font_get_parent(font), glyph);
+  return box.has_value();
+}
+
+hb_bool_t BoundedContourPoint(hb_font_t* font, void* data, hb_codepoint_t glyph, unsigned int point,
+                              hb_position_t* x, hb_position_t* y, void*) {
+  *x = *y = 0;
+  return static_cast<GlyphMetricAdmission*>(data)->admit(glyph) &&
+         hb_font_get_glyph_contour_point(hb_font_get_parent(font), glyph, point, x, y);
 }
 
 using HbFontOwner = std::unique_ptr<hb_font_t, decltype(&hb_font_destroy)>;
 
 /// Inherits the parent's current face, scale and ppem after each small-cap size change.
-HbFontOwner MakeVerticalMetricFont(hb_font_t* parent, VerticalMetricAdmission& admission) {
+HbFontOwner MakeBoundedMetricFont(hb_font_t* parent, GlyphMetricAdmission& admission,
+                                  bool vertical) {
   HbFontOwner child(hb_font_create_sub_font(parent), &hb_font_destroy);
   hb_font_funcs_t* functions = hb_font_funcs_create();
   if (hb_font_is_immutable(child.get()) || hb_font_funcs_is_immutable(functions)) {
@@ -1576,8 +2103,15 @@ HbFontOwner MakeVerticalMetricFont(hb_font_t* parent, VerticalMetricAdmission& a
     hb_font_funcs_destroy(functions);
     return HbFontOwner(nullptr, &hb_font_destroy);
   }
-  hb_font_funcs_set_glyph_v_origin_func(functions, &BoundedVerticalOrigin, nullptr, nullptr);
-  hb_font_funcs_set_glyph_v_advance_func(functions, &BoundedVerticalAdvance, nullptr, nullptr);
+  if (vertical) {
+    hb_font_funcs_set_glyph_v_origin_func(functions, &BoundedVerticalOrigin, nullptr, nullptr);
+    hb_font_funcs_set_glyph_v_advance_func(functions, &BoundedVerticalAdvance, nullptr, nullptr);
+  }
+  if (admission.variableComplexity) {
+    hb_font_funcs_set_glyph_h_advance_func(functions, &BoundedHorizontalAdvance, nullptr, nullptr);
+    hb_font_funcs_set_glyph_extents_func(functions, &BoundedExtents, nullptr, nullptr);
+    hb_font_funcs_set_glyph_contour_point_func(functions, &BoundedContourPoint, nullptr, nullptr);
+  }
   hb_font_funcs_make_immutable(functions);
   hb_font_set_funcs(child.get(), functions, &admission, nullptr);
   hb_font_funcs_destroy(functions);
@@ -1592,7 +2126,7 @@ TextBackend::ShapingContext::WorkBudget& SelectMetricWork(
 
 /// Synthesizes a common origin for upright glyphs when the font has no vertical origin.
 std::optional<hb_position_t> SynthesizedVerticalOrigin(hb_font_t* parent,
-                                                       const VerticalMetricAdmission& admission) {
+                                                       const GlyphMetricAdmission& admission) {
   FT_Face face = hb_ft_font_get_ft_face(parent);
   if (!face || !face->size || !FT_IS_SCALABLE(face) || FT_HAS_VERTICAL(face) ||
       admission.manager.sfntTable(admission.handle, "VORG")) {
@@ -1608,31 +2142,39 @@ std::optional<hb_position_t> SynthesizedVerticalOrigin(hb_font_t* parent,
              : std::nullopt;
 }
 
-/// Uses a range-local child for synthesized origins and bounded vertical metric calls.
+/// Uses a range-local child for synthesized origins and bounded metric calls.
 bool ShapeWithMetricAdmission(hb_font_t* parent, hb_buffer_t* buffer, const hb_feature_t* features,
-                              unsigned int numFeatures, VerticalMetricAdmission& admission) {
-  if (admission.work.rejected) {
+                              unsigned int numFeatures, GlyphMetricAdmission& admission) {
+  if (admission.rejected()) {
     return false;
   }
+  admission.selectSize(parent);
+  admission.bounded = !admission.manager.isTrustedFont(admission.handle);
+  const bool vertical = hb_buffer_get_direction(buffer) == HB_DIRECTION_TTB;
+  admission.synthesizedOrigin =
+      vertical ? SynthesizedVerticalOrigin(parent, admission) : std::nullopt;
   HbFontOwner metricFont(nullptr, &hb_font_destroy);
-  if (hb_buffer_get_direction(buffer) == HB_DIRECTION_TTB) {
-    admission.bounded = !admission.manager.isTrustedFont(admission.handle);
-    admission.synthesizedOrigin = SynthesizedVerticalOrigin(parent, admission);
-    if (admission.bounded || admission.synthesizedOrigin) {
-      metricFont = MakeVerticalMetricFont(parent, admission);
-    }
+  if (admission.variableComplexity ||
+      (vertical && (admission.bounded || admission.synthesizedOrigin))) {
+    metricFont = MakeBoundedMetricFont(parent, admission, vertical);
   }
-  if (admission.work.rejected) {
+  if (admission.rejected()) {
+    return false;
+  }
+  const std::size_t characters = hb_buffer_get_length(buffer);
+  if (!admission.admitLayoutVariations(1, characters)) {
     return false;
   }
   hb_shape(metricFont ? metricFont.get() : parent, buffer, features, numFeatures);
-  return !admission.work.rejected;
+  // Substitutions can add glyphs.
+  const std::size_t glyphs = std::max<std::size_t>(hb_buffer_get_length(buffer), characters);
+  return admission.admitLayoutVariations(0, glyphs - characters) && !admission.rejected();
 }
 
 /// Returns the first advance of a bounded pair/solo probe without retaining callback state.
 std::optional<double> ShapeFirstAdvance(hb_font_t* font, std::span<const uint32_t> codepoints,
                                         hb_direction_t direction, double pixelScaleX,
-                                        double pixelScaleY, VerticalMetricAdmission& admission,
+                                        double pixelScaleY, GlyphMetricAdmission& admission,
                                         const TextBackend::ShapingContext* context = nullptr,
                                         bool enableKerning = true) {
   hb_buffer_t* buffer = hb_buffer_create();
@@ -1673,7 +2215,7 @@ std::array<uint32_t, 2> LogicalPair(uint32_t previous, uint32_t current, hb_dire
 /// The same substitutions in both probes isolate positioning from already-contextual joining.
 double ContextPairAdjustment(hb_font_t* font, std::span<const uint32_t> pair,
                              hb_direction_t direction, double scaleX, double scaleY,
-                             VerticalMetricAdmission& admission,
+                             GlyphMetricAdmission& admission,
                              const TextBackend::ShapingContext& context) {
   if (context.work && !context.work->consume(pair.size() * 2)) {
     return 0;
@@ -1694,6 +2236,12 @@ bool ValidKerningFaces(const FontManager& manager, FontHandle previous, FontHand
 bool AdmitContextualShaping(const TextBackend::ShapingContext* context, size_t bytes) {
   return !context || !context->work ||
          context->work->consume(bytes, context->detected.valid ? 0 : context->byteLength);
+}
+
+/// A context that adds no characters leaves the range shaped as without one.
+const TextBackend::ShapingContext* ContextWithInformation(
+    const TextBackend::ShapingContext* context, size_t bytes) {
+  return context && ContextAddsShapingInformation(*context, bytes) ? context : nullptr;
 }
 
 struct ShapingOrder {
@@ -1761,30 +2309,39 @@ bool TextBackendFull::hasSmallCapsFeatureForRun(FontHandle font, std::string_vie
 TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
-    bool enableKerning, bool forceLogicalOrder, const ShapingContext* context) const {
+    bool enableKerning, bool forceLogicalOrder, const ShapingContext* context,
+    const VariationRequest* variations) const {
   if (!AdmitContextualShaping(context, byteLength)) {
     return {};
   }
   TextBackend::ShapingContext::WorkBudget localMetricWork{0, 0};
   auto& metricWork = SelectMetricWork(context, localMetricWork);
-  VerticalMetricAdmission metricAdmission{fontManager_, font, metricWork,
-                                          delegatedVerticalOriginCalls_,
-                                          delegatedVerticalAdvanceCalls_};
   shapedBytes_ += byteLength;
   const ShapingContext* const featureContext = context;
-  // A context that adds no characters leaves the range shaped as without one.
-  if (context && !ContextAddsShapingInformation(*context, byteLength)) {
-    context = nullptr;
-  }
-  hb_font_t* hbFont = getOrCreateHbFont(font);
-  if (!hbFont) {
+  context = ContextWithInformation(context, byteLength);
+  HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  VariationCall call(variations, metricWork);
+  if (!entry || !VariationGuard::admit(*entry, call.settings, call.budget)) {
     return {};
   }
+  VariationGuard variationGuard(entry, &call.settings);
+  hb_font_t* hbFont = entry->font;
 
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
   if (!PrepareShapingSize(hbFont, ftFace, fontSizePx)) {
     return {};
   }
+  variationGuard.syncHarfBuzz();
+  GlyphMetricAdmission metricAdmission{fontManager_,
+                                       font,
+                                       metricWork,
+                                       delegatedVerticalOriginCalls_,
+                                       delegatedVerticalAdvanceCalls_,
+                                       variableGlyphLoads_,
+                                       variableLoadComplexity(font, *entry, call.settings),
+                                       call.budget,
+                                       call.measurements,
+                                       AppliedFontVariations(fontManager_, font, call.settings)};
 
   // With FreeType-backed fonts, HarfBuzz returns positions in 26.6 fixed-point pixels at the
   // face's current size: a multiple of fontSizePx for scalable fonts, the strike's ppem for
@@ -1814,6 +2371,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
 
   auto shapeRange = [&](const char* text, size_t rangeStart, size_t rangeEnd, bool isSmallCapRange,
                         hb_feature_t* features, unsigned int numFeatures) {
+    variationGuard.syncHarfBuzz();
     hb_buffer_t* buf = hb_buffer_create();
     const int64_t clusterOffset =
         AddShapingRange(buf, text, rangeStart, rangeEnd, spanText, byteOffset, shapingContext);
@@ -1848,13 +2406,20 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     return {};
   }
 
-  if (metricWork.rejected) {
+  if (metricAdmission.rejected()) {
     return {};
   }
 
+  metricAdmission.selectSize(hbFont);
+  const HorizontalAdvance horizontalAdvance = [&](hb_codepoint_t glyph) {
+    return metricAdmission.horizontalAdvance(hbFont, glyph);
+  };
   auto result =
-      ConvertShapedRun(allGlyphs, hbFont, pixelScaleX, pixelScaleY, spanText, byteOffset,
+      ConvertShapedRun(allGlyphs, horizontalAdvance, pixelScaleX, pixelScaleY, spanText, byteOffset,
                        isVertical, useVerticalShaping, textOrientation, forceLogicalOrder);
+  if (metricAdmission.rejected()) {
+    return {};
+  }
   result.backward = order.output(forceLogicalOrder);
   return result;
 }
@@ -1887,32 +2452,56 @@ double TextBackendFull::crossSpanKern(FontHandle previousFont, float previousSiz
                            currentCodepoint, vertical, orientation, &context);
 }
 
+double TextBackendFull::crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
+                                                    FontHandle currentFont, float currentSize,
+                                                    uint32_t previousCodepoint,
+                                                    uint32_t currentCodepoint, bool vertical,
+                                                    TextOrientation orientation,
+                                                    const ShapingContext* context,
+                                                    const VariationRequest& variations) const {
+  return crossSpanKernImpl(previousFont, previousSize, currentFont, currentSize, previousCodepoint,
+                           currentCodepoint, vertical, orientation, context, &variations);
+}
+
 double TextBackendFull::crossSpanKernImpl(FontHandle prevFont, float prevSizePx, FontHandle curFont,
                                           float curSizePx, uint32_t prevCodepoint,
                                           uint32_t curCodepoint, bool isVertical,
                                           TextOrientation textOrientation,
-                                          const ShapingContext* context) const {
+                                          const ShapingContext* context,
+                                          const VariationRequest* variations) const {
   if (!ValidKerningFaces(fontManager_, prevFont, curFont, curSizePx)) {
     return 0.0;
   }
-  hb_font_t* hbFont = getOrCreateHbFont(prevFont);
-  if (!hbFont) {
+  HbFontEntry* entry = getOrCreateHbFontEntry(prevFont);
+  TextBackend::ShapingContext::WorkBudget localWork{0, 0};
+  auto& metricWork = SelectMetricWork(context, localWork);
+  VariationCall call(variations, metricWork);
+  if (!entry || !VariationGuard::admit(*entry, call.settings, call.budget)) {
     return 0.0;
   }
+  VariationGuard variationGuard(entry, &call.settings);
+  hb_font_t* hbFont = entry->font;
 
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
   if (!PrepareShapingSize(hbFont, ftFace, prevSizePx)) {
     return 0.0;
   }
+  variationGuard.syncHarfBuzz();
 
   const double pixelScaleX = pixelScaleForFaceSize(hbFont, ftFace, prevSizePx, true);
   const double pixelScaleY = pixelScaleForFaceSize(hbFont, ftFace, prevSizePx, false);
 
-  TextBackend::ShapingContext::WorkBudget localWork{0, 0};
-  auto& metricWork = SelectMetricWork(context, localWork);
-  VerticalMetricAdmission metricAdmission{fontManager_, prevFont, metricWork,
-                                          delegatedVerticalOriginCalls_,
-                                          delegatedVerticalAdvanceCalls_};
+  GlyphMetricAdmission metricAdmission{
+      fontManager_,
+      prevFont,
+      metricWork,
+      delegatedVerticalOriginCalls_,
+      delegatedVerticalAdvanceCalls_,
+      variableGlyphLoads_,
+      variableLoadComplexity(prevFont, *entry, call.settings),
+      call.budget,
+      call.measurements,
+      AppliedFontVariations(fontManager_, prevFont, call.settings)};
 
   const auto direction = PairShapingDirection(context, isVertical, textOrientation, curCodepoint);
   const auto pair = LogicalPair(prevCodepoint, curCodepoint, direction);

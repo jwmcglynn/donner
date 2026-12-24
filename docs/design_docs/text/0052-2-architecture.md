@@ -551,7 +551,7 @@ than coexisting. This avoids maintaining two layout codepaths long-term.
 - [ ] Bidirectional text (SheenBidi).
 - [ ] Vertical writing modes (`writing-mode: vertical-rl/lr`).
 - [ ] Font feature settings (`font-feature-settings` CSS property).
-- [ ] Variable fonts (OpenType font variations).
+- [x] Variable fonts (OpenType font variations); see [CSS fonts](../0008-css_fonts.md).
 - [ ] Font fallback chains (try multiple fonts for missing glyphs).
 - [ ] System font discovery for TinySkia (platform-specific font enumeration).
 - [ ] Glyph bitmap caching for TinySkia performance optimization.

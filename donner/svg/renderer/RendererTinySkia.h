@@ -27,6 +27,8 @@ namespace donner::svg {
 
 class FontManager;
 class FontHandle;
+class FontVariationSettings;
+class TextEngine;
 struct TextRun;
 
 /**
@@ -578,7 +580,8 @@ private:
   void compositeDeviceFilter(SurfaceFrame& frame);
   tiny_skia::Pixmap extractFilterViewport(const SurfaceFrame& frame, int width, int height);
   bool admitTextGlyphBatch(const std::vector<TextRun>& runs, bool stroked);
-  bool admitGlyphPredecode(const FontManager& fontManager, FontHandle font, int glyphIndex,
+  bool admitGlyphPredecode(const TextEngine& textEngine, const FontManager& fontManager,
+                           FontHandle font, int glyphIndex, const FontVariationSettings& variations,
                            bool warped, bool& hasComplexity);
   bool admitPlacedGlyph(bool hasPredecodeComplexity, const Path& path);
   [[nodiscard]] std::optional<tiny_skia::Paint> makeFillPaint(const Box2d& bounds);

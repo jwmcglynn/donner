@@ -3548,13 +3548,15 @@ bool RendererTinySkia::admitTextGlyphBatch(const std::vector<TextRun>& runs, boo
   return true;
 }
 
-bool RendererTinySkia::admitGlyphPredecode(const FontManager& fontManager, FontHandle font,
-                                           int glyphIndex, bool warped, bool& hasComplexity) {
+bool RendererTinySkia::admitGlyphPredecode(const TextEngine& textEngine,
+                                           const FontManager& fontManager, FontHandle font,
+                                           int glyphIndex, const FontVariationSettings& variations,
+                                           bool warped, bool& hasComplexity) {
   if (drawBudget_->rejected()) {
     return false;
   }
   const std::optional<FontManager::GlyphOutlineComplexity> complexity =
-      fontManager.glyphOutlineComplexity(font, glyphIndex);
+      textEngine.glyphOutlineComplexity(font, glyphIndex, variations);
   hasComplexity = complexity.has_value();
   if (complexity.has_value()) {
     const std::optional<RendererTextMaterializationBudget::Cost> cost =
@@ -3932,7 +3934,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       Path glyphPath;
       if (!face.bitmapOnly) {
         bool hasComplexity = false;
-        if (!admitGlyphPredecode(fontManager, face.font, glyph.glyphIndex,
+        if (!admitGlyphPredecode(textEngine, fontManager, face.font, glyph.glyphIndex,
+                                 run.fontVariationSettings,
                                  static_cast<bool>(run.stretchedTextPath), hasComplexity)) {
           drawBudget_->reject();
           return;
