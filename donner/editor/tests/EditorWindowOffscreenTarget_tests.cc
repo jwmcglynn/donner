@@ -22,7 +22,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
+#include "donner/base/tests/EnvironmentCapabilityGate.h"
 #include "donner/editor/gui/EditorWindow.h"
 
 #if defined(DONNER_EDITOR_WGPU)
@@ -88,6 +90,12 @@ TEST(EditorWindowOffscreenTargetTest, HiddenWindowsKeepTheirRequestedSize) {
   {
     EditorWindow first = openHidden(kFirstRequested);
 #if defined(__linux__)
+    // The TinySkia editor draws its windows with OpenGL, also hidden ones. A machine without a
+    // software OpenGL driver cannot open one; the Geode variant needs no OpenGL and still runs.
+    DONNER_REQUIRE_ENVIRONMENT_CAPABILITY(
+        first.glUnavailable() ? std::string("the hidden editor window got no OpenGL context")
+                              : std::string(),
+        "OpenGL");
     ASSERT_TRUE(first.valid());
 #else
     if (!first.valid()) {
