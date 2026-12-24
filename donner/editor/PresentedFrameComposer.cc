@@ -250,4 +250,18 @@ std::vector<Box2d> SubtractPresentedTileBoundsFromClip(const Box2d& clipRect,
   return remaining;
 }
 
+PresentedOverviewSplit SplitClipForOverview(const Box2d& clipRect, const Box2d& activeRasterRect) {
+  const Box2d wholePixels(
+      Vector2d(std::ceil(activeRasterRect.topLeft.x), std::ceil(activeRasterRect.topLeft.y)),
+      Vector2d(std::floor(activeRasterRect.bottomRight.x),
+               std::floor(activeRasterRect.bottomRight.y)));
+  const std::optional<Box2d> activeClip =
+      IsValidBox(wholePixels) ? IntersectBoxes(clipRect, wholePixels) : std::nullopt;
+  if (!activeClip.has_value()) {
+    return {.activeClip = Box2d::CreateEmpty(clipRect.topLeft), .overviewClips = {clipRect}};
+  }
+  return {.activeClip = *activeClip,
+          .overviewClips = SubtractPresentedTileBoundsFromClip(clipRect, {&*activeClip, 1})};
+}
+
 }  // namespace donner::editor

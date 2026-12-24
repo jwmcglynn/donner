@@ -1,5 +1,6 @@
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/tests/TestTempDir.h"
@@ -200,7 +202,8 @@ svg::RendererBitmap CapturePresenterFrame(
     std::optional<SelectTool::ActiveDragPreview> activePreview = std::nullopt,
     std::optional<SelectTool::ActiveDragPreview> displayedPreview = std::nullopt,
     bool documentPresentedDirectly = false, bool compositorTileOverlay = false,
-    std::optional<double> liveZoomAheadOfPresentation = std::nullopt) {
+    std::optional<double> liveZoomAheadOfPresentation = std::nullopt,
+    const Vector2d& pan = Vector2d::Zero()) {
   ViewportState viewport;
   viewport.paneOrigin = Vector2d(0.0, 0.0);
   viewport.paneSize = Vector2d(kLogicalWidth, kLogicalHeight);
@@ -209,7 +212,7 @@ svg::RendererBitmap CapturePresenterFrame(
   viewport.devicePixelRatio = 1.0;
   viewport.zoom = 1.0;
   viewport.panDocPoint = Vector2d(0.0, 0.0);
-  viewport.panScreenPoint = Vector2d(0.0, 0.0);
+  viewport.panScreenPoint = pan;
 
   FrameHistory frameHistory;
   frameHistory.push(1000.0f / 60.0f);
@@ -1033,6 +1036,87 @@ TEST(RenderPanePresenterVisualReproTest, OverviewInfillDoesNotBleedThroughOldDra
   EXPECT_THAT(oldLeftEdge, Rgba(Lt(100), Lt(100), Lt(100), Eq(255)))
       << "Overview infill must not redraw stale drag-target pixels at the old background "
          "position while the active tile is presented at the live drag position.";
+}
+
+/// The presented picture of an active tile in \p activeRect and an overview of the whole document.
+svg::RendererBitmap CaptureActiveBesideOverview(gui::EditorWindow* window, const Box2d& activeRect,
+                                                std::uint8_t alpha, const Vector2d& pan) {
+  RenderResult::CompositedPreview overview;
+  overview.tiles.push_back(MakeTile("overview", RenderResult::CompositedTile::Kind::Segment,
+                                    entt::null, Vector2d::Zero(),
+                                    Vector2d(kLogicalWidth, kLogicalHeight), {224, 67, 57, alpha},
+                                    /*isDragTarget=*/false));
+  RenderResult::CompositedPreview active;
+  active.tiles.push_back(MakeTile("active", RenderResult::CompositedTile::Kind::Segment, entt::null,
+                                  activeRect.topLeft, activeRect.size(), {33, 150, 243, alpha},
+                                  /*isDragTarget=*/false));
+  EditorRasterViewport activeRaster = RasterViewportForTest(/*viewportBounded=*/true);
+  activeRaster.documentRect = activeRect;
+  activeRaster.outputSizePx = active.tiles.front().bitmapDimsPx;
+
+  GlTextureCache textures(PresentationDevice(*window));
+  textures.initialize();
+  textures.uploadCompositedOverview(overview, RasterViewportForTest(/*viewportBounded=*/false));
+  textures.uploadComposited(active, activeRaster);
+  return CapturePresenterFrame(window, &textures, entt::null, std::nullopt, std::nullopt,
+                               /*documentPresentedDirectly=*/false,
+                               /*compositorTileOverlay=*/false,
+                               /*liveZoomAheadOfPresentation=*/std::nullopt, pan);
+}
+
+TEST(RenderPanePresenterVisualReproTest, OverviewFillsUpToTheActiveTileWithoutASeam) {
+  gui::EditorWindow window(gui::EditorWindowOptions{
+      .title = "Overview Beside Active Tile",
+      .initialWidth = kLogicalWidth,
+      .initialHeight = kLogicalHeight,
+      .visible = false,
+      .offscreen = true,
+      .offscreenContentScale = 1.0,
+      .clearColor = {0.08f, 0.09f, 0.10f, 1.0f},
+      .enableFramebufferReadback = true,
+  });
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+
+  const Box2d document = Box2d::FromXYWH(0.0, 0.0, kLogicalWidth, kLogicalHeight);
+  const Box2d activeRect = Box2d::FromXYWH(40.0, 30.0, 160.0, 110.0);
+  // Outside the pane on the right, so that this picture shows the overview alone.
+  const Box2d unseenRect = Box2d::FromXYWH(kLogicalWidth, 0.0, 10.0, 10.0);
+  for (const std::uint8_t alpha : {255, 128}) {
+    for (const Vector2d& pan : {Vector2d(0.0, 0.0), Vector2d(0.25, 0.25), Vector2d(-0.25, 0.75)}) {
+      SCOPED_TRACE(testing::Message() << "alpha " << int{alpha} << ", pan " << pan);
+      const svg::RendererBitmap activeOnly =
+          CaptureActiveBesideOverview(&window, document, alpha, pan);
+      const svg::RendererBitmap overviewOnly =
+          CaptureActiveBesideOverview(&window, unseenRect, alpha, pan);
+      const svg::RendererBitmap both = CaptureActiveBesideOverview(&window, activeRect, alpha, pan);
+      ASSERT_THAT(both.dimensions, Eq(Vector2i(kLogicalWidth, kLogicalHeight)));
+      ASSERT_THAT(activeOnly.dimensions, Eq(both.dimensions));
+      ASSERT_THAT(overviewOnly.dimensions, Eq(both.dimensions));
+
+      // The whole pixels of the active tile match the first picture, and all others the second.
+      const Box2d active(activeRect.topLeft + pan, activeRect.bottomRight + pan);
+      std::vector<Vector2i> wrongPixels;
+      for (int y = 0; y < kLogicalHeight; ++y) {
+        for (int x = 0; x < kLogicalWidth; ++x) {
+          const bool inActive =
+              active.contains(Vector2d(x, y)) && active.contains(Vector2d(x + 1, y + 1));
+          const auto expected = PixelAtLogical(inActive ? activeOnly : overviewOnly, x, y);
+          const auto actual = PixelAtLogical(both, x, y);
+          const bool same = std::ranges::equal(expected, actual, [](int lhs, int rhs) {
+            return std::abs(lhs - rhs) <= 1;  // Rounding of the blend.
+          });
+          if (!same) {
+            wrongPixels.push_back(Vector2i(x, y));
+          }
+        }
+      }
+      EXPECT_THAT(wrongPixels, testing::IsEmpty());
+      EXPECT_THAT(PixelAtLogical(activeOnly, 100, 80),
+                  testing::Ne(PixelAtLogical(overviewOnly, 100, 80)));
+    }
+  }
 }
 
 TEST(RenderPanePresenterVisualReproTest, RotatedDragTileUsesItsQuadInsteadOfAxisAlignedBounds) {

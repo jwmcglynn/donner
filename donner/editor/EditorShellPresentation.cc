@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -40,14 +41,6 @@ PresentedFrameTileGeometry PresentedGeometryFromTileView(const GlTextureCache::T
 #ifdef DONNER_EDITOR_WGPU
 
 namespace {
-
-Box2d PresentedTileQuadBounds(const PresentedTileQuad& tileQuad) {
-  Box2d bounds = Box2d::CreateEmpty(tileQuad.topLeft);
-  bounds.addPoint(tileQuad.topRight);
-  bounds.addPoint(tileQuad.bottomRight);
-  bounds.addPoint(tileQuad.bottomLeft);
-  return bounds;
-}
 
 /// The smallest box on whole pixels that holds \p box. The checkerboard rounds the same way, so a
 /// clip rounded like this lets none of it show through at the edges.
@@ -138,20 +131,17 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     return true;
   };
 
+  std::span<const GlTextureCache::TileView> activeTiles = tiles;
+  std::optional<svg::ResolvedClip> activeClip;
   if (!overviewTiles.empty()) {
     const auto overviewStart = std::chrono::steady_clock::now();
-    std::vector<Box2d> activeTileBounds;
-    activeTileBounds.reserve(tiles.size());
-    for (const GlTextureCache::TileView& tile : tiles) {
-      const std::optional<PresentedTileQuad> tileQuad = computeTileQuad(tile);
-      if (tileQuad.has_value()) {
-        activeTileBounds.push_back(PresentedTileQuadBounds(*tileQuad));
-      }
+    const PresentedOverviewSplit split = SplitClipForOverview(
+        framebufferClipRect, framebufferFromDocument.transformBox(frame.rasterDocumentRect()));
+    activeClip.emplace().clipRect = split.activeClip;
+    if (split.activeClip.width() <= 0.0 || split.activeClip.height() <= 0.0) {
+      activeTiles = {};
     }
-
-    const std::vector<Box2d> overviewClipRects =
-        SubtractPresentedTileBoundsFromClip(framebufferClipRect, activeTileBounds);
-    for (const Box2d& overviewClipRect : overviewClipRects) {
+    for (const Box2d& overviewClipRect : split.overviewClips) {
       svg::ResolvedClip overviewClip;
       overviewClip.clipRect = overviewClipRect;
       // pushClip composes the rect with the CURRENT transform, and drawTile
@@ -172,8 +162,14 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     cost.overviewTilesMs = ElapsedMs(overviewStart);
   }
   const auto activeTilesStart = std::chrono::steady_clock::now();
+  if (activeClip.has_value()) {
+    // The last overview tile left its texture transform active, and the clip is in framebuffer
+    // pixels.
+    renderer.setTransform(Transform2d());
+    renderer.pushClip(*activeClip);
+  }
   bool replacementPaintDrawn = false;
-  for (const GlTextureCache::TileView& tile : tiles) {
+  for (const GlTextureCache::TileView& tile : activeTiles) {
     if (frame.replacementPaint().has_value() &&
         tile.layerEntity == frame.replacementPaint()->livePathPreview->entity) {
       if (!replacementPaintDrawn) {
@@ -187,6 +183,9 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     if (drawTile(tile)) {
       ++cost.activeTileDrawCount;
     }
+  }
+  if (activeClip.has_value()) {
+    renderer.popClip();
   }
   cost.activeTilesMs = ElapsedMs(activeTilesStart);
 

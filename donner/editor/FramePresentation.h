@@ -120,10 +120,11 @@ public:
   /// Select the exact raster source against which selection geometry may be recaptured.
   /// @param resources Complete active/overview resource manifest.
   /// @param input Camera intent used by Build for the same frame.
+  /// @param previous Prior frame passed to Build, whose moved objects can require the overview.
   /// @return Selected immutable capture, or null if no complete source covers this camera.
   [[nodiscard]] static std::shared_ptr<const CapturedPresentation> CaptureForFrame(
       const std::shared_ptr<const GlTextureCache::PresentationResources>& resources,
-      const FramePresentationInput& input);
+      const FramePresentationInput& input, const FramePresentation* previous = nullptr);
 
   /// Whether active raster coverage contains every visible artboard point in this pane.
   /// @param coverage Active raster extent and whether it is viewport-bounded.
@@ -158,7 +159,8 @@ public:
   [[nodiscard]] const PresentationInputIdentity& inputIdentity() const UTILS_LIFETIME_BOUND {
     return inputIdentity_;
   }
-  /// Whether the frame selected the retained overview raster family.
+  /// Whether the frame shows only the retained overview raster family. False when the overview just
+  /// fills in beside the active tiles; see \ref overviewTiles.
   [[nodiscard]] bool usesOverviewRaster() const { return useOverview_; }
   /// Author-space coverage of the raster family chosen for this immutable frame.
   [[nodiscard]] Box2d rasterDocumentRect() const {
@@ -199,7 +201,9 @@ public:
   [[nodiscard]] const std::vector<GlTextureCache::TileView>& tiles() const UTILS_LIFETIME_BOUND {
     return tiles_;
   }
-  /// Compatible overview geometry; it never supplies a different selected-object pose.
+  /// Overview tiles that fill the part of the pane outside \ref rasterDocumentRect. Empty when the
+  /// active tiles cover the pane, and when \ref tiles holds the overview itself. They show the same
+  /// scene as the active tiles, so they never supply a different selected-object pose.
   [[nodiscard]] const std::vector<GlTextureCache::TileView>& overviewTiles() const
       UTILS_LIFETIME_BOUND {
     return overviewTiles_;
@@ -245,7 +249,7 @@ public:
 
 private:
   FramePresentation() = default;
-  void initialize(const FramePresentationInput& input, bool useOverview);
+  void initialize(const FramePresentationInput& input, bool useOverview, bool overviewBeside);
   bool retainDisplayedPoses(const FramePresentation* previous);
   bool chosenPosesHaveCoverage(const FramePresentationInput& input) const;
   void applyPointerIntent(const FramePresentationInput& input);
