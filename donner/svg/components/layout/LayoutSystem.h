@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
@@ -374,6 +375,17 @@ public:
                                          EntityHandle useEntity, Entity symbolEntity,
                                          ShadowBranchType branchType,
                                          ParseWarningSink& warningSink);
+
+  /**
+   * Sizes the elements of a shadow tree that is created after layout, such as the `<svg>`,
+   * `<symbol>` and `<image>` copies in it. Their styles must be computed first.
+   *
+   * @param registry ECS registry.
+   * @param shadowEntities Entities of the shadow tree, parents before children.
+   * @param warningSink Output vector of parse errors, if any.
+   */
+  void sizeShadowTree(Registry& registry, std::span<const Entity> shadowEntities,
+                      ParseWarningSink& warningSink);
 
   /**
    * Creates a \ref ComputedSizedElementComponent for the linked entity, using precomputed style

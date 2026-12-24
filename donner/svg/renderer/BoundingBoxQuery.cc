@@ -520,27 +520,9 @@ private:
       }
       const std::vector<Entity>& instance = shadowTree.mainBranch->shadowEntities;
       StyleSystem().computeStylesFor(registry_, instance, warningSink_);
-      for (const Entity entity : instance) {
-        sizeInstancedElement(EntityHandle(registry_, entity));
-      }
+      layout_.sizeShadowTree(registry_, instance, warningSink_);
       shapes_.instantiateShadowComputedPaths(registry_, instance, warningSink_);
     });
-  }
-
-  /// Compute the size of an instanced `svg`, `symbol`, `image` or `foreignObject`.
-  void sizeInstancedElement(EntityHandle element) {
-    const EntityHandle light = LightElement(element);
-    const auto* root = element.try_get<ShadowTreeRootComponent>();
-    if (root && layout_.createShadowSizedElementComponent(
-                    registry_, element.entity(), EntityHandle(registry_, root->sourceEntity),
-                    light.entity(), ShadowBranchType::Main, warningSink_)) {
-      return;
-    }
-    if (light.all_of<SizedElementComponent>()) {
-      layout_.createComputedSizedElementComponentWithStyle(
-          element, StyleSystem().computeStyle(element, warningSink_),
-          LayoutSystem::resolveFontMetrics(registry_, element.entity(), Box2d()), warningSink_);
-    }
   }
 
   /// Enter a marker or clip path; false when it is already being measured (a reference cycle) or

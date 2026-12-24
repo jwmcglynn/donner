@@ -3969,6 +3969,7 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
   const std::span<const Entity> shadowEntities =
       computedShadow.offscreenShadowEntities(maybeIndex.value());
   StyleSystem().computeStylesFor(registry_, shadowEntities, disabledSink);
+  LayoutSystem().sizeShadowTree(registry_, shadowEntities, disabledSink);
   ShapeSystem().instantiateShadowComputedPaths(registry_, shadowEntities, disabledSink);
 
   const Entity shadowRoot = computedShadow.offscreenShadowRoot(maybeIndex.value());
