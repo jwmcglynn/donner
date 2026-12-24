@@ -18,7 +18,7 @@ struct CssSourceReference {
     FragmentUrl,     ///< A document-local URL fragment.
   };
   Kind kind;              ///< Syntactic form of this reference.
-  std::string_view name;  ///< CSS-decoded custom name or fragment ID without '#'.
+  std::string_view name;  ///< Custom name, or id that the URL names (Reference::sameDocumentId).
   SourceRange spelling;   ///< Bytes in the parsed CSS source, before mapping into XML.
 };
 

@@ -69,21 +69,13 @@ bool NamesRemovedId(std::string_view fragment, const IdSet& ids) {
 }
 
 /// Called with each id a reference names. Returns false to stop the walk.
-using FragmentVisitor = std::function<bool(std::string_view fragment)>;
+using FragmentVisitor = std::function<bool(std::string_view id)>;
 
-/// Wrap \p visit so that it gets the id that a URL fragment names.
-FragmentVisitor VisitingFragmentIds(const FragmentVisitor& visit) {
-  return [&visit](std::string_view fragment) {
-    const RcString id = svg::Reference(RcString("#" + std::string(fragment))).decodedFragment();
-    return id.empty() || visit(id);
-  };
-}
-
-/// Visit the fragment of an `href` value that is a same-document reference.
+/// Visit the id that @p reference names in its own document, if it names one.
 /// @return false if @p visit stopped the walk.
-bool VisitHrefFragment(std::string_view value, const FragmentVisitor& visit) {
-  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
-  return trimmed.size() <= 1u || trimmed.front() != '#' || visit(trimmed.substr(1));
+bool VisitReference(const svg::Reference& reference, const FragmentVisitor& visit) {
+  const RcString id = reference.sameDocumentId();
+  return id.empty() || visit(id);
 }
 
 /// Visit the syncbase and event-base element ids of a `begin` or `end` timing list, read with the
@@ -162,10 +154,9 @@ bool VisitAttributeFragments(AttributeReader reader, const xml::XMLQualifiedName
                              std::string_view value, const FragmentVisitor& visit,
                              ScanBudget& budget) {
   switch (reader) {
-    case AttributeReader::Href: return VisitHrefFragment(value, VisitingFragmentIds(visit));
+    case AttributeReader::Href: return VisitReference(RcString(value), visit);
     case AttributeReader::Timing: return VisitTimingFragments(value, visit);
-    case AttributeReader::Css:
-      return VisitCssAttributeFragments(name, value, VisitingFragmentIds(visit), budget);
+    case AttributeReader::Css: return VisitCssAttributeFragments(name, value, visit, budget);
     case AttributeReader::None: return true;
   }
   return true;
@@ -196,17 +187,17 @@ bool VisitElementAttributeFragments(const svg::SVGElement& element, const Fragme
   return true;
 }
 
-/// The fragment of a paint reference, or empty when the paint is not a reference.
+/// The id that a paint reference names, or empty when the paint is not a reference.
 RcString PaintFragment(const std::optional<svg::PaintServer>& paint) {
   if (!paint.has_value() || !paint->is<svg::PaintServer::ElementReference>()) {
     return {};
   }
-  return paint->get<svg::PaintServer::ElementReference>().reference.fragment();
+  return paint->get<svg::PaintServer::ElementReference>().reference.sameDocumentId();
 }
 
-/// The fragment of an optional reference, or empty.
+/// The id that an optional reference names, or empty.
 RcString ReferenceFragment(const std::optional<svg::Reference>& reference) {
-  return reference.has_value() ? reference->fragment() : RcString();
+  return reference.has_value() ? reference->sameDocumentId() : RcString();
 }
 
 /// Visit @p fragment unless it is empty. @return false if @p visit stopped the walk.
@@ -219,7 +210,7 @@ bool VisitNonEmpty(std::string_view fragment, const FragmentVisitor& visit) {
 bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const FragmentVisitor& visit) {
   if (const std::optional<svg::ClipPath> clip = style.clipPath.get(); clip.has_value()) {
     if (const auto* reference = std::get_if<svg::Reference>(&clip->value);
-        reference != nullptr && !VisitNonEmpty(reference->fragment(), visit)) {
+        reference != nullptr && !VisitReference(*reference, visit)) {
       return false;
     }
   }
@@ -229,7 +220,7 @@ bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const Fragme
   for (const svg::FilterEffect& effect :
        style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
     if (const auto* reference = std::get_if<svg::FilterEffect::ElementReference>(&effect.value);
-        reference != nullptr && !VisitNonEmpty(reference->reference.fragment(), visit)) {
+        reference != nullptr && !VisitReference(reference->reference, visit)) {
       return false;
     }
   }
@@ -269,7 +260,7 @@ bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentV
 bool VisitElementFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
                            ScanBudget& budget) {
   return VisitElementAttributeFragments(element, visit, budget) &&
-         VisitComputedStyleFragments(element, VisitingFragmentIds(visit));
+         VisitComputedStyleFragments(element, visit);
 }
 
 /// Push @p element's children onto @p stack.

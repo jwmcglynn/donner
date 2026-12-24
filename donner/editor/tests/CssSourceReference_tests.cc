@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "donner/css/CSS.h"
+#include "donner/css/parser/ValueParser.h"
 
 namespace donner::editor {
 namespace {
@@ -34,6 +35,21 @@ TEST(CssSourceReferences, RetainsSpellingAndVisitsOnlyTheSelectedFallback) {
   EXPECT_THAT(found,
               testing::ElementsAre(Pair("--paint", R"(--p\61 int)"), Pair("fallback", "#fallback"),
                                    Pair("spectrum", R"(#s\70 ectrum)")));
+}
+
+TEST(CssSourceReferences, NamesTheElementThatTheRendererFollows) {
+  constexpr std::string_view source =
+      R"CSS(url(#a%20b) url( "#a%2520b" ) url(' #c ') url(#%00) url(other.svg#d))CSS";
+  std::vector<std::pair<std::string, std::string>> found;
+  EXPECT_TRUE(VisitCssSourceReferences(
+      css::parser::ValueParser::Parse(source), source, [&](const CssSourceReference& ref) {
+        const auto begin = *ref.spelling.start.offset;
+        found.emplace_back(ref.name, source.substr(begin, *ref.spelling.end.offset - begin));
+        return true;
+      }));
+  using Pair = std::pair<std::string, std::string>;
+  EXPECT_THAT(found, testing::ElementsAre(Pair("a b", "#a%20b"), Pair("a%20b", "#a%2520b"),
+                                          Pair("c", "#c")));
 }
 
 }  // namespace

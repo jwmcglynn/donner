@@ -61,6 +61,17 @@ TEST(ElementDependentsTest, PercentEncodedReferencesCount) {
   EXPECT_THAT(DependentsOf(kSvg, {"linearGradient"}), testing::Eq(Complete(2u)));
 }
 
+TEST(ElementDependentsTest, PropertiesThatNameAnotherFileDoNotCount) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="a"/>
+      <rect fill="url(other.svg#a)" marker-start="url(other.svg#a)" width="10" height="10"/>
+      <rect style="filter: url(other.svg#a); mask: url(other.svg#a)" width="10" height="10"/>
+      <rect clip-path="url(other.svg#a)" width="10" height="10"/>
+    </svg>)svg";
+  EXPECT_THAT(DependentsOf(kSvg, {"linearGradient"}), testing::Eq(Complete(0u)));
+}
+
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">
