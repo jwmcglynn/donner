@@ -3721,6 +3721,52 @@ TEST(PathBuilder, ArcToCoincidentEndpoints) {
   EXPECT_EQ(path.verbCount(), 1u);
 }
 
+// An arc that ends where it starts is left out, so after a closepath it does not start a subpath.
+TEST(PathBuilder, ArcToCoincidentEndpointsAfterClosePath) {
+  const auto closed = [] {
+    return PathBuilder().moveTo({50, 50}).lineTo({150, 50}).lineTo({150, 150}).closePath();
+  };
+  const Path withoutArc = closed().build();
+  ASSERT_THAT(withoutArc.vertices(), testing::SizeIs(4));
+
+  for (const Vector2d& radius : {Vector2d(10, 10), Vector2d(0, 10), Vector2d(0, 0)}) {
+    SCOPED_TRACE(testing::PrintToString(radius));
+    const auto withArc = [&] { return closed().arcTo(radius, 0.0, false, true, {50, 50}); };
+
+    const Path path = withArc().build();
+    EXPECT_THAT(path, testing::Eq(withoutArc));
+    EXPECT_THAT(path.vertices(), testing::SizeIs(4));
+
+    // The next command sees the closepath, as if the arc was not there.
+    EXPECT_THAT(withArc().lineTo({50, 180}).build(),
+                testing::Eq(closed().lineTo({50, 180}).build()));
+    EXPECT_THAT(withArc().closePath().build(), testing::Eq(closed().closePath().build()));
+  }
+
+  EXPECT_THAT(PathBuilder().arcTo({10, 10}, 0.0, false, true, {0, 0}).build().commands(),
+              testing::IsEmpty());
+}
+
+// After a closepath an arc starts at the last moveto, not at the last point before the closepath.
+TEST(PathBuilder, ArcToAfterClosePathStartsAtTheLastMoveTo) {
+  const auto closed = [] {
+    return PathBuilder().moveTo({50, 50}).lineTo({150, 50}).lineTo({150, 150}).closePath();
+  };
+  // The second end point is the last point before the closepath.
+  for (const Vector2d& end : {Vector2d(50, 180), Vector2d(150, 150)}) {
+    SCOPED_TRACE(testing::PrintToString(end));
+    EXPECT_THAT(closed().arcTo({0, 10}, 0.0, false, true, end).build(),
+                testing::Eq(closed().lineTo(end).build()));
+
+    const Path arc = closed().arcTo({80, 80}, 0.0, false, true, end).build();
+    const Path arcAfterMoveTo =
+        closed().moveTo({50, 50}).arcTo({80, 80}, 0.0, false, true, end).build();
+    EXPECT_THAT(arc.commands(), testing::ElementsAreArray(arcAfterMoveTo.commands()));
+    EXPECT_THAT(arc.points(), testing::ElementsAreArray(arcAfterMoveTo.points()));
+    EXPECT_THAT(arc.vertices(), testing::SizeIs(5));
+  }
+}
+
 TEST(PathBuilder, ArcToWithRotation) {
   Path path = PathBuilder()
                   .moveTo({10, 0})

@@ -737,7 +737,8 @@ public:
   PathBuilder& curveTo(const Vector2d& c1, const Vector2d& c2, const Vector2d& end);
 
   /**
-   * Elliptical arc from the current point to \p end.
+   * Elliptical arc from the current point to \p end. Directly after \ref closePath, the arc starts
+   * at the last moveTo point.
    *
    * The arc is decomposed into cubic Bézier curves internally.
    *

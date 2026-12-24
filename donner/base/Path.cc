@@ -3865,8 +3865,9 @@ PathBuilder& PathBuilder::curveTo(const Vector2d& c1, const Vector2d& c2, const 
 
 PathBuilder& PathBuilder::arcTo(const Vector2d& radius, double rotationRadians, bool largeArc,
                                 bool sweep, const Vector2d& end) {
-  ensureMoveTo();
-  const Vector2d start = currentPoint();
+  // After a closepath the arc starts at the last moveto, not at the last point. The moveto for a
+  // new subpath is left to lineTo and curveTo, so that an arc that draws nothing adds nothing.
+  const Vector2d start = hasMoveTo_ ? currentPoint() : lastMoveTo_;
   const ArcParameters arc =
       ResolveArcParameters(start, radius, rotationRadians, largeArc, sweep, end);
   if (arc.disposition == ArcDisposition::NoOp) {

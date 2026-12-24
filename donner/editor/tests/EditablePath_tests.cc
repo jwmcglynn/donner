@@ -237,6 +237,11 @@ TEST(EditablePathTest, EditingAnAnchorKeepsTheNumberOfVerticesAfterClose) {
   }
 }
 
+TEST(EditablePathTest, ArcToItsOwnStartAfterCloseAddsNothing) {
+  EXPECT_THAT(RoundTrip("M 50 50 L 150 50 L 150 150 Z A 10 10 0 0 1 50 50"),
+              Eq("M 50 50 L 150 50 L 150 150 Z"));
+}
+
 TEST(EditablePathTest, SubpathAfterCloseGetsAMoveToOnlyWhenItNeedsOne) {
   const auto edited = [](auto&& edit) {
     EditablePath path;
