@@ -103,7 +103,8 @@ public:
 
   /**
    * Get the viewBox around the current entity, for lengths that do not refer to a `viewBox` of the
-   * entity itself, such as the tile of a `<pattern>`.
+   * entity itself, such as the tile of a `<pattern>`. For a `<pattern>` this is the one around its
+   * definition, not around the element that it paints.
    *
    * @param entity Current entity.
    */
