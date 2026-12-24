@@ -13080,6 +13080,50 @@ TEST(EditorShellTest, CompactUndoRedoButtonsDriveDocumentHistory) {
   EXPECT_FALSE(EditorShellTestAccess::App(shell).canRedo());
 }
 
+TEST(EditorShellTest, RefusedPasteAfterCutShowsTheReason) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  EditorShell shell(window, OptionsWithSource(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+  <rect id="target" fill="url(#gone) red" width="40" height="24"/>
+</svg>
+)svg",
+                                              "missing.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  EditorShellTestAccess::CutSelectedShapesToClipboard(shell);
+  ASSERT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+  EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/false);
+  EXPECT_FALSE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(0.0f));
+
+  // The window gets its final size in the second frame.
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  const ImGuiWindow* message = ImGui::FindWindowByName("Paste Failed");
+  ASSERT_THAT(message, testing::NotNull());
+  EXPECT_TRUE(message->Active);
+
+  ClickAt(window, shell,
+          ImVec2(message->Pos.x + message->WindowPadding.x + 8.0f,
+                 message->Pos.y + message->Size.y - message->WindowPadding.y - 8.0f));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(message->Active);
+
+  app.undo();
+  std::ignore = app.flushFrame();
+  EXPECT_THAT(app.document().document().querySelector("#target"), testing::Ne(std::nullopt));
+}
+
 TEST(EditorShellTest, DeferredHistoryPreservesRepeatedCommands) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
