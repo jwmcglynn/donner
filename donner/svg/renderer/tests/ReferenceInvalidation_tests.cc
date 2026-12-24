@@ -29,6 +29,7 @@
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/IdComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -219,6 +220,14 @@ private:
   };
   std::optional<SourceEdit> undo_;
 };
+
+TEST(ReferenceInvalidationDeathTest, IdsDoNotChangeInPlace) {
+  SVGDocument document = instantiateSubtree(R"(<rect id="a"/>)", {}, kCanvasSize);
+  const Entity entity = EntityOf(document, "#a");
+  EXPECT_DEATH_IF_SUPPORTED(
+      document.unsafeRegistry().emplace_or_replace<IdComponent>(entity, RcString("b")),
+      "emplace a new one to change an ID");
+}
 
 TEST(ReferenceInvalidationTest, IdLookupsMatchTheDocumentAfterRandomEdits) {
   RandomIdEdits edits;
