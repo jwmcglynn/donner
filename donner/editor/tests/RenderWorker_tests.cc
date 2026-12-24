@@ -1,6 +1,7 @@
 #include "donner/editor/RenderWorker.h"
 
 #include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
 
 #include <algorithm>
 #include <array>
@@ -551,13 +552,22 @@ TEST_P(RenderWorkerModeTest, EmptyDragStepWithoutMainComposeDoesNotUseTheOldMain
     SetGraphicsElementTranslation(target, Vector2d(x, 0.0));
     return worker.renderDrag(target.entity(), x, capture);
   };
-  const auto paintsPixels = [](const RenderResult& result) {
-    return std::ranges::any_of(result.bitmap.pixels, [](std::uint8_t value) { return value != 0; });
-  };
   ASSERT_THAT(dragTo(0.0, false), PresentsTilesWithPixels());
   const RenderResult visible = dragTo(0.0, true);
   ASSERT_THAT(visible, PresentsTilesWithPixels());
-  ASSERT_TRUE(paintsPixels(visible));
+  ASSERT_THAT(visible.bitmap.dimensions, ::testing::Eq(Vector2i(64, 64)));
+  svg::RendererBitmap transparent = visible.bitmap;
+  std::ranges::fill(transparent.pixels, std::uint8_t{0});
+  int visiblePixels = -1;
+  {
+    // The main frame holds the artwork, so this comparison is expected to fail.
+    ::testing::TestPartResultArray differences;
+    ::testing::ScopedFakeTestPartResultReporter capture(
+        ::testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+    tests::CompareBitmapToBitmap(visible.bitmap, transparent, "drag_capture_with_artwork",
+                                 tests::PixelmatchIdentityParams(), &visiblePixels);
+  }
+  ASSERT_GT(visiblePixels, 0);
 
   const RenderResult empty = dragTo(5000.0, false);
   ASSERT_THAT(empty, PresentsEmptyFrame());
@@ -567,8 +577,8 @@ TEST_P(RenderWorkerModeTest, EmptyDragStepWithoutMainComposeDoesNotUseTheOldMain
   const RenderResult captured = dragTo(5000.0, true);
   ASSERT_THAT(captured, PresentsEmptyFrame());
   EXPECT_EQ(captured.compositorFrameStats.mainComposeCount, 1);
-  EXPECT_FALSE(captured.bitmap.empty());
-  EXPECT_FALSE(paintsPixels(captured));
+  tests::CompareBitmapToBitmap(captured.bitmap, transparent, "drag_capture_without_artwork",
+                               tests::PixelmatchIdentityParams());
 }
 
 TEST_P(RenderWorkerModeTest, SelectedGroupWithoutChildrenIsACompleteFrameWithoutTiles) {

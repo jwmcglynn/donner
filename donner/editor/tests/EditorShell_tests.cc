@@ -8,6 +8,7 @@
 
 #include <GLFW/glfw3.h>
 #include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -4124,7 +4126,8 @@ protected:
     replaceSource(kNoRendering, kVisible);
     settle();
     shown_ = documentPixels();
-    ASSERT_NE(shown_.pixels, blank_.pixels) << "the rectangle must be on screen first";
+    // The rectangle must be on screen first.
+    ASSERT_NO_FATAL_FAILURE(assertDiffers(shown_, blank_, "shown_vs_blank"));
   }
 
   RenderCoordinator& coordinator() { return EditorShellTestAccess::Coordinator(*shell_); }
@@ -4163,6 +4166,23 @@ protected:
                             Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
   }
 
+  /// Requires the identity comparison of two comparable bitmaps to report different pixels. The
+  /// count stays -1, which fails, for empty bitmaps and for bitmaps of different sizes.
+  static void assertDiffers(const svg::RendererBitmap& actual, const svg::RendererBitmap& other,
+                            std::string_view label) {
+    int mismatchedPixels = -1;
+    testing::TestPartResultArray differences;
+    {
+      testing::ScopedFakeTestPartResultReporter capture(
+          testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+      tests::CompareBitmapToBitmap(actual, other, label, tests::PixelmatchIdentityParams(),
+                                   &mismatchedPixels);
+    }
+    ASSERT_GT(mismatchedPixels, 0)
+        << label << ": the bitmaps must differ. "
+        << (differences.size() > 0 ? differences.GetTestPartResult(0).message() : "");
+  }
+
   void expectPresented(const svg::RendererBitmap& expected, std::string_view label) {
     SCOPED_TRACE(label);
     tests::CompareBitmapToBitmap(documentPixels(), expected, label,
@@ -4174,7 +4194,7 @@ protected:
   /// The presented frame is final: no result counted as a failure, and no later render follows.
   void expectNoRetries() {
     EXPECT_EQ(coordinator().nothingToPresentResultTotalForDiagnostics(), 0u);
-    EXPECT_EQ(coordinator().nextNothingToPresentRetryWakeSeconds(), std::nullopt);
+    EXPECT_THAT(coordinator().nextNothingToPresentRetryWakeSeconds(), testing::Eq(std::nullopt));
     int posted = 0;
     const auto countPosts = [&] {
       for (int frame = 0; frame < 3; ++frame) {
@@ -4345,7 +4365,8 @@ TEST_P(EditorShellLayeredEmptyFrameTest, ZoomedViewWithoutArtworkPresentsItsPage
 
   ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="10" y="12")", R"(x="70" y="50")"));
   settle();
-  EXPECT_NE(visiblePixels().pixels, page.pixels) << "the rectangle must enter the view";
+  // The rectangle must enter the view.
+  ASSERT_NO_FATAL_FAILURE(assertDiffers(visiblePixels(), page, "view_with_artwork_vs_page"));
 
   ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="70" y="50")", R"(x="10" y="12")"));
   settle();
@@ -4430,7 +4451,8 @@ TEST_F(EditorShellEmptyFrameTest, DragOffTheCanvasAndBackFollowsThePointer) {
   ASSERT_NO_FATAL_FAILURE(dragTo(Vector2d(40.0, 60.0)));
   ASSERT_TRUE(EditorShellTestAccess::SelectToolIsDragging(*shell_));
   ASSERT_NO_FATAL_FAILURE(dragTo(kAway));
-  EXPECT_NE(rectangleStrip(heldCapture(kAway)).pixels, shownStrip.pixels) << "held off the canvas";
+  ASSERT_NO_FATAL_FAILURE(
+      assertDiffers(rectangleStrip(heldCapture(kAway)), shownStrip, "held_off_canvas_vs_shown"));
   ASSERT_NO_FATAL_FAILURE(dragTo(kGrab));
   tests::CompareBitmapToBitmap(rectangleStrip(heldCapture(kGrab)), shownStrip, "held_on_canvas",
                                tests::PixelmatchIdentityParams());
@@ -4464,7 +4486,7 @@ TEST_F(EditorShellEmptyFrameTest, AnimationThatLeavesAndReturnsPresentsEachPose)
   };
   ASSERT_NO_FATAL_FAILURE(seek(0.5));
   const svg::RendererBitmap onCanvas = documentPixels();
-  ASSERT_NE(onCanvas.pixels, blank_.pixels);
+  ASSERT_NO_FATAL_FAILURE(assertDiffers(onCanvas, blank_, "animated_on_canvas_vs_blank"));
   ASSERT_NO_FATAL_FAILURE(seek(1.5));
   expectPresented(blank_, "animated_away");
   ASSERT_NO_FATAL_FAILURE(seek(2.5));
