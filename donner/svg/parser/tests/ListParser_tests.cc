@@ -17,7 +17,9 @@ using testing::IsEmpty;
 std::vector<std::string> ParseToList(std::string_view str) {
   std::vector<std::string> result;
   std::optional<ParseDiagnostic> error =
-      ListParser::Parse(str, [&](std::string_view item) { result.emplace_back(item); });
+      ListParser::Parse(str, [&](const css::ComponentValue& /*item*/, std::string_view source) {
+        result.emplace_back(source);
+      });
   EXPECT_FALSE(error.has_value()) << "Parsing failed unexpectedly for '" << str
                                   << "': " << error.value_or(ParseDiagnostic{});
   return result;
@@ -28,9 +30,10 @@ void ExpectParseFailure(std::string_view str,
                         std::optional<std::string_view> expectedReason = std::nullopt,
                         std::optional<size_t> expectedOffset = std::nullopt) {
   std::vector<std::string> result;
-  std::optional<ParseDiagnostic> error = ListParser::Parse(str, [&](std::string_view item) {
-    result.emplace_back(item);  // Collect items even on failure for debugging
-  });
+  std::optional<ParseDiagnostic> error =
+      ListParser::Parse(str, [&](const css::ComponentValue& /*item*/, std::string_view source) {
+        result.emplace_back(source);  // Collect items even on failure for debugging
+      });
   EXPECT_TRUE(error.has_value()) << "Parsing succeeded unexpectedly for: " << str;
   if (error.has_value()) {
     if (expectedReason) {
@@ -74,10 +77,10 @@ TEST(ListParser, SeparatorsDoNotDependOnLocale) {
 }
 
 // Items are separated by CSS whitespace (space, tab, line feed, carriage return, form feed) and
-// commas, as in the SVG 2 value syntax of the text positioning attributes; a vertical tab is part
-// of an item.
+// commas, as in the SVG 2 value syntax of the text positioning attributes. A vertical tab is an
+// item of its own, which no caller accepts.
 TEST(ListParser, VerticalTabDoesNotSeparate) {
-  EXPECT_THAT(ParseToList("a\vb c"), ElementsAre("a\vb", "c"));
+  EXPECT_THAT(ParseToList("a\vb c"), ElementsAre("a", "\v", "b", "c"));
   EXPECT_THAT(ParseToList("a\fb\rc"), ElementsAre("a", "b", "c"));
 }
 
@@ -104,7 +107,34 @@ TEST(ListParser, ParenthesesKeepAnItemTogether) {
   EXPECT_THAT(ParseToList("max(1, (2 + 3)),4"), ElementsAre("max(1, (2 + 3))", "4"));
   EXPECT_THAT(ParseToList("calc(1)calc(2)3"), ElementsAre("calc(1)", "calc(2)", "3"));
   EXPECT_THAT(ParseToList("calc(1 + 2"), ElementsAre("calc(1 + 2"));
-  EXPECT_THAT(ParseToList("1) 2"), ElementsAre("1)", "2"));
+  EXPECT_THAT(ParseToList("1) 2"), ElementsAre("1", ")", "2"));
+}
+
+// Items are CSS component values, which need no separator when they cannot be one token.
+TEST(ListParser, ItemsThatTouch) {
+  EXPECT_THAT(ParseToList("30 10-5"), ElementsAre("30", "10", "-5"));
+  EXPECT_THAT(ParseToList("10px+5"), ElementsAre("10px", "+5"));
+  EXPECT_THAT(ParseToList("1.5.5"), ElementsAre("1.5", ".5"));
+  EXPECT_THAT(ParseToList("1e3-5"), ElementsAre("1e3", "-5"));
+  EXPECT_THAT(ParseToList("10%5"), ElementsAre("10%", "5"));
+  EXPECT_THAT(ParseToList("10--5"), ElementsAre("10--5"));
+  EXPECT_THAT(ParseToList("10px-5"), ElementsAre("10px-5"));
+}
+
+TEST(ListParser, Comments) {
+  EXPECT_THAT(ParseToList("1/* , */2 /**/"), ElementsAre("1", "2"));
+  EXPECT_THAT(ParseToList("calc(1px /* ) */ + 2px) 3"),
+              ElementsAre("calc(1px /* ) */ + 2px)", "3"));
+}
+
+// A list can be longer than the number of component values that one CSS value may have.
+TEST(ListParser, ItemLimit) {
+  std::string list;
+  for (size_t i = 0; i < ListParser::kMaximumItems; ++i) {
+    list += "1 ";
+  }
+  EXPECT_THAT(ParseToList(list), testing::SizeIs(ListParser::kMaximumItems));
+  ExpectParseFailure(list + "1", "List item limit exceeded", list.size());
 }
 
 TEST(ListParser, InvalidSyntax) {

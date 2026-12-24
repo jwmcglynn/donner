@@ -1,37 +1,39 @@
 #pragma once
+/// @file
 
-#include <cassert>   // For assert
-#include <concepts>  // For std::invocable
+#include <concepts>
+#include <cstddef>
 #include <optional>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 #include "donner/base/ParseDiagnostic.h"
+#include "donner/css/ComponentValue.h"
+#include "donner/css/parser/details/ComponentValueParser.h"
+#include "donner/css/parser/details/Tokenizer.h"
 
 namespace donner::svg::parser {
 
 /**
- * Concept requiring a type to be invocable with a \c std::string_view and return void.
- * Used to constrain the callback function for ListParser.
+ * Concept requiring a type to be invocable with a \ref css::ComponentValue and its source text, and
+ * return void. Used to constrain the callback function for ListParser.
  */
 template <typename F>
-concept ListParserItemCallback = std::invocable<F, std::string_view> &&
-                                 std::same_as<std::invoke_result_t<F, std::string_view>, void>;
+concept ListParserItemCallback =
+    std::invocable<F, const css::ComponentValue&, std::string_view> &&
+    std::same_as<std::invoke_result_t<F, const css::ComponentValue&, std::string_view>, void>;
 
 /**
- * Parses a list of values conforming to the SVG comma-or-space list syntax.
+ * Parses an attribute whose SVG 2 grammar is a CSS list such as `[ <number>+ ]#`: items separated
+ * by a comma, whitespace, or both. It calls a provided function for each item found in the list.
  *
- * This parser adheres to the rules for SVG lists, which allow items to be
- * separated by commas, whitespace, or a mix of both. It calls a provided
- * function for each individual item found in the list.
+ * An item is one CSS component value (https://www.w3.org/TR/css-syntax-3/#component-value), so:
+ * - A function such as `calc(1px + 2px)` is one item.
+ * - Items need no separator when CSS reads them as separate tokens, as in `10-5`.
+ * - Comments are ignored.
  *
- * Grammar allows:
- * - `item1, item2 item3 , item4`
- * - Whitespace around commas is ignored.
- * - Commas and whitespace inside parentheses belong to the item, as in `calc(1px + 2px)`. The
- *   closing parenthesis ends the item.
- * - Multiple spaces between items are ignored.
- *
- * Invalid syntax (returns false):
+ * Invalid syntax (returns an error):
  * - Empty items (e.g., `item1,,item2`)
  * - Trailing commas (e.g., `item1, item2,`)
  * - Leading commas (e.g., `, item1`)
@@ -39,10 +41,11 @@ concept ListParserItemCallback = std::invocable<F, std::string_view> &&
  * Example Usage:
  * ```cpp
  * std::vector<std::string_view> items;
- * bool success = ListParser::Parse("item1 item2, item3", [&](std::string_view item) {
- *   items.push_back(item);
- * });
- * // success will be true, items will contain {"item1", "item2", "item3"}
+ * const auto error = ListParser::Parse(
+ *     "item1 item2, item3", [&](const css::ComponentValue& item, std::string_view source) {
+ *       items.push_back(source);
+ *     });
+ * // error will be std::nullopt, items will contain {"item1", "item2", "item3"}
  * ```
  */
 class ListParser {
@@ -51,118 +54,57 @@ public:
   static constexpr size_t kMaximumItems = 16 * 1024;
 
   /**
-   * Parses the SVG comma-or-space separated list from the given \c std::string_view.
+   * Parses the comma-or-space separated list from the given \c std::string_view.
    *
    * @tparam Fn Type of the function to call for each list item, with signature
-   * `void(std::string_view)`.
+   * `void(const css::ComponentValue&, std::string_view)`.
    * @param value The string_view containing the list to parse.
-   * @param fn The function to call for each parsed item.
+   * @param fn The function to call for each parsed item, with the item and its text in \p value.
    * @return std::nullopt on success, or a ParseDiagnostic containing the reason and position of the
    * error on failure.
    */
   template <ListParserItemCallback Fn>
   static std::optional<ParseDiagnostic> Parse(std::string_view value, Fn fn) {
-    const size_t length = value.size();
-    size_t i = 0;
-    bool expectItem = true;               // Start expecting an item
-    bool processedNonWhitespace = false;  // Track if we've seen non-whitespace
+    css::parser::details::Tokenizer tokenizer(value);
+    std::optional<FileOffset> pendingComma;
     size_t itemCount = 0;
 
-    while (i < length) {
-      SkipWhitespace(value, i);
-      if (i == length) {
-        break;  // Reached end after whitespace
+    while (!tokenizer.isEOF()) {
+      css::Token token = tokenizer.next();
+      if (token.is<css::Token::Whitespace>() || token.is<css::Token::EofToken>()) {
+        continue;
       }
 
-      processedNonWhitespace = true;  // Found a non-whitespace char
-
-      if (value[i] == ',') {
-        if (expectItem) {
-          // Found a comma when an item was expected (e.g., ", item" at start, or "item1,,item2")
-          return ParseDiagnostic::Error("Unexpected comma, expected list item",
-                                        FileOffset::Offset(i));
+      const FileOffset offset = token.offset();
+      if (token.is<css::Token::Comma>()) {
+        if (itemCount == 0 || pendingComma) {
+          return ParseDiagnostic::Error("Unexpected comma, expected list item", offset);
         }
-
-        i++;                // Consume comma
-        expectItem = true;  // Expect an item after a comma
-        continue;           // Go back to skip whitespace before the next potential item
+        pendingComma = offset;
+        continue;
       }
-
-      // If we reach here, we expect an item (not a comma or whitespace)
-      const size_t start = i;
-      i = FindItemEnd(value, start);
-
-      // It should not be possible for start == i here, because we checked for
-      // whitespace/comma/end-of-string before.
-      assert(start != i && "Parser did not advance, potential infinite loop.");
 
       if (itemCount >= kMaximumItems) {
-        return ParseDiagnostic::Error("List item limit exceeded", FileOffset::Offset(start));
+        return ParseDiagnostic::Error("List item limit exceeded", offset);
       }
+
+      // Each item has its own budget, since one for the whole value would cut a long list short.
+      css::parser::details::ComponentValueParsingContext context;
+      const css::ComponentValue item = css::parser::details::consumeComponentValue(
+          tokenizer, std::move(token), css::parser::details::ParseMode::Keep, context);
+      if (context.resourceLimitExceeded()) {
+        return ParseDiagnostic::Error("List item is too complex", offset);
+      }
+
+      pendingComma.reset();
       ++itemCount;
-      fn(value.substr(start, i - start));
-
-      // After an item, expect a comma or end-of-string (or whitespace then comma/end)
-      expectItem = false;
+      fn(item, value.substr(offset.offset.value(), tokenizer.endOffset() - offset.offset.value()));
     }
 
-    // Valid end states:
-    // 1. Reached end of string (i == length)
-    // 2. We were not expecting an item (last thing was an item, or it was an empty valid string)
-
-    assert(i == length && "Internal parser error: expected end of string");
-
-    if (expectItem && processedNonWhitespace) {
-      // This means we had a trailing comma after processing something.
-      // The error occurred just before the end, where the comma was.
-      return ParseDiagnostic::Error("Unexpected trailing comma",
-                                    FileOffset::Offset(i > 0 ? i - 1 : 0));
+    if (pendingComma) {
+      return ParseDiagnostic::Error("Unexpected trailing comma", *pendingComma);
     }
-
-    return std::nullopt;  // Success
-  }
-
-private:
-  /// Returns the offset after the item that starts at \p start.
-  static size_t FindItemEnd(std::string_view value, size_t start) {
-    size_t depth = 0;
-    for (size_t i = start; i < value.size(); ++i) {
-      const char ch = value[i];
-      if (ch == '(') {
-        ++depth;
-      } else if (depth == 0) {
-        if (IsSeparatorWhitespace(ch) || ch == ',') {
-          return i;
-        }
-      } else if (ch == ')' && --depth == 0) {
-        return i + 1;
-      }
-    }
-    return value.size();
-  }
-
-  /**
-   * Returns true for the whitespace that separates list items. The text positioning attributes
-   * that use this parser have CSS value syntax in SVG 2, so this is CSS whitespace: space, tab,
-   * line feed, carriage return and form feed (https://www.w3.org/TR/css-syntax-3/#whitespace).
-   * Vertical tab is not whitespace.
-   *
-   * @param ch The character to classify.
-   */
-  static constexpr bool IsSeparatorWhitespace(char ch) {
-    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f';
-  }
-
-  /**
-   * Skips whitespace characters in a string_view starting from a given index.
-   *
-   * @param value The string view to process.
-   * @param i Reference to the current index, will be updated.
-   */
-  static inline void SkipWhitespace(std::string_view value, size_t& i) {
-    while (i < value.size() && IsSeparatorWhitespace(value[i])) {
-      i++;
-    }
+    return std::nullopt;
   }
 };
 

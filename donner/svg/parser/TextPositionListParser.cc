@@ -5,10 +5,8 @@
 #include <string>
 #include <utility>
 
-#include "donner/base/parser/LengthParser.h"
-#include "donner/base/parser/NumberParser.h"
+#include "donner/css/ComponentValue.h"
 #include "donner/css/parser/CssMathParser.h"
-#include "donner/css/parser/ValueParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
 
@@ -16,66 +14,47 @@ namespace donner::svg::parser {
 
 namespace {
 
-bool HasFunction(std::string_view item) {
-  return item.find('(') != std::string_view::npos;
+std::optional<Lengthd> ParseLengthItem(const css::ComponentValue& item) {
+  auto length = ParseLengthPercentage(item, /*allowUserUnits=*/true);
+  return length.hasResult() ? std::make_optional(length.result()) : std::nullopt;
 }
 
-std::optional<Lengthd> ParseLengthItem(std::string_view item) {
-  if (HasFunction(item)) {
-    auto length =
-        ParseLengthPercentage(css::parser::ValueParser::Parse(item), /*allowUserUnits=*/true);
-    return length.hasResult() ? std::make_optional(std::move(length.result())) : std::nullopt;
+std::optional<double> ParseNumberItem(const css::ComponentValue& item) {
+  if (const auto* number = item.tryGetToken<css::Token::Number>()) {
+    return number->value;
   }
-
-  donner::parser::LengthParser::Options options;
-  options.unitOptional = true;
-  const auto length = donner::parser::LengthParser::Parse(item, options);
-  if (length.hasError() || length.result().consumedChars != item.size()) {
+  if (!css::parser::IsMathFunction(item)) {
     return std::nullopt;
   }
-  return length.result().length;
-}
 
-std::optional<double> ParseNumberItem(std::string_view item) {
-  if (HasFunction(item)) {
-    const auto components = css::parser::ValueParser::Parse(item);
-    if (components.size() != 1 || !css::parser::IsMathFunction(components.front())) {
-      return std::nullopt;
-    }
-    const auto number =
-        css::parser::ParseMathNumber(components.front(), std::numeric_limits<double>::lowest(),
-                                     std::numeric_limits<double>::max());
-    // A number that depends on font metrics, such as `calc(1em / 1px)`, is not supported here.
-    if (number.hasError() || !number.result().isConstant()) {
-      return std::nullopt;
-    }
-    return number.result().constantValue;
-  }
-
-  const auto number = donner::parser::NumberParser::Parse(item);
-  if (number.hasError() || number.result().consumedChars != item.size()) {
+  const auto number = css::parser::ParseMathNumber(item, std::numeric_limits<double>::lowest(),
+                                                   std::numeric_limits<double>::max());
+  // A number that depends on font metrics, such as `calc(1em / 1px)`, is not supported here.
+  if (number.hasError() || !number.result().isConstant()) {
     return std::nullopt;
   }
-  return number.result().number;
+  return number.result().constantValue;
 }
 
 template <typename T>
-ParseResult<SmallVector<T, 1>> ParseItems(std::string_view value, std::string_view itemName,
-                                          std::optional<T> (*parseItem)(std::string_view)) {
+ParseResult<SmallVector<T, 1>> ParseItems(
+    std::string_view value, std::string_view itemName,
+    std::optional<T> (*parseItem)(const css::ComponentValue&)) {
   SmallVector<T, 1> list;
   std::optional<ParseDiagnostic> itemError;
-  std::optional<ParseDiagnostic> listError = ListParser::Parse(value, [&](std::string_view item) {
-    if (itemError) {
-      return;
-    }
-    if (std::optional<T> parsed = parseItem(item)) {
-      list.push_back(std::move(*parsed));
-    } else {
-      itemError = ParseDiagnostic::Error(
-          RcString("Invalid " + std::string(itemName) + " value '" + std::string(item) + "'"),
-          FileOffset::Offset(static_cast<size_t>(item.data() - value.data())));
-    }
-  });
+  std::optional<ParseDiagnostic> listError =
+      ListParser::Parse(value, [&](const css::ComponentValue& item, std::string_view source) {
+        if (itemError) {
+          return;
+        }
+        if (std::optional<T> parsed = parseItem(item)) {
+          list.push_back(std::move(*parsed));
+        } else {
+          itemError = ParseDiagnostic::Error(
+              RcString("Invalid " + std::string(itemName) + " value '" + std::string(source) + "'"),
+              FileOffset::Offset(static_cast<size_t>(source.data() - value.data())));
+        }
+      });
   if (itemError) {
     return std::move(*itemError);
   }

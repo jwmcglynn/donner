@@ -21,7 +21,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const std::string_view buffer = limitMarker ? std::string_view(generated) : input;
 
   std::size_t count = 0;
-  const auto error = ListParser::Parse(buffer, [&](std::string_view /*item*/) { ++count; });
+  const auto error = ListParser::Parse(
+      buffer, [&](const css::ComponentValue& /*item*/, std::string_view /*source*/) { ++count; });
   if (count > ListParser::kMaximumItems || (limitMarker && !error.has_value())) {
     std::abort();
   }
