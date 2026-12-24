@@ -29,6 +29,8 @@
 #include "donner/svg/SVGMarkerElement.h"
 #include "donner/svg/SVGSetElement.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
 #include "donner/svg/components/animation/AnimateTransformComponent.h"
 #include "donner/svg/components/animation/AnimateValueComponent.h"
@@ -2539,6 +2541,15 @@ void ClearRemovedPaintServerAttribute(EntityHandle handle, const XMLQualifiedNam
   }
 }
 
+/// Unsets the `preserveAspectRatio` of a `<view>` when its attribute is removed. The typed setter
+/// can only store a specified value, which would keep overriding the root's.
+void ClearRemovedViewAttribute(EntityHandle handle, const XMLQualifiedNameRef& name) {
+  if (name == XMLQualifiedNameRef("preserveAspectRatio") &&
+      handle.get<components::ElementTypeComponent>().type() == ElementType::View) {
+    handle.remove<components::PreserveAspectRatioComponent>();
+  }
+}
+
 }  // namespace
 
 components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
@@ -2572,6 +2583,7 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   const bool typed = !context.takeCommonAttributeFallThrough();
   if (typed && !editedValue.has_value()) {
     ClearRemovedPaintServerAttribute(handle, editedName);
+    ClearRemovedViewAttribute(handle, editedName);
   }
   // Warnings past this point come from reapplying the other link, not from the edited value.
   const std::size_t editedWarningsEnd = context.warnings().size();

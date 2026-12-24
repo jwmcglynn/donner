@@ -25,6 +25,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGViewElement.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
@@ -137,6 +138,7 @@ RendererBitmap DrawHost(std::string_view content, const std::string& spriteFile)
   return Draw(document);
 }
 
+/// All views refer to string literals.
 struct ViewCase {
   std::string_view id;              //!< ID of the view.
   std::string_view label;           //!< Label for the comparison outputs.
@@ -248,6 +250,7 @@ TEST(ViewFragmentTests, CoordinateQueriesFollowTheView) {
 /// Every edit that changes what the ID resolves to, or what the view specifies, reaches the next
 /// frame of a document that was already drawn.
 TEST(ViewFragmentTests, EditsReachTheNextFrame) {
+  /// All views refer to string literals.
   struct Edit {
     std::string_view label;
     std::function<void(SVGDocument&)> apply;
@@ -420,6 +423,145 @@ TEST(ViewFragmentTests, ViewsOverAnAnimatedRootViewBox) {
   expectFrame("viewBox=\"12 0 32 16\" preserveAspectRatio=\"none\"", "view_without_viewbox_later");
   document.clearCurrentView();
   expectFrame("viewBox=\"12 0 32 16\"", "view_over_animated_root_cleared");
+}
+
+/// Content for \ref AspectRatioFile, not square, so that every `preserveAspectRatio` differs.
+constexpr std::string_view kAspectRatioContent =
+    "<rect x=\"10\" y=\"4\" width=\"9\" height=\"7\" fill=\"blue\"/>";
+
+/// A 32x32 file that shows a 32x16 area, with \p aspectRatio on the root and \p view in it.
+std::string AspectRatioFile(std::string_view aspectRatio, std::string_view view = "") {
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" "
+         "viewBox=\"0 0 32 16\" preserveAspectRatio=\"" +
+         std::string(aspectRatio) + "\">" + std::string(view) + std::string(kAspectRatioContent) +
+         "</svg>";
+}
+
+void ExpectShowsAspectRatio(const RendererBitmap& actual, std::string_view aspectRatio,
+                            std::string_view label) {
+  SVGDocument expected = Parse(AspectRatioFile(aspectRatio));
+  ExpectSame(actual, Draw(expected), label);
+}
+
+/// A view overrides the root with any value that it specifies, also with the initial one, and stops
+/// when the attribute is removed.
+TEST(ViewFragmentTests, InitialAspectRatioOverridesTheRoot) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view view;
+    std::function<void(SVGViewElement&)> specify;
+  };
+  const Case cases[] = {
+      {"attribute", "<view id=\"v\" preserveAspectRatio=\"xMidYMid meet\"/>", {}},
+      // The initial value replaces one that does not parse.
+      {"empty_attribute", "<view id=\"v\" preserveAspectRatio=\"\"/>", {}},
+      {"invalid_attribute", "<view id=\"v\" preserveAspectRatio=\"sideways\"/>", {}},
+      {"set_attribute", "<view id=\"v\"/>",
+       [](SVGViewElement& view) { view.setAttribute("preserveAspectRatio", "xMidYMid meet"); }},
+      {"typed_setter", "<view id=\"v\"/>",
+       [](SVGViewElement& view) { view.setPreserveAspectRatio(PreserveAspectRatio::Default()); }},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.label);
+    const std::string label = "view_initial_aspect_ratio_" + std::string(test.label);
+    SVGDocument document = Parse(AspectRatioFile("none", test.view));
+    document.setCurrentView("v");
+    SVGViewElement view = Get<SVGViewElement>(document, "#v");
+    Renderer renderer;
+    if (test.specify) {
+      renderer.draw(document);
+      ExpectShowsAspectRatio(renderer.takeSnapshot(), "none", label + "_before");
+      test.specify(view);
+    }
+    renderer.draw(document);
+    ExpectShowsAspectRatio(renderer.takeSnapshot(), "xMidYMid meet", label);
+
+    view.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    view.removeAttribute("preserveAspectRatio");
+    renderer.draw(document);
+    ExpectShowsAspectRatio(renderer.takeSnapshot(), "none", label + "_removed");
+  }
+}
+
+/// While an animation of the view runs, its value overrides the root, also if it is the initial
+/// one. Afterwards the view's own value applies again, or the root's if it has none.
+TEST(ViewFragmentTests, AnimatedAspectRatioOverridesTheRoot) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view viewAttributes;
+    std::string_view animated;
+    std::string_view otherwise;  //!< Value before and after the animation.
+  };
+  const Case cases[] = {
+      {"initial", "", "xMidYMid meet", "none"},
+      {"other", "", "xMinYMin meet", "none"},
+      {"over_attribute", "preserveAspectRatio=\"xMidYMid meet\"", "xMinYMin meet", "xMidYMid meet"},
+      {"initial_over_attribute", "preserveAspectRatio=\"xMinYMin meet\"", "xMidYMid meet",
+       "xMinYMin meet"},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.label);
+    SVGDocument document = Parse(AspectRatioFile(
+        "none", "<view id=\"v\" " + std::string(test.viewAttributes) +
+                    "><set attributeName=\"preserveAspectRatio\" to=\"" +
+                    std::string(test.animated) + "\" begin=\"1s\" dur=\"2s\"/></view>"));
+    document.setCurrentView("v");
+    Renderer renderer;
+    const auto expectAt = [&](double time, std::string_view aspectRatio, std::string_view when) {
+      document.setTime(time);
+      renderer.draw(document);
+      ExpectShowsAspectRatio(
+          renderer.takeSnapshot(), aspectRatio,
+          "view_animated_aspect_ratio_" + std::string(test.label) + "_" + std::string(when));
+    };
+    expectAt(0.0, test.otherwise, "before");
+    expectAt(2.0, test.animated, "during");
+    expectAt(4.0, test.otherwise, "after");
+  }
+}
+
+/// The root's viewBox applies before and after an animation gives the view one.
+TEST(ViewFragmentTests, AnimatedViewBoxEnds) {
+  SVGDocument document =
+      Parse("<svg xmlns=\"http://www.w3.org/2000/svg\" " + std::string(kRootAttributes) +
+            "><view id=\"animated\"><set attributeName=\"viewBox\" to=\"16 0 16 16\" begin=\"1s\" "
+            "dur=\"2s\"/></view>" +
+            std::string(kSpriteContent) + "</svg>");
+  document.setCanvasSize(32, 32);
+  document.setCurrentView("animated");
+  Renderer renderer;
+  const auto expectAt = [&](double time, std::string_view rootAttributes, std::string_view label) {
+    document.setTime(time);
+    renderer.draw(document);
+    SVGDocument expected = ParseSprites(rootAttributes);
+    ExpectSame(renderer.takeSnapshot(), Draw(expected), label);
+  };
+  expectAt(0.0, kRootAttributes, "view_animated_view_box_before");
+  expectAt(2.0, "viewBox=\"16 0 16 16\"", "view_animated_view_box_during");
+  expectAt(4.0, kRootAttributes, "view_animated_view_box_after");
+}
+
+/// The view of an image file overrides that file's root with the initial aspect ratio too.
+TEST(ViewFragmentTests, ImageFragmentWithInitialAspectRatio) {
+  const std::string whole = "<image width=\"32\" height=\"32\" href=\"sprites.svg\"/>";
+  const std::string viewed = "<image width=\"32\" height=\"32\" href=\"sprites.svg#v\"/>";
+  const RendererBitmap stretched = DrawHost(whole, AspectRatioFile("none"));
+  const RendererBitmap fitted = DrawHost(whole, AspectRatioFile("xMidYMid meet"));
+  ExpectDifferent(fitted, stretched, "view_image_initial_aspect_ratio_changes");
+
+  ExpectSame(DrawHost(viewed, AspectRatioFile("none", "<view id=\"v\"/>")), stretched,
+             "view_image_unspecified_aspect_ratio");
+  const std::string_view attribute = "<view id=\"v\" preserveAspectRatio=\"xMidYMid meet\"/>";
+  ExpectSame(DrawHost(viewed, AspectRatioFile("none", attribute)), fitted,
+             "view_image_initial_aspect_ratio");
+  const std::string_view animated =
+      "<view id=\"v\"><set attributeName=\"preserveAspectRatio\" to=\"xMidYMid meet\" "
+      "begin=\"0s\"/></view>";
+  // Image files do not animate, so this view specifies nothing.
+  ExpectSame(DrawHost(viewed, AspectRatioFile("none", animated)), stretched,
+             "view_image_animated_aspect_ratio");
 }
 
 TEST(ViewFragmentTests, ImageFragmentShowsTheView) {

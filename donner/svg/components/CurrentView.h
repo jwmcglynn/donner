@@ -39,12 +39,4 @@ Entity ViewOverridingRoot(const Registry& registry, Entity entity);
  */
 void UpdateCurrentView(Registry& registry, const RcString& changedId);
 
-/**
- * Whether \p view has a `preserveAspectRatio` attribute.
- *
- * @param registry Document registry.
- * @param view `<view>` entity.
- */
-bool ViewHasPreserveAspectRatioAttribute(const Registry& registry, Entity view);
-
 }  // namespace donner::svg::components

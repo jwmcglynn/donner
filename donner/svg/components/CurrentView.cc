@@ -1,6 +1,5 @@
 #include "donner/svg/components/CurrentView.h"
 
-#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
@@ -40,12 +39,6 @@ void UpdateCurrentView(Registry& registry, const RcString& changedId) {
       entity != entt::null) {
     context->setEntityForId(changedId, entity);
   }
-}
-
-bool ViewHasPreserveAspectRatioAttribute(const Registry& registry, Entity view) {
-  const auto* attributes = registry.try_get<donner::components::AttributesComponent>(view);
-  return attributes != nullptr &&
-         attributes->hasAttribute(xml::XMLQualifiedNameRef("preserveAspectRatio"));
 }
 
 }  // namespace donner::svg::components

@@ -39,7 +39,7 @@ namespace donner::svg {
  * | Attribute             | Default         | Description |
  * | ---------------------:| :-------------: | :---------- |
  * | `viewBox`             | (none)          | A list of four numbers (min-x, min-y, width, height) separated by whitespace and/or commas that specify the rectangle in user space this view shows. |
- * | `preserveAspectRatio` | `xMidYMid meet` | How the `viewBox` of this view is fitted to the viewport when the view is applied. |
+ * | `preserveAspectRatio` | `xMidYMid meet` | How the `viewBox` of this view is fitted to the viewport when the view is applied. A view without the attribute uses the value of the root. |
  */
 
 /**
@@ -98,9 +98,9 @@ public:
    * Set the `preserveAspectRatio` attribute, which determines how the view's `viewBox` is fitted
    * to the viewport when the view is applied.
    *
-   * A view without the attribute uses the value of the root \ref xml_svg. Setting the default value
-   * here does not add the attribute, so set the attribute itself to override the root with
-   * `xMidYMid meet`.
+   * A view that specifies no value uses the one of the root \ref xml_svg. Any value set here, also
+   * the default `xMidYMid meet`, overrides the root. To use the root's value again, set the
+   * attribute and remove it.
    *
    * @param preserveAspectRatio The preserveAspectRatio value to set.
    */

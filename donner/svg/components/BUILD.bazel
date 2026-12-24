@@ -62,7 +62,6 @@ donner_cc_library(
         ":node_lifetime_component",
         ":svg_document_context",
         "//donner/base",
-        "//donner/base/xml/components",
     ],
 )
 

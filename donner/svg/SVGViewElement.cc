@@ -14,8 +14,8 @@ SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
   handle.emplace<components::RenderingBehaviorComponent>(
       components::RenderingBehavior::Nonrenderable);
   // Stores the values in the viewport components; a view does not establish a viewport itself.
+  // It has no `PreserveAspectRatioComponent` until it specifies a value.
   handle.emplace<components::ViewBoxComponent>();
-  handle.emplace<components::PreserveAspectRatioComponent>();
   return SVGViewElement(handle);
 }
 

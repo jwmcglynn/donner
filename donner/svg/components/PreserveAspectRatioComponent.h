@@ -9,6 +9,8 @@ namespace donner::svg::components {
 
 /**
  * Stores the `preserveAspectRatio` attribute of \ref xml_svg and \ref xml_pattern.
+ *
+ * \ref xml_view has this component only while it specifies a value, which may be the initial one.
  */
 struct PreserveAspectRatioComponent {
   /// The preserveAspectRatio of the element, defaults to \ref PreserveAspectRatio::None().
@@ -39,19 +41,16 @@ inline PreserveAspectRatio ElementPresentedPreserveAspectRatio(const Registry& r
 
 /**
  * Return the presented `preserveAspectRatio` for \p entity: for the root `<svg>`, the one of the
- * document's current view if that specifies it, otherwise the one \p entity presents itself.
+ * document's current view if that specifies or animates it, otherwise the one \p entity presents
+ * itself.
  *
  * @see https://www.w3.org/TR/SVG2/linking.html#SVGFragmentIdentifiers
  */
 inline PreserveAspectRatio PresentedPreserveAspectRatio(const Registry& registry, Entity entity) {
-  if (const Entity view = ViewOverridingRoot(registry, entity); view != entt::null) {
-    const PreserveAspectRatio value = ElementPresentedPreserveAspectRatio(registry, view);
-    // A value from a typed setter or an animation has no attribute, but differs from the initial
-    // value unless it was set to exactly that.
-    if (ViewHasPreserveAspectRatioAttribute(registry, view) ||
-        !(value == PreserveAspectRatio::Default())) {
-      return value;
-    }
+  if (const Entity view = ViewOverridingRoot(registry, entity);
+      view != entt::null &&
+      registry.any_of<PreserveAspectRatioComponent, AnimatedPreserveAspectRatioComponent>(view)) {
+    return ElementPresentedPreserveAspectRatio(registry, view);
   }
   return ElementPresentedPreserveAspectRatio(registry, entity);
 }
