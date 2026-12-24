@@ -324,6 +324,9 @@ A document is displayed through one of its `<view>` elements after
 \ref donner::svg::SVGDocument::setCurrentView(), which takes the ID of the view. An `<image>` or
 `<feImage>` that references an SVG file selects a view with a fragment, as in `sprites.svg#left`.
 
+This also works for a `data:` URL. Its data ends at the first `#`, as in browsers, so write a `#`
+that is part of the data as `%23`, for example `fill='%23ff0000'`.
+
 CSS media queries use the size passed to `setCanvasSize()` as their viewport. Set the media type,
 color scheme and resolution they are evaluated against with
 \ref donner::svg::SVGDocument::setMediaSettings; see [Conditional Rules](css.md).

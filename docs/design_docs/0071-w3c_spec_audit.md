@@ -2,7 +2,7 @@
 
 **Status:** In progress. The audit is a source reading: ledger rows marked `[r2]` cite revision
 `f75686728`, the others `b39a524a2`, and nothing was built or executed for it. Milestone 1 is
-complete and three defects rated high remain. The ledgers under
+complete and two defects rated high remain. The ledgers under
 [`docs/spec_audit/`](../spec_audit/README.md) hold the evidence; the plan below orders the work.
 **Author:** Claude Fable 5.2
 **Drafted by:** Claude Fable 5.2 and Claude Opus 5.5
@@ -34,25 +34,22 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,031 | The code was read and a named test asserts the behavior.               |
-| `conformant-untested` | 278   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 533   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 160   | Implemented, and behaves differently from the specification.           |
-| `missing`             | 708   | Not implemented.                                                       |
-| `not-applicable`      | 356   | Outside what a script-free XML renderer must do, with a stated reason. |
+| `conformant`          | 2,119 | The code was read and a named test asserts the behavior.               |
+| `conformant-untested` | 277   | The code was read and matches; no test asserts it.                     |
+| `partial`             | 518   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 150   | Implemented, and behaves differently from the specification.           |
+| `missing`             | 648   | Not implemented.                                                       |
+| `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 44    | The text is unclear, or two normative texts conflict.                  |
-| `legacy`              | 31    | Donner implements something the CR or the dependent TR removed.        |
+| `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,401
-`partial`, `divergent` and `missing` rows, 6 are rated high impact, 137 medium and 1,258 low. The 6
-high rows describe 3 distinct defects.
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,316
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 126 medium and 1,188 low. The 2
+high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
 
-- **Conditional rules are dropped.** The styling chapter requires `@media`. Donner discards every
-  `@media` block whole, including `@media all`, and every `@supports` block, and applies a `style`
-  element with `media="print"` on screen.
 - **Required pseudo-classes discard the whole rule.** `:link`, `:visited`, `:hover`, `:active`,
   `:focus` and `:lang()` are selector errors, so `a, a:hover { fill: blue }` styles nothing.
 - **External style sheets named by `<?xml-stylesheet?>` or an HTML `link` are not loaded.** The
@@ -106,12 +103,8 @@ on both renderers, with the edge-case gaps listed per area below.
 
 ## Next Steps
 
-- Decide the items under [Open Questions](#open-questions) that gate Milestone 4: the invalid
-  presentation attribute rule and the viewport a static render uses for media queries.
 - Finish Milestone 2. For each item write the failing test first, on both renderers where the defect
   is in rendering, then fix it and update the ledger rows listed for the item.
-- Start the media query engine in Milestone 4, which closes the one high-impact defect against the
-  CR's own text.
 - Run Milestone 3 in parallel: author the P1 suite cases so later milestones have portable tests to
   turn green.
 
@@ -336,9 +329,9 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [structure](../spec_audit/structure.md);
         `feat:css-scoping-1/shadow-tree-style-encapsulation` in
         [selectors_cascade](../spec_audit/selectors_cascade.md).
-  - [ ] `svgView()` and media fragments, and `view` targets on `data:` URLs. `el:view`,
-        `feat:svg2/fragment-*` in [structure](../spec_audit/structure.md);
-        `feat:svg2/image-fragment-only-href`, `feat:svg2/image-media-fragments` in
+  - [ ] `svgView()` and media fragments. `el:view`, `feat:svg2/fragment-*` in
+        [structure](../spec_audit/structure.md); `feat:svg2/image-fragment-only-href`,
+        `feat:svg2/image-media-fragments` in
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md).
   - [ ] External style sheets: load `xml-stylesheet` targets and HTML-namespace `link` elements
         through the existing `@import` loader (3 to 6 days). `feat:xml-stylesheet/*` in
@@ -467,8 +460,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [text_font_properties](../spec_audit/text_font_properties.md).
 
 The open milestones sum to roughly 230 to 413 engineer-days, and Milestone 2 is under a tenth of
-that. Of the three high-impact defects, conditional rules close in Milestone 4; generic font
-families and the rest of `@font-face` close in Milestone 8.
+that. The two high-impact defects, generic font families and the rest of `@font-face`, close in
+Milestone 8.
 
 ## Background
 
@@ -492,13 +485,13 @@ Row counts are an itemization, not a score. Three distortions are known.
   keys matching `feat:svg2/styling-presattr/*` (the presentation attribute table) and 88 with keys
   matching `feat:svg2/styling-required/*` (the required property list). The full property and value
   rows live in the ledger that owns each property. 78 of the 160 are `conformant-untested`, which is
-  why that class is inflated in the styling ledger; the others are 57 `conformant`, 17 `missing`, 7
-  `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 201 are
+  why that class is inflated in the styling ledger; the others are 59 `conformant`, 17 `missing`, 5
+  `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 199 are
   `conformant-untested`.
 - **One row per value.** A property that is wholly absent contributes its property row and one row
-  per keyword or grammar alternative. 366 of the 708 `missing` rows are value rows and 66 are
-  property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 188 of the 254
-  `missing` rows are value rows spread over 46 properties: 163 belong to the 37 properties that are
+  per keyword or grammar alternative. 362 of the 648 `missing` rows are value rows and 64 are
+  property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 184 of the 248
+  `missing` rows are value rows spread over 44 properties: 159 belong to the 35 properties that are
   missing outright, and 25 are missing values of 9 `partial` properties. The same holds for the mask
   longhands, the math functions, the media features and CSS Color 5. The opposite also occurs: 49
   `partial` rows in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md) are
@@ -516,7 +509,6 @@ Rows for the same behavior that the ledgers class or rate differently:
 | Invalid presentation attribute                   | `feat:svg2/styling-presattr-invalid-value-initial` in [styling_properties](../spec_audit/styling_properties.md); `feat:svg2/painting-presentation-attribute-invalid-value` in [painting_properties](../spec_audit/painting_properties.md); `feat:svg2-types/invalid-presentation-attr-as-initial` in [css_syntax_values](../spec_audit/css_syntax_values.md) | medium against low                                                                                     |
 | Unprefixed type selectors in a prefixed document | `feat:selectors-4/default-namespace-unprefixed-type-selector` in [selectors_cascade](../spec_audit/selectors_cascade.md); `feat:css-namespaces-3/default-namespace` in [css_syntax_values](../spec_audit/css_syntax_values.md)                                                                                                                               | medium against low                                                                                     |
 | `:link` rejected                                 | `feat:selectors-4/link` in [selectors_cascade](../spec_audit/selectors_cascade.md); `feat:svg2/styling-css-pseudo-class-link` in [styling_properties](../spec_audit/styling_properties.md); `feat:svg2/link-pseudo-classes-and-ua-cursor` in [structure](../spec_audit/structure.md)                                                                         | medium against low                                                                                     |
-| `style` `media` attribute ignored                | `feat:mediaqueries-4/style-element-media-attribute` in [css_syntax_values](../spec_audit/css_syntax_values.md); `attr:media@style` in [structure](../spec_audit/structure.md)                                                                                                                                                                                | `divergent` against `missing`, same behavior                                                           |
 | `visibility: hidden` in a clip path              | `val:visibility/hidden` in [color_compositing](../spec_audit/color_compositing.md); `feat:svg2-render/visibility-hidden-in-clip` in [clipping_masking](../spec_audit/clipping_masking.md)                                                                                                                                                                    | `conformant` for painting and bounding boxes with the clip clause carved out, against `spec-ambiguity` |
 
 This document uses the higher impact in each case.
@@ -525,40 +517,40 @@ Per ledger:
 
 | Ledger                                                                        | Rows  | `conformant` | `conformant-untested` | `partial` | `divergent` | `missing` | `not-applicable` | `spec-ambiguity` | `legacy` | Non-conformant: high | medium | low   |
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
-| [structure](../spec_audit/structure.md)                                       | 214   | 97           | 16                    | 37        | 6           | 15        | 39               | 3                | 1        | 0                    | 3      | 55    |
+| [structure](../spec_audit/structure.md)                                       | 214   | 103          | 15                    | 35        | 5           | 14        | 38               | 3                | 1        | 0                    | 2      | 52    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 123          | 12                    | 13        | 3           | 0         | 2                | 3                | 0        | 0                    | 0      | 16    |
-| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 116          | 7                     | 27        | 8           | 8         | 8                | 3                | 8        | 0                    | 5      | 38    |
+| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 127          | 7                     | 17        | 7           | 8         | 8                | 3                | 8        | 0                    | 5      | 27    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 144          | 11                    | 25        | 6           | 6         | 4                | 2                | 1        | 0                    | 0      | 37    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 80           | 2                     | 18        | 7           | 76        | 5                | 4                | 0        | 0                    | 15     | 86    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 157          | 20                    | 17        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 24    |
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 101          | 0                     | 18        | 15          | 7         | 2                | 6                | 2        | 0                    | 1      | 39    |
-| [animation](../spec_audit/animation.md)                                       | 145   | 101          | 7                     | 20        | 2           | 8         | 6                | 1                | 0        | 0                    | 4      | 26    |
+| [animation](../spec_audit/animation.md)                                       | 145   | 100          | 7                     | 21        | 2           | 8         | 6                | 1                | 0        | 0                    | 4      | 27    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 58           | 6                     | 69        | 9           | 22        | 68               | 1                | 0        | 0                    | 5      | 95    |
-| [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 140          | 12                    | 19        | 3           | 9         | 4                | 3                | 1        | 0                    | 1      | 30    |
-| [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 146          | 8                     | 113       | 7           | 254       | 23               | 1                | 14       | 2                    | 61     | 311   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 170          | 92                    | 18        | 10          | 61        | 20               | 2                | 2        | 1                    | 9      | 79    |
-| [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 160          | 14                    | 58        | 17          | 76        | 30               | 0                | 0        | 2                    | 10     | 139   |
-| [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 96           | 4                     | 12        | 12          | 26        | 50               | 0                | 0        | 1                    | 6      | 43    |
+| [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 144          | 12                    | 17        | 2           | 9         | 4                | 3                | 0        | 0                    | 1      | 27    |
+| [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 152          | 8                     | 113       | 7           | 248       | 23               | 1                | 14       | 2                    | 59     | 307   |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 173          | 92                    | 18        | 9           | 59        | 20               | 2                | 2        | 0                    | 7      | 79    |
+| [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 212          | 14                    | 59        | 14          | 26        | 30               | 0                | 0        | 0                    | 6      | 93    |
+| [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 99           | 4                     | 10        | 12          | 25        | 50               | 0                | 0        | 0                    | 5      | 42    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
-| [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 143          | 26                    | 21        | 6           | 16        | 38               | 4                | 0        | 0                    | 4      | 39    |
-| [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 64           | 5                     | 32        | 30          | 19        | 10               | 2                | 0        | 0                    | 5      | 76    |
-| **Total**                                                                     | 4,141 | 2,031        | 278                   | 533       | 160         | 708       | 356              | 44               | 31       | 6                    | 137    | 1,258 |
+| [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 26                    | 21        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 38    |
+| [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
+| **Total**                                                                     | 4,141 | 2,119        | 277                   | 518       | 150         | 648       | 355              | 44               | 30       | 2                    | 126    | 1,188 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
 
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
-| high   | 6     | 3         | 0           | 3         |
-| medium | 137   | 60        | 18          | 59        |
-| low    | 1,258 | 470       | 142         | 646       |
+| high   | 2     | 2         | 0           | 0         |
+| medium | 126   | 59        | 15          | 52        |
+| low    | 1,188 | 457       | 135         | 596       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 1,033 | 262 | 100 | 6  |
+| Rows | 958   | 252 | 100 | 6  |
 
-561 of these 1,401 rows have a test that touches the area; 840 have none. Of the 2,309 rows in the
-two conformant classes, 2,031 name an asserting test and 278 do not.
+530 of these 1,316 rows have a test that touches the area; 786 have none. Of the 2,396 rows in the
+two conformant classes, 2,119 name an asserting test and 277 do not.
 
 ## Audit Method
 
@@ -600,7 +592,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,031 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,119 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -725,7 +717,6 @@ revision `f75686728`.
 
 | Defect                                    | The specification requires                                                         | Donner does                                                                                                                                  | Minimal example                                               | Evidence                                                                                 | Pinned                                                                                                                             | Rows                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Conditional rules are dropped             | Rules in `@media` apply while the query matches; SVG 2 lists `@media` as required. | `@media` and `@supports` blocks are discarded with a warning, including `@media all` and `@media screen`.                                    | `@media screen { rect { fill: green } }` styles nothing.      | `donner/css/parser/StylesheetParser.cc:594-605`                                          | `StylesheetParser.ConditionalRulesWarnAndPreserveFollowingRules`, `StylesheetParser.ConditionalBlocksDoNotRegisterNestedFontFaces` | `feat:css-conditional-3/at-media`, `feat:css-conditional-3/conditional-group-processing` in [css_syntax_values](../spec_audit/css_syntax_values.md); `feat:css-cascade-4/filtering` in [selectors_cascade](../spec_audit/selectors_cascade.md); `feat:svg2/styling-css-at-media` in [styling_properties](../spec_audit/styling_properties.md) |
 | Generic font families resolve to one face | `serif`, `sans-serif`, `monospace`, `cursive` and `fantasy` map to distinct faces. | Without a host mapping, every generic falls through to the default or embedded sans-serif face. List walking and name matching are right.    | `font-family="monospace"` draws proportional sans-serif.      | `donner/svg/resources/FontManager.cc:1030-1103`                                          | none                                                                                                                               | `prop:font-family` in [text_font_properties](../spec_audit/text_font_properties.md), with the `val:font-family/*` rows (rated medium)                                                                                                                                                                                                         |
 | `@font-face` supports a subset            | A face is defined by its descriptors.                                              | Family, `src` and the three matching descriptors exist; every other descriptor is ignored. The basic text backend never uses document faces. | `@font-face` with `unicode-range` applies to every character. | `donner/css/parser/StylesheetParser.cc:530-588`; `donner/svg/text/TextEngine.cc:256-263` | none                                                                                                                               | `feat:css-fonts-4/@font-face` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                                                |
 
@@ -734,7 +725,6 @@ revision `f75686728`.
 | Defect                                                                   | The specification requires                                                                                      | Donner does                                                                                                                                                                  | Minimal example                                                                                   | Evidence                                                                                                                                            | Pinned                                                                                                                           | Rows                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Required pseudo-classes invalidate the rule                              | SVG 2 requires `:link`, `:visited`, `:hover`, `:active`, `:focus`, `:lang()`.                                   | They are parse errors, so a selector list that contains one drops the whole rule. The built-in `:link, :visited { cursor: pointer }` rule is itself discarded.               | `a, a:hover { fill: blue }` styles nothing.                                                       | `donner/css/parser/SelectorParser.cc:619-622`; `donner/css/parser/StylesheetParser.cc:556-560`                                                      | `SelectorParser.Level4StrictPseudoClassArguments`                                                                                | `feat:selectors-4/link`, `feat:selectors-4/hover`, `feat:selectors-4/lang` in [selectors_cascade](../spec_audit/selectors_cascade.md); `feat:svg2/styling-css-pseudo-class-link` in [styling_properties](../spec_audit/styling_properties.md); `feat:svg2/interact-focus-pseudo-class`, `feat:svg2/interact-event-dynamic-pseudo-classes` in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md) |
-| `style` `media` attribute ignored                                        | The sheet applies only when its media query list matches.                                                       | The attribute is not parsed; a `media="print"` sheet applies.                                                                                                                | `<style media="print">`                                                                           | `donner/svg/components/style/StyleSystem.cc:141-153`                                                                                                | none                                                                                                                             | `attr:media@style` in [structure](../spec_audit/structure.md); `feat:svg2/styling-style-element-media` in [styling_properties](../spec_audit/styling_properties.md); `feat:mediaqueries-4/style-element-media-attribute` in [css_syntax_values](../spec_audit/css_syntax_values.md) (classed divergent)                                                                                                                  |
 | External style sheets are not loaded                                     | `<?xml-stylesheet?>` and the HTML `link` element are required ways to attach a sheet.                           | The instruction parses and is discarded; `link` is an unknown element.                                                                                                       | `<?xml-stylesheet href="a.css"?>` styles nothing.                                                 | `donner/base/xml/XMLParser.cc:1857-1905`; no consumer                                                                                               | none                                                                                                                             | `feat:svg2/styling-css-xml-stylesheet-pi`, `feat:svg2/styling-link-element-stylesheet` in [styling_properties](../spec_audit/styling_properties.md); `feat:xml-stylesheet/pa-href` in [xml_data_formats](../spec_audit/xml_data_formats.md)                                                                                                                                                                              |
 | Invalid presentation attribute is ignored                                | An attribute that fails to parse acts as the initial value and still takes part in the cascade.                 | The property stays unset and inherits.                                                                                                                                       | `<g fill="red"><rect fill="bogus"/></g>`: the CR gives black, Donner red.                         | `donner/svg/properties/PropertyParsing.h:126-160`                                                                                                   | `PropertyRegistry.ParsePresentationAttribute`, `StyleSystemTest.NegativeStrokeWidthPresentationAttributeFallsBackToInitialValue` | `feat:svg2/styling-presattr-invalid-value-initial` in [styling_properties](../spec_audit/styling_properties.md); `feat:svg2/painting-presentation-attribute-invalid-value` in [painting_properties](../spec_audit/painting_properties.md) (rated low)                                                                                                                                                                    |
 | `viewBox` with surrounding white space is dropped                        | Attributes with CSS value syntax allow leading and trailing white space.                                        | The attribute is an error and is ignored, which changes the whole document scale.                                                                                            | `viewBox=" 0 0 100 100"`                                                                          | `donner/svg/parser/ViewBoxParser.cc:16-36`                                                                                                          | `ViewBoxParser.ExtraData`                                                                                                        | `feat:svg2/coords-viewbox-surrounding-whitespace` in [transforms_coordinates](../spec_audit/transforms_coordinates.md)                                                                                                                                                                                                                                                                                                   |
@@ -766,8 +756,8 @@ The ledger has every row with its anchor, evidence and tests.
 
 ### Document structure
 
-Ledger: [structure](../spec_audit/structure.md). 214 rows: 97 `conformant`, 16
-`conformant-untested`, 37 `partial`, 6 `divergent`, 15 `missing`, 39 `not-applicable`, 3
+Ledger: [structure](../spec_audit/structure.md). 214 rows: 103 `conformant`, 15
+`conformant-untested`, 35 `partial`, 5 `divergent`, 14 `missing`, 38 `not-applicable`, 3
 `spec-ambiguity`, 1 `legacy`.
 
 Donner has an element type for all 63 elements in the CR element index; `script` is
@@ -779,9 +769,8 @@ the error rule for attribute and reference errors are solid.
 | Key                                                                                                          | Class              | Impact | Size   | Gap                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------ | ------------------ | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `feat:svg2/xml-stylesheet-processing-instruction`                                                            | partial            | low    | M      | The instruction parses and the document renders, but the external sheet it names is not applied. Rated medium in [styling_properties](../spec_audit/styling_properties.md).                            |
-| `attr:media@style`                                                                                           | missing            | medium | S      | `media` is not parsed; print-only sheets apply.                                                                                                                                                        |
 | `el:foreignObject`                                                                                           | partial            | medium | L      | Element type with geometry and an object bounding box; its children are kept and not rendered, which the CR allows. A host can bind a CPU frame, or on Geode a host texture, that fills the rectangle. |
-| `feat:svg2/fragment-bare-name-view`, `feat:svg2/fragment-svgview`, `feat:svg2/fragment-media-spatial`        | partial, missing   | low    | S to M | A fragment applies a `view` to an `image` or `feImage`, and an API to a document. There are no `svgView()` or media fragments.                                                                         |
+| `feat:svg2/fragment-svgview`, `feat:svg2/fragment-media-spatial`                                             | missing            | low    | S to M | There are no `svgView()` or media fragments.                                                                                                                                                           |
 | `feat:svg2/style-child-element-error`                                                                        | divergent          | low    | S      | An element child inside `style` makes the whole file unloadable.                                                                                                                                       |
 | `feat:svg2/symbol-refxy-placement`, `feat:svg2/symbol-transform`                                             | divergent          | low    | S      | `refX`/`refY` are wrong when the `viewBox` origin is not 0 or alignment adds an offset, and are ignored without a `viewBox`; `transform` on `symbol` is ignored (SVG 1.1 behavior).                    |
 | `feat:svg2/referencing-mode-image`, `feat:svg2/processing-mode-static`, `feat:svg2/processing-mode-animated` | divergent, missing | low    | S to M | Sub-documents always use secure static mode; there is no static or animated mode that allows external resources.                                                                                       |
@@ -807,8 +796,8 @@ non-rendering conditions are conformant with tests.
 
 ### Text layout
 
-Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 116 `conformant`, 7
-`conformant-untested`, 27 `partial`, 8 `divergent`, 8 `missing`, 8 `not-applicable`, 3
+Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 127 `conformant`, 7
+`conformant-untested`, 17 `partial`, 7 `divergent`, 8 `missing`, 8 `not-applicable`, 3
 `spec-ambiguity`, 8 `legacy`.
 
 Per-character positioning lists, the layout algorithm (22 of 28 rows conformant), `textLength`, text
@@ -826,7 +815,6 @@ and the rules for wrapped text.
 | `feat:svg2/text-font-fallback`                        | partial   | medium | M    | The basic backend replaces document fonts with the built-in face.                                                                                                                                                 |
 | `prop:text-overflow`                                  | missing   | low    | M    | Not implemented.                                                                                                                                                                                                  |
 | `feat:svg2/text-algo-textlength-not-with-inline-size` | divergent | low    | S    | `textLength` is still applied with `inline-size` when the text fits on one line.                                                                                                                                  |
-| `feat:svg2/text-list-invalid-attribute-empty-list`    | divergent | low    | S    | The parse path and the DOM mutation path disagree on an invalid positioning list.                                                                                                                                 |
 | `el:textPath`                                         | partial   | low    | S    | `text > a > textPath` is hidden although `a` is transparent to the content model.                                                                                                                                 |
 | `feat:svg2/text-render-chunk-fill-stroke-as-one`      | partial   | low    | S    | An earlier span's stroke paints before a later span's fill within one chunk.                                                                                                                                      |
 | `feat:svg2/text-ligature-not-across-text-nodes`       | divergent | low    | S    | HarfBuzz backend: an optional ligature such as `fi` forms across the boundary of two compatible `tspan` elements.                                                                                                 |
@@ -925,13 +913,13 @@ The ledger has its own table of the four places where the two renderers differ.
 
 ### Animation
 
-Ledger: [animation](../spec_audit/animation.md). 145 rows: 101 `conformant`, 7
-`conformant-untested`, 20 `partial`, 2 `divergent`, 8 `missing`, 6 `not-applicable`, 1
+Ledger: [animation](../spec_audit/animation.md). 145 rows: 100 `conformant`, 7
+`conformant-untested`, 21 `partial`, 2 `divergent`, 8 `missing`, 6 `not-applicable`, 1
 `spec-ambiguity`.
 
 Timing (`begin` and `end` forms, clock values, `min`, `max`, repeat), `calcMode`, additive and
 cumulative behavior, the `from`, `to`, `by`, `values` combinations, `animateTransform` and
-`animateMotion` are implemented with unit tests; 101 of 145 rows are conformant. 148 of the 156
+`animateMotion` are implemented with unit tests; 100 of 145 rows are conformant. 148 of the 156
 attribute index rows marked animatable are wired. There is no high row.
 
 | Key                                                                                                                                    | Class              | Impact | Size   | Gap                                                                                                                                                                                          |
@@ -968,33 +956,31 @@ accessibility tree; the 60 event handler attributes are not applicable without a
 
 ### Painting properties
 
-Ledger: [painting_properties](../spec_audit/painting_properties.md). 191 rows: 140 `conformant`, 12
-`conformant-untested`, 19 `partial`, 3 `divergent`, 9 `missing`, 4 `not-applicable`, 3
-`spec-ambiguity`, 1 `legacy`.
+Ledger: [painting_properties](../spec_audit/painting_properties.md). 191 rows: 144 `conformant`, 12
+`conformant-untested`, 17 `partial`, 2 `divergent`, 9 `missing`, 4 `not-applicable`, 3
+`spec-ambiguity`.
 
 The paint grammar including `context-fill` and `context-stroke`, fill rules, stroke width, caps,
 joins, miter limit and dashing on shapes and text, inheritance, `paint-order`, the marker
-properties, `image-rendering` and `non-scaling-stroke` on paths are conformant: 83 of 112 value rows
-and 37 of 55 feature rows have asserting tests.
+properties, `image-rendering` and `non-scaling-stroke` on paths are conformant: 86 of 112 value rows
+and 38 of 55 feature rows have asserting tests.
 
-| Key                                                                                                                                                     | Class            | Impact | Size   | Gap                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------ | ------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `feat:svg2/painting-vector-effect-markers`                                                                                                              | partial          | medium | S      | Markers on a shape with `non-scaling-stroke` still scale with the element transform.                                               |
-| `val:stroke-width/negative`, `val:stroke-dasharray/negative`                                                                                            | partial          | low    | S      | The declaration is dropped as required, but a negative presentation attribute takes the parent's value instead of the initial one. |
-| `feat:svg2/painting-presentation-attribute-invalid-value`                                                                                               | divergent        | low    | S      | An invalid presentation attribute is ignored instead of acting as the initial value.                                               |
-| `feat:svg2/painting-css-declarations-require-units`                                                                                                     | divergent        | low    | S      | Unitless lengths are accepted in the CSS declarations of most length properties.                                                   |
-| `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-gradient-stops`                                                                     | partial, missing | low    | M      | Consumed only by luminance masks.                                                                                                  |
-| `prop:shape-rendering`, `prop:vector-effect`                                                                                                            | missing, partial | low    | S to M | `shape-rendering` has no consumer; the three at-risk `vector-effect` values behave as `none`.                                      |
-| `feat:svg2/painting-stroke-zero-length-subpath`, `feat:svg2/painting-stroke-dash-closed-subpath-seam`, `feat:svg2/painting-stroke-dash-resource-limits` | partial          | low    | S      | The two renderers disagree; see the disagreement table.                                                                            |
+| Key                                                                                                                                                     | Class            | Impact | Size   | Gap                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------ | ------ | --------------------------------------------------------------------------------------------- |
+| `feat:svg2/painting-vector-effect-markers`                                                                                                              | partial          | medium | S      | Markers on a shape with `non-scaling-stroke` still scale with the element transform.          |
+| `feat:svg2/painting-css-declarations-require-units`                                                                                                     | divergent        | low    | S      | Unitless lengths are accepted in the CSS declarations of most length properties.              |
+| `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-gradient-stops`                                                                     | partial, missing | low    | M      | Consumed only by luminance masks.                                                             |
+| `prop:shape-rendering`, `prop:vector-effect`                                                                                                            | missing, partial | low    | S to M | `shape-rendering` has no consumer; the three at-risk `vector-effect` values behave as `none`. |
+| `feat:svg2/painting-stroke-zero-length-subpath`, `feat:svg2/painting-stroke-dash-closed-subpath-seam`, `feat:svg2/painting-stroke-dash-resource-limits` | partial          | low    | S      | The two renderers disagree; see the disagreement table.                                       |
 
 ### Text and font properties
 
-Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows: 146 `conformant`, 8
-`conformant-untested`, 113 `partial`, 7 `divergent`, 254 `missing`, 23 `not-applicable`, 1
+Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows: 152 `conformant`, 8
+`conformant-untested`, 113 `partial`, 7 `divergent`, 248 `missing`, 23 `not-applicable`, 1
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
-3, UAX #9, the font formats and both WOFF versions, and holds 61 of the 137 medium rows. Font
+3, UAX #9, the font formats and both WOFF versions, and holds 59 of the 126 medium rows. Font
 weight, width and style matching, `font-kerning`, `white-space` processing, text decoration lines,
 styles and colors, `writing-mode` and `text-orientation` for the Level 3 values, the UAX #9 rules
 themselves, and TrueType, CFF and WOFF decoding are conformant. Most `missing` rows are values of
@@ -1025,8 +1011,8 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 170 `conformant`, 92
-`conformant-untested`, 18 `partial`, 10 `divergent`, 61 `missing`, 20 `not-applicable`, 2
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 173 `conformant`, 92
+`conformant-untested`, 18 `partial`, 9 `divergent`, 59 `missing`, 20 `not-applicable`, 2
 `spec-ambiguity`, 2 `legacy`.
 
 160 of the rows are registration cross-checks, and 78 of the 92 `conformant-untested` rows are among
@@ -1040,9 +1026,7 @@ longhands.
 | Key                                                                                                                                   | Class     | Impact | Size   | Gap                                                                                                        |
 | ------------------------------------------------------------------------------------------------------------------------------------- | --------- | ------ | ------ | ---------------------------------------------------------------------------------------------------------- |
 | `feat:svg2/styling-css-xml-stylesheet-pi`                                                                                             | missing   | medium | M      | The instruction parses; the external sheet is never loaded or applied.                                     |
-| `feat:svg2/styling-css-at-media`                                                                                                      | missing   | high   | M      | `@media` blocks are dropped.                                                                               |
-| `feat:svg2/styling-presattr-invalid-value-initial`                                                                                    | divergent | medium | S      | An invalid presentation attribute is ignored.                                                              |
-| `feat:svg2/styling-style-element-media`, `feat:svg2/styling-link-element-stylesheet`                                                  | missing   | medium | M      | No `media` check; no HTML-namespace `link` style sheets.                                                   |
+| `feat:svg2/styling-link-element-stylesheet`                                                                                           | missing   | medium | M      | No HTML-namespace `link` style sheets.                                                                     |
 | `feat:svg2/styling-css-pseudo-class-link`                                                                                             | missing   | medium | S      | `:link` is a parse error; the other required pseudo-classes have low rows with the same cause.             |
 | `feat:svg2/styling-required/transform-box`, `feat:svg2/styling-required/vertical-align`                                               | missing   | medium | M      | Required properties with no registry entry.                                                                |
 | `feat:svg2/styling-ua-opentype-root-context`                                                                                          | partial   | medium | M      | SVG glyph documents receive solid context paints only, without the context opacity and stroke metrics.     |
@@ -1055,33 +1039,30 @@ longhands.
 
 ### CSS syntax, values and SVG data types
 
-Ledger: [css_syntax_values](../spec_audit/css_syntax_values.md). 355 rows: 160 `conformant`, 14
-`conformant-untested`, 58 `partial`, 17 `divergent`, 76 `missing`, 30 `not-applicable`.
+Ledger: [css_syntax_values](../spec_audit/css_syntax_values.md). 355 rows: 212 `conformant`, 14
+`conformant-untested`, 59 `partial`, 14 `divergent`, 26 `missing`, 30 `not-applicable`.
 
 The tokenizer (31 of 35 rows conformant), the parser entry points, error recovery, the An+B
 microsyntax, custom properties with `var()` (12 of 15), the math functions (33 of 37), the absolute
 units, and style attribute parsing are solid. 36 length unit rows are `partial` because some
-consumers resolve them against default font metrics. Whole sections are absent: media queries (42),
-conditional rules (12) and nesting (7).
+consumers resolve them against default font metrics. Media queries (34 of 44) and conditional rules
+(12 of 13) are mostly conformant. Nesting (7) is absent.
 
 | Key                                                                                                                                                                  | Class              | Impact | Size   | Gap                                                                                                                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `feat:css-conditional-3/at-media`, `feat:css-conditional-3/conditional-group-processing`                                                                             | missing            | high   | M      | Conditional group rules are dropped.                                                                                                                                              |
 | `feat:css-values-4/math-calc`                                                                                                                                        | partial            | low    | S      | Accepted for lengths, percentages, numbers, angles, colors, transforms and filter amounts; not in the `cursor` hotspot, `glyph-orientation-vertical` or `@font-face` descriptors. |
-| `feat:css-conditional-3/at-supports`                                                                                                                                 | missing            | medium | S      | Dropped; could be answered by trial parsing.                                                                                                                                      |
-| `feat:mediaqueries-4/media-query-list`, `feat:mediaqueries-4/viewport-for-svg`, `feat:mediaqueries-4/style-element-media-attribute`                                  | missing, divergent | medium | S to M | No media query parser or evaluator, and no defined viewport for one.                                                                                                              |
 | `feat:css-syntax-3/consume-block-contents`, `feat:css-syntax-3/parse-block-contents`, `feat:css-nesting-1/nested-style-rules`, `feat:css-nesting-1/nesting-selector` | divergent, missing | medium | S to M | The older declaration-list algorithm; nested rules swallow the next declaration.                                                                                                  |
 | `feat:css-values-4/unit-em`, `feat:css-values-4/unit-rem`                                                                                                            | partial            | medium | M      | Marker size and reference point, mask and filter regions, primitive subregions and gradient coordinates still resolve against a default 16px font.                                |
 | `feat:css-syntax-3/declaration-name-case-insensitive`                                                                                                                | divergent          | low    | S      | Property names are matched as written.                                                                                                                                            |
 | `feat:css-values-4/unitless-nonzero-length-in-css`                                                                                                                   | divergent          | low    | S      | `font-size: 12` and `letter-spacing: 2` are accepted from a style sheet, as are unitless sizes on `image`, `use` and nested `svg`; the basic shapes are strict.                   |
 | `feat:css-variables-1/dependency-cycles`                                                                                                                             | divergent          | low    | S      | A reference inside an unused `var()` fallback does not count toward a cycle.                                                                                                      |
-| `feat:svg2-types/other-attr-css-grammar-parsing`                                                                                                                     | divergent          | low    | S      | `x1=" 10"` and `x1="10 "` fail.                                                                                                                                                   |
+| `feat:svg2-types/other-attr-css-grammar-parsing`                                                                                                                     | partial            | low    | S      | Comments and escapes are rejected, except in a length with a function such as `calc()`.                                                                                           |
 | `feat:css-namespaces-3/default-namespace`, `feat:css-namespaces-3/qualified-name-in-type-selector`                                                                   | divergent          | low    | M      | Namespace prefixes are compared as text; rated medium in [selectors_cascade](../spec_audit/selectors_cascade.md).                                                                 |
 
 ### Selectors and the cascade
 
-Ledger: [selectors_cascade](../spec_audit/selectors_cascade.md). 200 rows: 96 `conformant`, 4
-`conformant-untested`, 12 `partial`, 12 `divergent`, 26 `missing`, 50 `not-applicable`.
+Ledger: [selectors_cascade](../spec_audit/selectors_cascade.md). 200 rows: 99 `conformant`, 4
+`conformant-untested`, 10 `partial`, 12 `divergent`, 25 `missing`, 50 `not-applicable`.
 
 Compound and complex selectors, attribute selector operators, the logical combinations `:is()`,
 `:where()`, `:not()` and `:has()`, the tree-structural pseudo-classes (12 of 14 rows conformant),
@@ -1091,10 +1072,8 @@ resource-state and input pseudo-classes, which have no meaning in SVG.
 
 | Key                                                                                                              | Class            | Impact | Size   | Gap                                                                                                    |
 | ---------------------------------------------------------------------------------------------------------------- | ---------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------ |
-| `feat:css-cascade-4/filtering`                                                                                   | partial          | high   | M      | Conditional rules are never true.                                                                      |
 | `feat:selectors-4/default-namespace-unprefixed-type-selector`                                                    | divergent        | medium | M      | `rect {}` matches nothing in a document that writes `<svg:rect>`; the built-in rules are affected too. |
 | `feat:selectors-4/link`, `feat:selectors-4/hover`, `feat:selectors-4/lang`, `feat:selectors-3/conformance-floor` | missing, partial | medium | S to M | Required pseudo-classes are parse errors that drop the rule.                                           |
-| `feat:css-cascade-4/at-import-media-query`                                                                       | partial          | medium | M      | Only `all` is honored on `@import`; `@import url(a.css) screen` is discarded.                          |
 | `feat:selectors-4/unsupported-pseudo-element-handling`                                                           | divergent        | low    | S      | `rect, text::first-line { fill: red }` paints `rect`; the rule should be dropped.                      |
 | `feat:selectors-4/case-sensitivity-element-names`                                                                | divergent        | low    | S      | `RECT {}` styles `rect`.                                                                               |
 | `feat:selectors-4/compound-selector-grammar-order`, `feat:selectors-4/id-selector-hash-must-be-identifier`       | divergent        | low    | S      | `[x]rect` and `#1a` are accepted.                                                                      |
@@ -1127,39 +1106,37 @@ system colors and related keywords.
 
 ### Transforms and coordinate systems
 
-Ledger: [transforms_coordinates](../spec_audit/transforms_coordinates.md). 254 rows: 143
-`conformant`, 26 `conformant-untested`, 21 `partial`, 6 `divergent`, 16 `missing`, 38
+Ledger: [transforms_coordinates](../spec_audit/transforms_coordinates.md). 254 rows: 145
+`conformant`, 26 `conformant-untested`, 21 `partial`, 4 `divergent`, 16 `missing`, 38
 `not-applicable`, 4 `spec-ambiguity`.
 
 The `transform` attribute grammar (17 of 22 rows conformant), the 2D transform functions and their
 order in CSS lists, the view-box reference box, the root transform, `preserveAspectRatio` and the
 equivalent transform (19 conformant), `viewBox`, viewport establishment, object bounding box units
-and the unit conversions are solid. There is no high row; the four medium rows are `transform-box`
-and white space around `viewBox`.
+and the unit conversions are solid. There is no high row; the three medium rows are all about
+`transform-box`.
 
 | Key                                                                                               | Class            | Impact | Size   | Gap                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------- | ---------------- | ------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `prop:transform`                                                                                  | partial          | low    | S      | An empty CSS value parses as the identity, some zero spellings in `rotate()` are rejected, and list interpolation is incomplete.       |
 | `prop:transform-origin`                                                                           | partial          | low    | S      | The three-value form is rejected, two keyword orders are wrong, and a unitless nonzero number is accepted in CSS.                      |
 | `prop:transform-box`, `val:transform-box/fill-box`, `feat:svg2/coords-transform-property-support` | missing, partial | medium | S to M | `transform-box` is not registered; it is the one gap with visible effect in `transform` support.                                       |
-| `feat:svg2/coords-viewbox-surrounding-whitespace`                                                 | divergent        | medium | S      | A `viewBox` with surrounding white space is dropped.                                                                                   |
 | `feat:svg2/coords-bbox-nonrendered-not-contributing`, `feat:svg2/coords-bbox-alg-container`       | partial          | low    | S      | An unselected `switch` child, or a child whose conditional attributes fail, still inflates the box that `objectBoundingBox` units use. |
 | `val:transform-origin/three-value-form`                                                           | divergent        | low    | S      | The three-value form drops the whole declaration.                                                                                      |
 | `feat:svg2/coords-intrinsic-ratio-ignores-preserveAspectRatio`                                    | divergent        | low    | S      | The intrinsic ratio ignores `preserveAspectRatio="none"`.                                                                              |
 | `feat:svg2/coords-default-object-size-300x150`                                                    | divergent        | low    | S      | The default size is a documented API default of 512, not 300 by 150.                                                                   |
-| `feat:svg2/coords-par-surrounding-whitespace`                                                     | divergent        | low    | S      | Trailing white space after `meet` or `slice` is an error.                                                                              |
 | `prop:translate`, `prop:rotate`, `prop:scale`                                                     | missing          | low    | M      | The individual transform properties of CSS Transforms 2 (a Working Draft).                                                             |
 
 ### XML and data formats
 
-Ledger: [xml_data_formats](../spec_audit/xml_data_formats.md). 162 rows: 64 `conformant`, 5
-`conformant-untested`, 32 `partial`, 30 `divergent`, 19 `missing`, 10 `not-applicable`, 2
+Ledger: [xml_data_formats](../spec_audit/xml_data_formats.md). 162 rows: 66 `conformant`, 5
+`conformant-untested`, 31 `partial`, 29 `divergent`, 19 `missing`, 10 `not-applicable`, 2
 `spec-ambiguity`.
 
 Element and attribute parsing, namespace resolution for elements, UTF-8 and UTF-16 input, internal
 entities in documents of any size, entity depth bounds, refusal of external entities, the SVG
 namespace requirement on the root, URL reference processing for same-document and external targets
-(12 rows conformant), and bounded gzip inflation are solid. There is no high row. Most of the 30
+(12 rows conformant), and bounded gzip inflation are solid. There is no high row. Most of the 29
 divergent rows are places where the parser is lenient where XML requires a fatal error. The ledger
 also lists the places outside the parser that scan XML text by hand.
 
@@ -1405,7 +1382,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 
 | Ledger                                                                                        | Tests to create | `conformant-untested` rows |
 | --------------------------------------------------------------------------------------------- | --------------- | -------------------------- |
-| [structure](../spec_audit/structure.md#tests-to-create)                                       | 21              | 16                         |
+| [structure](../spec_audit/structure.md#tests-to-create)                                       | 21              | 15                         |
 | [shapes_paths](../spec_audit/shapes_paths.md#tests-to-create)                                 | 16              | 12                         |
 | [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 31              | 7                          |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md#tests-to-create) | 27              | 11                         |
@@ -1422,7 +1399,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 32              | 36                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 26                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 684             | 278                        |
+| **Total**                                                                                     | 684             | 277                        |
 
 ### Reference conflicts
 
@@ -1578,14 +1555,6 @@ SVG, CSS, fonts and images are untrusted input. The audit touches the trust boun
 
 Decisions the ledgers surface for the maintainer:
 
-- **Invalid presentation attributes.** Follow the CR (the initial value applies and blocks
-  inheritance) or keep ignoring the attribute, as the ledgers understand browsers to do? The ledgers
-  rate the gap medium in [styling_properties](../spec_audit/styling_properties.md)
-  (`feat:svg2/styling-presattr-invalid-value-initial`) and low in
-  [painting_properties](../spec_audit/painting_properties.md)
-  (`feat:svg2/painting-presentation-attribute-invalid-value`) and
-  [css_syntax_values](../spec_audit/css_syntax_values.md)
-  (`feat:svg2-types/invalid-presentation-attr-as-initial`).
 - **Hidden content in clip paths.** Follow SVG 2 (a hidden element contributes) or CSS Masking (it
   does not), and make the `use` case consistent either way
   (`feat:svg2-render/visibility-hidden-in-clip` in

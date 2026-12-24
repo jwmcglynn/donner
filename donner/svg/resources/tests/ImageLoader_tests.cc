@@ -140,6 +140,17 @@ TEST(ImageLoader, LoadsPngDataUrl) {
   EXPECT_EQ(image.data.size(), 4u);
 }
 
+TEST(ImageLoader, PngDataUrlFragmentIsNotData) {
+  NullResourceLoader resourceLoader;
+  ImageLoader imageLoader(resourceLoader);
+
+  EXPECT_THAT(
+      imageLoader.fromUri("data:image/png;base64,"
+                          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+"
+                          "/p9sAAAAASUVORK5CYII=#fragment"),
+      testing::VariantWith<ImageResource>(testing::Field(&ImageResource::width, 1)));
+}
+
 TEST(ImageLoader, RoutesExplicitSvgMimeTypeToSvgContent) {
   NullResourceLoader resourceLoader;
   ImageLoader imageLoader(resourceLoader);

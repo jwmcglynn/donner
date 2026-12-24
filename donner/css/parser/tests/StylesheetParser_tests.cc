@@ -1096,6 +1096,23 @@ TEST(StylesheetParser, FontFaceDataUrl) {
                                              "font/woff", ElementsAre('t', 'e', 's', 't'))))));
 }
 
+/// Fonts are often referenced with a fragment, which is not part of the data.
+TEST(StylesheetParser, FontFaceDataUrlWithFragment) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  Stylesheet sheet = StylesheetParser::Parse(R"(
+    @font-face {
+      font-family: datafont;
+      src: url("data:font/woff;base64,dGVzdA==#iefix");
+    }
+  )",
+                                             disabled);
+
+  EXPECT_THAT(
+      sheet.fontFaces(),
+      ElementsAre(FontFaceIs("datafont", ElementsAre(DataFontSourceIs(
+                                             "font/woff", ElementsAre('t', 'e', 's', 't'))))));
+}
+
 TEST(StylesheetParser, FontFaceMultipleSourcesAndHints) {
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   Stylesheet sheet = StylesheetParser::Parse(R"(

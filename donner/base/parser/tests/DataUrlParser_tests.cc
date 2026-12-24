@@ -133,6 +133,41 @@ TEST(DataUrlParser, UrlEncodedNoMime) {
               testing::VariantWith<std::vector<uint8_t>>(testing::ElementsAreArray(expectedStr)));
 }
 
+/// @test that the first '#' ends the data, and that nothing after it is read as data.
+TEST(DataUrlParser, FragmentIsNotData) {
+  const auto dataIs = [](std::string_view expected) {
+    return VariantWith<DataUrlParser::Result>(
+        testing::Field("payload", &DataUrlParser::Result::payload,
+                       VariantWith<std::vector<uint8_t>>(testing::ElementsAreArray(expected))));
+  };
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain,a#b"), dataIs("a"));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain,a%23b#c"), dataIs("a#b"));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain,a?b,c#d,e#f"), dataIs("a?b,c"));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain,a #b"), dataIs("a "));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain,#a"), dataIs(""));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain;base64,dGVzdA==#view"), dataIs("test"));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain;base64,dGVz#dA=="), dataIs("tes"));
+  EXPECT_THAT(DataUrlParser::Parse("data:text/plain;base64,dGVzdA==#!!"), dataIs("test"));
+}
+
+/// @test that a comma after the '#' does not start the data.
+TEST(DataUrlParser, FragmentBeforeTheComma) {
+  for (const std::string_view uri :
+       {"data:#", "data:#,a", "data:text/plain#,a", "data:text/plain;base64#,dGVzdA=="}) {
+    SCOPED_TRACE(uri);
+    EXPECT_THAT(DataUrlParser::Parse(uri),
+                VariantWith<DataUrlParserError>(Eq(DataUrlParserError::InvalidDataUrl)));
+  }
+}
+
+/// @test that an external URL keeps its fragment.
+TEST(DataUrlParser, ExternalUrlKeepsItsFragment) {
+  EXPECT_THAT(DataUrlParser::Parse("a.svg#b,c"),
+              VariantWith<DataUrlParser::Result>(
+                  testing::Field("payload", &DataUrlParser::Result::payload,
+                                 VariantWith<RcString>(Eq(RcString("a.svg#b,c"))))));
+}
+
 /// @test that an invalid base64 data URL is handled appropriately.
 TEST(DataUrlParser, InvalidBase64) {
   // "!!!!" is not valid base64 and should result in an error.

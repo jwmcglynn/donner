@@ -47,7 +47,8 @@ namespace donner::svg {
  * <image href="sprites.svg#left" width="100" height="100" />
  * ```
  *
- * To reference an embedded image using a data URL:
+ * To reference an embedded image using a data URL. The data ends at the first `#`, which starts a
+ * fragment as above, so a `#` in percent-encoded data must be written as `%23`:
  * ```xml
  * <image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAFVBMVEUAAAAisUztHCSo5h3/8gD/fgBNbfOxiPXkAAAAAXRSTlMAQObYZgAAAD9JREFUCNdjwASMDIxABGIICEIZQAFBARADDOEMZMCkxMrAwmAMZCmwBrgwM4AZLCzMbAlABlCKmSEBrgYPAACkeQLx8K5PDQAAAABJRU5ErkJggg==" />
  * ```

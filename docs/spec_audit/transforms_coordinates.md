@@ -47,7 +47,7 @@ Row keys (254):
 - SVG 2 coords 8.14: DOM interfaces: `feat:svg2/coords-dom-SVGTransform`, `feat:svg2/coords-dom-SVGTransformList`, `feat:svg2/coords-dom-SVGAnimatedTransformList`, `feat:svg2/coords-dom-SVGPreserveAspectRatio`, `feat:svg2/coords-dom-SVGAnimatedPreserveAspectRatio`
 - Geometry Interfaces Level 1 (only where a C++ equivalent exists): `feat:geometry-1/dompoint`, `feat:geometry-1/dompoint-matrixtransform`, `feat:geometry-1/domrect`, `feat:geometry-1/domquad`, `feat:geometry-1/dommatrix-2d-components`, `feat:geometry-1/dommatrix-multiply`, `feat:geometry-1/dommatrix-inverse`, `feat:geometry-1/dommatrix-translate`, `feat:geometry-1/dommatrix-scale`, `feat:geometry-1/dommatrix-rotate`, `feat:geometry-1/dommatrix-skewx`, `feat:geometry-1/dommatrix-skewy`, `feat:geometry-1/dommatrix-isidentity`, `feat:geometry-1/dommatrix-3d-and-mutators`
 
-Row count by class: conformant 143, conformant-untested 26, partial 21, divergent 6, missing 16, not-applicable 38, spec-ambiguity 4.
+Row count by class: conformant 145, conformant-untested 26, partial 21, divergent 4, missing 16, not-applicable 38, spec-ambiguity 4.
 
 ## Matrix
 

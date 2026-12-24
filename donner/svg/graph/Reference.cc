@@ -11,8 +11,8 @@ namespace {
 
 constexpr std::string_view kDataScheme = "data:";
 
-/// Find the fragment delimiter of \p url, or npos if it has none. This is the only place that
-/// splits a URL. Every '#' in a `data:` URL is data.
+/// Find the fragment delimiter of \p url, or npos if it has none. The fragment of a `data:` URL is
+/// not found here, because it never names an element, see \ref Reference::dataUrlFragment.
 size_t FindFragmentDelimiter(std::string_view url) {
   return url.starts_with(kDataScheme) ? std::string_view::npos : url.find('#');
 }
@@ -65,6 +65,39 @@ RcString Reference::fragment() const {
   const RcString stripped = url();
   const size_t hashPos = FindFragmentDelimiter(stripped);
   return hashPos == std::string_view::npos ? RcString() : stripped.substr(hashPos + 1);
+}
+
+RcString Reference::dataUrl() const {
+  const RcString stripped = url();
+  const std::string_view view(stripped);
+  if (!view.starts_with(kDataScheme)) {
+    return RcString();
+  }
+
+  const size_t hashPos = view.find('#');
+  return hashPos == std::string_view::npos ? stripped : stripped.substr(0, hashPos);
+}
+
+std::optional<RcString> Reference::dataUrlFragment() const {
+  const RcString stripped = url();
+  const std::string_view view(stripped);
+  const size_t hashPos = view.find('#');
+  if (!view.starts_with(kDataScheme) || hashPos == std::string_view::npos) {
+    return std::nullopt;
+  }
+
+  // Only the data keeps its tabs and newlines, so strip the fragment as that of any other URL.
+  return StripUrlWhitespace(stripped.substr(hashPos)).substr(1);
+}
+
+bool Reference::mayHaveUnescapedHash() const {
+  if (!dataUrlFragment().has_value()) {
+    return false;
+  }
+
+  const RcString data = dataUrl();
+  const std::string_view view(data);
+  return !view.substr(0, view.find(',')).ends_with(";base64");
 }
 
 RcString Reference::decodedFragment() const {

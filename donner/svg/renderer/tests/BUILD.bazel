@@ -1219,9 +1219,11 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/compositor",
+        "//donner/svg/graph",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/resources:resource_loader_interface",

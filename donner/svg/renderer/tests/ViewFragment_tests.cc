@@ -17,6 +17,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
+#include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -26,6 +27,7 @@
 #include "donner/svg/SVGViewElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
@@ -829,6 +831,88 @@ TEST(ViewFragmentTests, FeImageFragmentShowsTheView) {
   CompareBitmapToBitmap(viewed, DrawHost(content(""), SpriteFile(kRootAttributes)),
                         "view_fe_image_changes", kCountChangedPixels, &changedPixels);
   EXPECT_THAT(changedPixels, Gt(0));
+}
+
+/// \p file as a base64 `data:` URL.
+std::string Base64Url(std::string_view file) {
+  return "data:image/svg+xml;base64," +
+         EncodeBase64Data(std::vector<uint8_t>(file.begin(), file.end()));
+}
+
+/// \p file as a percent-encoded `data:` URL.
+std::string PercentEncodedUrl(std::string_view file) {
+  std::string result = "data:image/svg+xml,";
+  for (const char c : file) {
+    switch (c) {
+      case '"': result += "%22"; break;
+      case '#': result += "%23"; break;
+      case '%': result += "%25"; break;
+      case '<': result += "%3C"; break;
+      case '\n': result += "%0A"; break;
+      default: result += c;
+    }
+  }
+  return result;
+}
+
+/// A `data:` URL shows the same view as a file with the same fragment. The data here is longer than
+/// any other URL may be.
+TEST(ViewFragmentTests, DataUrlFragmentShowsTheView) {
+  const std::string file =
+      SpriteFile(kRootAttributes) + "<!--" + std::string(Reference::kMaximumHrefBytes, 'x') + "-->";
+  const auto image = [](std::string_view href) {
+    return "<image width=\"32\" height=\"32\" href=\"" + std::string(href) + "\"/>";
+  };
+  const RendererBitmap whole = DrawHost(image("sprites.svg"), file);
+  int index = 0;
+  for (const std::string& url : {Base64Url(file), PercentEncodedUrl(file)}) {
+    SCOPED_TRACE(url.substr(0, 30));
+    for (const std::string_view fragment : {"#right", "#a%20b", "#ri&#10;ght"}) {
+      SCOPED_TRACE(fragment);
+      const std::string label = "view_data_url_" + std::to_string(++index);
+      const RendererBitmap viewed = DrawHost(image(url + std::string(fragment)), file);
+      CompareBitmapToBitmap(viewed, DrawHost(image("sprites.svg" + std::string(fragment)), file),
+                            label, PixelmatchIdentityParams());
+      int changedPixels = 0;
+      CompareBitmapToBitmap(viewed, whole, label + "_changes", kCountChangedPixels, &changedPixels);
+      EXPECT_THAT(changedPixels, Gt(0));
+    }
+    for (const std::string_view fragment : {"", "#", "#missing", "#disc", "#,PHN2Zy8+"}) {
+      SCOPED_TRACE(fragment);
+      CompareBitmapToBitmap(DrawHost(image(url + std::string(fragment)), file), whole,
+                            "view_data_url_" + std::to_string(++index) + "_no_view",
+                            PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// The host document has an element with the ID of the view, which the fragment does not name.
+TEST(ViewFragmentTests, FeImageDataUrlFragmentShowsTheView) {
+  const std::string file = SpriteFile(kRootAttributes);
+  const auto content = [](std::string_view href) {
+    return "<defs><rect id=\"right\" width=\"32\" height=\"32\" fill=\"purple\"/></defs>"
+           "<filter id=\"f\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feImage href=\"" +
+           std::string(href) + "\"/></filter><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>";
+  };
+  const RendererBitmap viewed = DrawHost(content(Base64Url(file) + "#right"), file);
+  CompareBitmapToBitmap(viewed, DrawHost(content("sprites.svg#right"), file),
+                        "view_fe_image_data_url", PixelmatchIdentityParams());
+  int changedPixels = 0;
+  CompareBitmapToBitmap(viewed, DrawHost(content("sprites.svg"), file),
+                        "view_fe_image_data_url_changes", kCountChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, Gt(0));
+}
+
+TEST(ViewFragmentTests, ImagesOfOneDataUrlKeepTheirOwnViews) {
+  const std::string file = SpriteFile(kRootAttributes);
+  const auto images = [](const std::string& url) {
+    const std::string start = "\" width=\"16\" height=\"16\" href=\"" + url;
+    return "<image x=\"0" + start + "#left\"/><image x=\"16" + start + "\"/><image y=\"16" + start +
+           "#right\"/>";
+  };
+  CompareBitmapToBitmap(DrawHost(images(Base64Url(file)), file),
+                        DrawHost(images("sprites.svg"), file), "view_images_of_data_url",
+                        PixelmatchIdentityParams());
 }
 
 /// `<use>` references an element, so a view shown by an image of the same file does not affect it.

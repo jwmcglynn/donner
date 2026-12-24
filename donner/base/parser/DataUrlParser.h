@@ -35,6 +35,11 @@ inline std::string_view ToString(DataUrlParserError err) {
  *
  * A data URL will be parsed into the raw data it contains, while an external URL will be
  * returned as a string.
+ *
+ * The data of a data URL ends at the first `#`, which starts the URL's fragment. A `#` that is part
+ * of the data is written as `%23`. An external URL keeps its fragment.
+ *
+ * @see https://fetch.spec.whatwg.org/#data-url-processor
  */
 class DataUrlParser {
 public:
