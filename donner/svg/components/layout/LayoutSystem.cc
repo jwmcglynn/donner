@@ -1760,7 +1760,10 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
 void LayoutSystem::recomputeInvalidatedLayout(EntityHandle entity, ParseWarningSink& warningSink) {
   const auto& style = entity.get<ComputedStyleComponent>();
   const FontMetrics fontMetrics = resolveFontMetrics(*entity.registry(), entity.entity(), Box2d());
-  if (entity.all_of<SizedElementComponent>()) {
+  // An instance has its own computed size, and the size properties of the element it was made from.
+  const auto* shadow = entity.try_get<ShadowEntityComponent>();
+  const Entity sizeSource = shadow ? shadow->lightEntity : entity.entity();
+  if (entity.registry()->all_of<SizedElementComponent>(sizeSource)) {
     createComputedSizedElementComponentWithStyle(entity, style, fontMetrics, warningSink);
   }
   if (entity.all_of<TransformComponent>()) {
