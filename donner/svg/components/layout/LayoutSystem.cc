@@ -290,24 +290,6 @@ bool IsSharedResource(const Registry& registry, Entity entity) {
          type == ElementType::Pattern || type == ElementType::Marker;
 }
 
-/// Returns \p entity, or the parent of the outermost `<symbol>` definition around it up to the
-/// nearest `<svg>`. SVG 2 section 8.8: a `<symbol>` creates a viewport only where a `<use>`
-/// instantiates it, so its `viewBox` does not apply to a resource that is defined in it.
-Entity OutsideSymbolDefinitions(const Registry& registry, Entity entity) {
-  for (Entity ancestor = entity; ancestor != entt::null;) {
-    const Entity parent = registry.get<donner::components::TreeComponent>(ancestor).parent();
-    const ElementType type = PresentedElementType(registry, ancestor);
-    if (type == ElementType::SVG) {
-      break;
-    }
-    if (type == ElementType::Symbol && !registry.all_of<ShadowEntityComponent>(ancestor)) {
-      entity = parent;
-    }
-    ancestor = parent;
-  }
-  return entity;
-}
-
 /// The parent of \p entity, or \c entt::null. The root of an offscreen branch has the parent of the
 /// element at whose place the branch stands. If that element is gone, the branch is out of date and
 /// has no parent.
@@ -321,15 +303,36 @@ Entity ParentInDocument(const Registry& registry, Entity entity) {
   return registry.get<donner::components::TreeComponent>(entity).parent();
 }
 
+/// The nearest ancestor of \p resource whose view box applies to its content, or \c entt::null. SVG
+/// 2 section 8.8: a `<symbol>` creates a viewport only where a `<use>` instantiates it, so the
+/// search starts again outside each `<symbol>` definition, up to the nearest `<svg>`.
+Entity ViewportAroundResource(const Registry& registry, Entity resource) {
+  Entity viewport = entt::null;
+  for (Entity ancestor = resource; ancestor != entt::null;
+       ancestor = ParentInDocument(registry, ancestor)) {
+    const ElementType type = PresentedElementType(registry, ancestor);
+    if (type == ElementType::Symbol && !registry.all_of<ShadowEntityComponent>(ancestor)) {
+      viewport = entt::null;
+    } else if (viewport == entt::null && !IsSharedResource(registry, ancestor)) {
+      viewport = ancestor;
+    }
+    // A definition around the place of a branch does not apply to what was found inside the branch.
+    if (type == ElementType::SVG ||
+        (viewport != entt::null && registry.all_of<OffscreenBranchPlaceComponent>(ancestor))) {
+      break;
+    }
+  }
+  return viewport;
+}
+
 /// The nearest ancestor of \p entity whose view box applies to it, or \c entt::null. The lengths of
 /// a pattern, mask, marker or clipPath itself use the view box around it like any other element;
 /// its content does not use the `viewBox` of a `<symbol>` that it is defined in.
 Entity ViewportAncestor(const Registry& registry, Entity entity) {
-  Entity ancestor = ParentInDocument(registry, entity);
-  while (ancestor != entt::null && IsSharedResource(registry, ancestor)) {
-    ancestor = OutsideSymbolDefinitions(registry, ParentInDocument(registry, ancestor));
-  }
-  return ancestor;
+  const Entity parent = ParentInDocument(registry, entity);
+  return parent != entt::null && IsSharedResource(registry, parent)
+             ? ViewportAroundResource(registry, parent)
+             : parent;
 }
 
 /// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value
