@@ -52,6 +52,7 @@
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
+#include "donner/editor/tests/FramePresentationTestAccess.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/Handles.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
@@ -2260,6 +2261,111 @@ TEST(EditorWindowTest, WgpuCheckerboardRejectsAStaleFramebufferExtent) {
   window.beginFrame();
   window.endFrame();
   EXPECT_EQ(callbackCount, 2);
+}
+
+/// Side of the square window and document of the document presentation tests, in pixels.
+constexpr int kPresentationSize = 96;
+
+/// An opaque tile of one color that covers the document.
+RenderResult::CompositedTile OpaqueDocumentTile() {
+  RenderResult::CompositedTile tile;
+  tile.kind = RenderResult::CompositedTile::Kind::Segment;
+  tile.id = "seg:0";
+  tile.generation = 1;
+  tile.bitmap.dimensions = Vector2i(kPresentationSize, kPresentationSize);
+  tile.bitmap.rowBytes = static_cast<std::size_t>(kPresentationSize) * 4u;
+  tile.bitmap.alphaType = svg::AlphaType::Unpremultiplied;
+  for (int i = 0; i < kPresentationSize * kPresentationSize; ++i) {
+    tile.bitmap.pixels.insert(tile.bitmap.pixels.end(), {33, 150, 243, 255});
+  }
+  tile.bitmapDimsPx = tile.bitmap.dimensions;
+  tile.rasterCanvasSize = tile.bitmap.dimensions;
+  tile.bitmapDimsDoc = Vector2d(kPresentationSize, kPresentationSize);
+  return tile;
+}
+
+/// The presented pixels that differ from the one in the middle, for a document of one color.
+/// @param pan Offset of the document from the window's corner, in pixels.
+std::vector<Vector2i> PixelsUnlikeTheMiddle(const Vector2d& pan) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Document Presentation Between Pixels Test",
+      .initialWidth = kPresentationSize,
+      .initialHeight = kPresentationSize,
+      .visible = false,
+      .offscreen = true,
+      .offscreenContentScale = 1.0,
+      .clearColor = {0.0f, 0.0f, 0.0f, 1.0f},
+      .enableFramebufferReadback = true,
+  });
+  EXPECT_TRUE(window.valid());
+  EXPECT_NE(window.geodeFramebufferDevice(), nullptr);
+
+  const Vector2d size(kPresentationSize, kPresentationSize);
+  EditorRasterViewport raster;
+  raster.documentRect = Box2d(Vector2d::Zero(), size);
+  raster.outputSizePx = Vector2i(kPresentationSize, kPresentationSize);
+  raster.semanticCanvasSizePx = raster.outputSizePx;
+  GlTextureCache textures(window.geodeFramebufferDevice());
+  textures.initialize();
+  RenderResult::CompositedPreview active;
+  active.tiles.push_back(OpaqueDocumentTile());
+  textures.uploadComposited(active, raster);
+
+  EditorApp app;
+  EXPECT_TRUE(app.loadFromString(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"/>)"));
+  const PresentationIdentity identity{.captureId = 1, .documentGeneration = 1};
+  const auto capture = CapturedPresentation::Capture(app.document().document(), identity, {});
+  const auto resources = FramePresentationTestAccess::resources(capture, textures.tiles(),
+                                                                textures.coverageDiagnostics());
+
+  FramePresentationInput input;
+  input.frameId = 1;
+  input.viewport.paneSize = size;
+  input.viewport.documentViewBox = Box2d(Vector2d::Zero(), size);
+  input.viewport.devicePixelRatio = 1.0;
+  input.viewport.zoom = 1.0;
+  input.viewport.panScreenPoint = pan;
+  input.paneClipRect = Box2d(Vector2d::Zero(), size);
+  input.documentIdentity = identity;
+  const auto frame = FramePresentation::Build(resources, input).frame;
+  if (frame == nullptr) {
+    ADD_FAILURE() << "The frame was not built";
+    return {};
+  }
+
+  FramebufferCheckerboardRenderer checkerboard(window.geodeFramebufferDevice());
+  svg::RendererGeode renderer(window.geodeFramebufferDevice());
+  FrameCostBreakdown::DirectPresentation cost;
+  window.setWgpuUnderlayRenderCallback([&](const EditorWindowWgpuRenderTarget& target) {
+    cost = DrawDocumentPresentationToFramebuffer(checkerboard, renderer, target, *frame);
+  });
+  window.beginFrame();
+  const svg::RendererBitmap actual = window.endFrameAndReadPixels();
+  window.setWgpuUnderlayRenderCallback({});
+  EXPECT_EQ(cost.checkerboardDrawCount, 1);
+  EXPECT_EQ(cost.activeTileDrawCount, 1);
+  if (actual.dimensions != raster.outputSizePx) {
+    ADD_FAILURE() << "Unexpected readback size " << actual.dimensions;
+    return {};
+  }
+
+  const std::array<std::uint8_t, 4> middle =
+      PixelAt(actual, kPresentationSize / 2, kPresentationSize / 2);
+  EXPECT_THAT(middle, Rgba(Near(33, 3), Near(150, 3), Near(243, 3), testing::Eq(255)));
+  std::vector<Vector2i> others;
+  for (int y = 0; y < kPresentationSize; ++y) {
+    for (int x = 0; x < kPresentationSize; ++x) {
+      if (PixelAt(actual, x, y) != middle) {
+        others.push_back(Vector2i(x, y));
+      }
+    }
+  }
+  return others;
+}
+
+TEST(EditorWindowTest, WgpuDocumentPannedBetweenPixelsHidesTheCheckerboardAtItsEdges) {
+  EXPECT_THAT(PixelsUnlikeTheMiddle(/*pan=*/Vector2d(0.25, 0.25)), testing::IsEmpty());
 }
 
 TEST(EditorWindowTest, WgpuDirectRenderCallbackDrawsBelowImGuiChrome) {
