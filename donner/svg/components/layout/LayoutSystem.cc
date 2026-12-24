@@ -209,6 +209,11 @@ void ApplyUnparsedProperties(std::optional<EntityHandle> entity, SizedElementPro
   }
 }
 
+bool IsElementType(EntityHandle entity, ElementType type) {
+  const auto* elementType = entity.try_get<ElementTypeComponent>();
+  return elementType && elementType->type() == type;
+}
+
 /// Whether an XML size attribute of \p entity contains `var()`.
 bool HasVariableSizeAttribute(EntityHandle entity) {
   const auto* style = entity.try_get<StyleComponent>();
@@ -217,21 +222,29 @@ bool HasVariableSizeAttribute(EntityHandle entity) {
          });
 }
 
+/// Whether \ref InstanceSizeProperties takes this declaration from the computed style.
+bool AppliesToInstanceSize(std::string_view name, const parser::UnparsedProperty& property,
+                           bool isSvg) {
+  return property.variableFromPresentation || (isSvg && (name == "x" || name == "y"));
+}
+
 /**
  * The presented size attributes of \p lightEntity, with `var()` substituted from the computed style
- * of \p occurrence, the shadow entity that instantiates it or the element itself.
+ * of \p occurrence, the shadow entity that instantiates it or the element itself. The CSS `x` and
+ * `y` of an `<svg>` apply too.
  *
- * A shadow entity has no computed style while its tree is being built, so `var()` attributes are
- * left out until \ref ResizeVariableInstances.
+ * A shadow entity has no computed style while its tree is being built, so values from the style are
+ * left out until \ref ResizeStyledInstances.
  */
 SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHandle occurrence) {
   SizedElementProperties properties =
       PresentedSizedElementProperties(*lightEntity.registry(), lightEntity.entity());
-  if (!HasVariableSizeAttribute(lightEntity)) {
+  const bool isSvg = IsElementType(lightEntity, ElementType::SVG);
+  if (!isSvg && !HasVariableSizeAttribute(lightEntity)) {
     return properties;
   }
   const auto* existing = occurrence.try_get<ComputedStyleComponent>();
-  if (occurrence.all_of<ShadowEntityComponent>() && !(existing && existing->properties())) {
+  if (occurrence != lightEntity && !(existing && existing->properties())) {
     return properties;
   }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -240,12 +253,18 @@ SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHa
     return properties;
   }
   for (const auto& [name, property] : style.properties()->unparsedProperties) {
-    if (property.variableFromPresentation) {
+    if (AppliesToInstanceSize(name, property, isSvg)) {
       std::ignore = ParseSizedCssProperty(properties, name, property,
                                           parser::PropertyParseBehavior::AllowUserUnits);
     }
   }
   return properties;
+}
+
+/// The element that a shadow entity copies, or \p entity itself.
+EntityHandle LightElement(EntityHandle entity) {
+  const auto* shadow = entity.try_get<ShadowEntityComponent>();
+  return shadow ? EntityHandle(*entity.registry(), shadow->lightEntity) : entity;
 }
 
 /// The occurrence of \p useEntity that \p instance belongs to. In a same-document instance, that is
@@ -255,6 +274,20 @@ EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
              ? EntityHandle(*instance.registry(),
                             instance.get<donner::components::TreeComponent>().parent())
              : useEntity;
+}
+
+/// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value
+/// is invalid and ignored. A negative `calc()` is clamped to zero instead. The length is resolved
+/// here, because font-relative units refer to the font of the `<use>`, not to that of the element
+/// it references.
+void OverrideInstanceSize(Property<Lengthd>& size, const Property<Lengthd>& useSize,
+                          const Box2d& viewBox, const FontMetrics& useFontMetrics,
+                          Lengthd::Extent extent) {
+  const std::optional<Lengthd> value = useSize.get();
+  if (value && (value->hasMathExpr() || value->value >= 0.0)) {
+    const double pixels = value->toPixels(viewBox, useFontMetrics, extent);
+    size.substitute(Lengthd(std::max(pixels, 0.0), Lengthd::Unit::None));
+  }
 }
 
 void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
@@ -346,11 +379,6 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
   const Vector2i documentSize = LayoutSystem().calculateCanvasScaledDocumentSize(
       registry, LayoutSystem::InvalidSizeBehavior::ZeroSize);
   return Box2d(Vector2d::Zero(), documentSize);
-}
-
-bool IsElementType(EntityHandle entity, ElementType type) {
-  const auto* elementType = entity.try_get<ElementTypeComponent>();
-  return elementType && elementType->type() == type;
 }
 
 /// Whether \p entity is an `image` or `foreignObject`, whose rectangle positions content in the
@@ -1596,17 +1624,32 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
   }
 }
 
-/// Size the `<use>` instances whose size attributes contain `var()`, now that they have styles.
-void ResizeVariableInstances(LayoutSystem& layoutSystem, Registry& registry,
-                             ParseWarningSink& warningSink) {
+/// Whether the size attributes of \p lightEntity depend on the style of the instance.
+bool SizeDependsOnStyle(EntityHandle lightEntity) {
+  const SizedElementProperties properties =
+      PresentedSizedElementProperties(*lightEntity.registry(), lightEntity.entity());
+  const auto isRelative = [](const Property<Lengthd>& property) {
+    const std::optional<Lengthd> value = property.get();
+    return value && !value->isAbsoluteSize() && value->unit != Lengthd::Unit::Percent;
+  };
+  return HasVariableSizeAttribute(lightEntity) || isRelative(properties.x) ||
+         isRelative(properties.y) || isRelative(properties.width) || isRelative(properties.height);
+}
+
+/// Size the `<use>` instances whose size depends on their styles, now that they have them: those
+/// with `var()` or a font-relative length in a size attribute, and those of an `<svg>`, which CSS
+/// `x` and `y` position.
+void ResizeStyledInstances(LayoutSystem& layoutSystem, Registry& registry,
+                           ParseWarningSink& warningSink) {
   for (const auto& [entity, root, shadow, sized] :
        registry
            .view<ShadowTreeRootComponent, ShadowEntityComponent,
                  ComputedShadowSizedElementComponent>()
            .each()) {
     const EntityHandle use(registry, root.sourceEntity);
-    if (HasVariableSizeAttribute(use) ||
-        HasVariableSizeAttribute(EntityHandle(registry, shadow.lightEntity))) {
+    const EntityHandle target(registry, shadow.lightEntity);
+    if (IsElementType(target, ElementType::SVG) || SizeDependsOnStyle(use) ||
+        SizeDependsOnStyle(target)) {
       layoutSystem.createShadowSizedElementComponent(registry, entity, use, shadow.lightEntity,
                                                      ShadowBranchType::Main, warningSink);
     }
@@ -1644,7 +1687,7 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
-  ResizeVariableInstances(*this, registry, warningSink);
+  ResizeStyledInstances(*this, registry, warningSink);
   InstantiateShadowSizedElements(*this, registry, warningSink);
 
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
@@ -1971,8 +2014,10 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
 
   const FontMetrics fontMetrics = resolveFontMetrics(registry, shadowEntity, Box2d());
 
-  // Must be sized elements
-  const auto* parentSizedElement = useEntity.try_get<SizedElementComponent>();
+  // Must be sized elements. An external `<use>` inside another instance is a copy, whose size
+  // attributes are on the original.
+  const EntityHandle lightUse = LightElement(useEntity);
+  const auto* parentSizedElement = lightUse.try_get<SizedElementComponent>();
   const auto* targetSizedElement = registry.try_get<SizedElementComponent>(symbolEntity);
   if (!parentSizedElement || !targetSizedElement) {
     return false;
@@ -1993,15 +2038,15 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const EntityHandle instance(registry, shadowEntity);
   SizedElementProperties properties =
       InstanceSizeProperties(EntityHandle(registry, symbolEntity), instance);
-  const SizedElementProperties parentProperties =
-      InstanceSizeProperties(useEntity, UseOccurrence(useEntity, instance));
+  const EntityHandle occurrence = UseOccurrence(useEntity, instance);
+  const SizedElementProperties parentProperties = InstanceSizeProperties(lightUse, occurrence);
 
-  if (parentProperties.width.get()) {
-    properties.width = parentProperties.width;
-  }
-  if (parentProperties.height.get()) {
-    properties.height = parentProperties.height;
-  }
+  const FontMetrics useFontMetrics =
+      resolveFontMetrics(*occurrence.registry(), occurrence.entity(), Box2d());
+  OverrideInstanceSize(properties.width, parentProperties.width, parentViewBox, useFontMetrics,
+                       Lengthd::Extent::X);
+  OverrideInstanceSize(properties.height, parentProperties.height, parentViewBox, useFontMetrics,
+                       Lengthd::Extent::Y);
 
   Vector2d size = parentViewBox.size();
 

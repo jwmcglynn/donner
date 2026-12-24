@@ -755,4 +755,111 @@ TEST(SVGUseElementTests, InstanceViewportTypedSetterAndVariableAttribute) {
   EXPECT_THAT(width(), testing::DoubleNear(40, 1e-9));
 }
 
+/// SVG 2 section 5.5: a negative `width` or `height` on a `<use>` is ignored, and zero disables
+/// rendering.
+TEST(SVGUseElementTests, NegativeUseSizeKeepsTheTargetSize) {
+  const std::string symbol = Symbol(R"svg(width="30" height="10")svg");
+  const std::string svg = NestedSvg(R"svg(width="30" height="10")svg");
+  const VariableInstanceCase cases[] = {
+      {"symbol, width", symbol, R"svg(<use id="use" href="#target" width="-5"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+      {"symbol, height", symbol, R"svg(<use id="use" href="#target" height="-5"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+      {"svg, percentages", svg, R"svg(<use id="use" href="#target" width="-5%" height="-1%"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+      {"only the negative one is ignored", symbol,
+       R"svg(<use id="use" href="#target" width="-5" height="20"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 20)},
+      {"variable", symbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" style="--w: -5"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+
+  SVGDocument zero =
+      ParseVariableDocument(symbol + R"svg(<use id="use" href="#target" width="0"/>)svg");
+  EXPECT_THAT(UseBox(zero).size(), Vector2Eq(0.0, 0.0));
+}
+
+/// SVG 2 sections 5.5 and 7.6: an instance of a nested `<svg>` is placed by the CSS `x` and `y` of
+/// the `<svg>`. They do not apply to `<symbol>`.
+TEST(SVGUseElementTests, InstanceOfSvgFollowsCssPosition) {
+  constexpr std::string_view kSize = R"svg(width="8" height="6" )svg";
+  constexpr std::string_view kUse = R"svg(<use id="use" href="#target"/>)svg";
+  const std::string sheet = "<style>#target { x: 16px; y: 4px }</style>";
+  const std::string plain = sheet + NestedSvg(kSize);
+  const std::string attributes = sheet + NestedSvg(std::string(kSize) + R"svg(x="40" y="9")svg");
+  const std::string inlineStyle =
+      NestedSvg(std::string(kSize) + R"svg(style="x: 16px; y: 4px")svg");
+  const std::string onlyX = NestedSvg(std::string(kSize) + R"svg(y="9" style="x: 25%")svg");
+  const std::string sized = NestedSvg(std::string(kSize) + R"svg(style="width: 50px; x: 2em")svg");
+  const std::string symbol = sheet + Symbol(std::string(kSize) + R"svg(x="3" y="2")svg");
+  const VariableInstanceCase cases[] = {
+      {"stylesheet", plain, kUse, Box2d::FromXYWH(16, 4, 8, 6)},
+      {"stylesheet over attributes", attributes, kUse, Box2d::FromXYWH(16, 4, 8, 6)},
+      {"style attribute", inlineStyle, kUse, Box2d::FromXYWH(16, 4, 8, 6)},
+      {"percentage and attribute", onlyX, kUse, Box2d::FromXYWH(50, 9, 8, 6)},
+      {"CSS width is ignored, em follows the instance", sized,
+       R"svg(<use id="use" href="#target" font-size="10"/>)svg", Box2d::FromXYWH(20, 0, 8, 6)},
+      {"inside another instance", inlineStyle,
+       R"svg(<defs><g id="inner"><use href="#target"/></g></defs><use id="use" href="#inner"/>)svg",
+       Box2d::FromXYWH(16, 4, 8, 6)},
+      {"symbol", symbol, kUse, Box2d::FromXYWH(3, 2, 8, 6)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+
+  SVGDocument edited = ParseVariableDocument(inlineStyle + std::string(kUse));
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(16, 4), Vector2d(24, 10)));
+  edited.querySelector("#target")->setAttribute("style", "x: 30px");
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(30, 0), Vector2d(38, 6)));
+  edited.querySelector("#target")->removeAttribute("style");
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(8, 6)));
+}
+
+/// Font-relative sizes on a `<use>` refer to its own font, not to that of the referenced element.
+/// Those on the referenced element refer to the font of the instance.
+TEST(SVGUseElementTests, FontRelativeUseSizeFollowsTheFontOfTheUse) {
+  const std::string symbol = Symbol(R"svg(font-size="20")svg");
+  const std::string relativeSymbol = Symbol(R"svg(width="2em" height="1em")svg");
+  constexpr std::string_view kNested =
+      R"svg(<defs><g id="inner"><use href="#target" width="2em" height="1em"/></g></defs>
+            <use id="use" href="#inner" font-size="10"/>)svg";
+  const VariableInstanceCase cases[] = {
+      {"own font", symbol,
+       R"svg(<use id="use" href="#target" width="2em" height="1em" font-size="10"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"inherited font", symbol,
+       R"svg(<g font-size="10"><use id="use" href="#target" width="2em" height="1em"/></g>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"font of the outer instance", symbol, kNested, Box2d::FromXYWH(0, 0, 20, 10)},
+      {"size of the target", relativeSymbol,
+       R"svg(<use id="use" href="#target" font-size="10"/>)svg", Box2d::FromXYWH(0, 0, 20, 10)},
+      {"negative calc() is clamped to zero", symbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" height="5"
+                  style="--w: calc(1px - 2em)"/>)svg",
+       Box2d::FromXYWH(0, 0, 0, 0)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+
+  SVGDocument edited = ParseVariableDocument(symbol + std::string(kNested));
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+  edited.querySelector("#use")->setAttribute("font-size", "15");
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(30, 15)));
+}
+
 }  // namespace donner::svg
