@@ -4299,6 +4299,7 @@ constexpr HidingEdit kHidingEdits[] = {
     {"Visibility", R"(class="shown")", R"(visibility="hidden")"},
     {"ClippedAway", R"(class="shown")", R"attr(clip-path="url(#away)")attr"},
     {"DeleteLastElement", kShownTarget, "<!-- -->"},
+    {"ZeroSizeViewBox", R"(height="80">)", R"(height="80" viewBox="0 0 0 0">)"},
 };
 
 INSTANTIATE_TEST_SUITE_P(Edits, EditorShellHidingEditTest, testing::ValuesIn(kHidingEdits),
