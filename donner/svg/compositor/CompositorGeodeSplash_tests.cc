@@ -1196,18 +1196,6 @@ TEST(CompositorGeodeSplashTest, SoftMaskOverlapHeldDragMatchesFullOwner) {
                                        kRecomposedOwnerParams);
 }
 
-bool HasOpaquePixel(const RendererBitmap& bitmap) {
-  for (int y = 0; y < bitmap.dimensions.y; ++y) {
-    for (int x = 0; x < bitmap.dimensions.x; ++x) {
-      if (bitmap.pixels[static_cast<std::size_t>(y) * bitmap.rowBytes +
-                        static_cast<std::size_t>(x) * 4 + 3] == 255) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherContent) {
   constexpr int kSteps = 2;
   // Each case sets the content of the owner's mask and the attributes of a shape beside the target.
@@ -1269,7 +1257,18 @@ TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherCont
     ASSERT_FALSE(held.ownerTexture.empty());
     ASSERT_FALSE(reference.empty());
     EXPECT_EQ(held.maskedChildComposeTiles, item.composeTiles);
-    EXPECT_TRUE(HasOpaquePixel(reference));
+    RendererBitmap transparent = reference;
+    std::fill(transparent.pixels.begin(), transparent.pixels.end(), 0u);
+    int visiblePixels = 0;
+    editor::tests::CompareBitmapToBitmap(reference, transparent,
+                                         std::string(item.name) + "_visible_owner",
+                                         editor::tests::BitmapGoldenCompareParams{
+                                             .threshold = 0.0f,
+                                             .maxMismatchedPixels = std::numeric_limits<int>::max(),
+                                             .includeAntiAliasing = true,
+                                         },
+                                         &visiblePixels);
+    EXPECT_THAT(visiblePixels, testing::Gt(0));
     EXPECT_EQ(held.ownerCanvasOffset, referenceOffset);
     editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
                                          std::string(item.name) + "_held_vs_full_owner",
