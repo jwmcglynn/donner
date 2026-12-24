@@ -96,7 +96,11 @@ std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
   return static_cast<int>(value);
 }
 
-std::optional<Lengthd> ParseLengthAttribute(SVGParserContext& context, std::string_view value) {
+/// Parses a length attribute. \p minClamp applies to the result of a math function such as
+/// `calc()`, not to a literal.
+std::optional<Lengthd> ParseLengthAttribute(
+    SVGParserContext& context, std::string_view value,
+    double minClamp = -std::numeric_limits<double>::infinity()) {
   if (value.find('(') != std::string_view::npos) {
     const auto parsedComponents = css::parser::ValueParser::Parse(value);
     std::span<const css::ComponentValue> trimmed(parsedComponents);
@@ -106,7 +110,8 @@ std::optional<Lengthd> ParseLengthAttribute(SVGParserContext& context, std::stri
     while (!trimmed.empty() && trimmed.back().isToken<css::Token::Whitespace>()) {
       trimmed = trimmed.subspan(0, trimmed.size() - 1);
     }
-    auto maybeMathLength = ParseLengthPercentage(trimmed, /*allowUserUnits=*/true);
+    auto maybeMathLength = ParseLengthPercentage(trimmed, /*allowUserUnits=*/true,
+                                                 /*allowPercentage=*/true, minClamp);
     if (maybeMathLength.hasError()) {
       context.addSubparserWarning(std::move(maybeMathLength.error()),
                                   context.parserOriginFrom(value));
@@ -259,7 +264,8 @@ bool ParseXYWidthHeight(SVGParserContext& context, T element, const XMLQualified
 
 /**
  * Parses `width` and `height` values for elements whose `x` and `y` attributes participate in the
- * presentation-attribute cascade instead of typed `Override` setters.
+ * presentation-attribute cascade instead of typed `Override` setters. A negative `calc()` is
+ * clamped to zero.
  *
  * @tparam T Element type, which must provide `setWidth` and `setHeight` methods.
  * @param context The XML parser context.
@@ -272,9 +278,11 @@ template <typename T>
 bool ParseWidthHeight(SVGParserContext& context, T element, const XMLQualifiedNameRef& name,
                       std::string_view value) {
   if (name == XMLQualifiedNameRef("width")) {
-    SetLengthOrDefault(element, &T::setWidth, ParseLengthAttribute(context, value));
+    SetLengthOrDefault(element, &T::setWidth,
+                       ParseLengthAttribute(context, value, /*minClamp=*/0.0));
   } else if (name == XMLQualifiedNameRef("height")) {
-    SetLengthOrDefault(element, &T::setHeight, ParseLengthAttribute(context, value));
+    SetLengthOrDefault(element, &T::setHeight,
+                       ParseLengthAttribute(context, value, /*minClamp=*/0.0));
   } else {
     return false;
   }

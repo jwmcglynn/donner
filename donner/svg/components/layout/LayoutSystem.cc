@@ -51,6 +51,13 @@ static constexpr int kDefaultHeight = 512;
 // The maximum size supported for a rendered image.
 static constexpr int kMaxDimension = 8192;
 
+/// Parses a `width` or `height`. A negative `calc()` is clamped to zero (CSS Values 4 section
+/// 10.12). A negative literal is kept, for the caller to handle as invalid.
+ParseResult<Lengthd> ParseNonNegativeLength(const parser::PropertyParseFnParams& params) {
+  return parser::ParseLengthPercentage(params.components(), params.allowUserUnits(),
+                                       /*allowPercentage=*/true, /*minClamp=*/0.0);
+}
+
 using SizedElementPresentationAttributeParseFn = std::optional<ParseDiagnostic> (*)(
     SizedElementProperties& properties, const parser::PropertyParseFnParams& params);
 
@@ -76,21 +83,11 @@ constexpr std::array<std::pair<std::string_view, SizedElementPresentationAttribu
          }},  //
         {"width",
          [](SizedElementProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
-               },
-               &properties.width);
+           return Parse(params, ParseNonNegativeLength, &properties.width);
          }},  //
         {"height",
          [](SizedElementProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
-               },
-               &properties.height);
+           return Parse(params, ParseNonNegativeLength, &properties.height);
          }},
     }};
 
