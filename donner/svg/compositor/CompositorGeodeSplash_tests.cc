@@ -1196,25 +1196,48 @@ TEST(CompositorGeodeSplashTest, SoftMaskOverlapHeldDragMatchesFullOwner) {
                                        kRecomposedOwnerParams);
 }
 
+bool HasOpaquePixel(const RendererBitmap& bitmap) {
+  for (int y = 0; y < bitmap.dimensions.y; ++y) {
+    for (int x = 0; x < bitmap.dimensions.x; ++x) {
+      if (bitmap.pixels[static_cast<std::size_t>(y) * bitmap.rowBytes +
+                        static_cast<std::size_t>(x) * 4 + 3] == 255) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherContent) {
-  // Each case sets attributes on the shape in the owner's mask and on a shape beside the target.
+  constexpr int kSteps = 2;
+  // Each case sets the content of the owner's mask and the attributes of a shape beside the target.
+  // The owner is drawn from pieces unless its mask uses content outside the mask's own range.
   struct Case {
     std::string_view name;
-    std::string_view maskShape;
+    std::string_view maskContent;
     std::string_view sibling;
+    int composeTiles;
   };
   constexpr Case kCases[] = {
-      {"plain", "fill='white'", "fill='blue'"},
-      {"mask_in_mask", "fill='white' mask='url(#half)'", "fill='blue'"},
-      {"pattern_in_mask", "fill='url(#tile)'", "fill='blue'"},
-      {"marker_in_mask", "fill='white' marker-start='url(#dot)'", "fill='blue'"},
-      {"mask_on_sibling", "fill='white'", "fill='blue' mask='url(#half)'"},
-      {"pattern_on_sibling", "fill='white'", "fill='url(#tile)'"},
-      {"marker_on_sibling", "fill='white'", "fill='blue' marker-start='url(#dot)'"},
+      {"plain", "<path d='M0 0H64V64H0Z' fill='white'/>", "fill='blue'", kSteps},
+      {"mask_in_mask", "<path d='M0 0H64V64H0Z' fill='white' mask='url(#half)'/>", "fill='blue'",
+       0},
+      {"pattern_in_mask", "<path d='M0 0H64V64H0Z' fill='url(#tile)'/>", "fill='blue'", 0},
+      {"marker_in_mask", "<path d='M0 0H64V64H0Z' fill='white' marker-start='url(#dot)'/>",
+       "fill='blue'", 0},
+      {"pattern_before_shape_in_mask",
+       "<path d='M0 0H64V64H0Z' fill='url(#tile)'/><path d='M0 0H64V20H0Z' fill='white'/>",
+       "fill='blue'", kSteps},
+      {"mask_on_group_in_mask", "<g mask='url(#half)'><path d='M0 0H64V64H0Z' fill='white'/></g>",
+       "fill='blue'", kSteps},
+      {"mask_on_sibling", "<path d='M0 0H64V64H0Z' fill='white'/>", "fill='blue' mask='url(#half)'",
+       kSteps},
+      {"pattern_on_sibling", "<path d='M0 0H64V64H0Z' fill='white'/>", "fill='url(#tile)'", kSteps},
+      {"marker_on_sibling", "<path d='M0 0H64V64H0Z' fill='white'/>",
+       "fill='blue' marker-start='url(#dot)'", kSteps},
   };
   const RenderViewport viewport{Vector2d(64, 64)};
   const Vector2d step(5, 3);
-  constexpr int kSteps = 2;
   for (const Case& item : kCases) {
     SCOPED_TRACE(item.name);
     const std::string source = std::format(
@@ -1229,14 +1252,14 @@ TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherCont
             <rect width="8" height="8" fill="white"/>
           </marker>
           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-            <path d="M0 0H64V64H0Z" {}/>
+            {}
           </mask>
           <g id="owner" mask="url(#m)">
             <path d="M8 8H48V48H8Z" {}/>
             <rect id="target" x="12" y="12" width="12" height="12" fill="red"/>
           </g>
         </svg>)svg",
-        item.maskShape, item.sibling);
+        item.maskContent, item.sibling);
     const HeldMaskedDragResult held =
         RunHeldMaskedDrag(source, "#owner", "#target", step, kSteps, viewport);
     Vector2d referenceOffset;
@@ -1245,6 +1268,8 @@ TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherCont
                           &referenceOffset);
     ASSERT_FALSE(held.ownerTexture.empty());
     ASSERT_FALSE(reference.empty());
+    EXPECT_EQ(held.maskedChildComposeTiles, item.composeTiles);
+    EXPECT_TRUE(HasOpaquePixel(reference));
     EXPECT_EQ(held.ownerCanvasOffset, referenceOffset);
     editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
                                          std::string(item.name) + "_held_vs_full_owner",
