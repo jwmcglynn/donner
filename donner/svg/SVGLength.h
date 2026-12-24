@@ -39,7 +39,7 @@ class SVGElement;
  *   length such as `x`, its height for a vertical one such as `y`, or its normalized diagonal for
  *   others such as `r`.
  * @return The length in user units, or \c std::nullopt if it is relative and \p element is not in
- *   the document tree.
+ *   the document tree. SVG 2 names no exception for that; Chromium throws `NotSupportedError`.
  * @see https://www.w3.org/TR/SVG2/types.html#InterfaceSVGLength
  */
 [[nodiscard]] std::optional<double> LengthToUserUnits(const SVGElement& element,
@@ -55,9 +55,11 @@ class SVGElement;
  * @param length Length to convert, which may be a `calc()` expression.
  * @param unit Unit of the result.
  * @param extent Which size of the viewport a percentage refers to, see \ref LengthToUserUnits.
- * @return The converted length, or \c std::nullopt if \p unit has no size for the element, for
- *   example a percentage when the viewport is empty, or `em` when the font size is zero,
- *   or if a relative unit is involved and \p element is not in the document tree.
+ * @return The converted length, or \c std::nullopt in two cases. SVG 2 names no exception for them.
+ *   - A relative unit is involved and \p element is not in the document tree. Chromium throws
+ *     `NotSupportedError`.
+ *   - \p unit has no size for the element, for example a percentage when the viewport is empty,
+ *     or `em` when the font size is zero. Chromium converts to zero there.
  * @see https://www.w3.org/TR/SVG2/types.html#__svg__SVGLength__convertToSpecifiedUnits
  */
 [[nodiscard]] std::optional<Lengthd> ConvertLengthToUnit(const SVGElement& element,

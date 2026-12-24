@@ -167,7 +167,8 @@ public:
    *
    * @param distance Distance along the path in user units, clamped to `[0, total length]`.
    * @return Index into the commands of \ref computedSpline, or \c std::nullopt when the element has
-   *   no geometry, when its length cannot be measured, or when \p distance is NaN or infinite.
+   *   no geometry, where the draft returns `null`, when its length cannot be measured, or when
+   *   \p distance is NaN or infinite, for which the DOM throws a `TypeError`.
    * @see https://svgwg.org/specs/paths/#InterfaceSVGPathElement
    */
   std::optional<std::size_t> getPathSegmentAtLength(double distance) const;
