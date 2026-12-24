@@ -147,6 +147,9 @@ public:
    * }
    * ```
    *
+   * The consumer of a \ref ParseWarningSink::Streaming sink runs at the end of the draw, without
+   * access to the document unless the caller has it.
+   *
    * @param document The SVG document to render.
    * @param warningSink Receives preparation warnings.
    */

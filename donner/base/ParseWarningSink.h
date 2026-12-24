@@ -55,7 +55,7 @@ public:
 
   /// Deliver each admitted diagnostic to a synchronous consumer instead of retaining a vector.
   /// The consumer borrows its argument for this call and returns false if its own allowance is
-  /// full.
+  /// full. It must not use this sink itself.
   static ParseWarningSink Streaming(std::size_t count, std::size_t bytes, void* context,
                                     bool (*consume)(void*, const ParseDiagnostic&)) {
     ParseWarningSink sink = Bounded(count, bytes);

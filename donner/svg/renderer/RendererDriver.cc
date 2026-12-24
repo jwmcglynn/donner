@@ -3243,6 +3243,35 @@ RendererDriver::RendererDriver(
 
 RendererDriver::~RendererDriver() = default;
 
+/// Collects the warnings of one draw and gives them to the host's sink when it goes out of scope.
+/// Create it before taking document access, so that a streaming consumer runs without that access.
+class RendererDriver::DeferredWarnings {
+public:
+  explicit DeferredWarnings(RendererDriver& driver)
+      : driver_(driver),
+        hostSink_(driver.warningSink_),
+        warnings_(hostSink_ ? hostSink_->remainingAllowance() : ParseWarningSink::Disabled()) {
+    if (hostSink_) {
+      driver_.warningSink_ = &warnings_;
+    }
+  }
+
+  ~DeferredWarnings() {
+    if (hostSink_) {
+      driver_.warningSink_ = hostSink_;
+      hostSink_->merge(std::move(warnings_));
+    }
+  }
+
+  DeferredWarnings(const DeferredWarnings&) = delete;
+  DeferredWarnings& operator=(const DeferredWarnings&) = delete;
+
+private:
+  RendererDriver& driver_;
+  ParseWarningSink* hostSink_;
+  ParseWarningSink warnings_;
+};
+
 void RendererDriver::resetOwnedSecurityBudgets() {
   if (filterPreparationBudget_ == &ownedFilterPreparationBudget_) {
     ownedFilterPreparationBudget_ = {};
@@ -3260,6 +3289,7 @@ void RendererDriver::resetOwnedSecurityBudgets() {
 }
 
 void RendererDriver::draw(SVGDocument& document) {
+  const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
@@ -3290,6 +3320,7 @@ void RendererDriver::draw(SVGDocument& document) {
 
 void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
                           const Transform2d& surfaceFromCanvas) {
+  const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   if (document.threadingMode() == ThreadingMode::ConcurrentDom) {
     const ScopedFrameResourceScope resourceScope(renderer_);
@@ -3334,6 +3365,7 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
                                        const Transform2d& surfaceFromCanvas,
                                        const std::function<bool()>& shouldCancel,
                                        InterruptibleDrawTimings* timings) {
+  const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   DocumentWriteAccess access = document.writeAccess();
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
@@ -3381,6 +3413,7 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
 }
 
 RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
+  const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   const ScopedFrameResourceScope resourceScope(renderer_);
   RenderSnapshot snapshot;
