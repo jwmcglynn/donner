@@ -256,6 +256,12 @@ public:
   /// start of the main loop. Returns true if any commands were applied.
   bool flushFrame();
 
+  /// Why the last refused paste was refused, until \ref clearPasteError; empty when there is none.
+  [[nodiscard]] const std::string& pasteError() const { return pasteError_; }
+
+  /// Forget the refused paste once the user has seen its reason.
+  void clearPasteError() { pasteError_.clear(); }
+
   /**
    * Delete the current selection and record one source-level undo entry. Undo restores the
    * deleted elements and the selection they had; redo deletes them again.
@@ -982,6 +988,7 @@ private:
   std::optional<std::string> currentFilePath_;
   std::string cleanSourceText_;
   bool isDirty_ = false;
+  std::string pasteError_;
   ActivePaintStyle activePaintStyle_;
 };
 

@@ -1966,6 +1966,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     includeWake(0.0f);
   }
   includeWake(nextSessionRecordingWake());
+  includeWake(nextPasteErrorWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
   includeWake(nextAnimationPreviewWakeSeconds());
@@ -3535,6 +3536,36 @@ void EditorShell::renderSessionRecordingNotice() {
     }
     ImGui::EndPopup();
   }
+}
+
+std::optional<float> EditorShell::nextPasteErrorWake() const {
+  return app_.pasteError().empty() || pasteErrorVisible_ ? std::nullopt : std::optional(0.0f);
+}
+
+void EditorShell::renderPasteError() {
+  constexpr const char* kPasteErrorPopup = "Paste Failed";
+  constexpr float kPasteErrorTextWidth = 360.0f;
+  if (!app_.pasteError().empty() && !ImGui::IsPopupOpen(kPasteErrorPopup)) {
+    ImGui::OpenPopup(kPasteErrorPopup);
+  }
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImGui::GetMainViewport()->WorkSize);
+  pasteErrorVisible_ =
+      ImGui::BeginPopupModal(kPasteErrorPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+  if (!pasteErrorVisible_) {
+    return;
+  }
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kPasteErrorTextWidth);
+  ImGui::TextUnformatted(app_.pasteError().c_str());
+  if (app_.canUndo()) {
+    ImGui::TextUnformatted("If you cut these shapes, Undo brings them back.");
+  }
+  ImGui::PopTextWrapPos();
+  if (ImGui::Button("OK")) {
+    app_.clearPasteError();
+    pasteErrorVisible_ = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 void EditorShell::queueNativeSaveSelection(std::string path) {
@@ -11906,6 +11937,7 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
       [this](std::string_view path, std::string* error) { return tryOpenPath(path, error); },
       [this](std::string_view path, std::string* error) { return trySaveDialogPath(path, error); });
   renderSessionRecordingNotice();
+  renderPasteError();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {

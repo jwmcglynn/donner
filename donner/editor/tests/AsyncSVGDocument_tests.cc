@@ -606,6 +606,20 @@ TEST(AsyncSVGDocumentTest, FailedLoadStashesParseErrorAndKeepsOldDocument) {
   EXPECT_TRUE(doc.document().querySelector("#r1").has_value());
 }
 
+TEST(AsyncSVGDocumentTest, RefusedPasteReportsItsReasonForOneFlush) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<rect id="copy" fill="url(#gone)" width="10" height="10"/>)svg";
+  payload.sourceElementIds = {"copy"};
+  doc.applyMutation(EditorCommand::PasteShapesCommand(payload, /*inFront=*/false, std::nullopt));
+
+  EXPECT_FALSE(doc.flushFrame());
+  EXPECT_THAT(doc.lastFlushResult().pasteError, testing::HasSubstr("'#gone'"));
+  EXPECT_FALSE(doc.flushFrame());
+  EXPECT_THAT(doc.lastFlushResult().pasteError, testing::IsEmpty());
+}
+
 TEST(AsyncSVGDocumentTest, SuccessfulReloadClearsParseError) {
   AsyncSVGDocument doc;
   EXPECT_FALSE(doc.loadFromString("<svg xmlns=\"http://www.w3.org/2000/svg\""));

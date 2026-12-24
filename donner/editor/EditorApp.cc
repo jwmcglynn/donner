@@ -2044,6 +2044,9 @@ bool EditorApp::flushFrame() {
 
   const bool appliedCommands = document_.flushFrame();
   const auto& documentFlush = document_.lastFlushResult();
+  if (!documentFlush.pasteError.empty()) {
+    pasteError_ = documentFlush.pasteError;
+  }
   isDirty_ |= appliedCommands && (!documentFlush.rolledBackReplacementBatch ||
                                   documentFlush.hadPriorAppliedCommandsOnRollback);
   pruneHiddenElementDisplayCache();
