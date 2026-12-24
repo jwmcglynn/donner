@@ -194,6 +194,29 @@ TEST(SVGBoundingBoxTests, StrokeOptionIsExactForCirclesAndEllipses) {
   EXPECT_THAT(Graphics(document, "#rounded").getBBox({.stroke = true}), IsBox(20, 20, 60, 50));
 }
 
+/// The end of a thin ellipse is a tight turn, not a corner, so the join does not change its stroke.
+TEST(SVGBoundingBoxTests, StrokeOptionOfThinRotatedEllipseIgnoresTheJoin) {
+  for (const std::string join : {"miter", "bevel", "round"}) {
+    SCOPED_TRACE(join);
+    // An ellipse with the radii 40 and 0.8 around (100, 100), rotated by 30 degrees.
+    SVGDocument document = ParseDocument(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" stroke="black"
+                stroke-width="30" stroke-linejoin=")" +
+        join + R"("><path id="path" d="M100.4 99.3072A40 0.8 30 0 1 99.6 100.6928A40 0.8 30 0 1)" +
+        R"( 100.4 99.3072Z"/></svg>)");
+
+    // Half of the box of the ellipse is 34.6433 by 20.0120, and the stroke adds 15. The flattening
+    // tolerance for bounds is 0.25, and the errors of the curve and of its joins add up.
+    const Box2d box = Graphics(document, "#path").getBBox({.stroke = true});
+    const auto isNear = [](double x, double y) {
+      return testing::AllOf(testing::Field("x", &Vector2d::x, testing::DoubleNear(x, 0.75)),
+                            testing::Field("y", &Vector2d::y, testing::DoubleNear(y, 0.75)));
+    };
+    EXPECT_THAT(box.topLeft, isNear(50.3567, 64.988));
+    EXPECT_THAT(box.bottomRight, isNear(149.6433, 135.012));
+  }
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">

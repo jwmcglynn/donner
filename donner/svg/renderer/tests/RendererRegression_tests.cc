@@ -356,20 +356,23 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
 /// A sample of a stroke's fully painted pixels is hit at the pixel centers, and of the unpainted
 /// ones is not.
 TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
-  for (const std::string_view shape : {
-           R"svg(<circle cx="32" cy="32" r="16" stroke-width="12" stroke-linejoin="round"/>)svg",
-           R"svg(<path d="M 4 10 C 18 34 46 34 60 10" stroke-width="12"/>)svg",
-           R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8"/>)svg",
-           R"svg(<path d="M 14 14 H 50 V 50 Z" stroke-width="6"/>)svg",
-           R"svg(<path d="M 14 14 Q 32 24 50 14 V 50 L 14 14" stroke-width="6"/>)svg",
-           R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8" stroke-miterlimit="2"/>)svg",
-           R"svg(<line x1="3" y1="4" x2="9" y2="4" stroke-width="6" transform="scale(5)"/>)svg",
-           R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="square"/>)svg",
-           R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="round"/>)svg",
-           R"svg(<path d="M 32 32 L 32 32" stroke-width="30"/>)svg",
-           R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="round"/>)svg",
-           R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="square"/>)svg",
-       }) {
+  for (
+      const std::string_view shape : {
+          R"svg(<circle cx="32" cy="32" r="16" stroke-width="12" stroke-linejoin="round"/>)svg",
+          R"svg(<path d="M 4 10 C 18 34 46 34 60 10" stroke-width="12"/>)svg",
+          R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8"/>)svg",
+          R"svg(<path d="M 14 14 H 50 V 50 Z" stroke-width="6"/>)svg",
+          R"svg(<path d="M 14 14 Q 32 24 50 14 V 50 L 14 14" stroke-width="6"/>)svg",
+          R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8" stroke-miterlimit="2"/>)svg",
+          R"svg(<line x1="3" y1="4" x2="9" y2="4" stroke-width="6" transform="scale(5)"/>)svg",
+          R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="square"/>)svg",
+          R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="round"/>)svg",
+          R"svg(<ellipse cx="32" cy="32" rx="16" ry="0.5" stroke-width="24"/>)svg",
+          R"svg(<ellipse cx="32" cy="32" rx="16" ry="0.5" stroke-width="24" stroke-linejoin="bevel"/>)svg",
+          R"svg(<path d="M 32 32 L 32 32" stroke-width="30"/>)svg",
+          R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="round"/>)svg",
+          R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="square"/>)svg",
+      }) {
     SCOPED_TRACE(shape);
     SVGDocument document =
         instantiateSubtree(R"svg(<g fill="none" stroke="black">)svg" + std::string(shape) + "</g>",
@@ -13323,6 +13326,75 @@ TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathClo
            {Vector2i(15, 15), Vector2i(48, 15), Vector2i(48, 48), Vector2i(15, 48)}) {
         EXPECT_THAT(PixelAt(bitmap, corner.x, corner.y), testing::ElementsAre(0, 0, 0, 0));
       }
+    }
+  }
+}
+
+/// Returns for each pixel of a \p size bitmap with \p viewBoxFromPixel the distance of its center
+/// to an ellipse with the given radii around the origin.
+std::vector<double> DistancesToEllipse(const Vector2i& size, const Transform2d& viewBoxFromPixel,
+                                       const Vector2d& radius) {
+  std::vector<Vector2d> outline;
+  for (int i = 0; i < 250; ++i) {
+    const double angle = i * MathConstants<double>::kPi / 125;
+    outline.emplace_back(radius.x * std::cos(angle), radius.y * std::sin(angle));
+  }
+  std::vector<double> distances;
+  for (int y = 0; y < size.y; ++y) {
+    for (int x = 0; x < size.x; ++x) {
+      const Vector2d center = viewBoxFromPixel.transformPosition(Vector2d(x + 0.5, y + 0.5));
+      double distance = std::numeric_limits<double>::infinity();
+      for (const Vector2d& point : outline) {
+        distance = std::min(distance, (center - point).length());
+      }
+      distances.push_back(distance);
+    }
+  }
+  return distances;
+}
+
+/// A thin ellipse turns tightly at its ends but has no corner, so its stroke covers the points
+/// within half the stroke width of it for every join.
+TEST_F(RendererRegressionTests, StrokeOfThinEllipseDoesNotDependOnTheJoin) {
+  if (ActiveRendererBackend() != RendererBackend::Geode) {
+    GTEST_SKIP() << "The CPU renderer strokes curves itself, up to 0.6 units too wide here";
+  }
+  struct TestCase {
+    Vector2d radius;
+    double width;
+  };
+  const TestCase kCases[] = {{{100, 2}, 40}, {{100, 10}, 40}, {{60, 1}, 20}};
+  const Vector2i kSize(480, 120);
+  for (const TestCase& testCase : kCases) {
+    const std::vector<double> distances = DistancesToEllipse(
+        kSize, Transform2d::Scale(0.5) * Transform2d::Translate(-120, -30), testCase.radius);
+    for (const std::string_view join : {"miter", "bevel", "round"}) {
+      std::ostringstream svg;
+      svg << R"(<svg xmlns="http://www.w3.org/2000/svg" width="480" height="120")"
+          << R"( viewBox="-120 -30 240 60"><ellipse rx=")" << testCase.radius.x << R"(" ry=")"
+          << testCase.radius.y << R"(" fill="none" stroke="black" stroke-width=")" << testCase.width
+          << R"(" stroke-linejoin=")" << join << R"("/></svg>)";
+      SCOPED_TRACE(svg.str());
+      SVGDocument document = ParseSvg(svg.str());
+      document.setCanvasSize(kSize.x, kSize.y);
+      const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+      std::vector<Vector2i> missing;
+      std::vector<Vector2i> extra;
+      for (int y = 0; y < kSize.y; ++y) {
+        for (int x = 0; x < kSize.x; ++x) {
+          // Half a unit is one pixel.
+          const double fromEdge = distances[y * kSize.x + x] - testCase.width / 2;
+          const bool painted = PixelAt(bitmap, x, y)[3] >= 128;
+          if (fromEdge < -0.5 && !painted) {
+            missing.emplace_back(x, y);
+          } else if (fromEdge > 0.5 && painted) {
+            extra.emplace_back(x, y);
+          }
+        }
+      }
+      EXPECT_THAT(missing, testing::IsEmpty());
+      EXPECT_THAT(extra, testing::IsEmpty());
     }
   }
 }

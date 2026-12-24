@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -3696,6 +3697,107 @@ TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidthNextToEmptyLines) {
       const Vector2d edge = kRadius + Vector2d(20, 20);
       EXPECT_THAT(filled.bounds(), BoxEq(Vector2dNear(-edge, 1e-9), Vector2dNear(edge, 1e-9)));
     }
+  }
+}
+
+/// Checks that \p outline covers the points within \p halfWidth of \p centerline and no others.
+/// Points closer to the edge than the errors of the flattening and of the joins are not checked.
+void ExpectCoversPointsNearCurve(const Path& outline, const Path& centerline, double halfWidth) {
+  const Path fine = centerline.flatten(1e-2);
+  const Box2d area = fine.bounds().inflatedBy(halfWidth + 4.0);
+  const Vector2d step = area.size() / 40.0;
+  std::vector<Vector2d> missing;
+  std::vector<Vector2d> extra;
+  for (int i = 0; i < 41 * 41; ++i) {
+    const Vector2d point = area.topLeft + Vector2d(i % 41, i / 41) * step;
+    double distance = std::numeric_limits<double>::infinity();
+    Vector2d from;
+    for (const Path::Command& command : fine.commands()) {
+      if (command.verb == Path::Verb::ClosePath) {
+        continue;
+      }
+      const Vector2d to = fine.points()[command.pointIndex];
+      if (command.verb == Path::Verb::LineTo) {
+        const Vector2d along = to - from;
+        const double t = std::clamp(
+            (point - from).dot(along) / std::max(along.lengthSquared(), 1e-30), 0.0, 1.0);
+        distance = std::min(distance, (point - (from + along * t)).length());
+      }
+      from = to;
+    }
+    if (std::abs(distance - halfWidth) > 2.0 * kFlattenTolerance &&
+        outline.isInside(point) != (distance < halfWidth)) {
+      (distance < halfWidth ? missing : extra).push_back(point);
+    }
+  }
+  EXPECT_THAT(missing, testing::IsEmpty());
+  EXPECT_THAT(extra, testing::IsEmpty());
+}
+
+TEST(Path, StrokeToFillOfTightCurveDoesNotDependOnTheJoin) {
+  // These curves turn more tightly than half the stroke width, but have no corner.
+  struct TestCase {
+    std::string name;
+    Path path;
+    double width;
+    bool testDash;  ///< Dashes ignore the exact directions where two curves of a path meet.
+  };
+  const TestCase kCases[] = {
+      {"thin ellipse", PathBuilder().addEllipse(Box2d({-100, -2}, {100, 2})).build(), 40, false},
+      {"very thin ellipse", PathBuilder().addEllipse(Box2d({-60, -1}, {60, 1})).build(), 20, false},
+      {"hairpin", PathBuilder().moveTo({0, 0}).quadTo({100, 1}, {0, 2}).build(), 30, true},
+      {"cusp", PathBuilder().moveTo({0, 40}).curveTo({40, 0}, {0, 0}, {40, 40}).build(), 30, true},
+      {"there and back", PathBuilder().moveTo({0, 0}).quadTo({80, 0}, {0, 0}).build(), 30, true},
+  };
+  for (const TestCase& testCase : kCases) {
+    for (const LineJoin join : {LineJoin::Miter, LineJoin::Bevel, LineJoin::Round}) {
+      for (const bool dashed : {false, true}) {
+        if (dashed && !testCase.testDash) {
+          continue;
+        }
+        // One dash covers the entire curve.
+        const std::vector<double> dashes =
+            dashed ? std::vector<double>{1000, 1} : std::vector<double>{};
+        SCOPED_TRACE(testing::Message() << testCase.name << ", join " << static_cast<int>(join)
+                                        << (dashed ? ", dashed" : ""));
+        const StrokeStyle style{
+            .width = testCase.width, .cap = LineCap::Round, .join = join, .dashArray = dashes};
+        ExpectCoversPointsNearCurve(testCase.path.strokeToFill(style, kFlattenTolerance),
+                                    testCase.path, testCase.width / 2);
+      }
+    }
+  }
+}
+
+TEST(Path, StrokeToFillKeepsJoinWhereCurvesMeetAtACorner) {
+  // Two curves with tight turns meet at a corner at (0, 0), which points to the left.
+  const Path path =
+      PathBuilder().moveTo({0, 40}).quadTo({80, 39}, {0, 0}).quadTo({80, -39}, {0, -40}).build();
+  const auto leftEdge = [&path](LineJoin join) {
+    const StrokeStyle style{.width = 20, .join = join, .miterLimit = 10};
+    const Path outline = path.strokeToFill(style, kFlattenTolerance);
+    double left = 0;
+    for (double x = 0; outline.isInside({x, 0}); x -= 0.25) {
+      left = x;
+    }
+    return left;
+  };
+  // The directions of the curves at the corner are (-80, -39) and (80, -39), so half the angle
+  // between them has a sine of 39 / 89 and a cosine of 80 / 89.
+  EXPECT_THAT(leftEdge(LineJoin::Miter), testing::DoubleNear(-10.0 * 89 / 39, 0.3));
+  EXPECT_THAT(leftEdge(LineJoin::Round), testing::DoubleNear(-10.0, 0.3));
+  EXPECT_THAT(leftEdge(LineJoin::Bevel), testing::DoubleNear(-10.0 * 39 / 89, 0.3));
+}
+
+TEST(Path, StrokeToFillOfCurvesNeedsNoMorePointsThanRoundJoins) {
+  for (const double width : {3.0, 15.0, 30.0}) {
+    const Path circle = PathBuilder().addCircle({0, 0}, 10).build();
+    const auto pointCount = [&](LineJoin join) {
+      return circle.strokeToFill({.width = width, .join = join}, kFlattenTolerance).points().size();
+    };
+    SCOPED_TRACE(testing::Message() << "width " << width);
+    EXPECT_THAT(pointCount(LineJoin::Miter), testing::Le(pointCount(LineJoin::Round)));
+    EXPECT_THAT(pointCount(LineJoin::Bevel), testing::Le(pointCount(LineJoin::Round)));
   }
 }
 

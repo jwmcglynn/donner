@@ -1974,8 +1974,9 @@ std::ostream& operator<<(std::ostream& os, const Path& path) {
 
 namespace {
 
+/// Appends line segments for a quadratic curve and adds their number to \p segments.
 bool flattenQuadratic(PathBuilder& builder, const Vector2d& p0, const Vector2d& p1,
-                      const Vector2d& p2, double tolerance, int depth) {
+                      const Vector2d& p2, double tolerance, int depth, std::size_t& segments) {
   if (builder.exceededMaximumPoints()) {
     return false;
   }
@@ -1984,22 +1985,25 @@ bool flattenQuadratic(PathBuilder& builder, const Vector2d& p0, const Vector2d& 
 
   if (dist <= tolerance) {
     builder.lineTo(p2);
+    ++segments;
     return !builder.exceededMaximumPoints();
   }
   if (depth >= Path::kMaximumFlattenSubdivisionDepth) {
     builder.lineTo(p2);
+    ++segments;
     return !builder.exceededMaximumPoints();
   }
 
   auto [left, right] = SplitQuadratic(p0, p1, p2, 0.5);
-  if (!flattenQuadratic(builder, left[0], left[1], left[2], tolerance, depth + 1)) {
+  if (!flattenQuadratic(builder, left[0], left[1], left[2], tolerance, depth + 1, segments)) {
     return false;
   }
-  return flattenQuadratic(builder, right[0], right[1], right[2], tolerance, depth + 1);
+  return flattenQuadratic(builder, right[0], right[1], right[2], tolerance, depth + 1, segments);
 }
 
+/// Appends line segments for a cubic curve and adds their number to \p segments.
 bool flattenCubic(PathBuilder& builder, const Vector2d& p0, const Vector2d& p1, const Vector2d& p2,
-                  const Vector2d& p3, double tolerance, int depth) {
+                  const Vector2d& p3, double tolerance, int depth, std::size_t& segments) {
   if (builder.exceededMaximumPoints()) {
     return false;
   }
@@ -2009,18 +2013,21 @@ bool flattenCubic(PathBuilder& builder, const Vector2d& p0, const Vector2d& p1, 
 
   if (dist <= tolerance) {
     builder.lineTo(p3);
+    ++segments;
     return !builder.exceededMaximumPoints();
   }
   if (depth >= Path::kMaximumFlattenSubdivisionDepth) {
     builder.lineTo(p3);
+    ++segments;
     return !builder.exceededMaximumPoints();
   }
 
   auto [left, right] = SplitCubic(p0, p1, p2, p3, 0.5);
-  if (!flattenCubic(builder, left[0], left[1], left[2], left[3], tolerance, depth + 1)) {
+  if (!flattenCubic(builder, left[0], left[1], left[2], left[3], tolerance, depth + 1, segments)) {
     return false;
   }
-  return flattenCubic(builder, right[0], right[1], right[2], right[3], tolerance, depth + 1);
+  return flattenCubic(builder, right[0], right[1], right[2], right[3], tolerance, depth + 1,
+                      segments);
 }
 
 }  // namespace
@@ -2138,7 +2145,7 @@ Path Path::flatten(double tolerance) const {
   }
   PathBuilder builder;
 
-  if (!flattenInto(builder, tolerance, /*strokeHalfWidth=*/0.0)) {
+  if (!flattenInto(builder, tolerance, /*strokeHalfWidth=*/0.0, /*endsInsideCurve=*/nullptr)) {
     return Path();
   }
   return builder.build();
@@ -2169,7 +2176,15 @@ double strokeCurveTolerance(std::initializer_list<Vector2d> polygon, double tole
 
 }  // namespace
 
-bool Path::flattenInto(PathBuilder& builder, double tolerance, double strokeHalfWidth) const {
+bool Path::flattenInto(PathBuilder& builder, double tolerance, double strokeHalfWidth,
+                       std::vector<bool>* endsInsideCurve) const {
+  const auto recordSegments = [endsInsideCurve](std::size_t segments) {
+    if (endsInsideCurve != nullptr) {
+      endsInsideCurve->insert(endsInsideCurve->end(), segments - 1, true);
+      endsInsideCurve->push_back(false);
+    }
+  };
+
   for (size_t i = 0; i < commands_.size(); ++i) {
     if (builder.exceededMaximumPoints()) {
       return false;
@@ -2178,7 +2193,10 @@ bool Path::flattenInto(PathBuilder& builder, double tolerance, double strokeHalf
     switch (cmd.verb) {
       case Verb::MoveTo: builder.moveTo(points_[cmd.pointIndex]); break;
 
-      case Verb::LineTo: builder.lineTo(points_[cmd.pointIndex]); break;
+      case Verb::LineTo:
+        builder.lineTo(points_[cmd.pointIndex]);
+        recordSegments(1);
+        break;
 
       case Verb::QuadTo: {
         const Vector2d start = findStartPoint(commands_, points_, i);
@@ -2186,9 +2204,11 @@ bool Path::flattenInto(PathBuilder& builder, double tolerance, double strokeHalf
         const Vector2d& end = points_[cmd.pointIndex + 1];
         const double curveTolerance =
             strokeCurveTolerance({start, control, end}, tolerance, strokeHalfWidth);
-        if (!flattenQuadratic(builder, start, control, end, curveTolerance, 0)) {
+        std::size_t segments = 0;
+        if (!flattenQuadratic(builder, start, control, end, curveTolerance, 0, segments)) {
           return false;
         }
+        recordSegments(segments);
         break;
       }
 
@@ -2199,9 +2219,11 @@ bool Path::flattenInto(PathBuilder& builder, double tolerance, double strokeHalf
         const Vector2d& end = points_[cmd.pointIndex + 2];
         const double curveTolerance =
             strokeCurveTolerance({start, c1, c2, end}, tolerance, strokeHalfWidth);
-        if (!flattenCubic(builder, start, c1, c2, end, curveTolerance, 0)) {
+        std::size_t segments = 0;
+        if (!flattenCubic(builder, start, c1, c2, end, curveTolerance, 0, segments)) {
           return false;
         }
+        recordSegments(segments);
         break;
       }
 
@@ -2274,6 +2296,8 @@ MiterResult computeMiterPoint(const Vector2d& vertex, const Vector2d& prevNormal
 /// Represents a subpath extracted from a flattened path (lines only).
 struct FlatSubpath {
   std::vector<Vector2d> points;
+  /// For each point, whether it joins two segments of the same curve.
+  std::vector<bool> insideCurve;
   bool closed = false;
   Vector2d zeroLengthTangent;  ///< Orientation for a synthetic zero-length dash.
 
@@ -2294,6 +2318,19 @@ struct FlatSubpath {
     Vector2d outgoingNormal;  ///< Exact normal for the segment starting at this vertex.
   };
   std::vector<TangentOverride> tangentOverrides;
+
+  void addPoint(const Vector2d& point, bool isInsideCurve) {
+    points.push_back(point);
+    insideCurve.push_back(isInsideCurve);
+  }
+
+  /// Merge a point at the same position into the last point, which is only inside a curve if both
+  /// are.
+  void mergeIntoLastPoint(bool isInsideCurve) {
+    if (!isInsideCurve && !insideCurve.empty()) {
+      insideCurve.back() = false;
+    }
+  }
 };
 
 /// A shared construction point on an edge of the unsplit convex piece.
@@ -2424,10 +2461,25 @@ void EmitCapPiece(const Vector2d& point, const Vector2d& outwardDirection, doubl
       builder, seams);
 }
 
-/// Emit the rounded exterior sector using the already computed shared radial endpoints.
+/// Emit the sector of a round join that sweeps \p sweep radians in \p numSteps chords.
+void EmitRoundJoinSector(const Vector2d& vertex, const Vector2d& previousOuterNormal,
+                         const Vector2d& currentOuterNormal, double halfWidth, double sweep,
+                         int numSteps, PathBuilder& builder) {
+  std::vector<Vector2d> points;
+  points.reserve(static_cast<size_t>(numSteps) + 2);
+  points.push_back(vertex);
+  points.push_back(vertex + previousOuterNormal * halfWidth);
+  for (int step = 1; step < numSteps; ++step) {
+    const double angle = sweep * (static_cast<double>(step) / static_cast<double>(numSteps));
+    points.push_back(vertex + previousOuterNormal.rotate(angle) * halfWidth);
+  }
+  points.push_back(vertex + currentOuterNormal * halfWidth);
+  EmitPositiveStrokePiece(std::move(points), builder);
+}
+
+/// Emit the rounded exterior sector between two outer normals.
 void EmitRoundJoinPiece(const Vector2d& vertex, const Vector2d& previousOuterNormal,
-                        const Vector2d& currentOuterNormal, const Vector2d& previousOuter,
-                        const Vector2d& currentOuter, double halfWidth, double turn,
+                        const Vector2d& currentOuterNormal, double halfWidth, double turn,
                         double flattenTolerance, PathBuilder& builder) {
   const double alignment = previousOuterNormal.dot(currentOuterNormal);
   const double sweep = std::atan2(turn, alignment);
@@ -2438,21 +2490,8 @@ void EmitRoundJoinPiece(const Vector2d& vertex, const Vector2d& previousOuterNor
                                                flattenTolerance, 8)
           : BoundedRoundStrokeSubdivisionSteps(vertex, halfWidth, sweep,
                                                Abs(sweep) * halfWidth / 2.0, flattenTolerance, 4);
-  std::vector<Vector2d> points;
-  points.reserve(static_cast<size_t>(numSteps) + 3);
-  points.push_back(vertex);
-  for (int step = 0; step <= numSteps; ++step) {
-    const double t = static_cast<double>(step) / static_cast<double>(numSteps);
-    const double angle = sweep * t;
-    if (step == 0) {
-      points.push_back(previousOuter);
-    } else if (step == numSteps) {
-      points.push_back(currentOuter);
-    } else {
-      points.push_back(vertex + previousOuterNormal.rotate(angle) * halfWidth);
-    }
-  }
-  EmitPositiveStrokePiece(std::move(points), builder);
+  EmitRoundJoinSector(vertex, previousOuterNormal, currentOuterNormal, halfWidth, sweep, numSteps,
+                      builder);
 }
 
 /// Emits the full miter, or a bevel when it exceeds the miter limit.
@@ -2498,73 +2537,123 @@ void EmitOutsideJoinPiece(const Vector2d& vertex, const Vector2d& previousNormal
     return;
   }
 
-  EmitRoundJoinPiece(vertex, previousOuterNormal, currentOuterNormal, previousOuter, currentOuter,
-                     halfWidth, turn, flattenTolerance, builder);
+  EmitRoundJoinPiece(vertex, previousOuterNormal, currentOuterNormal, halfWidth, turn,
+                     flattenTolerance, builder);
 }
 
-/// Extract subpaths from a flattened path without exceeding @p maximumPoints.
-std::optional<std::vector<FlatSubpath>> extractSubpaths(const Path& path,
-                                                        std::size_t maximumPoints) {
-  std::vector<FlatSubpath> subpaths;
-  FlatSubpath current;
-  Vector2d moveToPoint;
-  std::size_t extractedPoints = 0;
+/// Whether \p join stays within \p flattenTolerance of the round edge that the stroke of a curve
+/// has between the unit normals \p previousNormal and \p currentNormal.
+bool JoinFollowsRoundEdge(const Vector2d& previousNormal, const Vector2d& currentNormal,
+                          double halfWidth, LineJoin join, double flattenTolerance) {
+  if (join == LineJoin::Round) {
+    return true;
+  }
+  const double cosHalfAngle = (previousNormal + currentNormal).length() * 0.5;
+  // A bevel cuts off the height of the sector, and the tip of a miter sticks out by a little more.
+  return join == LineJoin::Bevel
+             ? halfWidth * (1.0 - cosHalfAngle) <= flattenTolerance
+             : halfWidth * (1.0 - cosHalfAngle) <= flattenTolerance * cosHalfAngle;
+}
 
-  auto appendPoint = [&](const Vector2d& point) {
-    if (extractedPoints >= maximumPoints) {
+/// Emit the outside piece between two segments of the same curve. A curve has no corner there, so
+/// the piece is round, with as few chords as the tolerance allows.
+void EmitCurveJoinPiece(const Vector2d& vertex, const Vector2d& previousNormal,
+                        const Vector2d& currentNormal, double halfWidth, double flattenTolerance,
+                        PathBuilder& builder) {
+  const double turn = previousNormal.x * currentNormal.y - previousNormal.y * currentNormal.x;
+  const double alignment = previousNormal.dot(currentNormal);
+  if (turn == 0.0) {
+    if (alignment < 0.0) {
+      EmitRoundCapPiece(vertex, Vector2d(previousNormal.y, -previousNormal.x), halfWidth,
+                        flattenTolerance, builder);
+    }
+    return;
+  }
+  const double outsideSign = turn > 0.0 ? -1.0 : 1.0;
+  const double sweep = std::atan2(turn, alignment);
+  EmitRoundJoinSector(vertex, previousNormal * outsideSign, currentNormal * outsideSign, halfWidth,
+                      sweep,
+                      BoundedRoundStrokeSubdivisionSteps(vertex, halfWidth, sweep,
+                                                         /*widthSteps=*/0.0, flattenTolerance,
+                                                         /*minimumSteps=*/1),
+                      builder);
+}
+
+/// Extracts the subpaths of a flattened path without exceeding a number of points.
+class SubpathExtractor {
+public:
+  explicit SubpathExtractor(std::size_t maximumPoints) : maximumPoints_(maximumPoints) {}
+
+  bool moveTo(const Vector2d& point) {
+    finishOpenSubpath();
+    moveToPoint_ = point;
+    return addPoint(point, /*isInsideCurve=*/false);
+  }
+
+  bool lineTo(const Vector2d& point, bool isInsideCurve) { return addPoint(point, isInsideCurve); }
+
+  bool closePath() {
+    // Add the closing line back to the moveTo if needed.
+    if (!current_.points.empty() && current_.points.back().distanceSquared(moveToPoint_) > 1e-20 &&
+        !addPoint(moveToPoint_, /*isInsideCurve=*/false)) {
       return false;
     }
-    current.points.push_back(point);
-    ++extractedPoints;
+    current_.closed = true;
+    subpaths_.push_back(std::move(current_));
+    current_ = FlatSubpath();
+    return addPoint(moveToPoint_, /*isInsideCurve=*/false);
+  }
+
+  std::vector<FlatSubpath> finish() {
+    finishOpenSubpath();
+    return std::move(subpaths_);
+  }
+
+private:
+  bool addPoint(const Vector2d& point, bool isInsideCurve) {
+    if (extractedPoints_ >= maximumPoints_) {
+      return false;
+    }
+    current_.addPoint(point, isInsideCurve);
+    ++extractedPoints_;
     return true;
-  };
+  }
 
+  void finishOpenSubpath() {
+    if (current_.points.size() >= 2) {
+      subpaths_.push_back(std::move(current_));
+    }
+    current_ = FlatSubpath();
+  }
+
+  std::size_t maximumPoints_;
+  std::size_t extractedPoints_ = 0;
+  std::vector<FlatSubpath> subpaths_;
+  FlatSubpath current_;
+  Vector2d moveToPoint_;
+};
+
+/// Extract subpaths from a flattened path without exceeding @p maximumPoints. @p endsInsideCurve
+/// has an entry for each LineTo of @p path.
+std::optional<std::vector<FlatSubpath>> extractSubpaths(const Path& path,
+                                                        const std::vector<bool>& endsInsideCurve,
+                                                        std::size_t maximumPoints) {
+  SubpathExtractor extractor(maximumPoints);
+  std::size_t lineIndex = 0;
   for (const auto& cmd : path.commands()) {
-    switch (cmd.verb) {
-      case Path::Verb::MoveTo:
-        if (current.points.size() >= 2) {
-          subpaths.push_back(std::move(current));
-        }
-        current = FlatSubpath();
-        moveToPoint = path.points()[cmd.pointIndex];
-        if (!appendPoint(moveToPoint)) {
-          return std::nullopt;
-        }
-        break;
-
-      case Path::Verb::LineTo:
-        if (!appendPoint(path.points()[cmd.pointIndex])) {
-          return std::nullopt;
-        }
-        break;
-
-      case Path::Verb::ClosePath:
-        // Close: add closing line back to moveTo if needed.
-        if (!current.points.empty() && current.points.back().distanceSquared(moveToPoint) > 1e-20) {
-          if (!appendPoint(moveToPoint)) {
-            return std::nullopt;
-          }
-        }
-        current.closed = true;
-        subpaths.push_back(std::move(current));
-        current = FlatSubpath();
-        if (!appendPoint(moveToPoint)) {
-          return std::nullopt;
-        }
-        break;
-
-      case Path::Verb::QuadTo:
-      case Path::Verb::CurveTo:
-        // Should not appear in flattened path; ignore.
-        break;
+    bool withinLimit = true;
+    if (cmd.verb == Path::Verb::MoveTo) {
+      withinLimit = extractor.moveTo(path.points()[cmd.pointIndex]);
+    } else if (cmd.verb == Path::Verb::LineTo) {
+      withinLimit = extractor.lineTo(path.points()[cmd.pointIndex], endsInsideCurve[lineIndex++]);
+    } else if (cmd.verb == Path::Verb::ClosePath) {
+      withinLimit = extractor.closePath();
+    }
+    if (!withinLimit) {
+      return std::nullopt;
     }
   }
-
-  if (current.points.size() >= 2) {
-    subpaths.push_back(std::move(current));
-  }
-
-  return subpaths;
+  return extractor.finish();
 }
 
 /// Compute the exit tangent direction at the end of a path command.
@@ -2885,12 +2974,31 @@ bool EmitStrokeJoinPieces(const FlatSubpath& subpath, std::span<const Vector2d> 
                           std::span<const size_t> activeSegments, double halfWidth,
                           const StrokeStyle& style, double flattenTolerance, PathBuilder& builder) {
   const auto& pts = subpath.points;
+  // Whether the vertices between two segments, which coincide, are all inside the same curve.
+  const auto isInsideCurve = [&subpath](size_t previousSegment, size_t currentSegment) {
+    if (currentSegment <= previousSegment) {
+      return false;
+    }
+    for (size_t vertex = previousSegment + 1; vertex <= currentSegment; ++vertex) {
+      if (!subpath.insideCurve[vertex]) {
+        return false;
+      }
+    }
+    return true;
+  };
   const size_t joinCount = subpath.closed ? activeSegments.size() : activeSegments.size() - 1;
   for (size_t i = 0; i < joinCount; ++i) {
     const size_t previousSegment = activeSegments[i];
     const size_t currentSegment = activeSegments[(i + 1) % activeSegments.size()];
-    EmitOutsideJoinPiece(pts[currentSegment], normals[previousSegment], normals[currentSegment],
-                         halfWidth, style, flattenTolerance, builder);
+    if (isInsideCurve(previousSegment, currentSegment) &&
+        !JoinFollowsRoundEdge(normals[previousSegment], normals[currentSegment], halfWidth,
+                              style.join, flattenTolerance)) {
+      EmitCurveJoinPiece(pts[currentSegment], normals[previousSegment], normals[currentSegment],
+                         halfWidth, flattenTolerance, builder);
+    } else {
+      EmitOutsideJoinPiece(pts[currentSegment], normals[previousSegment], normals[currentSegment],
+                           halfWidth, style, flattenTolerance, builder);
+    }
     if (builder.exceededMaximumPoints()) {
       return false;
     }
@@ -3137,7 +3245,9 @@ public:
          ++segment) {
       const double segmentStart = cumulativeLengths_[segment];
       const double segmentLength = cumulativeLengths_[segment + 1] - segmentStart;
+      const bool endInsideCurve = subpath_.insideCurve[segment + 1];
       if (segmentLength <= 0.0) {
+        result.mergeIntoLastPoint(endInsideCurve);
         continue;
       }
 
@@ -3146,11 +3256,13 @@ public:
       const Vector2d& a = subpath_.points[segment];
       const Vector2d& b = subpath_.points[segment + 1];
       if (result.points.empty()) {
-        result.points.push_back(a + (b - a) * tStart);
+        result.addPoint(a + (b - a) * tStart, /*isInsideCurve=*/false);
       }
       const Vector2d endPoint = a + (b - a) * tEnd;
       if (result.points.back().distanceSquared(endPoint) > 1e-24) {
-        result.points.push_back(endPoint);
+        result.addPoint(endPoint, endInsideCurve);
+      } else {
+        result.mergeIntoLastPoint(endInsideCurve);
       }
       if (tEnd < 1.0) {
         break;
@@ -3284,7 +3396,8 @@ private:
       }
       FlatSubpath dash;
       const Vector2d point = target_.arcIndex.pointAt(cursor_);
-      dash.points = {point, point};
+      dash.addPoint(point, /*isInsideCurve=*/false);
+      dash.addPoint(point, /*isInsideCurve=*/false);
       dash.zeroLengthTangent = target_.arcIndex.tangentAt(cursor_);
       strokeSubpath(dash, target_.style, target_.flattenTolerance, target_.builder);
     }
@@ -3677,7 +3790,8 @@ Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance,
   // extraction and outline generation. Without this cap, each cubic can expand to 1024 points
   // before the output builder has a chance to reject the stroke.
   PathBuilder flattenBuilder(kMaximumStrokeOutputPoints);
-  if (!flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth)) {
+  std::vector<bool> endsInsideCurve;
+  if (!flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth, &endsInsideCurve)) {
     return Path();
   }
   const Path flattened = flattenBuilder.build();
@@ -3687,7 +3801,7 @@ Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance,
 
   // Step 2: Extract subpaths.
   const std::size_t extractionBudget = kMaximumStrokeOutputPoints - flattened.points().size();
-  auto maybeSubpaths = extractSubpaths(flattened, extractionBudget);
+  auto maybeSubpaths = extractSubpaths(flattened, endsInsideCurve, extractionBudget);
   if (!maybeSubpaths.has_value()) {
     return Path();
   }
