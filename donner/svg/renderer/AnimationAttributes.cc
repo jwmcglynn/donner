@@ -41,6 +41,7 @@
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/parser/AngleParser.h"
+#include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
@@ -400,13 +401,11 @@ bool ApplyRadialGradientLength(Registry& registry, Entity entity, std::string_vi
 
 UTILS_NOINLINE bool ApplyGradientLength(Registry& registry, Entity entity, std::string_view name,
                                         std::string_view value) {
-  donner::parser::LengthParser::Options options;
-  options.unitOptional = true;
-  const auto parsed = donner::parser::LengthParser::Parse(value, options);
-  if (parsed.hasError() || parsed.result().consumedChars != value.size()) {
+  const auto parsed = parser::ParseLengthAttributeValue(value);
+  if (parsed.hasError()) {
     return false;
   }
-  const auto length = parsed.result().length;
+  const Lengthd length = parsed.result();
   return ApplyLinearGradientLength(registry, entity, name, length) ||
          ApplyRadialGradientLength(registry, entity, name, length);
 }
@@ -711,15 +710,24 @@ bool ApplyFilterType(Registry& registry, Entity entity, std::string_view value) 
          ApplyFunctionType(registry, entity, value) || ApplyTurbulenceType(registry, entity, value);
 }
 
+/// Reads an attribute that selects a coordinate system.
+/// @return True for `userSpaceOnUse`, false for `objectBoundingBox`, `std::nullopt` otherwise.
+std::optional<bool> ParseUserSpaceUnits(std::string_view value) {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword == "userSpaceOnUse" || keyword == "objectBoundingBox") {
+    return keyword == "userSpaceOnUse";
+  }
+  return std::nullopt;
+}
+
 bool ApplyGradientUnits(Registry& registry, Entity entity, std::string_view value) {
   if (!registry.all_of<GradientComponent>(entity)) {
     return false;
   }
-  if (value == "userSpaceOnUse" || value == "objectBoundingBox") {
+  if (const auto user = ParseUserSpaceUnits(value)) {
     return SetSeparatedField<GradientComponent, AnimatedGradientComponent>(
         registry, entity, &AnimatedGradientComponent::gradientUnits,
-        value == "userSpaceOnUse" ? GradientUnits::UserSpaceOnUse
-                                  : GradientUnits::ObjectBoundingBox);
+        *user ? GradientUnits::UserSpaceOnUse : GradientUnits::ObjectBoundingBox);
   }
   return true;
 }
@@ -733,8 +741,9 @@ bool ApplyGradientSpreadMethod(Registry& registry, Entity entity, std::string_vi
       {"reflect", GradientSpreadMethod::Reflect},
       {"repeat", GradientSpreadMethod::Repeat},
   };
+  const RcString keyword = parser::KeywordText(value);
   for (const auto& [candidate, parsed] : values) {
-    if (candidate == value) {
+    if (keyword == candidate) {
       return SetSeparatedField<GradientComponent, AnimatedGradientComponent>(
           registry, entity, &AnimatedGradientComponent::spreadMethod, parsed);
     }
@@ -826,10 +835,11 @@ UTILS_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity, std::st
 }
 
 bool ApplyTextLengthAdjust(Registry& registry, Entity entity, std::string_view value) {
-  if (value == "spacing" || value == "spacingAndGlyphs") {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword == "spacing" || keyword == "spacingAndGlyphs") {
     return SetSeparatedField<TextComponent, AnimatedTextComponent>(
         registry, entity, &AnimatedTextComponent::lengthAdjust,
-        value == "spacing" ? LengthAdjust::Spacing : LengthAdjust::SpacingAndGlyphs);
+        keyword == "spacing" ? LengthAdjust::Spacing : LengthAdjust::SpacingAndGlyphs);
   }
   return true;
 }
@@ -839,29 +849,29 @@ UTILS_NOINLINE bool ApplyLayoutEnumeration(Registry& registry, Entity entity, st
   if (name == "lengthAdjust") {
     return ApplyTextLengthAdjust(registry, entity, value);
   }
-  if (value != "userSpaceOnUse" && value != "objectBoundingBox") {
+  const auto user = name.ends_with("Units") ? ParseUserSpaceUnits(value) : std::nullopt;
+  if (!user) {
     return false;
   }
-  const bool user = value == "userSpaceOnUse";
   if (name == "patternUnits") {
     return SetSeparatedField<PatternComponent, AnimatedPatternComponent>(
         registry, entity, &AnimatedPatternComponent::patternUnits,
-        user ? PatternUnits::UserSpaceOnUse : PatternUnits::ObjectBoundingBox);
+        *user ? PatternUnits::UserSpaceOnUse : PatternUnits::ObjectBoundingBox);
   }
   if (name == "patternContentUnits") {
     return SetSeparatedField<PatternComponent, AnimatedPatternComponent>(
         registry, entity, &AnimatedPatternComponent::patternContentUnits,
-        user ? PatternContentUnits::UserSpaceOnUse : PatternContentUnits::ObjectBoundingBox);
+        *user ? PatternContentUnits::UserSpaceOnUse : PatternContentUnits::ObjectBoundingBox);
   }
   if (name == "filterUnits") {
     return SetSeparatedField<FilterComponent, AnimatedFilterComponent>(
         registry, entity, &AnimatedFilterComponent::filterUnits,
-        user ? FilterUnits::UserSpaceOnUse : FilterUnits::ObjectBoundingBox);
+        *user ? FilterUnits::UserSpaceOnUse : FilterUnits::ObjectBoundingBox);
   }
   if (name == "primitiveUnits") {
     return SetSeparatedField<FilterComponent, AnimatedFilterComponent>(
         registry, entity, &AnimatedFilterComponent::primitiveUnits,
-        user ? PrimitiveUnits::UserSpaceOnUse : PrimitiveUnits::ObjectBoundingBox);
+        *user ? PrimitiveUnits::UserSpaceOnUse : PrimitiveUnits::ObjectBoundingBox);
   }
   return false;
 }
@@ -894,22 +904,24 @@ UTILS_NOINLINE bool ApplyViewportReferenceLength(Registry& registry, Entity enti
 }
 
 bool ApplyMarkerUnits(Registry& registry, Entity entity, std::string_view value) {
-  if (value != "strokeWidth" && value != "userSpaceOnUse") {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword != "strokeWidth" && keyword != "userSpaceOnUse") {
     return false;
   }
   return SetSeparatedField<MarkerComponent, AnimatedMarkerComponent>(
       registry, entity, &AnimatedMarkerComponent::markerUnits,
-      value == "strokeWidth" ? MarkerUnits::StrokeWidth : MarkerUnits::UserSpaceOnUse);
+      keyword == "strokeWidth" ? MarkerUnits::StrokeWidth : MarkerUnits::UserSpaceOnUse);
 }
 
 bool ApplyMarkerOrientValue(Registry& registry, Entity entity, std::string_view value) {
   if (!registry.all_of<MarkerComponent>(entity)) {
     return false;
   }
-  if (value == "auto" || value == "auto-start-reverse") {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword == "auto" || keyword == "auto-start-reverse") {
     return SetSeparatedField<MarkerComponent, AnimatedMarkerComponent>(
         registry, entity, &AnimatedMarkerComponent::orient,
-        value == "auto" ? MarkerOrient::Auto() : MarkerOrient::AutoStartReverse());
+        keyword == "auto" ? MarkerOrient::Auto() : MarkerOrient::AutoStartReverse());
   }
   const auto tokens = css::parser::ValueParser::Parse(value);
   if (tokens.size() == 1) {
@@ -934,53 +946,56 @@ UTILS_NOINLINE bool ApplyMarkerOrientation(Registry& registry, Entity entity, st
 
 bool ApplyMaskOrClipUnits(Registry& registry, Entity entity, std::string_view name,
                           std::string_view value) {
-  if (value != "userSpaceOnUse" && value != "objectBoundingBox") {
+  const auto user = name.ends_with("Units") ? ParseUserSpaceUnits(value) : std::nullopt;
+  if (!user) {
     return false;
   }
-  const bool user = value == "userSpaceOnUse";
   if (name == "maskUnits") {
     return SetSeparatedField<MaskComponent, AnimatedMaskComponent>(
         registry, entity, &AnimatedMaskComponent::maskUnits,
-        user ? MaskUnits::UserSpaceOnUse : MaskUnits::ObjectBoundingBox);
+        *user ? MaskUnits::UserSpaceOnUse : MaskUnits::ObjectBoundingBox);
   }
   if (name == "maskContentUnits") {
     return SetSeparatedField<MaskComponent, AnimatedMaskComponent>(
         registry, entity, &AnimatedMaskComponent::maskContentUnits,
-        user ? MaskContentUnits::UserSpaceOnUse : MaskContentUnits::ObjectBoundingBox);
+        *user ? MaskContentUnits::UserSpaceOnUse : MaskContentUnits::ObjectBoundingBox);
   }
   if (name == "clipPathUnits") {
     return SetSeparatedField<ClipPathComponent, AnimatedClipPathComponent>(
         registry, entity, &AnimatedClipPathComponent::clipPathUnits,
-        user ? ClipPathUnits::UserSpaceOnUse : ClipPathUnits::ObjectBoundingBox);
+        *user ? ClipPathUnits::UserSpaceOnUse : ClipPathUnits::ObjectBoundingBox);
   }
   return false;
 }
 
 bool ApplyTextPathSide(Registry& registry, Entity entity, std::string_view name,
                        std::string_view value) {
-  if (value != "left" && value != "right") {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword != "left" && keyword != "right") {
     return false;
   }
   return SimpleField(registry, entity, name, &TextPathComponent::side,
-                     value == "left" ? TextPathSide::Left : TextPathSide::Right);
+                     keyword == "left" ? TextPathSide::Left : TextPathSide::Right);
 }
 
 bool ApplyTextPathMethod(Registry& registry, Entity entity, std::string_view name,
                          std::string_view value) {
-  if (value != "align" && value != "stretch") {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword != "align" && keyword != "stretch") {
     return false;
   }
   return SimpleField(registry, entity, name, &TextPathComponent::method,
-                     value == "align" ? TextPathMethod::Align : TextPathMethod::Stretch);
+                     keyword == "align" ? TextPathMethod::Align : TextPathMethod::Stretch);
 }
 
 bool ApplyTextPathSpacing(Registry& registry, Entity entity, std::string_view name,
                           std::string_view value) {
-  if (value != "auto" && value != "exact") {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword != "auto" && keyword != "exact") {
     return false;
   }
   return SimpleField(registry, entity, name, &TextPathComponent::spacing,
-                     value == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Exact);
+                     keyword == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Exact);
 }
 
 bool ApplyTextPathAttribute(Registry& registry, Entity entity, std::string_view name,
@@ -1150,6 +1165,7 @@ bool ApplyStopOffset(Registry& registry, Entity entity, std::string_view name,
   donner::parser::LengthParser::Options options;
   options.unitOptional = true;
   options.limitUnitToPercentage = true;
+  value = StringUtils::TrimCssWhitespace(parser::SkipSurroundingComments(value));
   const auto parsed = donner::parser::LengthParser::Parse(value, options);
   if (parsed.hasResult() && parsed.result().consumedChars == value.size()) {
     const auto length = parsed.result().length;
