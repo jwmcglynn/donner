@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -459,6 +460,74 @@ TEST(ExternalUseRetentionTest, SameTargetTwoStylesOneFrame) {
         <rect width="8" height="8" fill="red"/><rect x="8" width="8" height="8" fill="blue"/>
       </svg>)svg",
                "same-target-two-styles");
+}
+
+/// Full rebuilds of the sprite sheet of \p host so far.
+std::uint64_t FullRebuilds(const ExternalUseDocument& host) {
+  SVGDocument sheet = SpriteSheetOf(host);
+  return sheet.unsafeRegistry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
+}
+
+/// Compares \p frames frames of \p host with \p expected, without a tolerance, and expects no full
+/// rebuild of the sprite sheet after the first of them.
+void ExpectSettledFrames(ExternalUseDocument& host, Renderer& renderer, int frames,
+                         const std::string& expected, std::string_view label) {
+  const RendererBitmap expectedBitmap = RenderStandalone(expected);
+  std::uint64_t rebuilds = 0;
+  for (int frame = 0; frame < frames; ++frame) {
+    renderer.draw(host.document);
+    const std::string frameLabel = std::string(label) + "-" + std::to_string(frame);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBitmap, frameLabel,
+                                         editor::tests::PixelmatchIdentityParams());
+    if (frame > 0) {
+      EXPECT_THAT(FullRebuilds(host), testing::Eq(rebuilds)) << frameLabel;
+    }
+    rebuilds = FullRebuilds(host);
+  }
+}
+
+// Percentages in a symbol without a `viewBox` refer to the size of its `<use>`. The file keeps the
+// layout of each symbol between frames, up to the number of subtrees it retains.
+TEST(ExternalUseRetentionTest, SymbolsWithoutViewBoxKeepTheirLayoutBetweenFrames) {
+  constexpr int kSymbolsInFile = 40;
+  std::string symbols;
+  for (int i = 0; i < kSymbolsInFile; ++i) {
+    symbols +=
+        "<symbol id=\"s" + std::to_string(i) + "\"><rect width=\"50%\" height=\"100%\"/></symbol>";
+  }
+  const auto document = [](const std::string& content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+           "</svg>";
+  };
+  for (const int used : {2, 10, 32}) {
+    // The uses have two sizes, and the first one changes its size after some frames.
+    const auto render = [&](int firstWidth, bool expected) {
+      std::string content;
+      for (int i = 0; i < used; ++i) {
+        const int width = i == 0 ? firstWidth : (i % 2 == 0 ? 8 : 4);
+        const std::string position = " x=\"" + std::to_string((i % 8) * 8) + "\" y=\"" +
+                                     std::to_string((i / 8) * 8) + "\" height=\"8\" fill=\"red\"";
+        content += expected ? "<rect" + position + " width=\"" + std::to_string(width / 2) + "\"/>"
+                            : "<use id=\"u" + std::to_string(i) + "\" href=\"sprites.svg#s" +
+                                  std::to_string(i) + "\"" + position + " width=\"" +
+                                  std::to_string(width) + "\"/>";
+      }
+      return document(content);
+    };
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(render(8, /*expected=*/false), document(symbols));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    const std::string label = "settled-symbols-" + std::to_string(used);
+    ExpectSettledFrames(*host, renderer, 3, render(8, /*expected=*/true), label);
+
+    host->document.querySelector("#u0")->setAttribute(xml::XMLQualifiedNameRef("width"), "4");
+    ExpectSettledFrames(*host, renderer, 3, render(4, /*expected=*/true), label + "-resized");
+
+    // A new size of the file itself lays out all of it again.
+    SpriteSheetOf(*host).svgElement().setAttribute(xml::XMLQualifiedNameRef("width"), "48");
+    ExpectSettledFrames(*host, renderer, 3, render(4, /*expected=*/true), label + "-other-file");
+  }
 }
 
 TEST(ExternalUseRetentionTest, OverlappingSubtrees) {
