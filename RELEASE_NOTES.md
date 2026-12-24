@@ -43,9 +43,12 @@ documents through the API, or use `ThreadingMode::ConcurrentDom`, update to it.
   turning a write lock into a read lock could also stop the program while another reader was backing
   off, although the lock was in a valid state. That assertion is gone.
 
-Opening or drawing a file reaches only the first of these. The next three also need a change to the
-document. The last needs a document in `ThreadingMode::ConcurrentDom` that several threads use at
-once. The Donner SVG Editor turns that mode on, and code that uses the library can. The default,
+Of the four memory-safety problems, opening or drawing a file reaches only the first. The other
+three also need a change to the document.
+
+The lock problem is separate. It needs a document in `ThreadingMode::ConcurrentDom` that several
+threads use at once, for example when one thread draws it while another changes it. The Donner SVG
+Editor turns that mode on, and code that uses the library can. The default,
 `ThreadingMode::SingleThreaded`, does not use the lock.
 
 Every earlier release, back to v0.1.0, contains the `:defined` problem. For it, only v0.8.0 was run,
