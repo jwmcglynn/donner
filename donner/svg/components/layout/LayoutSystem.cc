@@ -1110,27 +1110,35 @@ Transform2d LayoutSystem::getRootViewBoxTransform(Registry& registry) {
 }
 
 std::optional<Transform2d> LayoutSystem::tryGetCanvasFromDocumentTransform(Registry& registry) {
-  EntityHandle rootEntity(registry, registry.ctx().get<SVGDocumentContext>().rootEntity);
+  const auto& documentContext = registry.ctx().get<SVGDocumentContext>();
+  EntityHandle rootEntity(registry, documentContext.rootEntity);
   const Transform2d rootFromDocument = getRootViewBoxTransform(registry);
   if (!IsFiniteLayoutTransform(rootFromDocument)) {
     return std::nullopt;
   }
+  Transform2d unzoomedCanvasFromRoot;
   if (rootEntity.all_of<TransformComponent>()) {
     // SVG 2 section 8.6: `transform` on the outermost `<svg>` applies conceptually outside the
     // element, after its `viewBox` mapping. In left-first multiplication, `rootFromDocument` runs
-    // first and the root element's own `canvasFromRoot` transform runs second.
-    const std::optional<Transform2d> maybeCanvasFromRoot =
+    // first and the root element's own `unzoomedCanvasFromRoot` transform runs second.
+    const std::optional<Transform2d> maybeUnzoomedCanvasFromRoot =
         tryGetEntityFromParentTransform(rootEntity);
-    if (!maybeCanvasFromRoot.has_value()) {
+    if (!maybeUnzoomedCanvasFromRoot.has_value()) {
       return std::nullopt;
     }
-    const Transform2d canvasFromDocument = rootFromDocument * *maybeCanvasFromRoot;
-    if (!IsFiniteLayoutTransform(canvasFromDocument)) {
-      return std::nullopt;
-    }
-    return canvasFromDocument;
+    unzoomedCanvasFromRoot = *maybeUnzoomedCanvasFromRoot;
   }
-  return rootFromDocument;
+
+  // The zoom and pan of the document apply to the result, outside the root's own `transform`.
+  const Transform2d canvasFromUnzoomedCanvas =
+      Transform2d::Scale(documentContext.currentScale) *
+      Transform2d::Translate(documentContext.currentTranslate);
+  const Transform2d canvasFromDocument =
+      rootFromDocument * unzoomedCanvasFromRoot * canvasFromUnzoomedCanvas;
+  if (!IsFiniteLayoutTransform(canvasFromDocument)) {
+    return std::nullopt;
+  }
+  return canvasFromDocument;
 }
 
 Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {

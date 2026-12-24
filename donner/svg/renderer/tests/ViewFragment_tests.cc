@@ -688,6 +688,100 @@ TEST(ViewFragmentTests, ImagesOfOneFileKeepTheirOwnViews) {
   CompareBitmapToBitmap(actual, Draw(expected), "view_images_together", PixelmatchIdentityParams());
 }
 
+/// Each image evaluates the file's media queries against its own size, also after it changes.
+TEST(ViewFragmentTests, ViewsOfOneFileUseTheirOwnMediaViewports) {
+  constexpr std::string_view kShapes =
+      R"(<circle cx="8" cy="8" r="6"/><rect x="18" y="2" width="12" height="9"/>)";
+  const std::string file = R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 16">
+      <view id="left" viewBox="0 0 16 16"/><view id="right" viewBox="16 0 16 16"/>
+      <style>circle, rect { fill: red }
+        @media (width: 8px) { circle, rect { fill: green } }
+        @media (width: 16px) { circle, rect { fill: blue } }</style>)" +
+                           std::string(kShapes) + "</svg>";
+  const auto expectedFile = [&](std::string_view viewBox, std::string_view fill) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" + std::string(viewBox) +
+           "\" fill=\"" + std::string(fill) + "\">" + std::string(kShapes) + "</svg>";
+  };
+
+  const Files expectedFiles = {{"left8.svg", expectedFile("0 0 16 16", "green")},
+                               {"left16.svg", expectedFile("0 0 16 16", "blue")},
+                               {"right8.svg", expectedFile("16 0 16 16", "green")},
+                               {"right16.svg", expectedFile("16 0 16 16", "blue")}};
+
+  // The last image shares its view with the first one, at another size.
+  SVGDocument document = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <image id="a" width="16" height="16" href="file.svg#left"/>
+        <image id="b" x="16" width="8" height="8" href="file.svg#right"/>
+        <image y="16" width="8" height="8" href="file.svg#left"/></svg>)",
+                               {{"file.svg", file}});
+  SVGDocument expected = Parse(R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <image width="16" height="16" href="left16.svg"/>
+        <image x="16" width="8" height="8" href="right8.svg"/>
+        <image y="16" width="8" height="8" href="left8.svg"/></svg>)",
+                               expectedFiles);
+  CompareBitmapToBitmap(Draw(document), Draw(expected), "view_media_viewports",
+                        PixelmatchIdentityParams());
+
+  const auto setSize = [&](std::string_view selector, std::string_view size) {
+    auto image = Get<SVGGraphicsElement>(document, selector);
+    image.setAttribute("width", size);
+    image.setAttribute("height", size);
+  };
+  setSize("#a", "8");
+  setSize("#b", "16");
+  SVGDocument expectedSwapped =
+      Parse(R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <image width="8" height="8" href="left8.svg"/>
+        <image x="16" width="16" height="16" href="right16.svg"/>
+        <image y="16" width="8" height="8" href="left8.svg"/></svg>)",
+            expectedFiles);
+  CompareBitmapToBitmap(Draw(document), Draw(expectedSwapped), "view_media_viewports_swapped",
+                        PixelmatchIdentityParams());
+}
+
+/// Percentages on a `<use>` refer to the viewBox of the current view, also inside a pattern.
+TEST(ViewFragmentTests, PercentageSizedUseFollowsTheView) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;  //!< Label for the comparison outputs.
+    std::string_view open;   //!< Markup before the `<use>`.
+    std::string_view close;  //!< Markup after the `<use>`.
+  };
+  constexpr Case kCases[] = {
+      {"plain", "", ""},
+      {"pattern", R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="32" height="32">)svg",
+       R"svg(</pattern><rect width="32" height="32" fill="url(#p)"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const auto parse = [&](std::string_view viewBox, std::string_view useSize) {
+      SVGDocument result =
+          Parse("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" + std::string(viewBox) +
+                R"svg("><view id="large" viewBox="0 0 32 32"/><view id="small" viewBox="8 8 16 16"/>
+              <symbol id="s" viewBox="0 0 2 1" preserveAspectRatio="none">
+                <rect width="1" height="1" fill="green"/>
+                <rect x="1" width="1" height="1" fill="blue"/></symbol>)svg" +
+                std::string(testCase.open) + "<use href=\"#s\" x=\"10\" y=\"10\" " +
+                std::string(useSize) + "/>" + std::string(testCase.close) + "</svg>");
+      result.setCanvasSize(32, 32);
+      return result;
+    };
+    SVGDocument document = parse("0 0 64 64", R"(width="50%" height="25%")");
+    SVGDocument large = parse("0 0 32 32", R"(width="16" height="8")");
+    SVGDocument small = parse("8 8 16 16", R"(width="8" height="4")");
+    const std::string label = "view_percentage_use_" + std::string(testCase.label);
+
+    document.setCurrentView("large");
+    CompareBitmapToBitmap(Draw(document), Draw(large), label + "_first",
+                          PixelmatchIdentityParams());
+    document.setCurrentView("small");
+    CompareBitmapToBitmap(Draw(document), Draw(small), label + "_second",
+                          PixelmatchIdentityParams());
+    document.setCurrentView("large");
+    CompareBitmapToBitmap(Draw(document), Draw(large), label + "_back", PixelmatchIdentityParams());
+  }
+}
+
 /// The view's viewBox gives the image its aspect ratio, unless the file has its own size.
 TEST(ViewFragmentTests, ImageTakesItsNaturalSizeFromTheView) {
   const auto draw = [](std::string_view size, std::string_view fragment,

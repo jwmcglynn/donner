@@ -8,6 +8,7 @@
 #include "donner/base/Box.h"
 #include "donner/base/Length.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Vector2.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 
@@ -281,6 +282,61 @@ public:
   void setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio);
 
   /**
+   * @name Zoom and pan
+   *
+   * An additional transform that a viewer can apply to the whole document without editing it. It
+   * maps a point `p` of the rendered canvas to `p * currentScale() + currentTranslate()`, after the
+   * outermost `svg` element's `viewBox` and `transform`, and applies to rendering, \ref getCTM,
+   * \ref getScreenCTM and \ref SVGDocument::canvasFromDocumentTransform, whose inverse maps a
+   * canvas point to the document point that \ref DonnerController tests. The canvas size does not
+   * change, and neither do the element's attributes. If the outermost `svg` clips its overflow, the
+   * clip stays where it is while the content moves.
+   *
+   * ```
+   * // Zoom to 200% around the canvas point (100, 50).
+   * SVGSVGElement svg = document.svgElement();
+   * svg.setCurrentScale(2.0);
+   * svg.setCurrentTranslate(Vector2d(100, 50) * (1.0 - 2.0));
+   * ```
+   *
+   * Only the outermost `svg` element of the document has a zoom and pan. On any other `svg`, the
+   * getters return a scale of 1 and a translation of 0, and the setters do nothing (where writing
+   * to the point that the DOM's `currentTranslate` returns throws `NoModificationAllowedError`).
+   *
+   * @see https://www.w3.org/TR/SVG2/struct.html#InterfaceSVGSVGElement
+   * @{
+   */
+
+  /// Get the zoom factor, 1 by default.
+  double currentScale() const;
+
+  /**
+   * Set the zoom factor. The translation does not change, so this scales around the canvas origin.
+   *
+   * A factor of 0 hides the document, and so does one too large for the resulting matrix to be
+   * finite. \ref SVGDocument::canvasFromDocumentTransform then has no inverse. A negative factor
+   * mirrors the document on both axes.
+   *
+   * @param scale Zoom factor. A value that is NaN or infinite is ignored (where the DOM throws
+   *   `TypeError`).
+   */
+  void setCurrentScale(double scale);
+
+  /// Get the pan offset in canvas coordinates, 0 by default.
+  Vector2d currentTranslate() const;
+
+  /**
+   * Set the pan offset.
+   *
+   * @param translate Offset in canvas coordinates, not scaled by \ref currentScale. If a coordinate
+   *   is NaN or infinite, the call is ignored. The point in the DOM is a `DOMPoint`, which accepts
+   *   such a coordinate without an exception.
+   */
+  void setCurrentTranslate(const Vector2d& translate);
+
+  /// @}
+
+  /**
    * Find the first descendant of this `<svg>` element, in document order, whose `id` is exactly
    * \p id. Only this element's own subtree is searched, and the element itself is not a candidate,
    * unlike \ref SVGDocument::getElementById, which searches the whole document and can return the
@@ -306,9 +362,10 @@ public:
    *
    * **Coordinate space:** `rect` is in the coordinate system that this `svg` element is placed in,
    * outside its own `viewBox`. For the outermost `svg` that is the viewport: canvas pixels, before
-   * the element's own `transform`. For a nested `svg` it is the user space of its parent, so the
-   * nested element's `x`, `y`, `viewBox` and `transform` all apply to its content. SVG 2 only says
-   * "the current 'svg' element's coordinate system"; this follows Chromium.
+   * the element's own `transform` and the document's zoom and pan. For a nested `svg` it is the
+   * user space of its parent, so the nested element's `x`, `y`, `viewBox` and `transform` all apply
+   * to its content. SVG 2 only says "the current 'svg' element's coordinate system"; this follows
+   * Chromium.
    *
    * **What is tested:** the area that `pointer-events` makes sensitive on each shape, `image` and
    * `text`, and on each `foreignObject` that has a frame to show. By default that is the painted
@@ -387,6 +444,9 @@ public:
   /// @}
 
 private:
+  /// Change the document's zoom and pan if this is the outermost `svg`. An unset value is kept.
+  void setZoomAndPan(std::optional<double> scale, std::optional<Vector2d> translate);
+
   /// Descendants whose content matches \p rect, limited to those of \p referenceElement if set.
   std::vector<SVGGraphicsElement> elementsMatchingRect(
       const Box2d& rect, const std::optional<SVGElement>& referenceElement,

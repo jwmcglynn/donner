@@ -632,7 +632,8 @@ public:
    * Returns the transform that maps points from the SVG document's viewBox
    * coordinate space into the canvas-scaled output space. This bakes in the
    * `preserveAspectRatio` fit (scale plus alignment offset) between the
-   * viewBox and the current canvas size.
+   * viewBox and the current canvas size, the `transform` of the root \ref xml_svg, and its
+   * \ref SVGSVGElement::currentScale and \ref SVGSVGElement::currentTranslate.
    *
    * Naming: per the `destFromSource` convention, applying this transform to
    * a viewBox-space point yields a canvas-space point - i.e. it is
