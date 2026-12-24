@@ -414,9 +414,18 @@ bool IsSizeIndependent(const Registry& registry, Entity entity, bool isRoot) {
          !HasReferenceOrEffect(properties) && HasAbsoluteTransform(registry, entity, properties);
 }
 
+/// Whether \p entity describes the content around it. It draws nothing, and neither does anything
+/// in it.
+bool IsDescriptive(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<ElementTypeComponent>(entity);
+  return type && (type->type() == ElementType::Title || type->type() == ElementType::Desc ||
+                  type->type() == ElementType::Metadata);
+}
+
 /**
  * Whether \p root's subtree holds only elements whose layout is known to be the same in every
- * viewport: a `<symbol>` with groups and shapes in absolute lengths. Everything else counts as
+ * viewport: a `<symbol>` with groups and shapes in absolute lengths. Descriptive elements are
+ * passed over together with their children. Everything else counts as
  * dependent. The clip and the position of the symbol are read from the viewport for every draw.
  * Stops at the first dependent element, and visits each one at most once, which is less than the
  * layout of the whole document that it avoids or precedes.
@@ -427,6 +436,9 @@ bool IsSubtreeSizeIndependent(const Registry& registry, RenderTreeState& renderS
     const Entity entity = pending.back();
     pending.pop_back();
     ++renderState.counters.sizeIndependenceVisits;
+    if (IsDescriptive(registry, entity)) {
+      continue;
+    }
     if (!IsSizeIndependent(registry, entity, entity == root)) {
       return false;
     }
@@ -513,6 +525,17 @@ void RemoveOtherViewports(Registry& registry, const ExternalUseRetainedState& st
   for (const RetainedSubtree& other : state.subtrees) {
     if (other.root != current && registry.valid(other.root)) {
       registry.remove<ComputedShadowSizedElementComponent>(other.root);
+    }
+  }
+}
+
+/// Record the viewport \p root is drawn in. A full rebuild lays it out in that one, also if the
+/// draw was meant to keep the layout for another.
+void RecordViewportOfDraw(const Registry& registry, ExternalUseRetainedState& state, Entity root) {
+  const auto* sized = registry.try_get<ComputedShadowSizedElementComponent>(root);
+  for (RetainedSubtree& subtree : state.subtrees) {
+    if (sized && subtree.root == root && subtree.layout) {
+      subtree.layout->viewport = sized->bounds;
     }
   }
 }
@@ -754,6 +777,7 @@ void ExternalUseStyleRetention::ScheduleFullRestyle(Registry& registry) {
   if (occurrence != nullptr && state != nullptr) {
     ForgetInputsReachedByRestyle(registry, *state, renderState, occurrence->root,
                                  /*restylingCurrent=*/true);
+    RecordViewportOfDraw(registry, *state, occurrence->root);
   }
 }
 

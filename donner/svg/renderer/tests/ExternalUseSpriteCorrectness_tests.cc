@@ -471,6 +471,15 @@ std::uint64_t FullRebuilds(const ExternalUseDocument& host) {
   return sheet.unsafeRegistry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
 }
 
+/// Elements visited so far to find out whether a symbol keeps its layout in another size.
+std::uint64_t SizeIndependenceVisits(const ExternalUseDocument& host) {
+  return SpriteSheetOf(host)
+      .unsafeRegistry()
+      .ctx()
+      .get<components::RenderTreeState>()
+      .counters.sizeIndependenceVisits;
+}
+
 /// Compares \p frames frames of \p host with \p expected, without a tolerance, and expects no full
 /// rebuild of the sprite sheet after the first of them.
 void ExpectSettledFrames(ExternalUseDocument& host, Renderer& renderer, int frames,
@@ -568,6 +577,9 @@ TEST(ExternalUseRetentionTest, SymbolInAbsoluteLengthsKeepsOneLayoutForAllSizes)
           stroke-dasharray="2 1" stroke-dashoffset="1"/>)svg"},
       {"group", R"svg(<g opacity="0.5"><g fill="green"><rect width="6" height="6"/></g>
           <circle cx="6" cy="6" r="2"/></g>)svg"},
+      {"descriptions", R"svg(<title>A <a>b</a></title><desc>C</desc>
+          <g><title>D</title><rect width="6" height="6"><desc>E</desc></rect></g>
+          <metadata><rect id="m" width="50%" height="50%"/><use href="#m"/></metadata>)svg"},
   };
   for (const auto& [label, content] : kCases) {
     std::optional<ExternalUseDocument> host =
@@ -706,6 +718,95 @@ TEST(ExternalUseRetentionTest, SizeCheckVisitsEachElementOfTheSymbolAtMostOnce) 
           << testCase.label << " frame " << frame;
       EXPECT_THAT(after.fullRebuilds - before.fullRebuilds, testing::Eq(testCase.rebuildsPerFrame))
           << testCase.label << " frame " << frame;
+    }
+  }
+}
+
+// Titles and metadata draw nothing, so the check passes over what they hold.
+TEST(ExternalUseRetentionTest, SizeCheckPassesOverTheContentOfDescriptions) {
+  for (const int children : {1, 100}) {
+    std::string content = "<title>";
+    for (int i = 0; i < children; ++i) {
+      content += "A long title <a>with elements</a> ";
+    }
+    content += "</title><metadata>";
+    for (int i = 0; i < children; ++i) {
+      content += R"svg(<rect width="50%" height="8"/>)svg";
+    }
+    content += R"svg(</metadata><rect width="4" height="8"/>)svg";
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(content));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    renderer.draw(host->document);
+    const std::uint64_t before = SizeIndependenceVisits(*host);
+    renderer.draw(host->document);
+    // The symbol, title, metadata and rect, for the two uses in the other size.
+    EXPECT_THAT(SizeIndependenceVisits(*host) - before, testing::Eq(2u * 4u))
+        << children << " children";
+  }
+}
+
+// A draw that keeps the layout can still lay out the file again, to find warnings that an earlier
+// draw could not report. From then on, the symbol is laid out in the size of that draw.
+TEST(ExternalUseRetentionTest, SymbolFollowsItsSizeAfterAWarningLaidOutTheFile) {
+  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+      DocumentOf64(R"svg(<use id="u" href="sprites.svg#s" width="16" height="16" fill="red"/>)svg"),
+      DocumentOf64(R"svg(<use href="#missing"/><symbol id="s">
+          <rect width="8" height="8" transform-origin="50% 50%"/></symbol>)svg"));
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  Renderer renderer;
+  renderer.draw(host->document);
+  SVGElement rect = SpriteSheetOf(*host).querySelector("rect").value();
+  rect.setAttribute(xml::XMLQualifiedNameRef("width"), "6");
+  renderer.draw(host->document);
+
+  SVGElement use = host->document.querySelector("#u").value();
+  use.setAttribute(xml::XMLQualifiedNameRef("width"), "8");
+  use.setAttribute(xml::XMLQualifiedNameRef("height"), "8");
+  const std::uint64_t before = FullRebuilds(*host);
+  ParseWarningSink warnings;
+  renderer.draw(host->document, warnings);
+  ASSERT_THAT(FullRebuilds(*host) - before, testing::Eq(1u));
+  const std::uint64_t visits = SizeIndependenceVisits(*host);
+  ASSERT_THAT(visits, testing::Gt(0u));
+  ExpectFrames(host->document, renderer, 2,
+               DocumentOf64(R"svg(<rect width="6" height="8" fill="red"/>)svg"), "after-warning");
+  EXPECT_THAT(SizeIndependenceVisits(*host), testing::Eq(visits));
+
+  use.setAttribute(xml::XMLQualifiedNameRef("width"), "16");
+  use.setAttribute(xml::XMLQualifiedNameRef("height"), "16");
+  rect.setAttribute(xml::XMLQualifiedNameRef("transform"), "scale(0.5)");
+  ExpectFrames(host->document, renderer, 2,
+               DocumentOf64(R"svg(<rect x="4" y="4" width="3" height="4" fill="red"/>)svg"),
+               "transformed-after-warning");
+}
+
+// Files with animations are laid out again for each size. The files that a `<use>` references are
+// static, so the authored values show at any time.
+TEST(ExternalUseRetentionTest, SymbolInAFileWithAnimationIsLaidOutForEachSize) {
+  constexpr std::string_view kStatic = R"svg(<rect width="4" height="8"/>)svg";
+  const SymbolContent cases[] = {
+      {"in-the-symbol", R"svg(<rect width="4" height="8">
+          <animate attributeName="width" from="4" to="100%" dur="4s"/></rect>)svg"},
+      {"elsewhere", kStatic},
+  };
+  for (const auto& [label, content] : cases) {
+    const std::string_view defs = label == "elsewhere" ? R"svg(<rect width="4" height="8">
+          <animate attributeName="width" from="4" to="100%" dur="4s"/></rect>)svg"
+                                                       : "";
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(content, "", defs));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    renderer.draw(host->document);
+    for (int second = 0; second < 4; ++second) {
+      host->document.setTime(second);
+      SpriteSheetOf(*host).setTime(second);
+      const std::uint64_t before = FullRebuilds(*host);
+      ExpectFrames(host->document, renderer, 1, InstancesInTwoSizes(kStatic),
+                   "animation-" + std::string(label) + "-" + std::to_string(second));
+      EXPECT_THAT(FullRebuilds(*host) - before, testing::Ge(4u)) << label << " at " << second;
     }
   }
 }
