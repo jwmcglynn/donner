@@ -478,9 +478,16 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
     }),
+    # INVARIANT: Pass automated-lane markers into the Bazel test environment so a missing OpenGL
+    # driver fails on CI instead of skipping.
+    env_inherit = [
+        "DONNER_AUTOMATED_LANE",
+        "GITHUB_ACTIONS",
+    ],
     opens_gpu_device = True,
     variants = ["geode"],
     deps = [
+        "//donner/base:base_test_utils",
         "//donner/editor/gui:editor_window",
         "@com_google_gtest//:gtest_main",
     ] + select({
