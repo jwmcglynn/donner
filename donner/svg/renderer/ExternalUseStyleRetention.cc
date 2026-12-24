@@ -72,8 +72,8 @@ struct RetainedSubtree {
   std::optional<OccurrenceInputs> inputs;
   /// Value of \ref ExternalUseRetainedState::draws when this subtree was last drawn.
   std::uint64_t lastDrawn = 0;
-  /// The viewport the `<use>` established when the subtree was last laid out, or `std::nullopt`
-  /// if there was none or a rebuild for another occurrence laid the subtree out without it.
+  /// The viewport the `<use>` established when the subtree was last laid out, if any. Rebuilds for
+  /// other occurrences lay the subtree out in it too, see \ref InstallOtherViewports.
   std::optional<Box2d> viewport;
 };
 
@@ -110,8 +110,6 @@ struct ExternalUseRetainedState {
   /// Root of the occurrence being drawn when it must not outlive its draw, else `entt::null`.
   Entity unretainedRoot = entt::null;
   std::uint64_t draws = 0;
-  /// Full rebuilds of the document counted before the current draw.
-  std::uint64_t fullRebuildsBeforeDraw = 0;
 };
 
 template <typename T>
@@ -342,6 +340,30 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
   occurrence.unsupportedResource = false;
 }
 
+/**
+ * Give every retained subtree other than \p current's the viewport of its own `<use>` until
+ * \ref RemoveOtherViewports. A full rebuild lays out the whole document, so this keeps the layout
+ * of those subtrees valid for their next draw. Subtrees without inputs are laid out again anyway.
+ * Those with inputs do not overlap \p current's, whose restyle resets the inputs of all that do.
+ */
+void InstallOtherViewports(Registry& registry, const ExternalUseRetainedState& state,
+                           Entity current) {
+  for (const RetainedSubtree& other : state.subtrees) {
+    if (other.root != current && other.inputs && other.viewport && registry.valid(other.root)) {
+      registry.emplace_or_replace<ComputedShadowSizedElementComponent>(other.root, *other.viewport);
+    }
+  }
+}
+
+void RemoveOtherViewports(Registry& registry, const ExternalUseRetainedState& state,
+                          Entity current) {
+  for (const RetainedSubtree& other : state.subtrees) {
+    if (other.root != current && registry.valid(other.root)) {
+      registry.remove<ComputedShadowSizedElementComponent>(other.root);
+    }
+  }
+}
+
 /// Restore \p root's subtree to the document's own styles and forget it.
 void RestoreSubtree(Registry& registry, ExternalUseRetainedState& state, Entity root) {
   InvalidateSubtree(registry, root);
@@ -524,7 +546,6 @@ void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
   RetainedSubtree& entry =
       matches ? *retained : RestyleForOccurrence(registry, state, occurrence, retain);
   entry.lastDrawn = ++state.draws;
-  state.fullRebuildsBeforeDraw = renderState.counters.fullRebuilds;
   state.unretainedRoot = retain ? entt::null : occurrence.root;
   // A retained subtree is not restyled, so it does not refuse its inherited resources again; a
   // root that is restyled anyway finds the refusal itself.
@@ -544,6 +565,7 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
   const std::optional<Box2d> viewport = sized ? std::optional<Box2d>(sized->bounds) : std::nullopt;
   auto& renderState = GetOrEmplaceContext<RenderTreeState>(registry);
   InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport);
+  InstallOtherViewports(registry, *state, occurrence.root);
   const bool retain = state->unretainedRoot == entt::null;
   if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport)) {
     return;
@@ -614,14 +636,7 @@ void ExternalUseStyleRetention::FinishOccurrence(Registry& registry) {
   if (entry != state->subtrees.end() && entry->inputs) {
     entry->inputs->unsupportedResource = occurrence.unsupportedResource;
   }
-  if (GetOrEmplaceContext<RenderTreeState>(registry).counters.fullRebuilds !=
-      state->fullRebuildsBeforeDraw) {
-    for (RetainedSubtree& other : state->subtrees) {
-      if (other.root != occurrence.root) {
-        other.viewport.reset();
-      }
-    }
-  }
+  RemoveOtherViewports(registry, *state, occurrence.root);
   const auto* budget = registry.ctx().find<StyleResourceBudget>();
   const bool limited = budget != nullptr && budget->rejected();
   if (state->unretainedRoot == entt::null && !limited) {
