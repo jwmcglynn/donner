@@ -2022,4 +2022,25 @@ TEST(PathOpsTest, FindFilledAreaComplexityLimit) {
   EXPECT_TRUE(isTooComplex(canceledCircles(65))) << "520 curves";
 }
 
+/// A diagonal line whose bounds contain a small rectangle is not compared with other segments
+/// unless it crosses the rectangle.
+TEST(PathOpsTest, FindFilledAreaIgnoresDiagonalLinesThatMissRect) {
+  PathBuilder builder;
+  for (int i = 0; i < 1500; ++i) {
+    const double x = 2.0 * i;
+    builder.moveTo({x, 0}).lineTo({x + 1, 0}).lineTo({x + 3001, 3000}).lineTo({x + 3000, 3000});
+    builder.closePath();
+  }
+  const Path hatch = builder.build();
+
+  // At y = 1500, the bars fill x from 1500 + 2i to 1501 + 2i.
+  EXPECT_THAT(FindFilledArea(hatch, FillRule::NonZero, Transform2d(),
+                             Box2d::FromXYWH(3001.4, 1500, 0.1, 0.1)),
+              FilledAreaIs(Eq(std::nullopt)));
+  EXPECT_THAT(
+      FindFilledArea(hatch, FillRule::NonZero, Transform2d(),
+                     Box2d::FromXYWH(3000.5, 1500, 1, 0.1)),
+      FilledAreaIs(Optional(BoxEq(Vector2Near(3000.5, 1500), Vector2Near(3001.1, 1500.1)))));
+}
+
 }  // namespace donner
