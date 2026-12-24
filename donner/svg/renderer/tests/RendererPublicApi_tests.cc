@@ -1674,6 +1674,101 @@ TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolResolvePercentagesOnTheirOwn)
   }
 }
 
+// SVG 2 section 5.5: the size of a `<use>` overrides that of the `<svg>` it references, whose
+// `viewBox`, `x` and `y` then apply, also when that `<svg>` is the root of its file.
+TEST(RendererPublicApiTest, ExternalUseOfARootSvgDrawsItLikeANestedOne) {
+  constexpr std::string_view kContent =
+      R"svg(<rect width="50%" height="16" fill="blue"/>
+        <rect x="8" y="24" width="4" height="4" fill="none" stroke="red" stroke-width="2"
+            vector-effect="non-scaling-stroke"/>)svg";
+  /// All views refer to string literals.
+  struct Root {
+    std::string_view description;
+    std::string_view attributes;
+    std::string_view width;   ///< Of the root, if the `<use>` has none.
+    std::string_view height;  ///< Of the root, if the `<use>` has none.
+  };
+  const Root roots[] = {
+      {"no viewBox", "", "32", "32"},
+      {"viewBox", R"(viewBox="0 0 32 32")", "32", "32"},
+      {"viewBox of another size", R"(viewBox="0 0 64 64")", "32", "32"},
+      {"viewBox with an origin", R"(viewBox="4 8 32 32")", "32", "32"},
+      {"viewBox, stretched", R"(viewBox="0 0 32 32" preserveAspectRatio="none")", "32", "24"},
+      {"position", R"(x="4" y="8")", "32", "32"},
+      {"position and viewBox", R"(x="4" y="8" viewBox="0 0 32 32")", "32", "32"},
+      {"overflow", R"(x="4" y="8" overflow="visible")", "16", "16"},
+      {"transform", R"svg(x="4" viewBox="0 0 32 32" transform="translate(2 4)")svg", "32", "32"},
+  };
+  struct Size {
+    std::string_view width;
+    std::string_view height;
+  };
+  constexpr Size kSizes[] = {{"", ""}, {"16", "16"}, {"16", ""}, {"", "16"}, {"48", "24"}};
+  const auto size = [](std::string_view width, std::string_view height) {
+    return (width.empty() ? "" : " width=\"" + std::string(width) + "\"") +
+           (height.empty() ? "" : " height=\"" + std::string(height) + "\"");
+  };
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  for (const Root& root : roots) {
+    const std::string external = std::string(kSvg) + " id=\"s\" " + std::string(root.attributes) +
+                                 size(root.width, root.height) + ">" + std::string(kContent) +
+                                 "</svg>";
+    // One `<use>` for each size, drawn from one file.
+    std::string uses;
+    std::string expected;
+    for (std::size_t i = 0; i < std::size(kSizes); ++i) {
+      const auto& [width, height] = kSizes[i];
+      const std::string place = "<g transform=\"translate(" + std::to_string(i * 64) + " 0)\">";
+      uses += place + "<use href=\"external.svg#s\"" + size(width, height) + "/></g>";
+      expected += place + "<svg " + std::string(root.attributes) +
+                  size(width.empty() ? root.width : width, height.empty() ? root.height : height) +
+                  ">" + std::string(kContent) + "</svg></g>";
+    }
+    const std::string host = std::string(kSvg) + size("320", "64") + ">";
+    auto fixture = MakeExternalUseFixture(host + uses + "</svg>", external);
+    const RendererBitmap nested = RenderInlineDocument(host + expected + "</svg>");
+    Renderer renderer;
+    for (const std::string_view frame : {"first frame", "second frame"}) {
+      SCOPED_TRACE(std::string(root.description) + ", " + std::string(frame));
+      renderer.draw(fixture.document);
+      editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), nested,
+                                           "external_use_of_a_root_svg",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// A `<use>` without a fragment draws the whole file in its own size, also next to one of its root.
+TEST(RendererPublicApiTest, ExternalUseOfAWholeFileKeepsItsViewBox) {
+  constexpr std::string_view kExternal = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" id="s" width="32" height="32" viewBox="0 0 64 64">
+        <rect width="32" height="16" fill="blue"/></svg>)svg";
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view uses;
+    std::string_view expected;
+  };
+  constexpr Case kCases[] = {
+      {R"svg(<use href="external.svg"/>)svg", R"svg(<rect width="16" height="8" fill="blue"/>)svg"},
+      {R"svg(<use href="external.svg"/><use href="external.svg#s" x="32" width="16" height="16"/>
+         <use href="external.svg" y="32"/>)svg",
+       R"svg(<rect width="16" height="8" fill="blue"/>
+         <rect x="32" width="8" height="4" fill="blue"/>
+         <rect y="32" width="16" height="8" fill="blue"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.uses);
+    const auto document = [](std::string_view content) {
+      return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+             std::string(content) + "</svg>";
+    };
+    auto fixture = MakeExternalUseFixture(document(testCase.uses), kExternal);
+    editor::tests::CompareBitmapToBitmap(
+        RenderPublicDocument(fixture.document), RenderInlineDocument(document(testCase.expected)),
+        "external_use_of_a_whole_file", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Entity ids are only unique within a document. The size of an external instance must not come from
 // the element that has the same id in the referencing document.
 TEST(RendererPublicApiTest, ExternalUseVariableSizeIgnoresHostInstanceWithSameEntityId) {
