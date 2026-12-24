@@ -4078,6 +4078,132 @@ TEST_F(XMLDocumentTests, AttributeEditsAfterTagEndIsRetypedSucceed) {
   EXPECT_EQ(doc.source(), R"(<svg><r x="1" y="3">text</r></svg>)");
 }
 
+TEST_F(XMLDocumentTests, ContentAddedWithTheEndOfTheTagReachesTheElement) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view source;
+    std::string_view from;
+    std::string_view to;
+  };
+  for (const Case& test : {
+           Case{"<svg><g/></svg>", "/>", "><rect/></g>"},
+           Case{"<svg><g a='1'/><b/></svg>", "/>", " c='2'><rect/>text</g>"},
+           Case{"<svg><g a='1'/><b/></svg>", "/>", "/><rect/>"},
+           Case{"<svg><g><a/></g></svg>", "><a", "><rect/><a"},
+           Case{"<svg><g>text</g></svg>", ">text", "><rect/>text"},
+           Case{"<svg><g>text</g></svg>", ">text", ">more text"},
+           Case{"<svg><a/></svg>", ">", "><rect/>"},
+           Case{"<svg/>", "/>", "><rect/></svg>"},
+           Case{"<svg><g/></svg>", "/>", "><rect/>"},
+           Case{"<svg><g x='1'/></svg>", " x='1'/>", "/> "},
+           Case{"<svg><g/></svg>", "/>", "/>text"},
+       }) {
+    for (const bool onlyDifference : {false, true}) {
+      SCOPED_TRACE(testing::Message() << test.to << " " << onlyDifference);
+      XMLDocument doc = ParseDocument(test.source, XMLParser::Options::ParseAll());
+      std::string_view from = test.from;
+      std::string_view to = test.to;
+      while (onlyDifference && from.size() > 1 && from.back() == to.back()) {
+        from.remove_suffix(1);
+        to.remove_suffix(1);
+      }
+      const std::size_t offset = test.source.find(test.from);
+      ReplaceAndCompare(doc, offset, offset + from.size(), to);
+    }
+  }
+}
+
+TEST_F(XMLDocumentTests, ContentAddedWithTheEndOfTheTagCanBeEdited) {
+  XMLDocument doc = ParseDocument("<svg><g a='1'/></svg>", XMLParser::Options::ParseAll());
+  XMLNode group = doc.root().firstChild()->firstChild().value();
+  ReplaceAndCompare(doc, 13, 15, "><rect/></g>");
+  ASSERT_THAT(group.firstChild(), testing::Ne(std::nullopt));
+  EXPECT_THAT(group.firstChild()->parentElement(), Optional(Eq(group)));
+
+  EXPECT_THAT(doc.setAttribute(group, "a", "2").applied, testing::IsTrue());
+  ReplaceAndCompare(doc, 14, 14, "text");
+  ReplaceAndCompare(doc, doc.source().find("</g>"), doc.source().find("</g>"), "<b/>");
+}
+
+TEST_F(XMLDocumentTests, ContentAddedWithTheEndOfTheTagCanBeCompletedLater) {
+  XMLDocument doc = ParseDocument("<svg><g/></svg>", XMLParser::Options::ParseAll());
+  ReplaceAndCompare(doc, 7, 9, "><rect/>");
+  ReplaceAndCompare(doc, 15, 15, "</g>");
+}
+
+TEST_F(XMLDocumentTests, ContentAddedWithTheEndOfTheTagKeepsTheLimits) {
+  XMLDocument doc = ParseDocument("<svg><g/></svg>");
+  doc.setSourceEditTreeLimits(1000, 2);
+  const ApplySourceEditResult edit = ReplaceSource(doc, 7, 9, "><a><b/></a></g>");
+  EXPECT_THAT(edit.applied, testing::IsFalse());
+  EXPECT_THAT(edit.diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(doc.source(), Eq("<svg><g/></svg>"));
+}
+
+TEST_F(XMLDocumentTests, ContentAddedWithTheEndOfTheTagKeepsTheAttributeLimit) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view source;
+    std::string_view from;
+    std::string_view to;
+    std::size_t limit;
+    bool applied;
+  };
+  for (const Case& test : {
+           Case{"<svg a='1' b='2'><g/></svg>", "/>", " c='1' d='2'><r e='1' f='2'/></g>", 5, false},
+           Case{"<svg a='1' b='2'><g/></svg>", "/>", " c='1' d='2'><r e='1' f='2'/></g>", 6, true},
+           Case{"<svg><g a='1' b='2'/></svg>", " a='1' b='2'/>", "><r x='1'/></g>", 2, true},
+           Case{"<svg z='0'><g a='1'> b='2' c='3'></g></svg>", "'1'>", "'1'", 3, false},
+           Case{"<svg z='0'><g a='1'> b='2' c='3'></g></svg>", "'1'>", "'1'", 4, true},
+       }) {
+    SCOPED_TRACE(testing::Message() << test.to << " " << test.limit);
+    XMLParser::Options options = XMLParser::Options::ParseAll();
+    options.maxTotalAttributes = test.limit;
+    XMLDocument doc = ParseDocument(test.source, options);
+    const std::size_t offset = test.source.find(test.from);
+    const ApplySourceEditResult edit =
+        ReplaceSource(doc, offset, offset + test.from.size(), test.to);
+    EXPECT_THAT(edit.applied, Eq(test.applied));
+    EXPECT_THAT(edit.diagnostic.has_value(), Eq(!test.applied));
+  }
+}
+
+TEST_F(XMLDocumentTests, ContentEditCountsAttributesThatOnlyTheTreeHas) {
+  for (const std::size_t limit : {2u, 3u}) {
+    SCOPED_TRACE(limit);
+    XMLParser::Options options = XMLParser::Options::ParseAll();
+    options.maxTotalAttributes = limit;
+    XMLDocument doc = ParseDocument("<svg><g><a/></g></svg>", options);
+    doc.root().firstChild()->firstChild()->setAttribute("x", "1");
+
+    const ApplySourceEditResult edit = ReplaceSource(doc, 8, 12, "<b/><c y='1' z='1'/>");
+
+    EXPECT_THAT(edit.scope, Eq(ReparseScope::ElementSubtree));
+    EXPECT_THAT(edit.applied, Eq(limit == 3));
+    EXPECT_THAT(edit.diagnostic.has_value(), Eq(limit == 2));
+  }
+}
+
+TEST_F(XMLDocumentTests, ContentIsReadWhenTheTagInFrontOfItIsRepaired) {
+  XMLDocument doc = ParseDocument("<svg><g/></svg>", XMLParser::Options::ParseAll());
+  EXPECT_THAT(ReplaceSource(doc, 7, 9, " a><rect/></g>").diagnostic, testing::Ne(std::nullopt));
+  ReplaceAndCompare(doc, 9, 9, "='1'");
+}
+
+TEST_F(XMLDocumentTests, ElementRenamedWhileItGetsContentKeepsItsChildren) {
+  XMLDocument doc =
+      ParseDocument("<svg><g><c id='c'/></g><b/></svg>", XMLParser::Options::ParseAll());
+  const XMLNode child = doc.root().firstChild()->firstChild()->firstChild().value();
+  EXPECT_THAT(ReplaceSource(doc, 21, 22, "a").diagnostic, testing::Ne(std::nullopt));
+  ReplaceAndCompare(doc, 6, 8, "a>text");
+  EXPECT_THAT(child.parentElement(), Optional(Eq(doc.root().firstChild()->firstChild())));
+}
+
+TEST_F(XMLDocumentTests, SelfClosingElementCanBeRenamedAndGetContent) {
+  XMLDocument doc = ParseDocument("<svg><g/><b/></svg>", XMLParser::Options::ParseAll());
+  ReplaceAndCompare(doc, 6, 9, "a><rect/></a>");
+}
+
 TEST_F(XMLDocumentTests, AttributeEditsAfterQuoteIsRestoredSucceed) {
   struct Case {
     std::string_view source;
@@ -4930,8 +5056,12 @@ TEST_F(XMLDocumentTests, ContentEditsAfterOpeningTagIsSplitFail) {
   const std::string source(doc.source());
   ASSERT_EQ(source, R"(<svg><text x="1"/><text y="2">hi</text><g x="3"/><g z="4"/></svg>)");
 
-  EXPECT_THAT(doc.setElementText(text, "new"),
-              DiagnosticReasonContains("complete source boundaries"));
+  // The tree has all four elements, and the nodes that were split are no longer in it.
+  EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(source))));
+  EXPECT_THAT(text.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(group.parentElement(), Eq(std::nullopt));
+
+  EXPECT_THAT(doc.setElementText(text, "new"), DiagnosticReasonContains("source insertion point"));
   const XMLTextSpanEdit span{.startOffset = 0, .endOffset = 4, .replacement = "new"};
   EXPECT_THAT(doc.replaceElementTextSpans(text, std::span(&span, 1)),
               DiagnosticReasonContains("Invalid text span edit range"));

@@ -1472,6 +1472,30 @@ TEST(EditorSyncTest, TypedElementAndDeletedTextReachTheDocumentWithoutReplacingI
   }
 }
 
+TEST(EditorSyncTest, SelfClosingElementThatGetsContentKeepsTheDocument) {
+  for (const bool preciseIntent : {true, false}) {
+    SCOPED_TRACE(preciseIntent);
+    EditorApp app;
+    std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'/></svg>";
+    ASSERT_TRUE(app.loadFromString(source));
+    const svg::SVGElement group = GetElementByIdOrDie(app.document().document(), "#g");
+    app.setSelection(group);
+    std::string previousSourceText = source;
+    const SourceEditIntent intent = ReplaceFirstOrFail(&source, "/>", "><rect id='r'/></g>");
+    const auto generation = app.document().documentGeneration();
+
+    (void)DispatchSourceEdit(app, preciseIntent, intent, source, &previousSourceText);
+
+    EXPECT_FALSE(app.flushFrame());
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+    EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+    EXPECT_THAT(app.selectedElement(), testing::Optional(group));
+    EXPECT_THAT(GetElementByIdOrDie(app.document().document(), "#r").parentElement(),
+                testing::Optional(group));
+  }
+}
+
 TEST(EditorSyncTest, RefusedMarkupInTextDoesNotReadTheDocumentAgain) {
   /// All views refer to string literals.
   struct TestCase {
