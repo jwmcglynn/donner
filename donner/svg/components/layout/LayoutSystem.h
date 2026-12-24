@@ -59,8 +59,9 @@ public:
   static FontMetrics resolveFontMetrics(Registry& registry, Entity entity, const Box2d& viewBox,
                                         bool needsFontTableMetrics = true);
 
-  /// Resolve a `stroke-width` length to user units using \p dataHandle's viewport/viewBox and
-  /// \p styleHandle's font metrics, matching stroke rendering (`Lengthd::Extent::Mixed`).
+  /// Resolve a `stroke-width` length to user units using \p styleHandle's viewport/viewBox and
+  /// font metrics, matching stroke rendering (`Lengthd::Extent::Mixed`). In a `<use>`,
+  /// \p styleHandle is the instance.
   /// Plain user-unit and `px` lengths without math expressions return their numeric value directly.
   static double resolveStrokeWidth(EntityHandle dataHandle, EntityHandle styleHandle,
                                    const Lengthd& strokeWidth);

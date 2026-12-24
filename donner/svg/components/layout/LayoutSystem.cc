@@ -881,7 +881,7 @@ FontMetrics LayoutSystem::resolveFontMetrics(Registry& registry, Entity entity,
   return metrics;
 }
 
-double LayoutSystem::resolveStrokeWidth(EntityHandle dataHandle, EntityHandle styleHandle,
+double LayoutSystem::resolveStrokeWidth(EntityHandle /*dataHandle*/, EntityHandle styleHandle,
                                         const Lengthd& strokeWidth) {
   const auto clampFiniteNonNegative = [](double resolved) {
     return (std::isfinite(resolved) && resolved < 0.0) ? 0.0 : resolved;
@@ -895,7 +895,7 @@ double LayoutSystem::resolveStrokeWidth(EntityHandle dataHandle, EntityHandle st
           strokeWidth.toPixels(Box2d(), FontMetrics{}, Lengthd::Extent::Mixed));
     }
   }
-  const Box2d viewBox = LayoutSystem().getViewBox(dataHandle);
+  const Box2d viewBox = LayoutSystem().getViewBox(styleHandle);
   if (!strokeWidth.hasMathExpr() && strokeWidth.unit == Lengthd::Unit::Percent) {
     return clampFiniteNonNegative(
         strokeWidth.toPixels(viewBox, FontMetrics{}, Lengthd::Extent::Mixed));

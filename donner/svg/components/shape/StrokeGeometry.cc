@@ -254,7 +254,7 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
                                              const ComputedPathComponent* computedPath,
                                              NonScalingStrokeMode mode,
                                              const Transform2d& worldFromEntity) {
-  const Box2d viewBox = LayoutSystem().getViewBox(dataHandle);
+  const Box2d viewBox = LayoutSystem().getViewBox(styleHandle);
   StrokeLengthResolver toPixels(styleHandle, viewBox);
 
   ShapeStrokeLengths lengths;
