@@ -517,6 +517,9 @@ donner_cc_test(
 donner_cc_test(
     name = "focus_view_tests",
     srcs = ["FocusView_tests.cc"],
+    # INVARIANT: Separate the long ASan traversal-budget cases to stay under the small
+    # timeout. GTest shards by registration order, so case additions can move them.
+    shard_count = 4,
     deps = [
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
@@ -1060,6 +1063,9 @@ donner_cc_test(
 donner_cc_test(
     name = "editor_sync_tests",
     srcs = ["EditorSync_tests.cc"],
+    # INVARIANT: Separate the long ASan bounded-work cases to stay under the small
+    # timeout. GTest shards by registration order, so case additions can move them.
+    shard_count = 4,
     deps = [
         ":bitmap_golden_compare",
         "//donner/editor:attribute_writeback",
@@ -1125,6 +1131,9 @@ donner_cc_test(
 donner_cc_test(
     name = "overlay_renderer_tests",
     srcs = ["OverlayRenderer_tests.cc"],
+    # INVARIANT: Separate the long ASan clip-guide cases to stay under the small timeout.
+    # GTest shards by registration order, so case additions can move them.
+    shard_count = 3,
     data = ["//:geode_splash.svg"],
     deps = [
         ":bitmap_golden_compare",
