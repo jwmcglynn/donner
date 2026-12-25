@@ -55,7 +55,7 @@ donner_cc_library(
     name = "css_cascade_scenes",
     srcs = ["CssCascadeScenes.cc"],
     hdrs = ["CssCascadeScenes.h"],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
+    # Depends on the config-selected //donner/svg/renderer dispatcher (tiny-skia vs Geode).
     variant_neutral = False,
     deps = [
         "//donner/base",

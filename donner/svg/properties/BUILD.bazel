@@ -79,7 +79,7 @@ donner_cc_library(
         "//donner/svg/components/text:text_positioning_presentation",
         "//donner/svg/parser:parser_core",
     ],
-    # Sees the text engine's headers and include paths through its deps only in the text tiers.
+    # Sees text_engine headers through shape_system only when text_enabled is true.
     variant_neutral = False,
 )
 

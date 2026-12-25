@@ -38,8 +38,6 @@ donner_cc_library(
     srcs = [
         "LayoutSystem.cc",
     ],
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
     visibility = [
         "//donner/svg:__subpackages__",
         "//donner/svg/components:__subpackages__",
