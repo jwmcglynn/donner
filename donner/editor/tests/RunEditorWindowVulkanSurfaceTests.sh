@@ -18,6 +18,9 @@ fi
 
 export VK_ICD_FILENAMES="$icd"
 export XDG_RUNTIME_DIR="${TEST_TMPDIR:-/tmp}"
+# These name the GL libraries of the workers that run the other tests. With either one set, a window
+# here gets no Vulkan surface, unless the host's library path happens to have the same libraries.
+unset __EGL_VENDOR_LIBRARY_FILENAMES __GLX_VENDOR_LIBRARY_NAME
 # An X server resets itself when its last client disconnects and drops connections that arrive
 # during the reset. Each case releases GLFW, closing the only connection, and the next case
 # reconnects within milliseconds, so the server must not reset between cases.
