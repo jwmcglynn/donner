@@ -362,6 +362,18 @@ public:
   [[nodiscard]] static std::optional<Box2d> CanvasBackgroundRect(Registry& registry,
                                                                  Entity firstEntity);
 
+  /**
+   * Rectangle that the raster or SVG image of an `<image>` instance paints, in the coordinates of
+   * the instance: the image as placed by `preserveAspectRatio`, clipped to the viewport of the
+   * element. Empty when the instance draws no image.
+   *
+   * @param registry Registry holding the prepared document.
+   * @param entity Entity holding the rendering instance.
+   * @param instance Instance to inspect.
+   */
+  [[nodiscard]] static std::optional<Box2d> ImagePaintedRect(
+      Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance);
+
   /// Controls visibility and transform handling when computing an entity range's bounds.
   struct EntityRangeBoundsOptions {
     /// Ordinary scene tiles are bounded by the current raster viewport. A selected drag tile may
