@@ -259,7 +259,6 @@ donner_cc_library(
         "//donner/svg/text:open_type_svg_glyph",
         "//donner/svg/text:text_types",
     ],
-    variant_neutral = False,
     # Registers the SVG glyph resolver with the text layer during static initialization.
     alwayslink = True,
 )
@@ -274,8 +273,6 @@ donner_cc_library(
         "//donner/base",
         "//donner/svg/components",
     ],
-    # Sees the text engine's headers and include paths through its deps only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_perf_sensitive_cc_library(
@@ -400,8 +397,6 @@ donner_cc_library(
         "//donner/svg/components/resources:gif_playback",
         "//donner/svg/components/style:style_pass_scheduler",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 # The cache of idle headless devices renderers without a device of their own draw from. A template

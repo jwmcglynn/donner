@@ -2366,10 +2366,7 @@ donner_cc_library(
         "//third_party/bootstrap-icons:bootstrap-icons.svg",
         "//third_party/resvg-test-suite:svgs",
     ],
-    # Its headers come through //donner/svg, whose compile follows the text-tier variant of the
-    # test that links it, so one variant-neutral compile cannot serve them all.
     visibility = ["//donner/editor/tests:__pkg__"],
-    variant_neutral = False,
     deps = [
         "//donner/base",
         "//donner/base:runfiles",
@@ -2383,9 +2380,6 @@ donner_cc_library(
     testonly = 1,
     srcs = ["ComputedStyleSnapshot.cc"],
     hdrs = ["ComputedStyleSnapshot.h"],
-    # Its headers come through //donner/svg, whose compile follows the text-tier variant of the
-    # test that links it, so one variant-neutral compile cannot serve them all.
-    variant_neutral = False,
     deps = [
         "//donner/base",
         "//donner/svg",
@@ -2572,8 +2566,6 @@ donner_cc_library(
     ],
     # The translation unit registers GoogleTest cases through static initializers.
     alwayslink = True,
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
 )
 
 [donner_cc_test(
@@ -3087,8 +3079,6 @@ donner_cc_library(
         "//tools/svg_suite:image_compare",
         "@picosha2",
     ],
-    # Sees the text-only placed text geometry headers through its deps only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_binary(
@@ -3322,8 +3312,6 @@ donner_cc_library(
         "//donner/svg/text:text_backend",
         "//donner/svg/text:text_engine",
     ],
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
 )
 
 donner_cc_test(
@@ -3463,8 +3451,6 @@ donner_cc_library(
         "//donner/svg/resources:resource_loader_interface",
         "@com_google_gtest//:gtest",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_library(
@@ -3480,8 +3466,6 @@ donner_cc_library(
         "//donner/svg/resources:resource_loader_interface",
         "@com_google_gtest//:gtest",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 # Retained render-tree updates: every frame of a DOM edit sequence must match the full rebuild of
