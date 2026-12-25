@@ -20,10 +20,10 @@ bazel_dep(name = "donner-svg", version = "0.8.1", repo_name = "donner")
 
 With `repo_name = "donner"`, all your `@donner//` labels and the `donner` module extension keep
 working, so nothing else in your build files changes. If you have a `git_override`,
-`archive_override` or `local_path_override` for Donner, set `module_name = "donner-svg"` there too,
-and write `--override_module=donner-svg=...` on the command line. Scripts that read files below
-`bazel-bin/external/donner+/`, such as the license notices, find them in
-`bazel-bin/external/donner-svg+/` now.
+`archive_override` or `local_path_override` for Donner, set `module_name = "donner-svg"` there too.
+If you use `--override_module` on the command line, write `--override_module=donner-svg=...`.
+Scripts that read files below `bazel-bin/external/donner+/`, such as the license notices, find them
+in `bazel-bin/external/donner-svg+/` now.
 
 If you move to v0.8.1 and keep the old name, Bazel stops before it builds anything. With an override
 it says that Donner's `MODULE.bazel` file "declares a different name (donner-svg)". Without one it

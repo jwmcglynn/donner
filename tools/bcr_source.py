@@ -421,7 +421,7 @@ def derive_metadata(upstream: dict | None, template: dict, version: str) -> byte
         if not isinstance(upstream, dict) or not isinstance(upstream.get("versions"), list):
             raise ValueError("registry metadata has a missing or invalid version list")
         if version in upstream["versions"]:
-            raise ValueError("the registry already lists this donner version")
+            raise ValueError("the registry already lists this donner-svg version")
         # The registry's own project and maintainer fields must still be the template's.
         check_metadata({**upstream, "versions": [*upstream["versions"], version]}, template,
                        version)

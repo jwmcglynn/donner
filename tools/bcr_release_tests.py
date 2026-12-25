@@ -635,7 +635,7 @@ class SubmissionMetadataTest(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.registry), "-c", "user.name=Test",
                         "-c", "user.email=test@example.com", "commit", "-qam", "listed"],
                        check=True)
-        with self.assertRaisesRegex(ValueError, "already lists this donner version"):
+        with self.assertRaisesRegex(ValueError, "already lists this donner-svg version"):
             release.stage_entry(self.entry, self.registry, self.source, "1.0.0")
 
     def test_proposed_metadata_must_be_the_derived_file(self):
