@@ -13724,5 +13724,26 @@ TEST_F(RendererRegressionTests, ZeroLengthSubpathSquareCapFollowsPathDirectional
   }
 }
 
+TEST_F(RendererRegressionTests, ConvolveMatrixExtremeKernelUnitLengthDoesNotOverflow) {
+  for (const std::string_view edgeMode : {"none", "duplicate", "wrap"}) {
+    SCOPED_TRACE(edgeMode);
+    SVGDocument doc = ParseSvg(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <defs>
+          <filter id="f" x="0" y="0" width="32" height="32" filterUnits="userSpaceOnUse">
+            <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" divisor="1"
+                              kernelUnitLength="1e30 1e30" edgeMode=")svg") +
+                               std::string(edgeMode) + R"svg("/>
+          </filter>
+        </defs>
+        <rect x="0" y="0" width="32" height="32" fill="red" filter="url(#f)"/>
+      </svg>
+    )svg");
+    doc.setCanvasSize(32, 32);
+    const RendererBitmap bitmap = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    ASSERT_FALSE(bitmap.empty());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

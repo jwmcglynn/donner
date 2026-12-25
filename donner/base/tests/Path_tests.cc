@@ -4591,12 +4591,8 @@ TEST(Path, StrokeToFillZeroLengthSubpathSquareCapFollowsPathDirectionality) {
 
   // Preceding diagonal subpath orients a closed zero-length subpath by 45 degrees.
   {
-    const Path path = PathBuilder()
-                          .moveTo({20, 20})
-                          .lineTo({40, 40})
-                          .moveTo({100, 100})
-                          .closePath()
-                          .build();
+    const Path path =
+        PathBuilder().moveTo({20, 20}).lineTo({40, 40}).moveTo({100, 100}).closePath().build();
     const Path filled = path.strokeToFill(square, kFlattenTolerance);
     EXPECT_TRUE(filled.isInside({112, 100}));
     EXPECT_FALSE(filled.isInside({109, 109}));
@@ -4617,12 +4613,8 @@ TEST(Path, StrokeToFillZeroLengthSubpathSquareCapFollowsPathDirectionality) {
 
   // Following diagonal subpath orients a leading zero-length subpath by 45 degrees.
   {
-    const Path path = PathBuilder()
-                          .moveTo({100, 100})
-                          .closePath()
-                          .moveTo({20, 20})
-                          .lineTo({40, 40})
-                          .build();
+    const Path path =
+        PathBuilder().moveTo({100, 100}).closePath().moveTo({20, 20}).lineTo({40, 40}).build();
     const Path filled = path.strokeToFill(square, kFlattenTolerance);
     EXPECT_TRUE(filled.isInside({112, 100}));
     EXPECT_FALSE(filled.isInside({109, 109}));

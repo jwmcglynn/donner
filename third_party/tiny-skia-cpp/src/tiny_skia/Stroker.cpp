@@ -638,6 +638,9 @@ PathStroker::PathStroker()
       prevIsLine_(false),
       lastNonZeroUnitNormal_(Point::zero()),
       hasLastNonZeroUnitNormal_(false),
+      firstNonZeroUnitNormal_(Point::zero()),
+      computedFirstNonZeroUnitNormal_(false),
+      hasFirstNonZeroUnitNormal_(false),
       currentSegmentNonZero_(false),
       currentIter_(nullptr),
       capper_(buttCapper),
@@ -725,6 +728,9 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
   prevIsLine_ = false;
   lastNonZeroUnitNormal_ = Point::zero();
   hasLastNonZeroUnitNormal_ = false;
+  firstNonZeroUnitNormal_ = Point::zero();
+  computedFirstNonZeroUnitNormal_ = false;
+  hasFirstNonZeroUnitNormal_ = false;
   currentSegmentNonZero_ = false;
   currentIter_ = nullptr;
 
@@ -1369,7 +1375,24 @@ bool PathStroker::preJoinTo(Point p, bool currIsLine, Point& normal, Point& unit
     if (capper_ == squareCapper && hasLastNonZeroUnitNormal_) {
       unitNormal = lastNonZeroUnitNormal_;
       normal = unitNormal.scaled(radius_);
-    } else if (capper_ != squareCapper || !findNextNonZeroUnitNormal(normal, unitNormal)) {
+    } else if (capper_ == squareCapper) {
+      if (!computedFirstNonZeroUnitNormal_) {
+        computedFirstNonZeroUnitNormal_ = true;
+        Point foundNormal = Point::zero();
+        Point foundUnitNormal = Point::zero();
+        hasFirstNonZeroUnitNormal_ = findNextNonZeroUnitNormal(foundNormal, foundUnitNormal);
+        if (hasFirstNonZeroUnitNormal_) {
+          firstNonZeroUnitNormal_ = foundUnitNormal;
+        }
+      }
+      if (hasFirstNonZeroUnitNormal_) {
+        unitNormal = firstNonZeroUnitNormal_;
+        normal = unitNormal.scaled(radius_);
+      } else {
+        normal = Point::fromXY(radius_, 0.0f);
+        unitNormal = Point::fromXY(1.0f, 0.0f);
+      }
+    } else {
       normal = Point::fromXY(radius_, 0.0f);
       unitNormal = Point::fromXY(1.0f, 0.0f);
     }

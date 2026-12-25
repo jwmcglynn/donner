@@ -913,15 +913,33 @@ TEST(PainterTest, SquareCapDoesNotBendFirstCurveWhenPathEndsWithLine) {
   // Along the curve away from both end caps, square and butt caps must produce matching edges
   // (allowing tiny AAA sub-row rounding <= 8/255 from the different vertical bounds; before the
   // fix, 38 pixels differed by > 64/255 and 15 pixels by > 128/255).
+  int maxAlphaDiff = 0;
+  std::uint32_t worstX = 0;
+  std::uint32_t worstY = 0;
   for (std::uint32_t y = 20; y <= 62; ++y) {
     for (std::uint32_t x = 15; x <= 50; ++x) {
       const auto buttPixel = buttPixmap->pixel(x, y);
       const auto squarePixel = squarePixmap->pixel(x, y);
       ASSERT_THAT(buttPixel, ::testing::Optional(::testing::_));
       ASSERT_THAT(squarePixel, ::testing::Optional(::testing::_));
-      EXPECT_NEAR(squarePixel->alpha(), buttPixel->alpha(), 8)
-          << "mismatch at (" << x << ", " << y << ")";
+      const int diff = std::abs(static_cast<int>(squarePixel->alpha()) -
+                                static_cast<int>(buttPixel->alpha()));
+      if (diff > maxAlphaDiff) {
+        maxAlphaDiff = diff;
+        worstX = x;
+        worstY = y;
+      }
     }
+  }
+  EXPECT_LE(maxAlphaDiff, 8) << "worst alpha mismatch at (" << worstX << ", " << worstY << ")";
+  for (const auto [px, py] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+           {{25, 42}, {33, 35}, {42, 30}}}) {
+    const auto buttPixel = buttPixmap->pixel(px, py);
+    const auto squarePixel = squarePixmap->pixel(px, py);
+    ASSERT_THAT(buttPixel, ::testing::Optional(::testing::_));
+    ASSERT_THAT(squarePixel, ::testing::Optional(::testing::_));
+    EXPECT_NEAR(squarePixel->alpha(), buttPixel->alpha(), 8)
+        << "curve probe at (" << px << ", " << py << ")";
   }
 }
 

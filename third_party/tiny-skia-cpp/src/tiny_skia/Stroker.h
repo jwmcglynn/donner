@@ -164,6 +164,9 @@ class PathStroker {
   bool prevIsLine_ = false;
   Point lastNonZeroUnitNormal_ = Point::zero();
   bool hasLastNonZeroUnitNormal_ = false;
+  Point firstNonZeroUnitNormal_ = Point::zero();
+  bool computedFirstNonZeroUnitNormal_ = false;
+  bool hasFirstNonZeroUnitNormal_ = false;
   bool currentSegmentNonZero_ = false;
   const PathSegmentsIter* currentIter_ = nullptr;
 

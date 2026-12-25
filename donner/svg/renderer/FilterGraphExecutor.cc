@@ -470,8 +470,9 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& pri
     const double stepX = state.context.primitiveToPixelX(primitive.kernelUnitLength->x);
     const double stepY = state.context.primitiveToPixelY(primitive.kernelUnitLength->y);
     if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
-      convolveMatrix.kernelUnitLengthX = stepX;
-      convolveMatrix.kernelUnitLengthY = stepY;
+      const double maxStep = static_cast<double>(components::kMaximumFilterPixelOffset);
+      convolveMatrix.kernelUnitLengthX = std::min(stepX, maxStep);
+      convolveMatrix.kernelUnitLengthY = std::min(stepY, maxStep);
     }
   }
 

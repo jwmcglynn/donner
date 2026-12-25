@@ -740,26 +740,49 @@
       }
     },
     {
+      "id": "filters/feConvolveMatrix:divisor=0",
+      "paths": [
+        "filters/feConvolveMatrix/divisor=0.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare divisor=0 against the identical default-divisor reference (unset-order.png) per Filter Effects 1 section 9.9.",
+      "evidence": [
+        "donner/svg/renderer/tests/resvg_test_suite.cc",
+        "donner/svg/renderer/testdata/golden/README.md",
+        "https://www.w3.org/TR/filter-effects-1/#element-attrdef-feconvolvematrix-divisor"
+      ],
+      "removal_criteria": "Remove when the upstream resvg reference adopts Filter Effects 1 section 9.9 for divisor=0.",
+      "reference_provenance": "Vendored resvg-test-suite reference unset-order.png for the identical 3x3 kernel with default divisor.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-feconvolvematrix-divisor-0.png"
+      }
+    },
+    {
       "id": "stroke-tight-curve-end",
       "paths": [
         "painting/stroke/control-points-clamping-1.svg"
       ],
       "kinds": [
-        "geode_golden"
+        "shared_golden"
       ],
       "classification": "reference-disagreement",
-      "disposition": "Compare Geode with a rendering that is round on the outside of a tight bend inside a curve.",
+      "disposition": "Compare both Geode and TinySkia with a rendering that is round on the outside of a tight bend inside a curve.",
       "evidence": [
         "donner/svg/renderer/tests/resvg_test_suite.cc",
         "donner/svg/renderer/testdata/golden/README.md",
         "https://www.w3.org/TR/SVG2/painting.html#StrokeShape"
       ],
-      "removal_criteria": "Remove the Geode override when the adjacent image draws the bend of the curve without a bevel join.",
-      "reference_provenance": "Backend golden; the adjacent image has a bevel there. The distances measured in Chromium 159 are recorded in the golden README.",
+      "removal_criteria": "Remove the golden override when the adjacent image draws the bend of the curve without a bevel join.",
+      "reference_provenance": "Donner golden matching Chromium 159; the adjacent image has a bevel there. The distances measured in Chromium 159 are recorded in the golden README.",
       "max_threshold": 0.02,
       "max_pixels": 100,
       "references": {
-        "geode_golden": "donner/svg/renderer/testdata/golden/geode/painting_stroke_control-points-clamping-1.png"
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-control-points-clamping-1.png"
       }
     },
     {

@@ -201,6 +201,51 @@ void fetchPixelFloat(const std::span<const float>& srcData, int stride, int x, i
 void fetchPixelFloatBilinear(const std::span<const float>& srcData, int stride, double x, double y,
                              ConvolveEdgeMode edgeMode, const FloatSampleBounds& bounds, double& r,
                              double& g, double& b, double& a) {
+  if (!std::isfinite(x) || !std::isfinite(y) || bounds.right <= bounds.left ||
+      bounds.bottom <= bounds.top) {
+    r = g = b = a = 0.0;
+    return;
+  }
+
+  const double minX = static_cast<double>(bounds.left);
+  const double minY = static_cast<double>(bounds.top);
+  const double maxX = static_cast<double>(bounds.right);
+  const double maxY = static_cast<double>(bounds.bottom);
+
+  switch (edgeMode) {
+    case ConvolveEdgeMode::None:
+      if (x <= minX - 1.0 || x >= maxX || y <= minY - 1.0 || y >= maxY) {
+        r = g = b = a = 0.0;
+        return;
+      }
+      break;
+    case ConvolveEdgeMode::Duplicate:
+      x = std::clamp(x, minX, static_cast<double>(bounds.right - 1));
+      y = std::clamp(y, minY, static_cast<double>(bounds.bottom - 1));
+      break;
+    case ConvolveEdgeMode::Wrap: {
+      const double width = maxX - minX;
+      const double height = maxY - minY;
+      double relX = std::fmod(x - minX, width);
+      if (relX < 0.0) {
+        relX += width;
+      }
+      if (relX >= width) {
+        relX = 0.0;
+      }
+      double relY = std::fmod(y - minY, height);
+      if (relY < 0.0) {
+        relY += height;
+      }
+      if (relY >= height) {
+        relY = 0.0;
+      }
+      x = minX + relX;
+      y = minY + relY;
+      break;
+    }
+  }
+
   const double floorX = std::floor(x);
   const double floorY = std::floor(y);
   const int ix = static_cast<int>(floorX);

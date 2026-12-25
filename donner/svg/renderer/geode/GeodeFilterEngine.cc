@@ -2815,7 +2815,8 @@ FilterTexture FilterNodeExecution::apply(const fp::ConvolveMatrix& primitive) {
     const double stepX = coordinates.toPixelX(primitive.kernelUnitLength->x);
     const double stepY = coordinates.toPixelY(primitive.kernelUnitLength->y);
     if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
-      kernelStep = Vector2d(stepX, stepY);
+      const double maxStep = static_cast<double>(svg::components::kMaximumFilterPixelOffset);
+      kernelStep = Vector2d(std::min(stepX, maxStep), std::min(stepY, maxStep));
     }
   }
   return engine.applyConvolveMatrix(arena, toNodeSpace(input), primitive, wrapRegion, kernelStep);
