@@ -26,6 +26,12 @@ bool IsContextualPaintAttribute(std::string_view attribute);
 /// @return Owned CSS representation, or nullopt when it exceeds the output envelope.
 std::optional<std::string> SerializeAnimationUrl(std::string_view href);
 
+/// Tracks whether any animation resolved a font-metric unit (`ch`, `ex`, `cap`, `ic`, `lh`, `rlh`)
+/// before `FontMetricsProvider` was installed on the registry.
+struct AnimationFallbackFontMetricsState {
+  bool used = false;  ///< True if fallback font metrics were used for a font-metric unit.
+};
+
 /// Context required to resolve relative units and currentColor for an animated value.
 struct AnimationValueContext {
   Box2d viewBox{{0, 0}, {300, 150}};  ///< Current SVG viewport in user units.
@@ -52,6 +58,8 @@ struct AnimationValueContext {
   double unitlessOrigin = 0;            ///< Origin added only to unitless positions.
   double percentageOrigin = 0;          ///< Origin added only to percentage positions.
   FontMetrics fontMetrics;              ///< Font and viewport unit metrics.
+  /// Set when a font-metric unit is resolved while `FontMetricsProvider` is absent.
+  bool* usedFallbackFontMetrics = nullptr;
   Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
 };

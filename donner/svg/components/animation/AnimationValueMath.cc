@@ -224,6 +224,9 @@ std::optional<std::string> CombineColors(css::RGBA first, css::RGBA second, doub
 
 double ResolveAnimationLength(const Lengthd& length, const AnimationValueContext& context,
                               bool offset) {
+  if (length.usesFontMetricUnit() && context.usedFallbackFontMetrics != nullptr) {
+    *context.usedFallbackFontMetrics = true;
+  }
   if (context.percentageNumbers && length.unit == Lengthd::Unit::Percent) {
     return length.value / 100;
   }

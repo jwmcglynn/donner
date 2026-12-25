@@ -14,6 +14,8 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -1001,6 +1003,51 @@ TEST(RendererAnimationCoordinateContext, ShadowRebuildsReleaseTheirGeometryReser
       document.registry().ctx().get<components::GeometryPreparationResourceBudget>();
   EXPECT_EQ(budget.retainedBytes(), lightBaseline);
   EXPECT_FALSE(budget.rejected());
+}
+
+TEST(RendererAnimationCoordinateContext, AnimatedResourceFontMetricUnitsUseFaceMetrics) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    GTEST_SKIP() << "Text rendering is disabled in this configuration";
+  }
+  // Animated mask width in `ch` must use the face's `ch` metric rather than the default 0.5em
+  // (20px at font-size=40).
+  auto animatedMask = instantiateSubtree(
+      "<mask id='m' maskUnits='userSpaceOnUse' x='0' y='0' width='1ch' height='100' font-size='40'>"
+      "<animate attributeName='width' by='0' dur='2s'/>"
+      "<rect width='100' height='100' fill='white'/>"
+      "</mask>"
+      "<rect width='100' height='100' fill='black' mask='url(#m)'/>",
+      parser::SVGParser::Options(), Vector2i(100, 100));
+  animatedMask.setTime(1.0);
+  (void)RenderDocumentWithActiveBackend(animatedMask);
+  const auto maskElement = animatedMask.querySelector("#m");
+  ASSERT_TRUE(maskElement.has_value());
+  const Entity maskEntity = maskElement->entityHandle().entity();
+  const FontMetrics resolvedMetrics = components::LayoutSystem::resolveFontMetrics(
+      animatedMask.registry(), maskEntity, Box2d::FromXYWH(0, 0, 100, 100), true);
+  EXPECT_GT(resolvedMetrics.chUnitInEm, 0.55);
+  const auto* animated =
+      animatedMask.registry().try_get<components::AnimatedMaskComponent>(maskEntity);
+  ASSERT_NE(animated, nullptr);
+  ASSERT_TRUE(animated->width.has_value());
+  EXPECT_NEAR(animated->width->value, resolvedMetrics.chUnitInEm * 40.0, 1e-3);
+
+  // Animated symbol refX in `ch` must match static symbol refX in `ch`.
+  auto expectedSymbol = instantiateSubtree(
+      "<defs><symbol id='s' viewBox='0 0 100 100' refX='1ch' refY='0' width='100' height='100' "
+      "font-size='40' overflow='visible'><rect width='20' height='20' fill='black'/></symbol>"
+      "</defs><use href='#s' x='50' y='10'/>",
+      parser::SVGParser::Options(), Vector2i(100, 100));
+  auto animatedSymbol = instantiateSubtree(
+      "<defs><symbol id='s' viewBox='0 0 100 100' refX='1ch' refY='0' width='100' height='100' "
+      "font-size='40' overflow='visible'><animate attributeName='refX' by='0' dur='2s'/>"
+      "<rect width='20' height='20' fill='black'/></symbol></defs><use href='#s' x='50' y='10'/>",
+      parser::SVGParser::Options(), Vector2i(100, 100));
+  animatedSymbol.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animatedSymbol),
+                                       RenderDocumentWithActiveBackend(expectedSymbol),
+                                       "animated_symbol_refx_ch_uses_face_metrics",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace
