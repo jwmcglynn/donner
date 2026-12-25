@@ -404,6 +404,9 @@ donner_cc_test(
     name = "jpeg_missing_data_tests",
     srcs = ["tests/JpegMissingData_tests.cc"],
     deps = [
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
         "@com_google_gtest//:gtest_main",
         "@stb//:image",
     ],
@@ -415,6 +418,9 @@ donner_cc_test(
     # Fills local variables without an initial value, so that the test sees every such read.
     copts = ["-ftrivial-auto-var-init=pattern"],
     deps = [
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
         "@com_google_gtest//:gtest_main",
         "@stb//:image",
     ],

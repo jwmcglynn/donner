@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -17,7 +18,12 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "donner/base/Vector2.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/renderer/RendererImage.h"
 
 namespace donner::svg {
 namespace {
@@ -115,37 +121,35 @@ Bytes ScanHeader(std::uint8_t component) {
 /// The first two bits are a block without coefficients, which is gray (128).
 const Bytes kOneOrTwoGrayBlocks = {0x0F};
 
-struct Pixel {
-  std::uint8_t r = 0;
-  std::uint8_t g = 0;
-  std::uint8_t b = 0;
-  std::uint8_t a = 0;
+using Rgba = std::array<std::uint8_t, 4>;
 
-  bool operator==(const Pixel&) const = default;
+constexpr Rgba kBlack = {0, 0, 0, 255};
+constexpr Rgba kGray = {128, 128, 128, 255};
+constexpr Rgba kDarkRed = {128, 0, 0, 255};
 
-  friend std::ostream& operator<<(std::ostream& os, const Pixel& pixel) {
-    return os << "(" << int{pixel.r} << ", " << int{pixel.g} << ", " << int{pixel.b} << ", "
-              << int{pixel.a} << ")";
-  }
-};
+RendererBitmap MakeBitmap(Vector2i size, Bytes pixels) {
+  return RendererBitmap{.dimensions = size,
+                        .pixels = std::move(pixels),
+                        .rowBytes = static_cast<std::size_t>(size.x) * 4u,
+                        .alphaType = AlphaType::Unpremultiplied};
+}
 
-constexpr Pixel kBlack = {0, 0, 0, 255};
-constexpr Pixel kGray = {128, 128, 128, 255};
-
-/// The pixels of the left and of the right block.
-std::vector<Pixel> Blocks(Pixel left, Pixel right) {
-  std::vector<Pixel> result;
+/// An image of 16 x 8 pixels, with the colors of the left and of the right block.
+RendererBitmap Blocks(const Rgba& left, const Rgba& right) {
+  Bytes pixels;
   for (int y = 0; y < 8; ++y) {
-    result.insert(result.end(), 8, left);
-    result.insert(result.end(), 8, right);
+    for (int x = 0; x < 16; ++x) {
+      const Rgba& color = x < 8 ? left : right;
+      pixels.insert(pixels.end(), color.begin(), color.end());
+    }
   }
-  return result;
+  return MakeBitmap(Vector2i(16, 8), std::move(pixels));
 }
 
 struct JpegCase {
   std::string name;
   Bytes file;
-  std::vector<Pixel> expected;
+  RendererBitmap expected;
 
   friend std::ostream& operator<<(std::ostream& os, const JpegCase& test) {
     return os << test.name;
@@ -153,7 +157,7 @@ struct JpegCase {
 };
 
 /// Decodes to RGBA like ImageLoader. New memory is filled with \p fillByte.
-std::optional<std::vector<Pixel>> Decode(const Bytes& file, std::uint8_t fillByte) {
+std::optional<RendererBitmap> Decode(const Bytes& file, std::uint8_t fillByte) {
   gFillByte = fillByte;
   int width = 0;
   int height = 0;
@@ -163,10 +167,8 @@ std::optional<std::vector<Pixel>> Decode(const Bytes& file, std::uint8_t fillByt
   if (data == nullptr) {
     return std::nullopt;
   }
-  std::vector<Pixel> result;
-  for (int i = 0; i < width * height; ++i) {
-    result.push_back({data[i * 4], data[i * 4 + 1], data[i * 4 + 2], data[i * 4 + 3]});
-  }
+  RendererBitmap result = MakeBitmap(
+      Vector2i(width, height), Bytes(data, data + static_cast<std::size_t>(width) * height * 4));
   stbi_image_free(data);
   return result;
 }
@@ -175,8 +177,14 @@ class JpegMissingDataTest : public testing::TestWithParam<JpegCase> {};
 
 TEST_P(JpegMissingDataTest, PixelsDoNotDependOnTheMemory) {
   for (const std::uint8_t fillByte : {0x00, 0x5A, 0xC3}) {
-    SCOPED_TRACE(int{fillByte});
-    EXPECT_THAT(Decode(GetParam().file, fillByte), testing::Optional(GetParam().expected));
+    const std::string label =
+        "jpeg_missing_data_" + GetParam().name + "_fill_" + std::to_string(fillByte);
+    SCOPED_TRACE(label);
+    const std::optional<RendererBitmap> actual = Decode(GetParam().file, fillByte);
+    ASSERT_THAT(actual, testing::Ne(std::nullopt));
+    EXPECT_THAT(actual->dimensions, testing::Eq(GetParam().expected.dimensions));
+    editor::tests::CompareBitmapToBitmap(*actual, GetParam().expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -209,7 +217,7 @@ INSTANTIATE_TEST_SUITE_P(
         JpegCase{"ColorWithAScanForOneComponent",
                  Join({kStart, QuantizationTable(), kHuffmanTables, kRgbFrame, ScanHeader('R'),
                        kOneOrTwoGrayBlocks, kEnd}),
-                 Blocks({128, 0, 0, 255}, {128, 0, 0, 255})},
+                 Blocks(kDarkRed, kDarkRed)},
         // Says that a restart marker follows each block, but ends after the first.
         JpegCase{"StopsAtARestartInterval",
                  Join({kStart,
