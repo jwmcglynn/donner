@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   assemble:
-    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/release/v0.8.1'
+    if: github.repository == 'jwmcglynn/donner-svg' && github.ref == 'refs/heads/release/v0.8.1'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

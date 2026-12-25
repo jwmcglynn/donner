@@ -59,8 +59,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
                 "sender": {"login": "jwmcglynn"},
                 "pull_request": {
                     "user": {"login": "jwmcglynn"},
-                    "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                    "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                    "head": {"repo": {"full_name": "jwmcglynn/donner-svg"}},
+                    "base": {"repo": {"full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
                 },
             }
         with tempfile.TemporaryDirectory() as directory:
@@ -70,7 +70,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
             event_path.write_text(json.dumps(event), encoding="utf-8")
             env = dict(os.environ, ACTOR=actor, TRIGGERING_ACTOR=triggering_actor,
                        EVENT_NAME=event_name, REF="refs/heads/main",
-                       REPOSITORY="jwmcglynn/donner", SHA="a" * 40,
+                       REPOSITORY="jwmcglynn/donner-svg", SHA="a" * 40,
                        SELFHOSTED_LINUX_RUNNER=linux_enabled,
                        SELFHOSTED_MACOS_RUNNER=macos_enabled,
                        GITHUB_EVENT_PATH=str(event_path), GITHUB_OUTPUT=str(output_path),
@@ -99,8 +99,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner-svg"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner-svg"},
                          "ref": "feature/dependency"},
             },
         }
@@ -120,7 +120,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
                 "head": {"repo": {"full_name": "jwmcglynn/fork"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "base": {"repo": {"full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
             },
         }
         self.assertEqual(self._route(event=event)["use_self_hosted_linux"], "false")
@@ -130,8 +130,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner-svg"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
             },
         }
         self.assertEqual(self._route(event=event)["use_self_hosted_linux"], "false")
@@ -148,8 +148,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner-svg"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
                 "labels": [{"name": "ci:hosted-macos"}],
             },
         }
@@ -165,8 +165,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner-svg"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
                 "labels": [{"name": "ci:hosted-macos-extra"}],
             },
         }
@@ -176,7 +176,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         fork = self._route(event=event)
         self.assertEqual(fork["use_self_hosted_linux"], "false")
         self.assertEqual(fork["use_self_hosted_macos"], "false")
-        event["pull_request"]["head"]["repo"]["full_name"] = "jwmcglynn/donner"
+        event["pull_request"]["head"]["repo"]["full_name"] = "jwmcglynn/donner-svg"
         collaborator = self._route(event=event, triggering_actor="collaborator")
         self.assertEqual(collaborator["use_self_hosted_linux"], "false")
         self.assertEqual(collaborator["use_self_hosted_macos"], "false")
@@ -189,8 +189,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "renovate[bot]"},
             "pull_request": {
                 "user": {"login": "renovate[bot]"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner-svg"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
             },
         }
         route = self._route(event=renovate, actor="renovate[bot]",

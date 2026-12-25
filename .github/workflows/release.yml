@@ -95,8 +95,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh attestation verify "$RUNNER_TEMP/candidate-work/record/candidate.json" \
-            --repo jwmcglynn/donner \
-            --signer-workflow jwmcglynn/donner/.github/workflows/release_candidate.yml \
+            --repo jwmcglynn/donner-svg \
+            --signer-workflow jwmcglynn/donner-svg/.github/workflows/release_candidate.yml \
             --source-digest "$GITHUB_SHA" --source-ref refs/heads/release/v0.8.1 > /dev/null
 
       - name: Verify source artifact provenance and contents
@@ -139,8 +139,8 @@ jobs:
             "$RUNNER_TEMP"/release/editor-macos/donner-editor_darwin_arm64.zip.NOTICE.txt \
             "$RUNNER_TEMP"/release/source/*.tar.gz; do
             gh attestation verify "$subject" \
-              --repo jwmcglynn/donner \
-              --signer-workflow jwmcglynn/donner/.github/workflows/bcr_preflight.yml \
+              --repo jwmcglynn/donner-svg \
+              --signer-workflow jwmcglynn/donner-svg/.github/workflows/bcr_preflight.yml \
               --source-digest "$GITHUB_SHA" --source-ref refs/heads/release/v0.8.1 > /dev/null
           done
 

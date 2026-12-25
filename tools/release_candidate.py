@@ -20,7 +20,7 @@ import zlib
 from tools import bcr_source, pages_artifact, release_cli, release_macos_editor
 
 
-REPOSITORY = "jwmcglynn/donner"
+REPOSITORY = "jwmcglynn/donner-svg"
 # The one branch that qualifies this patch release. Every run, artifact and record must come from it.
 RELEASE_BRANCH = pages_artifact.RELEASE_BRANCH
 # Schema 2 added the `docs-provenance` role and the editor and docs generated lockfile digests.

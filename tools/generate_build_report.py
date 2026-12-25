@@ -39,7 +39,7 @@ LINK_MODE_SITE = "site"
 LINK_MODES = (LINK_MODE_DOCS, LINK_MODE_LOCAL, LINK_MODE_SITE)
 
 # Published docs site root.
-DOCS_SITE_BASE_URL = "https://jwmcglynn.github.io/donner"
+DOCS_SITE_BASE_URL = "https://jwmcglynn.github.io/donner-svg"
 
 
 @dataclass(frozen=True)
@@ -472,7 +472,7 @@ def _render_summary(metadata: ReportMetadata, sections: typing.Sequence[SectionR
     lines.append(f"- Platform: {metadata.platform}")
     lines.append(
         f"- Git revision: [{metadata.git_revision}]"
-        f"(https://github.com/jwmcglynn/donner/commit/{metadata.git_revision})"
+        f"(https://github.com/jwmcglynn/donner-svg/commit/{metadata.git_revision})"
     )
     dirty_count = _count_dirty_paths(metadata.git_status)
     if dirty_count:

@@ -154,7 +154,7 @@ void DialogPresenter::render(
       ImGui::TextWrapped(
           "Part of Donner SVG Editor & Engine: an SVG editor application plus a reusable SVG "
           "rendering, geometry, and DOM engine, written in C++20.");
-      ImGui::TextUnformatted("https://github.com/jwmcglynn/donner");
+      ImGui::TextUnformatted("https://github.com/jwmcglynn/donner-svg");
       ImGui::Separator();
       if (ImGui::Button("Show Licenses")) {
         openLicensesPopup_ = true;

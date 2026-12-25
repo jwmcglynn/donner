@@ -46,7 +46,7 @@ def module_values(contents: str) -> dict[str, object]:
 def source_url(version: str) -> str:
     if not VERSION.fullmatch(version):
         raise ValueError("invalid module version")
-    return f"https://github.com/jwmcglynn/donner/releases/download/v{version}/donner-{version}.tar.gz"
+    return f"https://github.com/jwmcglynn/donner-svg/releases/download/v{version}/donner-{version}.tar.gz"
 
 
 def digest(path: Path) -> str:

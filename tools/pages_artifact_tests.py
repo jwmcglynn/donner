@@ -52,7 +52,7 @@ class PagesArtifactTest(unittest.TestCase):
             "head_sha": "a" * 40,
             "status": "completed",
             "conclusion": "success",
-            "repository": {"id": 321, "full_name": "jwmcglynn/donner"},
+            "repository": {"id": 321, "full_name": "jwmcglynn/donner-svg"},
         }
 
     def _write_archive(self, name: str, contents: bytes, *, symlink: bool = False,
@@ -135,7 +135,7 @@ class PagesArtifactTest(unittest.TestCase):
 
     def _selection_environment(self) -> dict[str, str]:
         return {
-            "GITHUB_REPOSITORY": "jwmcglynn/donner",
+            "GITHUB_REPOSITORY": "jwmcglynn/donner-svg",
             "DOC_ARTIFACT_ID": "456", "DOC_SOURCE_RUN_ID": "123", "DOC_SOURCE_ATTEMPT": "1",
             "DOC_SOURCE_COMMIT": "a" * 40, "DOC_ARTIFACT_DIGEST": self.selected["artifact_digest"],
             "DOC_ARCHIVE_SHA256": self.selected["archive_sha256"],
@@ -158,16 +158,16 @@ class PagesArtifactTest(unittest.TestCase):
         return calls
 
     def test_verify_fetches_the_selected_metadata_like_the_previous_workflow_step(self) -> None:
-        artifact = "repos/jwmcglynn/donner/actions/artifacts/456"
-        run = "repos/jwmcglynn/donner/actions/runs/123/attempts/1"
+        artifact = "repos/jwmcglynn/donner-svg/actions/artifacts/456"
+        run = "repos/jwmcglynn/donner-svg/actions/runs/123/attempts/1"
         calls = self._verify_command({artifact: self.artifact, run: self.run},
                                      self._selection_environment())
         # The two `gh api` reads the workflow step made before calling `verify`, in its order.
         self.assertEqual(calls, [["gh", "api", artifact], ["gh", "api", run]])
 
     def test_verify_rejects_fetched_metadata_for_another_build(self) -> None:
-        artifact = "repos/jwmcglynn/donner/actions/artifacts/456"
-        run = "repos/jwmcglynn/donner/actions/runs/123/attempts/1"
+        artifact = "repos/jwmcglynn/donner-svg/actions/artifacts/456"
+        run = "repos/jwmcglynn/donner-svg/actions/runs/123/attempts/1"
         self.run["head_sha"] = "c" * 40
         with self.assertRaisesRegex(ValueError, "successful release branch docs build"):
             self._verify_command({artifact: self.artifact, run: self.run},

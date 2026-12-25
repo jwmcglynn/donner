@@ -80,7 +80,7 @@ runs:
         IFS=$'\x1f' read -r pr_author pr_head_repo pr_base_repo <<< "$pr_fields"
 
         same_repository=false
-        if [[ "$EVENT_NAME" == "pull_request" && "$REPOSITORY" == "jwmcglynn/donner" &&
+        if [[ "$EVENT_NAME" == "pull_request" && "$REPOSITORY" == "jwmcglynn/donner-svg" &&
               "$pr_head_repo" == "$REPOSITORY" && "$pr_base_repo" == "$REPOSITORY" ]]; then
           same_repository=true
         fi

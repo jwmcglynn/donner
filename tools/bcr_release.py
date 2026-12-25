@@ -17,7 +17,7 @@ from tools import release_artifact_publisher
 from tools import release_candidate
 
 
-REPOSITORY = "jwmcglynn/donner"
+REPOSITORY = "jwmcglynn/donner-svg"
 REGISTRY_FORK = "jwmcglynn/bazel-central-registry"
 PREFLIGHT_PATH = ".github/workflows/bcr_preflight.yml"
 RELEASE_PATH = ".github/workflows/release.yml"

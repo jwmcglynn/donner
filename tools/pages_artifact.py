@@ -15,7 +15,7 @@ import tarfile
 from tools import release_cli
 
 
-REPOSITORY = "jwmcglynn/donner"
+REPOSITORY = "jwmcglynn/donner-svg"
 # The one branch whose docs builds this patch release accepts.
 RELEASE_BRANCH = "release/v0.8.1"
 WORKFLOW = ".github/workflows/deploy_docs.yaml"

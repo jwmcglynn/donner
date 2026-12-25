@@ -10,7 +10,7 @@ namespace {
 
 TEST(SamplePickerController, DonnerRepositoryUsesFixedHttpsDestination) {
   EXPECT_EQ(ExternalUrlValue(ExternalUrlTarget::DonnerRepository),
-            std::string_view("https://github.com/jwmcglynn/donner"));
+            std::string_view("https://github.com/jwmcglynn/donner-svg"));
 }
 
 TEST(SamplePickerController, OpensTypedRepositoryDestination) {

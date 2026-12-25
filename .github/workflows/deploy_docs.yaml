@@ -163,8 +163,8 @@ jobs:
           RECORD_COMMIT: ${{ steps.record.outputs.record_commit }}
         run: |
           gh attestation verify "$RECORD_PATH" \
-            --repo jwmcglynn/donner \
-            --signer-workflow jwmcglynn/donner/.github/workflows/release_candidate.yml \
+            --repo jwmcglynn/donner-svg \
+            --signer-workflow jwmcglynn/donner-svg/.github/workflows/release_candidate.yml \
             --source-digest "$RECORD_COMMIT" --source-ref refs/heads/main > /dev/null
 
       # The selected IDs and digests come only from the attested record's docs entry, after its

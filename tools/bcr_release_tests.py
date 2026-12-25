@@ -188,7 +188,7 @@ class PublishedSourceTest(unittest.TestCase):
     def test_published_bytes_are_bound_to_the_successful_exact_attempt(self):
         self.assertEqual(self.check(), self.receipt)
         self.assertEqual(self.download.call_count, 3)
-        self.gh.assert_called_once_with("api", "repos/jwmcglynn/donner/actions/runs/12/attempts/2")
+        self.gh.assert_called_once_with("api", "repos/jwmcglynn/donner-svg/actions/runs/12/attempts/2")
 
     def test_preflight_must_be_the_record_attempt_on_main(self):
         # The record names the qualifying attempt; the archive's provenance must name the same.
@@ -229,7 +229,7 @@ class SubmissionTest(unittest.TestCase):
     def setUp(self):
         self.receipt = {"version": "1.0.0", "sha256": "c" * 64}
         self.source = {
-            "url": "https://github.com/jwmcglynn/donner/releases/download/v1.0.0/donner-1.0.0.tar.gz",
+            "url": "https://github.com/jwmcglynn/donner-svg/releases/download/v1.0.0/donner-1.0.0.tar.gz",
             "strip_prefix": "donner-1.0.0",
             "integrity": "sha256-" + base64.b64encode(bytes.fromhex("c" * 64)).decode(),
         }
@@ -276,8 +276,8 @@ class SubmissionTest(unittest.TestCase):
     @mock.patch.object(release, "fork_contents")
     @mock.patch.object(release, "gh_json")
     def test_stale_registry_metadata_does_not_count_as_identical(self, gh, contents, git):
-        template = {"homepage": "https://github.com/jwmcglynn/donner", "maintainers": [{"github": "jwmcglynn"}],
-                    "repository": ["github:jwmcglynn/donner"], "versions": [], "yanked_versions": {}}
+        template = {"homepage": "https://github.com/jwmcglynn/donner-svg", "maintainers": [{"github": "jwmcglynn"}],
+                    "repository": ["github:jwmcglynn/donner-svg"], "versions": [], "yanked_versions": {}}
         git.side_effect = lambda args: (json.dumps(template).encode()
                                        if args[-1].endswith("metadata.template.json") else b"expected")
         valid = dict(template, versions=["0.9.0", "1.0.0"])
@@ -453,8 +453,8 @@ class PublishedRecordTest(unittest.TestCase):
         with mock.patch.object(release.subprocess, "run") as execute:
             release.verify_record_attestation(Path("record.json"), SHA)
         execute.assert_called_once_with(
-            ["gh", "attestation", "verify", "record.json", "--repo", "jwmcglynn/donner",
-             "--signer-workflow", "jwmcglynn/donner/.github/workflows/release_candidate.yml",
+            ["gh", "attestation", "verify", "record.json", "--repo", "jwmcglynn/donner-svg",
+             "--signer-workflow", "jwmcglynn/donner-svg/.github/workflows/release_candidate.yml",
              "--source-digest", SHA, "--source-ref", "refs/heads/main"], check=True,
             stdout=subprocess.DEVNULL)
 
@@ -515,9 +515,9 @@ class EntryPromotionTest(unittest.TestCase):
                 release.fetch_entry(tag, digest, Path("this"), self.base)
         gh.assert_not_called()
 
-TEMPLATE = {"homepage": "https://github.com/jwmcglynn/donner",
+TEMPLATE = {"homepage": "https://github.com/jwmcglynn/donner-svg",
             "maintainers": [{"github": "jwmcglynn"}],
-            "repository": ["github:jwmcglynn/donner"],
+            "repository": ["github:jwmcglynn/donner-svg"],
             "versions": [], "yanked_versions": {}}
 
 
@@ -682,9 +682,9 @@ class GeneratedEntryFixture:
         entry.mkdir(parents=True)
         (self.source / "MODULE.bazel").write_text("module(name='donner')\n", encoding="utf-8")
         (self.source / ".bcr/presubmit.yml").write_text("tasks: []\n", encoding="utf-8")
-        template = {"homepage": "https://github.com/jwmcglynn/donner",
+        template = {"homepage": "https://github.com/jwmcglynn/donner-svg",
                     "maintainers": [{"github": "jwmcglynn"}],
-                    "repository": ["github:jwmcglynn/donner"],
+                    "repository": ["github:jwmcglynn/donner-svg"],
                     "versions": [], "yanked_versions": {}}
         (self.source / ".bcr/metadata.template.json").write_text(json.dumps(template), encoding="utf-8")
         (self.registry / "modules/donner/metadata.json").write_bytes(

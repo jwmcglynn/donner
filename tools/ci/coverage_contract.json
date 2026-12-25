@@ -181,7 +181,7 @@
           "exception": {
             "owner": "jwmcglynn",
             "decision": "Maintainer decision 2026-10-20, #1952",
-            "reason": "Main's hosted macOS lane runs its Metal tests without shader validation and skips the tests that assert it: on the xcode-27 image (macOS 27.0.1, 26A434) the virtual GPU reports pipeline validation disabled and does not abort a deliberate out-of-bounds read (https://github.com/jwmcglynn/donner/actions/runs/39381507143). Shader validation runs only on the self-hosted real GPU, for trusted pull requests routed to it; any other pull request needs a local verifier receipt before merge."
+            "reason": "Main's hosted macOS lane runs its Metal tests without shader validation and skips the tests that assert it: on the xcode-27 image (macOS 27.0.1, 26A434) the virtual GPU reports pipeline validation disabled and does not abort a deliberate out-of-bounds read (https://github.com/jwmcglynn/donner-svg/actions/runs/39381507143). Shader validation runs only on the self-hosted real GPU, for trusted pull requests routed to it; any other pull request needs a local verifier receipt before merge."
           }
         }
       },

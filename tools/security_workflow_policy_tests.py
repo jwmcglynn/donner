@@ -1681,7 +1681,7 @@ def _release_asset_paths(assets):
 
 
 def _release_shape_violations(release):
-    signer = "--signer-workflow jwmcglynn/donner/.github/workflows/"
+    signer = "--signer-workflow jwmcglynn/donner-svg/.github/workflows/"
     return _failed([
         (_triggers(release) == {"release"} and "types: [published]" in release,
          "release runs on an event other than a published release"),
@@ -1804,7 +1804,7 @@ def _candidate_retention_violations(assemble):
 
 def _candidate_job_violations(jobs):
     assemble, attest = jobs["assemble"], jobs["attest-record"]
-    guard = "    if: github.repository == 'jwmcglynn/donner' && github.ref == '%s'\n" % RELEASE_REF
+    guard = "    if: github.repository == 'jwmcglynn/donner-svg' && github.ref == '%s'\n" % RELEASE_REF
     check = attest.find("sha256sum --check --strict candidate.json.sha256")
     signer = attest.find("uses: actions/attest-build-provenance@")
     return _failed([
@@ -1940,7 +1940,7 @@ def _docs_record_violations(fetch, attest, select):
          DOCS_RECORD_ONLY.search(fetch) is not None,
          "deploy does not fetch the named candidate record"),
         ("gh attestation verify" in attest and
-         "--signer-workflow jwmcglynn/donner/.github/workflows/release_candidate.yml" in attest and
+         "--signer-workflow jwmcglynn/donner-svg/.github/workflows/release_candidate.yml" in attest and
          '--source-digest "$RECORD_COMMIT" --source-ref refs/heads/main' in attest and
          DOCS_RECORD_ONLY.search(attest) is not None and
          all(binding in attest + "\n" for binding in DOCS_RECORD_BINDINGS),
