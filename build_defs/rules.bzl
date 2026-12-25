@@ -9,6 +9,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG", "declare_darwin_test_variant", "declare_darwin_variants")
 load("//build_defs:ci_linux_gpu.bzl", "linux_gpu_variant")
 load("//build_defs:ci_xcode.bzl", "ci_xcode_environment")
+load("//build_defs:environment_options.bzl", "effective_environment", "without_linux_graphics")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
@@ -1709,12 +1710,8 @@ def donner_perf_sensitive_cc_library(name, allow_debug_builds_config = None, tar
 # Match the native macOS lane so Apple genrules and test tools resolve on the worker.
 _CI_DARWIN_PATH = "PATH=/opt/homebrew/opt/llvm@19/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 _CI_ACTION_ENVS = ["//command_line_option:action_env", "//command_line_option:host_action_env"]
-_LINUX_RUNTIME_LINK_DIRS = "//build_defs:linux_ci_runtime_link_dirs"
-_LINK_OPTIONS = "//command_line_option:linkopt"
 
 _CI_PLATFORM_OPTIONS = [
-    _LINUX_RUNTIME_LINK_DIRS,
-    _LINK_OPTIONS,
     "//command_line_option:platforms",
     "//command_line_option:host_platform",
     "//command_line_option:extra_execution_platforms",
@@ -1730,22 +1727,10 @@ def _replace_environment(values, replacements):
     names = [value.split("=", 1)[0] for value in replacements]
     return [value for value in values if value.split("=", 1)[0] not in names] + replacements
 
-def darwin_ci_link_options(options, directories):
-    """Omit the Linux coordinator's declared runtime link options from a Darwin target."""
-
-    # Remove only the complete block supplied by the coordinator. Per-target
-    # options, standalone search paths, and later user overrides stay in order.
-    if not directories:
-        return options
-    block = []
-    for directory in directories.split(":"):
-        block.extend(["-L" + directory, "-Wl,-rpath," + directory])
-    for start in range(len(options) - len(block) + 1):
-        if options[start:start + len(block)] == block:
-            return options[:start] + options[start + len(block):]
-    return options
-
 def _ci_test_platform(settings, attr):
+    settings = dict(settings)
+    for key in _CI_ACTION_ENVS:
+        settings[key] = effective_environment(settings[key])
     options = dict(settings)
     xcode_version = options.pop("//command_line_option:xcode_version")
     options["//command_line_option:platforms"] = [str(attr.target_platform)]
@@ -1757,10 +1742,6 @@ def _ci_test_platform(settings, attr):
     if attr.metal_validation:
         options["//build_defs:metal_shader_validation"] = "on"
     if attr.darwin:
-        options[_LINK_OPTIONS] = darwin_ci_link_options(settings[_LINK_OPTIONS], settings[_LINUX_RUNTIME_LINK_DIRS])
-
-        # A nested Darwin transition must not consume a second, caller-supplied block.
-        options[_LINUX_RUNTIME_LINK_DIRS] = ""
         darwin = str(Label("//tools/ci:remote_macos_aarch64"))
         options["//command_line_option:host_platform"] = darwin
 
@@ -1769,6 +1750,12 @@ def _ci_test_platform(settings, attr):
         platforms = "//command_line_option:extra_execution_platforms"
         options[platforms] = [darwin] + [p for p in settings[platforms] if str(p).lstrip("@") != darwin.lstrip("@")]
         options["//build_defs:llvm_latest"] = "0"
+
+        # The coordinator is a Linux host. Its graphics settings mean nothing to a macOS test, but
+        # they would name the output directory, and so every action key, after that host. One given by
+        # hand, such as --test_env=WGPU_BACKEND=metal, is dropped as well.
+        test_env = "//command_line_option:test_env"
+        options[test_env] = without_linux_graphics(settings[test_env])
         if xcode_version:
             selected_environment = ci_xcode_environment(str(xcode_version))
             xcode_environment = [
@@ -1781,7 +1768,6 @@ def _ci_test_platform(settings, attr):
                     settings[key],
                     [_CI_DARWIN_PATH] + xcode_environment,
                 )
-            test_env = "//command_line_option:test_env"
             options[test_env] = _replace_environment(options[test_env], selected_environment)
         else:
             for key in _CI_ACTION_ENVS:

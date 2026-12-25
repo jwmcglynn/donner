@@ -549,6 +549,49 @@ saved. Other runs print what eviction would keep without deleting anything.
 without the remote cache. Deleting only `BUILDBUDDY_API_KEY_READONLY` turns the cache off for
 Renovate pull requests alone.
 
+### Sharing cache entries with pull requests {#SharedLinuxCacheKeys}
+
+On Linux ARM64, `--config=ci-local` builds with the options that the trusted pull request lane uses,
+so both compute the same action keys for compiles, archives, links and tool runs. A build then
+reuses what the lane, or another build of the same sources, has already done.
+
+```sh
+bazel test --config=ci-local //donner/svg/tests:svg_tests
+bazel test --config=ci-local --nocache_test_results --test_filter='SVGPath*' //donner/svg/tests:svg_tests
+```
+
+Linux test runs are not shared. A test's key also holds its environment, which includes the graphics
+driver settings of the host that runs Bazel, so each side runs those tests for itself. macOS test
+variants run on the remote macOS workers for both sides and can be shared.
+
+The config includes `--config=re`, so the executor and cache endpoints and their credentials come
+from an untracked rc file, and the executor must be the lane's. It does not upload the results of
+actions that ran on your machine. Pass it on the command line and do not turn uploads back on: as a
+default in an rc file, a later `--remote_upload_local_results` there overrides it. Put your own
+options after it:
+
+- `--config=ci-local --config=asan`: a sanitizer config must come after `ci-local`. Sanitizer
+  builds, and builds with options such as `--copt` or `-c dbg`, have their own cache entries. Under
+  `asan` the tests run on your machine, without the library variables that `ci-platforms` unsets.
+  If your machine's loader needs them, set them again with `--test_env` after both configs.
+- The two Vulkan display tests in `//donner/editor/tests` need the local machine's Xvfb. `ci-local`
+  alone runs every test remotely, so run them without it.
+- Cases that need an OpenGL context, such as most of `//donner/editor/tests:gl_rnr_replay_tests`,
+  are skipped, as with `--config=re`: only the lane sets the graphics driver variables they need.
+  Their targets still report `PASSED`, so a green local run does not cover them. Pull request CI
+  does.
+- An editor built with `ci-local` carries a placeholder commit, as in the lane. Its font preview
+  cache on disk tells builds apart only by version and commit, so it can show old previews after a
+  code change. Build without `ci-local` for work on the previews; there too, an uncommitted change
+  keeps the old entries.
+
+Bazel hashes an action's command line, inputs, environment and platform into its key, so a setting
+that differs between two hosts splits their caches even when no tool reads it. `ci-platforms`
+therefore unsets the library variables that a host's own rc file may set for every action, and the
+lane's invocation policy resets that file's link options. `//tools:ci_lane_parity_tests` fails when
+the repository's options for `ci-local` and the lane differ in a way that reaches a key. It cannot
+see a host's rc file: a new variable or link option there needs the same treatment here.
+
 ## Remote macOS execution {#RemoteMacosExecution}
 
 `--config=remote-macos` builds and tests for macOS arm64 with every action, tests included, on a
@@ -701,9 +744,8 @@ runs the Linux tests, and builds and tests the Darwin selection when enabled. Fi
 binaries still compile through build-only targets. The two Vulkan display tests use the
 coordinator's Xvfb. The venue check requires remote execution for other uncached tests.
 The deterministic soak joins every run, and affected WebGPU changes select the reference suite.
-The mixed job reads the Linux coordinator's system Bazel rc for a single `build:linux` line of
-paired library search paths and rpaths. The Darwin transition removes the matching block from
-its target links. Linux keeps its original options, as do additional caller-supplied link flags.
+The job's invocation policy resets `--linkopt` and `--host_linkopt`, so library paths that the
+coordinator's own rc file adds reach no link. Options that a target or a transition sets are kept.
 
 The invocation also runs a kernel probe and C++ test on each platform. Geode editor coverage,
 the pinned archive preflight, and affected headed or headless browser tests run under the Darwin

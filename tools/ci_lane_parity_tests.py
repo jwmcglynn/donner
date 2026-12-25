@@ -2175,11 +2175,12 @@ class CiLaneParityTest(unittest.TestCase):
         }
         self.assertCountEqual(commands, expected)
         self.assertEqual([], editor_identity_problems(self.workflows))
-        # It comes from the one named config, which only `ci` applies.
+        # It comes from the one named config, which `ci` and its local counterpart apply.
         rc = [line for line in _read(".bazelrc").splitlines() if not line.startswith("#")]
         self.assertEqual([line for line in rc if "ci-test-lane" in line], [
             "common:ci-test-lane " + TEST_LANE_EDITOR_COMMIT,
             "common:ci --config=ci-test-lane",
+            "build:ci-local --config=ci-test-lane",
         ])
         self.assertEqual([line for line in rc if _RELEASE_COMMIT_FLAG in line],
                          ["common:ci-test-lane " + TEST_LANE_EDITOR_COMMIT])
@@ -2745,6 +2746,62 @@ class CiLaneParityTest(unittest.TestCase):
         self.assertIn(difference[3:], observed)
         self.assertNotIn(difference, INVOCATION_ALLOWLIST)
 
+    def test_local_builds_hash_the_same_options_as_the_mixed_lane(self):
+        configs = _repository_configs()
+        workflow = _read(".github/workflows/main.yml")
+
+        def differences(text=workflow, rc=configs, local=("--config=ci-local",)):
+            return option_differences(mixed_lane_options(text, rc), key_options(
+                bazelrc_configs.expand("test", list(local), rc)))
+
+        self.assertEqual({}, differences())
+        # A developer's own rc file may add the downloaded toolchain to `--config=re`, and options
+        # that a rebuild or a red run adds do not change what is shared.
+        for local in (("--config=latest_llvm", "--config=ci-local"),
+                      ("--config=ci-local", "--test_filter=Suite.*", "--nocache_test_results")):
+            with self.subTest(local=local):
+                self.assertEqual({}, differences(local=local))
+        # An option on one side only is found, on either side and in either form.
+        for config in ("ci", "ci-local"):
+            for option in (["--copt=-O3"], ["-c", "opt"], ["--compilation_mode=opt"],
+                           ["--action_env=ONE_SIDE=1"], ["--action_env=ONE_SIDE"],
+                           ["--features=one_side"], ["--//build_defs:enable_tracy=true"]):
+                with self.subTest(config=config, option=option):
+                    widened = copy.deepcopy(configs)
+                    widened[config].append(("build", option))
+                    self.assertTrue(differences(rc=widened))
+        command = "--config=ci --config=ci-platforms"
+        for before, after in ((command, command + " -c opt"), (command, command + " --copt=-O3"),
+                              ("options=()", "options=(--copt=-O3)")):
+            with self.subTest(after=after):
+                self.assertIn(before, workflow)
+                self.assertTrue(differences(text=workflow.replace(before, after)))
+
+    def test_mixed_lane_keeps_the_host_configuration_out_of_action_keys(self):
+        lane = mixed_lane_options(_read(".github/workflows/main.yml"), _repository_configs())
+        for option in ("action_env", "host_action_env"):
+            for variable in HOST_ENVIRONMENT:
+                with self.subTest(option=option, variable=variable):
+                    self.assertEqual("unset", lane.get((option, variable)))
+        # No option takes back a link option, so the policy does. It resets nothing else that
+        # reaches a key, and the lane sets no link option that this would drop.
+        step = mixed_lane_step(_read(".github/workflows/main.yml"))
+        reset = "use_default {}"
+        self.assertEqual([
+            ("remote_executor", 'disallow_values {disallowed_values:""}'),
+            ("experimental_remote_scrubbing_config", reset),
+            ("linkopt", reset),
+            ("host_linkopt", reset),
+        ], re.findall(r'flag_policies \{flag_name:"([^"]+)" commands:"test" (.*?\})\}', step))
+        self.assertEqual(4, step.count("flag_name:"))
+        for flag in ("linkopt", "host_linkopt"):
+            self.assertNotIn(flag, lane)
+
+    def test_local_builds_do_not_write_their_own_results_to_the_lane_cache(self):
+        options = bazelrc_configs.expand("test", ["--config=ci-local"], _repository_configs())
+        self.assertEqual(["--noremote_upload_local_results"],
+                         [option for option in options if "remote_upload_local_results" in option])
+
     @staticmethod
     def _coverage_manifest():
         return json.loads(Path(runfiles.Create().Rlocation(
@@ -2923,6 +2980,98 @@ class _UploadActionRun:
                             for key, value in step["with"].items()})
         digest = next(self.results)
         return ("failure", "") if digest is None else ("success", digest)
+
+
+# Variables that a host's rc file may add to every action, for tools that it runs itself.
+HOST_ENVIRONMENT = ("LD_LIBRARY_PATH", "NIX_LD", "NIX_LD_LIBRARY_PATH",
+                    "NIX_CFLAGS_COMPILE_aarch64_unknown_linux_gnu")
+
+# Options of the mixed lane or of `--config=ci-local` that change no build action, with the reason.
+# Any other option that only one of them sets gives their actions different keys.
+KEY_NEUTRAL_OPTIONS = {
+    **dict.fromkeys(("jobs", "strategy", "spawn_strategy", "remote_local_fallback",
+                     "incompatible_remote_local_fallback_for_remote_cache", "remote_timeout",
+                     "remote_download_outputs", "remote_download_regex",
+                     "remote_upload_local_results"),
+                    "Schedules actions or moves their results."),
+    **dict.fromkeys(("test_output", "verbose_failures", "profile", "execution_log_compact_file",
+                     "build_event_json_file", "build_event_json_file_path_conversion",
+                     "build_event_binary_file_path_conversion",
+                     "build_event_text_file_path_conversion"), "Reports results."),
+    **dict.fromkeys(("test_tag_filters", "test_filter", "target_pattern_file", "keep_going",
+                     "test_keep_going", "build_tests_only", "skip_incompatible_explicit_targets",
+                     "cache_test_results", "runs_per_test"),
+                    "Selects which tests run and how often; no build action reads it."),
+    **dict.fromkeys(("aspects", "experimental_google_legacy_api",
+                     "experimental_merged_skyframe_analysis_execution"),
+                    "Checks the analyzed graph without adding actions to it."),
+    **dict.fromkeys(("repo_env", "repository_cache"),
+                    "Repository rules only; remote actions use the workers' toolchain."),
+}
+
+
+def _reaches_key(name):
+    """Whether an option, or the option that its `no` form turns off, can change an action key."""
+    return not {name, name.removeprefix("no")} & set(KEY_NEUTRAL_OPTIONS)
+
+
+def _environment_entry(name, value):
+    """The key_options entry of one environment option: (option, variable) and its setting."""
+    variable, assigned, setting = value.partition("=")
+    if not variable:
+        return (name, setting), "unset"
+    return (name, variable), ("set", setting) if assigned else "inherited"
+
+
+def key_options(words):
+    """{option: value} for the options that Bazel hashes into action keys, from expanded words.
+
+    An environment option becomes one entry per variable: ("set", value), "inherited" or "unset".
+    The last toolchain wins. Other accumulating options keep every value in order. A word that is
+    neither an option nor the value of `-c` is kept, so that nothing is ignored silently.
+    """
+    keys = {}
+    words = iter(words)
+    for word in words:
+        if word == "-c":
+            word = "--compilation_mode=" + next(words, "")
+        name, _, value = word.removeprefix("--").partition("=")
+        if not _reaches_key(name):
+            continue
+        if name in ("action_env", "host_action_env", "test_env"):
+            variable, setting = _environment_entry(name, value)
+            keys[variable] = setting
+        elif name == "extra_toolchains" or name.startswith("//"):
+            keys[name] = value
+        else:
+            keys.setdefault(name, []).append(value)
+    return keys
+
+
+def option_differences(lane, local):
+    """{option: (lane value, local value)} where the two differ. A variable that one side unsets and
+    the other never sets is equal: only a host's own rc file can have set it."""
+    lane, local = ({name: value for name, value in side.items() if value != "unset"}
+                   for side in (lane, local))
+    return {name: (lane.get(name), local.get(name)) for name in {**lane, **local}
+            if lane.get(name) != local.get(name)}
+
+
+def mixed_lane_step(workflow):
+    """The text of the workflow step that tests both platforms in one Bazel command."""
+    step = workflow.split("- name: Test Linux and macOS with native platform transitions", 1)[1]
+    return step.split("      - name:", 1)[0]
+
+
+def mixed_lane_options(workflow, configs):
+    """key_options of the mixed step's `bazel test`, with everything its `options` array can hold."""
+    step = mixed_lane_step(workflow)
+    [(_, options, words)] = [found for found in bazelrc_configs.commands(step, configs)
+                             if found[0] == "test"]
+    array = [word for body in re.findall(r"options\+?=\(([^)]*)\)", step)
+             for word in shlex.split(body)]
+    return key_options(options + bazelrc_configs.expand("test", array, configs)
+                       + [word for word in words if word != '"${options[@]}"'])
 
 
 class UploadRetryTest(unittest.TestCase):

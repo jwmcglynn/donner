@@ -100,7 +100,7 @@ def _options_test_impl(ctx):
             _HOST_ACTION_ENV: action_env,
         }
 
-    darwin_env = ["KEEP=1", "PATH=/mac", "DEVELOPER_DIR=/xcode", "DONNER_CI_XCODE_IDENTITY=1"]
+    darwin_env = ["DEVELOPER_DIR=/xcode", "DONNER_CI_XCODE_IDENTITY=1", "KEEP=1", "PATH=/mac"]
     asserts.equals(env, sorted(WASM_EXECUTION_OPTIONS), sorted(settings([], "", []).keys()))
 
     # Below the Darwin CI transition, whichever way the platforms are spelled.

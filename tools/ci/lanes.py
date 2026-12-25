@@ -101,7 +101,7 @@ LINUX = ("--config=ci", "--config=latest_llvm")
 WORKER_LINUX = (
     "--config=ci",
     "--extra_toolchains=@llvm_worker_linux_aarch64//:cc-toolchain-aarch64-linux",
-    "--//build_defs:llvm_latest=1", "--copt=-Qunused-arguments",
+    "--//build_defs:llvm_latest=1",
     "--extra_execution_platforms=//tools/ci:linux_ci", "--spawn_strategy=remote",
 )
 BUILDBUDDY = Split("BUILDBUDDY_FLAGS")
