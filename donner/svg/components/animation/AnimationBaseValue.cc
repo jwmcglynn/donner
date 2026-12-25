@@ -1018,7 +1018,11 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
   const AnimationAttributeTraits& traits = LookupAnimationAttributeTraits(attribute);
   ConfigureValueKinds(registry, target, traits, result);
   ConfigureNumericContext(registry, target, attribute, traits, result);
-  result.viewBox = LayoutSystem().getViewBox(EntityHandle(registry, target));
+  const EntityHandle handle(registry, target);
+  // The tile of a pattern does not refer to the `viewBox` of the pattern.
+  result.viewBox = registry.all_of<PatternComponent>(target)
+                       ? LayoutSystem().getViewBoxAround(handle)
+                       : LayoutSystem().getViewBox(handle);
   if (ResourceUsesBoundingBoxUnits(registry, target, budget)) {
     result.viewBox = Box2d{{0, 0}, {1, 1}};
   }

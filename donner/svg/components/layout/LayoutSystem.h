@@ -59,8 +59,9 @@ public:
   static FontMetrics resolveFontMetrics(Registry& registry, Entity entity, const Box2d& viewBox,
                                         bool needsFontTableMetrics = true);
 
-  /// Resolve a `stroke-width` length to user units using \p dataHandle's viewport/viewBox and
-  /// \p styleHandle's font metrics, matching stroke rendering (`Lengthd::Extent::Mixed`).
+  /// Resolve a `stroke-width` length to user units using \p styleHandle's viewport/viewBox and
+  /// font metrics, matching stroke rendering (`Lengthd::Extent::Mixed`). In a `<use>`,
+  /// \p styleHandle is the instance.
   /// Plain user-unit and `px` lengths without math expressions return their numeric value directly.
   static double resolveStrokeWidth(EntityHandle dataHandle, EntityHandle styleHandle,
                                    const Lengthd& strokeWidth);
@@ -100,6 +101,15 @@ public:
    * @param entity Current entity.
    */
   Box2d getViewBox(EntityHandle entity);
+
+  /**
+   * Get the viewBox around the current entity, for lengths that do not refer to a `viewBox` of the
+   * entity itself, such as the tile of a `<pattern>`. For a `<pattern>` this is the one around its
+   * definition, not around the element that it paints.
+   *
+   * @param entity Current entity.
+   */
+  Box2d getViewBoxAround(EntityHandle entity);
 
   /**
    * Returns true if the given entity overrides the viewBox.
@@ -144,7 +154,8 @@ public:
 
   /**
    * Get the root `<svg>` element's viewBox-to-viewport transform before applying any `transform`
-   * attribute/property on the root `<svg>` itself.
+   * attribute/property on the root `<svg>` itself. While an external `<use>` references the root,
+   * the viewport is the one that the `<use>` establishes.
    *
    * @param registry ECS registry
    */
@@ -390,12 +401,12 @@ public:
                                          ParseWarningSink& warningSink);
 
   /**
-   * Sizes the instances of the `<use>` elements inside an offscreen branch that is created after
-   * layout. Their styles must be computed first. The other elements of the branch keep the size of
-   * the elements they mirror.
+   * Sizes the instances of the `<use>` elements inside a shadow tree, and the other elements in it
+   * that have a size or position. This goes from the outermost to the innermost, because
+   * percentages can refer to an instance or `<svg>` further out. The styles must be computed first.
    *
    * @param registry ECS registry.
-   * @param shadowEntities Entities of the branch, starting with its root.
+   * @param shadowEntities Entities of the shadow tree in tree order, starting with its root.
    * @param warningSink Output vector of parse errors, if any.
    */
   void sizeNestedUseInstances(Registry& registry, std::span<const Entity> shadowEntities,

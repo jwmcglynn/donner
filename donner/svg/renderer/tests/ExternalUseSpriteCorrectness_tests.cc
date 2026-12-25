@@ -855,6 +855,46 @@ TEST(ExternalUseRetentionTest, WholeFileAndItsRootEachFollowTheirOwnSize) {
   }
 }
 
+// The layout of a symbol does not depend on which one of the file is being drawn.
+TEST(ExternalUseRetentionTest, PercentagesReferToTheViewBoxOfEachSymbol) {
+  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <use href="sprites.svg#a" width="8" height="8" fill="red"/>
+        <use href="sprites.svg#b" x="8" width="8" height="8" fill="blue"/>
+      </svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <symbol id="a" viewBox="0 0 4 4"><rect width="50%" height="100%"/></symbol>
+        <symbol id="b" viewBox="0 0 4 4"><rect width="50%" height="100%"/></symbol>
+      </svg>)svg");
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  Renderer renderer;
+  ExpectFrames(host->document, renderer, 3,
+               R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <rect width="4" height="8" fill="red"/><rect x="8" width="4" height="8" fill="blue"/>
+      </svg>)svg",
+               "percentages-in-two-symbols");
+}
+
+// Without a `viewBox`, percentages in a symbol refer to the size of the instance, in every frame.
+TEST(ExternalUseRetentionTest, PercentagesReferToTheInstanceInEveryFrame) {
+  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <use href="sprites.svg#a" width="8" height="8" fill="red"/>
+        <use href="sprites.svg#b" x="8" width="8" height="8" fill="blue"/>
+      </svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <symbol id="a"><rect width="50%" height="100%"/></symbol>
+        <symbol id="b" viewBox="0 0 4 4"><rect width="4" height="4"/></symbol>
+      </svg>)svg");
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  Renderer renderer;
+  ExpectFrames(host->document, renderer, 3,
+               R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <rect width="4" height="8" fill="red"/><rect x="8" width="8" height="8" fill="blue"/>
+      </svg>)svg",
+               "percentages-of-the-instance");
+}
+
 TEST(ExternalUseRetentionTest, OverlappingSubtrees) {
   std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">

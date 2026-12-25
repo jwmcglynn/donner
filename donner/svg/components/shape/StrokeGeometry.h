@@ -58,7 +58,8 @@ struct ShapeStrokeLengths {
  * applies.
  *
  * @param dataHandle Element that owns the geometry and the `pathLength` attribute.
- * @param styleHandle Element whose computed style is \p properties.
+ * @param styleHandle Element whose computed style is \p properties. In a `<use>` this is the
+ *   instance, whose viewport and font the lengths refer to.
  * @param properties Computed style of \p styleHandle.
  * @param computedPath The element's computed geometry, or null when it has none. Its length is
  *   measured only when `pathLength` is set.

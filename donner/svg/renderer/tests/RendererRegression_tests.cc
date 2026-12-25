@@ -10823,6 +10823,710 @@ TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) 
   }
 }
 
+/// Parses \p content with \p defs in a 128x128 document that is 64x64 user units large.
+SVGDocument ParseIn64UnitViewBox(std::string_view defs, std::string_view content) {
+  return ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+        <defs><rect id="r" width="8" height="6" fill="white"/>
+          <symbol id="s" overflow="visible"><rect width="100%" height="100%" fill="white"/></symbol>
+          )svg" +
+      std::string(defs) + "</defs>" + std::string(content) + "</svg>");
+}
+
+/// Draws \p content with \p defs in the document of \ref ParseIn64UnitViewBox.
+RendererBitmap RenderIn64UnitViewBox(std::string_view defs, std::string_view content) {
+  SVGDocument document = ParseIn64UnitViewBox(defs, content);
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+/// Two spellings of the same content, with percentages and with the lengths they stand for.
+struct PercentageCase {
+  std::string_view label;  ///< A string literal.
+  std::string relative;
+  std::string absolute;
+};
+
+// SVG 2 section 8.8: `pattern`, `mask` and `marker` elements do not create a viewport. Percentages
+// in their content, and in that of `<feImage>`, refer to the `viewBox` of the nearest viewport.
+TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheDocumentViewBox) {
+  const std::string image = std::string(R"svg( href=")svg") + std::string(kRedImageDataUri) +
+                            R"svg(" preserveAspectRatio="none"/>)svg";
+  const PercentageCase cases[] = {
+      {"rect", R"svg(<rect x="12.5%" width="50%" height="25%" fill="white"/>)svg",
+       R"svg(<rect x="8" width="32" height="16" fill="white"/>)svg"},
+      {"circle", R"svg(<circle cx="50%" cy="25%" r="12.5%" fill="white"/>)svg",
+       R"svg(<circle cx="32" cy="16" r="8" fill="white"/>)svg"},
+      {"stroke", R"svg(<path d="M0 16H32" stroke="white" stroke-width="12.5%"/>)svg",
+       R"svg(<path d="M0 16H32" stroke="white" stroke-width="8"/>)svg"},
+      {"image", R"svg(<image width="50%" height="25%")svg" + image,
+       R"svg(<image width="32" height="16")svg" + image},
+      {"nested_svg", R"svg(<svg x="25%" y="12.5%" width="25%" height="12.5%">
+         <rect width="50%" height="100%" fill="white"/></svg>)svg",
+       R"svg(<rect x="16" y="8" width="8" height="8" fill="white"/>)svg"},
+      {"use_position", R"svg(<use href="#r" x="25%" y="12.5%"/>)svg",
+       R"svg(<use href="#r" x="16" y="8"/>)svg"},
+      {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
+       R"svg(<rect width="32" height="16" fill="white"/>)svg"},
+  };
+  for (const PercentageCase& testCase : cases) {
+    for (const ResourceContentCase& container : kResourceContentCases) {
+      const std::string label =
+          "percentage_in_" + std::string(container.label) + "_" + std::string(testCase.label);
+      const auto render = [&](const std::string& content) {
+        return RenderIn64UnitViewBox(
+            "", std::string(container.open) + content + std::string(container.close));
+      };
+      const RendererBitmap expected = render(testCase.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.relative), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// SVG 2 section 8.8: a `<symbol>` that a `<use>` instantiates creates a viewport. Percentages of a
+// stroke in it refer to the size of the instance, as those of its shapes do.
+TEST_F(RendererRegressionTests, InstanceStrokePercentagesReferToTheInstance) {
+  const PercentageCase strokes[] = {
+      {"width", R"(stroke-width="25%")", R"(stroke-width="4")"},
+      {"calc_width", R"svg(stroke-width="calc(12.5% + 1px)")svg", R"(stroke-width="3")"},
+      {"dash_array", R"(stroke-width="4" stroke-dasharray="25% 12.5%")",
+       R"(stroke-width="4" stroke-dasharray="4 2")"},
+      {"dash_offset", R"(stroke-width="4" stroke-dasharray="4" stroke-dashoffset="12.5%")",
+       R"(stroke-width="4" stroke-dasharray="4" stroke-dashoffset="2")"},
+  };
+  // Without a `viewBox` the size of the instance counts, with one the `viewBox` does. Both are 16
+  // units here.
+  const std::pair<std::string_view, std::string_view> symbols[] = {
+      {"size", ""}, {"view_box", R"(viewBox="0 0 16 16")"}};
+  for (const PercentageCase& stroke : strokes) {
+    for (const auto& [symbolLabel, symbolAttributes] : symbols) {
+      for (const bool inherited : {false, true}) {
+        const std::string label = "instance_stroke_" + std::string(stroke.label) + "_" +
+                                  std::string(symbolLabel) + (inherited ? "_inherited" : "");
+        const auto render = [&](const std::string& lengths) {
+          return RenderIn64UnitViewBox(R"(<symbol id="a" overflow="visible" )" +
+                                           std::string(symbolAttributes) +
+                                           R"(><path d="M0 8H16" stroke="white" )" +
+                                           (inherited ? "" : lengths) + "/></symbol>",
+                                       R"(<use href="#a" x="8" width="16" height="16" )" +
+                                           (inherited ? lengths : "") + "/>");
+        };
+        const RendererBitmap expected = render(stroke.absolute);
+        ExpectVisibleBitmap(expected, label);
+        editor::tests::CompareBitmapToBitmap(render(stroke.relative), expected, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// Instances of different sizes share the path of the shape, but not the lengths of its stroke.
+TEST_F(RendererRegressionTests, InstanceStrokePercentagesDifferBetweenInstancesAndFollowEdits) {
+  constexpr std::string_view kSymbol =
+      R"svg(<symbol id="a" overflow="visible"><path d="M0 16H32" stroke="white"
+        stroke-width="25%" stroke-dasharray="12.5%"/></symbol>)svg";
+  // The same picture without percentages, for instances of the given sizes.
+  const auto renderExpected = [](int first, int second) {
+    const auto path = [](int y, int size) {
+      return "<path d=\"M0 16H32\" stroke=\"white\" transform=\"translate(0 " + std::to_string(y) +
+             ")\" stroke-width=\"" + std::to_string(size / 4) + "\" stroke-dasharray=\"" +
+             std::to_string(size / 8) + "\"/>";
+    };
+    return RenderIn64UnitViewBox("", path(0, first) + path(32, second));
+  };
+
+  SVGDocument document =
+      ParseIn64UnitViewBox(kSymbol, R"svg(<use id="first" href="#a" width="16" height="16"/>
+                     <use href="#a" y="32" width="32" height="32"/>)svg");
+  const RendererBitmap expected = renderExpected(16, 32);
+  ExpectVisibleBitmap(expected, "instance_strokes_two_sizes");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       expected, "instance_strokes_two_sizes",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  std::optional<SVGElement> first = document.querySelector("#first");
+  ASSERT_THAT(first, testing::Optional(testing::_));
+  first->setAttribute("width", "48");
+  first->setAttribute("height", "48");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       renderExpected(48, 32), "instance_strokes_after_edit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// SVG 2 section 14.3: the `viewBox` of a pattern scales its content. Percentages of its own `x`,
+// `y`, `width` and `height` refer to the viewport around the pattern's definition, as Chromium
+// does.
+TEST_F(RendererRegressionTests, PatternTilePercentagesDoNotReferToItsViewBox) {
+  const PercentageCase tiles[] = {
+      {"size", R"(width="50%" height="25%")", R"(width="32" height="16")"},
+      {"position", R"(x="12.5%" y="6.25%" width="16" height="16")",
+       R"(x="8" y="4" width="16" height="16")"},
+      {"all", R"(x="12.5%" y="6.25%" width="25%" height="12.5%")",
+       R"(x="8" y="4" width="16" height="8")"},
+  };
+  // Where the pattern gets its `viewBox` from, and whether its viewport is a nested `<svg>`.
+  struct Definition {
+    std::string_view label;       ///< A string literal.
+    std::string_view open;        ///< A string literal.
+    std::string_view attributes;  ///< A string literal.
+    std::string_view close;       ///< A string literal.
+  };
+  constexpr Definition kDefinitions[] = {
+      {"none", "", "", ""},
+      {"own", "", R"(viewBox="0 0 10 10" preserveAspectRatio="none")", ""},
+      {"offset", "", R"(viewBox="5 5 20 40")", ""},
+      {"inherited",
+       R"svg(<pattern id="base" viewBox="0 0 10 10"><rect width="5" height="5" fill="white"/>
+         </pattern>)svg",
+       R"(href="#base")", ""},
+      {"nested_svg", R"svg(<svg width="8" height="8" viewBox="0 0 64 64">)svg",
+       R"(viewBox="0 0 10 10")", "</svg>"},
+      {"nested_pattern", R"svg(<pattern id="outer" viewBox="0 0 20 20">)svg",
+       R"(viewBox="0 0 10 10")", "</pattern>"},
+  };
+  for (const PercentageCase& tile : tiles) {
+    for (const Definition& definition : kDefinitions) {
+      const std::string label =
+          "pattern_tile_" + std::string(tile.label) + "_" + std::string(definition.label);
+      const auto render = [&](const std::string& lengths) {
+        return RenderIn64UnitViewBox(
+            std::string(definition.open) + R"(<pattern id="p" patternUnits="userSpaceOnUse" )" +
+                lengths + " " + std::string(definition.attributes) +
+                R"svg(><rect width="8" height="8" fill="white"/></pattern>)svg" +
+                std::string(definition.close),
+            R"svg(<rect width="64" height="64" fill="url(#p)"/>)svg");
+      };
+      const RendererBitmap expected = render(tile.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(tile.relative), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A pattern with a `viewBox` and a tile of the given lengths, and a square of 64 units with it.
+std::string ViewBoxPatternSquare(std::string_view lengths) {
+  return R"(<pattern id="p" patternUnits="userSpaceOnUse" viewBox="0 0 10 10" )" +
+         std::string(lengths) +
+         R"svg(><rect width="8" height="8" fill="white"/></pattern>
+           <rect width="64" height="64" fill="url(#p)"/>)svg";
+}
+
+constexpr std::string_view kTileInPercent = R"(x="12.5%" width="50%" height="25%")";
+constexpr std::string_view kTileOf64Units = R"(x="8" width="32" height="16")";
+
+TEST_F(RendererRegressionTests, PatternTilePercentagesInAPatternAndAnotherFile) {
+  const auto inPattern = [](std::string_view lengths) {
+    return RenderIn64UnitViewBox(
+        R"svg(<pattern id="outer" patternUnits="userSpaceOnUse" width="64" height="64"
+          viewBox="0 0 128 128">)svg" +
+            ViewBoxPatternSquare(lengths) + "</pattern>",
+        R"svg(<rect width="64" height="64" fill="url(#outer)"/>)svg");
+  };
+  const RendererBitmap expectedInPattern = inPattern(kTileOf64Units);
+  ExpectVisibleBitmap(expectedInPattern, "pattern_tile_in_pattern");
+  editor::tests::CompareBitmapToBitmap(inPattern(kTileInPercent), expectedInPattern,
+                                       "pattern_tile_in_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const auto inFile = [](std::string_view lengths) {
+    return RenderSvgWithInnerResource(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <use href="inner.svg#a"/></svg>)svg",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g id="a">)svg" +
+            ViewBoxPatternSquare(lengths) + "</g></svg>");
+  };
+  const RendererBitmap expectedInFile = inFile(kTileOf64Units);
+  ExpectVisibleBitmap(expectedInFile, "pattern_tile_in_file");
+  editor::tests::CompareBitmapToBitmap(inFile(kTileInPercent), expectedInFile,
+                                       "pattern_tile_in_file",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, PatternTilePercentagesFollowTheRootViewBox) {
+  SVGDocument document = ParseIn64UnitViewBox("", ViewBoxPatternSquare(kTileInPercent));
+  for (const std::string_view viewBox : {"0 0 64 64", "0 0 32 32", "0 0 128 128"}) {
+    const std::string label = "pattern_tile_after_edit_" + std::string(viewBox);
+    document.svgElement().setAttribute("viewBox", viewBox);
+    SVGDocument fresh = ParseIn64UnitViewBox("", ViewBoxPatternSquare(kTileInPercent));
+    fresh.svgElement().setAttribute("viewBox", viewBox);
+    const RendererBitmap expected = RenderDocumentWithBackend(fresh, ActiveRendererBackend());
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// SVG 2 section 8.8: a `<symbol>` that a `<use>` instantiates creates a viewport, also when the
+// `<use>` is content of a pattern, mask, marker or `<feImage>`.
+TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheInstance) {
+  constexpr ResourceContentCase kDirect = {"document", "", ""};
+  const std::string image = std::string(R"svg( href=")svg") + std::string(kRedImageDataUri) +
+                            R"svg(" preserveAspectRatio="none"/>)svg";
+  const PercentageCase cases[] = {
+      {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg",
+       R"svg(<rect width="20" height="10" fill="white"/>)svg"},
+      {"image", R"svg(<image width="50%" height="25%")svg" + image,
+       R"svg(<image width="20" height="10")svg" + image},
+      {"nested_svg", R"svg(<svg x="25%" y="10%" width="50%" height="25%">
+         <rect width="50%" height="100%" fill="white"/></svg>)svg",
+       R"svg(<rect x="10" y="4" width="10" height="10" fill="white"/>)svg"},
+      {"use_position", R"svg(<use href="#r" x="25%" y="10%"/>)svg",
+       R"svg(<use href="#r" x="10" y="4"/>)svg"},
+      {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
+       R"svg(<rect width="20" height="10" fill="white"/>)svg"},
+      {"use_absolute_size", R"svg(<use href="#s" width="20" height="10"/>)svg",
+       R"svg(<rect width="20" height="10" fill="white"/>)svg"},
+  };
+  std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
+                                              std::end(kResourceContentCases));
+  containers.push_back(kDirect);
+  for (const PercentageCase& testCase : cases) {
+    for (const ResourceContentCase& container : containers) {
+      const std::string label = "instance_percentage_in_" + std::string(container.label) + "_" +
+                                std::string(testCase.label);
+      const auto render = [&](const std::string& content) {
+        return RenderIn64UnitViewBox(
+            R"svg(<symbol id="a" overflow="visible">)svg" + content + "</symbol>",
+            std::string(container.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
+                std::string(container.close));
+      };
+      const RendererBitmap expected = render(testCase.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.relative), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Percentages in pattern, mask and marker content refer to the viewport the element is defined in,
+// not to that of the element it applies to. A `viewBox` on the pattern or marker changes the user
+// units of its content, but SVG 2 section 8.8 does not make it a viewport.
+TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheViewportOfTheDefinition) {
+  /// All views refer to string literals.
+  struct Resource {
+    std::string_view label;
+    std::string_view open;
+    std::string_view close;
+    std::string_view user;
+  };
+  constexpr Resource kResources[] = {
+      {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
+       "</pattern>", R"svg(<rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"pattern_view_box", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64"
+         height="64" viewBox="0 0 128 128">)svg",
+       "</pattern>", R"svg(<rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"mask", R"svg(<mask id="c" maskUnits="userSpaceOnUse" width="64" height="64">)svg",
+       "</mask>", R"svg(<rect width="64" height="64" fill="white" mask="url(#c)"/>)svg"},
+      {"marker", R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64"
+         markerHeight="64">)svg",
+       "</marker>", R"svg(<path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+      {"marker_view_box", R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64"
+         markerHeight="64" viewBox="0 0 128 128">)svg",
+       "</marker>", R"svg(<path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+  };
+  /// Where the resource is defined and used, and the size that half the width and a quarter of the
+  /// height stand for there. All views refer to string literals.
+  struct Place {
+    std::string_view label;
+    std::string_view definitionOpen;
+    std::string_view definitionClose;
+    std::string_view userOpen;
+    std::string_view userClose;
+    std::string_view absolute;
+  };
+  constexpr std::string_view kNested = R"svg(<svg width="32" height="32" overflow="visible">)svg";
+  constexpr std::string_view kOfDocument = R"svg(<rect width="32" height="16" fill="white"/>)svg";
+  constexpr std::string_view kOfNested = R"svg(<rect width="16" height="8" fill="white"/>)svg";
+  const Place places[] = {
+      {"in_document", "", "", "", "", kOfDocument},
+      {"defined_in_nested_svg", kNested, "</svg>", "", "", kOfNested},
+      {"used_in_nested_svg", "", "", kNested, "</svg>", kOfDocument},
+      {"defined_in_symbol", R"svg(<symbol viewBox="0 0 16 16">)svg", "</symbol>", "", "",
+       kOfDocument},
+      {"defined_in_resources_in_symbol",
+       R"svg(<symbol viewBox="0 0 16 16"><mask><marker viewBox="0 0 8 8">)svg",
+       "</marker></mask></symbol>", "", "", kOfDocument},
+      {"defined_in_symbol_in_resource",
+       R"svg(<symbol viewBox="0 0 16 16"><mask><symbol viewBox="0 0 8 8">)svg",
+       "</symbol></mask></symbol>", "", "", kOfDocument},
+      {"defined_in_nested_svg_in_resource",
+       R"svg(<symbol viewBox="0 0 16 16"><mask><svg width="32" height="32" overflow="visible">)svg",
+       "</svg></mask></symbol>", "", "", kOfNested},
+  };
+  for (const Place& place : places) {
+    for (const Resource& resource : kResources) {
+      const std::string label =
+          "percentage_of_" + std::string(resource.label) + "_" + std::string(place.label);
+      const auto render = [&](std::string_view content) {
+        return RenderIn64UnitViewBox(
+            std::string(place.definitionOpen) + std::string(resource.open) + std::string(content) +
+                std::string(resource.close) + std::string(place.definitionClose),
+            std::string(place.userOpen) + std::string(resource.user) +
+                std::string(place.userClose));
+      };
+      const RendererBitmap expected = render(place.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(
+          render(R"svg(<rect width="50%" height="25%" fill="white"/>)svg"), expected, label,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Percentages that refer to a viewport of 16x16 units, and the lengths they stand for. All views
+/// refer to string literals.
+struct PercentageOf16UnitsCase {
+  std::string_view label;
+  std::string_view relative;
+  std::string_view absolute;
+};
+
+/// Shapes and strokes with percentages.
+constexpr PercentageOf16UnitsCase kPercentagesOf16Units[] = {
+    {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg",
+     R"svg(<rect width="8" height="4" fill="white"/>)svg"},
+    {"stroke_width", R"svg(<path d="M0 8H16" stroke="white" stroke-width="25%"/>)svg",
+     R"svg(<path d="M0 8H16" stroke="white" stroke-width="4"/>)svg"},
+    {"dashes", R"svg(<path d="M0 8H16" stroke="white" stroke-width="4" stroke-dasharray="25%"
+       stroke-dashoffset="12.5%"/>)svg",
+     R"svg(<path d="M0 8H16" stroke="white" stroke-width="4" stroke-dasharray="4"
+       stroke-dashoffset="2"/>)svg"},
+};
+
+// SVG 2 section 8.8: the viewBox of a `<symbol>` is the viewport that percentages of shapes and
+// strokes in an instance refer to.
+TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheViewBoxOfTheSymbol) {
+  std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
+                                              std::end(kResourceContentCases));
+  containers.push_back({"document", "", ""});
+  for (const PercentageOf16UnitsCase& testCase : kPercentagesOf16Units) {
+    for (const ResourceContentCase& container : containers) {
+      const std::string label = "symbol_view_box_percentage_in_" + std::string(container.label) +
+                                "_" + std::string(testCase.label);
+      const auto render = [&](std::string_view content) {
+        return RenderIn64UnitViewBox(
+            R"svg(<symbol id="a" viewBox="0 0 16 16" overflow="visible">)svg" +
+                std::string(content) + "</symbol>",
+            std::string(container.open) + R"svg(<use href="#a" width="32" height="32"/>)svg" +
+                std::string(container.close));
+      };
+      const RendererBitmap expected = render(testCase.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.relative), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// A `transform-origin` in percent refers to the viewport, which a `viewBox` on a pattern or marker
+// does not change.
+TEST_F(RendererRegressionTests, TransformOriginInResourceContentRefersToTheViewport) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view open;
+    std::string_view close;
+  };
+  constexpr Case kCases[] = {
+      {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"
+         viewBox="0 0 128 128">)svg",
+       R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"group_in_pattern",
+       R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"
+         viewBox="0 0 128 128"><g>)svg",
+       R"svg(</g></pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"marker", R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64"
+         markerHeight="64" viewBox="0 0 128 128">)svg",
+       R"svg(</marker><path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    const std::string label = "transform_origin_in_" + std::string(testCase.label);
+    const auto render = [&](std::string_view origin) {
+      return RenderIn64UnitViewBox(
+          "", std::string(testCase.open) +
+                  R"svg(<rect width="16" height="16" fill="white" transform="scale(2)"
+              transform-origin=")svg" +
+                  std::string(origin) + R"svg("/>)svg" + std::string(testCase.close));
+    };
+    const RendererBitmap expected = render("16 8");
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(render("25% 12.5%"), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A query between two frames may meet the copy of a target whose filtered element or `<pattern>` is
+// gone.
+TEST_F(RendererRegressionTests, QueryAfterRemovingTheHostOfAnOffscreenBranch) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"fe_image_host", R"svg(<defs><g id="c"><rect width="50%" height="25%" fill="white"/></g>
+         <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+           <feImage href="#c"/></filter></defs>
+         <rect id="removed" width="64" height="64" filter="url(#f)"/>)svg"},
+      {"pattern", R"svg(<pattern id="removed" patternUnits="userSpaceOnUse" width="64" height="64">
+           <use href="#r" x="25%"/></pattern><rect width="64" height="64" fill="url(#removed)"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = ParseIn64UnitViewBox(
+        "", std::string(testCase.content) +
+                R"svg(<path id="shape" d="M0 48H20" stroke="white" stroke-width="4"/>)svg");
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_THAT(renderer, testing::NotNull());
+    renderer->draw(document);
+    ExpectVisibleBitmap(renderer->takeSnapshot(), testCase.label);
+
+    document.querySelector("#removed")->remove();
+    EXPECT_THAT(document.querySelector("#shape")->cast<SVGGeometryElement>().computedPathLength(),
+                testing::DoubleEq(20.0));
+
+    renderer->draw(document);
+    const RendererBitmap expected =
+        RenderIn64UnitViewBox("", R"svg(<path d="M0 48H20" stroke="white" stroke-width="4"/>)svg");
+    ExpectVisibleBitmap(expected, testCase.label);
+    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected,
+                                         "removed_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The instance around a nested `<use>` keeps drawing, and the nested one keeps its viewport, when
+// the document is drawn again and when a change builds the shadow trees again.
+TEST_F(RendererRegressionTests, NestedInstanceFollowsItsViewportAfterChanges) {
+  std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
+                                              std::end(kResourceContentCases));
+  containers.push_back({"document", "", ""});
+  const RendererBitmap initial =
+      RenderIn64UnitViewBox("", R"svg(<rect width="20" height="10" fill="white"/>)svg");
+  const RendererBitmap wider =
+      RenderIn64UnitViewBox("", R"svg(<rect width="30" height="10" fill="white"/>)svg");
+  // The outer `<use>` is 20 units wide instead of 40.
+  const RendererBitmap narrowOuter =
+      RenderIn64UnitViewBox("", R"svg(<rect width="15" height="10" fill="white"/>)svg");
+  // A viewBox of 40x40 is halved and centered in the instance of 20x40.
+  const RendererBitmap scaled =
+      RenderIn64UnitViewBox("", R"svg(<rect y="10" width="15" height="5" fill="white"/>)svg");
+  ExpectVisibleBitmap(initial, "nested_instance_initial");
+  ExpectVisibleBitmap(wider, "nested_instance_wider");
+  ExpectVisibleBitmap(narrowOuter, "nested_instance_narrow_outer");
+  ExpectVisibleBitmap(scaled, "nested_instance_scaled");
+
+  for (const ResourceContentCase& container : containers) {
+    SVGDocument document = ParseIn64UnitViewBox(
+        R"svg(<symbol id="a" overflow="visible">
+          <use id="inner" href="#s" width="50%" height="25%"/></symbol>)svg",
+        std::string(container.open) +
+            R"svg(<use id="outer" href="#a" width="40" height="40"/>)svg" +
+            std::string(container.close));
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_THAT(renderer, testing::NotNull());
+    const std::string label = "nested_instance_in_" + std::string(container.label);
+    const auto draw = [&] {
+      renderer->draw(document);
+      return renderer->takeSnapshot();
+    };
+
+    editor::tests::CompareBitmapToBitmap(draw(), initial, label + "_first",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(draw(), initial, label + "_unchanged",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    document.querySelector("#inner")->setAttribute("width", "75%");
+    editor::tests::CompareBitmapToBitmap(draw(), wider, label + "_wider",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    document.querySelector("#outer")->setAttribute("width", "20");
+    editor::tests::CompareBitmapToBitmap(draw(), narrowOuter, label + "_narrow_outer",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    document.querySelector("#a")->setAttribute("viewBox", "0 0 40 40");
+    editor::tests::CompareBitmapToBitmap(draw(), scaled, label + "_scaled",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(draw(), scaled, label + "_scaled_unchanged",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The position of text follows the same viewports as the size of a shape.
+TEST_F(RendererRegressionTests, TextPositionPercentagesReferToTheNearestViewport) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "Requires built-in text support";
+  }
+  constexpr std::string_view kRelative =
+      R"svg(<text x="25%" y="50%" font-size="12" fill="white">HE</text>)svg";
+  constexpr std::string_view kOfDocument =
+      R"svg(<text x="16" y="32" font-size="12" fill="white">HE</text>)svg";
+  constexpr std::string_view kOfInstance =
+      R"svg(<text x="10" y="20" font-size="12" fill="white">HE</text>)svg";
+  std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
+                                              std::end(kResourceContentCases));
+  containers.push_back({"document", "", ""});
+  for (const ResourceContentCase& container : containers) {
+    const auto render = [&](std::string_view text) {
+      return RenderIn64UnitViewBox(
+          "", std::string(container.open) + std::string(text) + std::string(container.close));
+    };
+    const auto renderInstance = [&](std::string_view text) {
+      return RenderIn64UnitViewBox(
+          R"svg(<symbol id="a" overflow="visible">)svg" + std::string(text) + "</symbol>",
+          std::string(container.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
+              std::string(container.close));
+    };
+    const std::string label = "text_percentage_in_" + std::string(container.label);
+    const RendererBitmap expected = render(kOfDocument);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(render(kRelative), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+
+    const std::string instanceLabel = "instance_" + label;
+    const RendererBitmap expectedInstance = renderInstance(kOfInstance);
+    ExpectVisibleBitmap(expectedInstance, instanceLabel);
+    editor::tests::CompareBitmapToBitmap(renderInstance(kRelative), expectedInstance, instanceLabel,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// Filter Effects 1: `<feImage>` renders an element as a `<use>` would. So percentages in it refer
+// to the viewport of the filtered element, wherever the target is defined.
+TEST_F(RendererRegressionTests, FeImageContentPercentagesReferToTheFilteredElement) {
+  constexpr std::string_view kFilter =
+      R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+        color-interpolation-filters="sRGB"><feImage href="#c"/></filter>)svg";
+  constexpr std::string_view kHost = R"svg(<rect width="64" height="64" filter="url(#f)"/>)svg";
+  constexpr std::string_view kNested = R"svg(<svg width="32" height="32" overflow="visible">)svg";
+  /// Half the width and a quarter of the height of the viewport. All views refer to string
+  /// literals.
+  struct Content {
+    std::string_view label;
+    std::string_view markup;
+  };
+  constexpr Content kContents[] = {
+      {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg"},
+      {"nested_svg", R"svg(<svg width="50%" height="25%">
+         <rect width="100%" height="100%" fill="white"/></svg>)svg"},
+      {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg"},
+  };
+  for (const Content& content : kContents) {
+    const std::string group = R"svg(<g id="c">)svg" + std::string(content.markup) + "</g>";
+    const std::string nestedHost = std::string(kNested) + std::string(kHost) + "</svg>";
+    /// The size that the content has for the filtered element.
+    struct Place {
+      std::string_view label;  ///< A string literal.
+      std::string defs;
+      std::string body;
+      std::string_view expected;  ///< A string literal.
+    };
+    constexpr std::string_view kOfDocument = R"svg(<rect width="32" height="16" fill="white"/>)svg";
+    constexpr std::string_view kOfNested = R"svg(<rect width="16" height="8" fill="white"/>)svg";
+    const Place places[] = {
+        {"target_in_nested_svg", std::string(kNested) + group + "</svg>", std::string(kHost),
+         kOfDocument},
+        {"host_in_nested_svg", group, nestedHost, kOfNested},
+        {"both_in_nested_svg", "",
+         std::string(kNested) + "<defs>" + group + "</defs>" + std::string(kHost) + "</svg>",
+         kOfNested},
+        {"host_in_instance",
+         group + R"svg(<symbol id="a" overflow="visible">)svg" + std::string(kHost) + "</symbol>",
+         R"svg(<use href="#a" width="40" height="40"/>)svg",
+         R"svg(<rect width="20" height="10" fill="white"/>)svg"},
+    };
+    for (const Place& place : places) {
+      const std::string label =
+          "fe_image_" + std::string(content.label) + "_" + std::string(place.label);
+      const RendererBitmap expected = RenderIn64UnitViewBox("", place.expected);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(
+          RenderIn64UnitViewBox(std::string(kFilter) + place.defs, place.body), expected, label,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Two filtered elements in different viewports do not share the image of their common target, in
+// the first frame or in a later one.
+TEST_F(RendererRegressionTests, FeImageTargetOfHostsInTwoViewportsIsDrawnForEach) {
+  constexpr std::string_view kDefs =
+      R"svg(<g id="c"><rect width="50%" height="25%" fill="white"/></g>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"
+          color-interpolation-filters="sRGB"><feImage href="#c"/></filter>)svg";
+  constexpr std::string_view kOuter = R"svg(<rect width="32" height="32" filter="url(#f)"/>)svg";
+  constexpr std::string_view kInner = R"svg(<svg y="32" width="32" height="32">
+      <rect width="32" height="32" filter="url(#f)"/></svg>)svg";
+  const RendererBitmap expected =
+      RenderIn64UnitViewBox("", R"svg(<rect width="32" height="16" fill="white"/>
+        <rect y="32" width="16" height="8" fill="white"/>)svg");
+  ExpectVisibleBitmap(expected, "fe_image_two_viewports");
+  for (const bool outerFirst : {true, false}) {
+    SCOPED_TRACE(outerFirst);
+    const std::string hosts = outerFirst ? std::string(kOuter) + std::string(kInner)
+                                         : std::string(kInner) + std::string(kOuter);
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"
+          viewBox="0 0 64 64"><defs>)svg" +
+        std::string(kDefs) + "</defs>" + hosts + "</svg>");
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_THAT(renderer, testing::NotNull());
+    for (const std::string_view frame : {"first", "second"}) {
+      renderer->draw(document);
+      editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected,
+                                           "fe_image_two_viewports_" + std::string(frame),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// SVG 2 section 8.8: a `clipPath` does not create a viewport either.
+TEST_F(RendererRegressionTests, ClipPathContentPercentagesReferToTheViewportOfTheDefinition) {
+  constexpr std::string_view kUser =
+      R"svg(<rect width="64" height="64" fill="white" clip-path="url(#c)"/>)svg";
+  constexpr std::string_view kNested = R"svg(<svg width="32" height="32" overflow="visible">)svg";
+  const auto clip = [](std::string_view content) {
+    return R"svg(<clipPath id="c">)svg" + std::string(content) + "</clipPath>";
+  };
+  const std::string half = clip(R"svg(<rect width="50%" height="25%"/>)svg");
+  const std::string user(kUser);
+  const std::string nested(kNested);
+  constexpr std::string_view kOfDocument = R"svg(<rect width="32" height="16" fill="white"/>)svg";
+  struct Case {
+    std::string_view label;  ///< A string literal.
+    std::string defs;
+    std::string body;
+    std::string expected;
+  };
+  const Case cases[] = {
+      {"rect", half, user, std::string(kOfDocument)},
+      {"circle", clip(R"svg(<circle cx="50%" cy="25%" r="12.5%"/>)svg"), user,
+       R"svg(<clipPath id="d"><circle cx="32" cy="16" r="8"/></clipPath>
+         <rect width="64" height="64" fill="white" clip-path="url(#d)"/>)svg"},
+      {"use_position", clip(R"svg(<use href="#r" x="25%" y="12.5%"/>)svg"), user,
+       R"svg(<rect x="16" y="8" width="8" height="6" fill="white"/>)svg"},
+      {"defined_in_nested_svg", nested + half + "</svg>", user,
+       R"svg(<rect width="16" height="8" fill="white"/>)svg"},
+      {"used_in_nested_svg", half, nested + user + "</svg>", std::string(kOfDocument)},
+      {"defined_in_symbol", R"svg(<symbol viewBox="0 0 16 16">)svg" + half + "</symbol>", user,
+       std::string(kOfDocument)},
+      {"used_in_instance",
+       half + R"svg(<symbol id="a" overflow="visible">)svg" + user + "</symbol>",
+       R"svg(<use href="#a" width="40" height="40"/>)svg", std::string(kOfDocument)},
+  };
+  for (const Case& testCase : cases) {
+    const std::string label = "clip_path_percentage_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderIn64UnitViewBox("", testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderIn64UnitViewBox(testCase.defs, testCase.body),
+                                         expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // SVG 2 section 5.5: a zero `width` or `height` on a `<use>` disables rendering of the referenced
 // `<symbol>` or `<svg>`. A negative `calc()` is clamped to zero.
 TEST_F(RendererRegressionTests, ZeroUseSizeDisablesRendering) {

@@ -7626,12 +7626,14 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   // own external uses are measured in this layout too, then forgotten with it.
   forgetEffectBounds(child);
   const EntityHandle target(child, root);
-  // The layout helper's result maps the root into the use's space.
-  const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
   std::vector<components::BoundsGeometryPiece> geometry;
-  if (child.all_of<components::RenderingInstanceComponent>(root)) {
+  if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
+    // Includes the viewBox transform of a document root, which the layout helper leaves out.
+    const Transform2d useFromRoot = rootInstance->worldFromEntityTransform;
     collectObjectGeometry(child, root, useFromRoot, geometry);
   } else {
+    // The layout helper's result maps the root into the use's space.
+    const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
     (void)components::ShapeSystem().collectShapeGeometry(target, useFromRoot,
                                                          geometryCollector(geometry));
   }

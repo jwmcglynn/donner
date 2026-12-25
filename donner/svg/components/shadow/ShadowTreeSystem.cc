@@ -543,6 +543,9 @@ Entity ShadowTreeSystem::createShadowEntity(Registry& registry, ShadowBranchType
   // Don't attach to the parent if this is the start of an offscreen tree.
   if (branchType == ShadowBranchType::Main || lightTarget != storage.lightTarget) {
     registry.get<donner::components::TreeComponent>(shadowParent).appendChild(registry, shadow);
+  } else {
+    registry.emplace<OffscreenBranchPlaceComponent>(
+        shadow, branchType == ShadowBranchType::OffscreenFeImage ? shadowParent : lightTarget);
   }
 
   storage.shadowEntities.push_back(shadow);
