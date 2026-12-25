@@ -350,6 +350,11 @@ public:
   /// Adds the next entity in paint order; false when the owner cannot be split around the target.
   bool add(Entity entity) {
     inMask_ = inMask_ || entity == mask_.first;
+    // The mask pass replays only the mask's own range, and the runs would draw content past that
+    // range as part of the owner.
+    if (inMask_ && drawsContentOutsideMask(entity)) {
+      return false;
+    }
     const bool skipped = entity == ownerEntity_ || inMask_;
     if (entity == mask_.second) {
       inMask_ = false;
@@ -382,6 +387,26 @@ public:
   }
 
 private:
+  /// Whether \p entity's own draw order lies within the mask's range.
+  bool isInMaskRange(Entity entity) const {
+    const auto* instance = registry_.try_get<components::RenderingInstanceComponent>(entity);
+    return instance != nullptr &&
+           instance->drawOrder >=
+               registry_.get<components::RenderingInstanceComponent>(mask_.first).drawOrder &&
+           instance->drawOrder <=
+               registry_.get<components::RenderingInstanceComponent>(mask_.second).drawOrder;
+  }
+
+  bool drawsContentOutsideMask(Entity entity) const {
+    bool outside = false;
+    registry_.get<components::RenderingInstanceComponent>(entity).forEachDrawnContent(
+        [&](const components::SubtreeInfo& content) {
+          outside |= !isInMaskRange(content.firstRenderedEntity) ||
+                     !isInMaskRange(content.lastRenderedEntity);
+        });
+    return outside;
+  }
+
   bool addTargetEntity(Entity entity) {
     // Content instantiated after the host lies past the end of the target's range, outside its
     // piece; keep such targets on the full render.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -1193,6 +1194,86 @@ TEST(CompositorGeodeSplashTest, SoftMaskOverlapHeldDragMatchesFullOwner) {
   editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
                                        "soft_mask_overlap_recomposed_vs_full_owner",
                                        kRecomposedOwnerParams);
+}
+
+TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherContent) {
+  constexpr int kSteps = 2;
+  // Each case sets the content of the owner's mask and the attributes of a shape beside the target.
+  // The owner is drawn from pieces unless its mask uses content outside the mask's own range.
+  struct Case {
+    std::string_view name;
+    std::string_view maskContent;
+    std::string_view sibling;
+    int composeTiles;
+  };
+  constexpr Case kCases[] = {
+      {"plain", "<path d='M0 0H64V64H0Z' fill='white'/>", "fill='blue'", kSteps},
+      {"mask_in_mask", "<path d='M0 0H64V64H0Z' fill='white' mask='url(#half)'/>", "fill='blue'",
+       0},
+      {"pattern_in_mask", "<path d='M0 0H64V64H0Z' fill='url(#tile)'/>", "fill='blue'", 0},
+      {"marker_in_mask", "<path d='M0 0H64V64H0Z' fill='white' marker-start='url(#dot)'/>",
+       "fill='blue'", 0},
+      {"pattern_before_shape_in_mask",
+       "<path d='M0 0H64V64H0Z' fill='url(#tile)'/><path d='M0 0H64V20H0Z' fill='white'/>",
+       "fill='blue'", kSteps},
+      {"mask_on_group_in_mask", "<g mask='url(#half)'><path d='M0 0H64V64H0Z' fill='white'/></g>",
+       "fill='blue'", kSteps},
+      {"mask_on_sibling", "<path d='M0 0H64V64H0Z' fill='white'/>", "fill='blue' mask='url(#half)'",
+       kSteps},
+      {"pattern_on_sibling", "<path d='M0 0H64V64H0Z' fill='white'/>", "fill='url(#tile)'", kSteps},
+      {"marker_on_sibling", "<path d='M0 0H64V64H0Z' fill='white'/>",
+       "fill='blue' marker-start='url(#dot)'", kSteps},
+  };
+  const RenderViewport viewport{Vector2d(64, 64)};
+  const Vector2d step(5, 3);
+  for (const Case& item : kCases) {
+    SCOPED_TRACE(item.name);
+    const std::string source = std::format(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <mask id="half" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="32" height="64" fill="white"/>
+          </mask>
+          <pattern id="tile" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="4" height="8" fill="white"/>
+          </pattern>
+          <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
+            <rect width="8" height="8" fill="white"/>
+          </marker>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            {}
+          </mask>
+          <g id="owner" mask="url(#m)">
+            <path d="M8 8H48V48H8Z" {}/>
+            <rect id="target" x="12" y="12" width="12" height="12" fill="red"/>
+          </g>
+        </svg>)svg",
+        item.maskContent, item.sibling);
+    const HeldMaskedDragResult held =
+        RunHeldMaskedDrag(source, "#owner", "#target", step, kSteps, viewport);
+    Vector2d referenceOffset;
+    const RendererBitmap reference =
+        FreshOwnerTexture(source, "#owner", "#target", step * static_cast<double>(kSteps), viewport,
+                          &referenceOffset);
+    ASSERT_FALSE(held.ownerTexture.empty());
+    ASSERT_FALSE(reference.empty());
+    EXPECT_EQ(held.maskedChildComposeTiles, item.composeTiles);
+    RendererBitmap transparent = reference;
+    std::fill(transparent.pixels.begin(), transparent.pixels.end(), 0u);
+    int visiblePixels = 0;
+    editor::tests::CompareBitmapToBitmap(reference, transparent,
+                                         std::string(item.name) + "_visible_owner",
+                                         editor::tests::BitmapGoldenCompareParams{
+                                             .threshold = 0.0f,
+                                             .maxMismatchedPixels = std::numeric_limits<int>::max(),
+                                             .includeAntiAliasing = true,
+                                         },
+                                         &visiblePixels);
+    EXPECT_THAT(visiblePixels, testing::Gt(0));
+    EXPECT_EQ(held.ownerCanvasOffset, referenceOffset);
+    editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference,
+                                         std::string(item.name) + "_held_vs_full_owner",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenSplitWouldChangeCompositing) {
