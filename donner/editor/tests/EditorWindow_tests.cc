@@ -35,6 +35,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/tests/Runfiles.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/css/Color.h"
 #include "donner/editor/CompositorDebugPanel.h"
 #include "donner/editor/DocumentSyncController.h"
@@ -69,6 +70,7 @@
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
 #include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #endif
@@ -434,6 +436,11 @@ private:
   UiTextureId id_;
 };
 
+std::optional<RenderResult> WaitForRenderResult(RenderWorker& renderWorker) {
+  const auto deadline = std::chrono::steady_clock::now() + geode::TestFrameStallBound();
+  return donner::tests::PollForResult([&] { return renderWorker.pollResult(); }, deadline);
+}
+
 std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
     const std::shared_ptr<geode::GeodeDevice>& device, svg::SVGDocument& document,
     Entity targetEntity) {
@@ -448,34 +455,13 @@ std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
   };
   renderWorker.requestRender(request);
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  std::optional<RenderResult> result;
-  while (std::chrono::steady_clock::now() < deadline) {
-    result = renderWorker.pollResult();
-    if (result.has_value()) {
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-
+  const std::optional<RenderResult> result = WaitForRenderResult(renderWorker);
   EXPECT_TRUE(result.has_value());
   if (!result.has_value() || !result->compositedPreview.has_value()) {
     return std::nullopt;
   }
 
   return std::move(result->compositedPreview);
-}
-
-std::optional<RenderResult> WaitForRenderResult(RenderWorker& renderWorker) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (std::chrono::steady_clock::now() < deadline) {
-    std::optional<RenderResult> result = renderWorker.pollResult();
-    if (result.has_value()) {
-      return result;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  return std::nullopt;
 }
 
 std::optional<RenderResult> RenderSelectedPromotedPreview(
