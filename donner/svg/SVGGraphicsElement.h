@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
@@ -204,9 +206,15 @@ public:
    * SVGDocument::setSupportedExtensions. An attribute with no entries is not the same as a missing
    * one: the element is then not rendered.
    *
-   * @return The extension names, or \c std::nullopt if the attribute is not set.
+   * A value that alone exceeds the document's limit for parsed values, \ref
+   * parser::SVGParser::Options::maximumParsedPayloadSize, is not split, because the list would take
+   * many times the memory of the text. By default that is about 1 MiB of text. The parser ignores
+   * such an attribute for rendering too. \ref getAttribute still returns the text.
+   *
+   * @return The extension names, or \c std::nullopt if the attribute is not set. `OperationError`
+   *   if the value exceeds the document's limit, never a shortened list.
    */
-  [[nodiscard]] std::optional<std::vector<RcString>> requiredExtensions() const;
+  [[nodiscard]] Expected<std::optional<std::vector<RcString>>, DomError> requiredExtensions() const;
 
   /**
    * Set the extensions that this element requires. This writes the `requiredExtensions` attribute,
@@ -214,8 +222,10 @@ public:
    *
    * @param value Extension names, joined with spaces, so one that contains whitespace reads back as
    *   several. Pass \c std::nullopt to remove the attribute.
+   * @return `OperationError` if the joined value exceeds the document's limit, see \ref
+   *   requiredExtensions. The attribute is then unchanged.
    */
-  void setRequiredExtensions(const std::optional<std::vector<RcString>>& value);
+  Expected<void, DomError> setRequiredExtensions(const std::optional<std::vector<RcString>>& value);
 
   /**
    * Get the languages that this element is meant for, the `systemLanguage` attribute split at
@@ -226,9 +236,12 @@ public:
    * SVGDocument::setUserLanguages. An attribute with no entries is not the same as a missing one:
    * the element is then not rendered.
    *
+   * The document's limit for parsed values applies as for \ref requiredExtensions.
+   *
    * @return The BCP 47 language tags, or \c std::nullopt if the attribute is not set.
+   *   `OperationError` if the value exceeds the document's limit, never a shortened list.
    */
-  [[nodiscard]] std::optional<std::vector<RcString>> systemLanguage() const;
+  [[nodiscard]] Expected<std::optional<std::vector<RcString>>, DomError> systemLanguage() const;
 
   /**
    * Set the languages that this element is meant for. This writes the `systemLanguage` attribute,
@@ -236,8 +249,10 @@ public:
    *
    * @param value BCP 47 language tags, joined with commas, so one that contains a comma reads back
    *   as several. Pass \c std::nullopt to remove the attribute.
+   * @return `OperationError` if the joined value exceeds the document's limit, see \ref
+   *   requiredExtensions. The attribute is then unchanged.
    */
-  void setSystemLanguage(const std::optional<std::vector<RcString>>& value);
+  Expected<void, DomError> setSystemLanguage(const std::optional<std::vector<RcString>>& value);
 
   /// Return this element's computed `stroke-width` resolved to user units (including font-relative,
   /// percentage, viewport, physical, and `calc()` lengths), before any `non-scaling-stroke`

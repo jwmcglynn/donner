@@ -20,6 +20,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -525,12 +526,12 @@ TEST(SVGInsertedXmlElement, AccessorsReadTheInsertedAttributes) {
 
     const SVGElement rect = document.querySelector("#r").value();
     EXPECT_THAT(rect.cast<SVGGraphicsElement>().requiredExtensions(),
-                Optional(ElementsAre("urn:a", "urn:b")));
+                HoldsValue(Optional(ElementsAre("urn:a", "urn:b"))));
     EXPECT_THAT(rect.cast<SVGGraphicsElement>().systemLanguage(),
-                Optional(ElementsAre("en", "de")));
+                HoldsValue(Optional(ElementsAre("en", "de"))));
     const auto circle = document.querySelector("circle")->cast<SVGGraphicsElement>();
-    EXPECT_THAT(circle.requiredExtensions(), Optional(testing::IsEmpty()));
-    EXPECT_THAT(circle.systemLanguage(), Eq(std::nullopt));
+    EXPECT_THAT(circle.requiredExtensions(), HoldsValue(Optional(testing::IsEmpty())));
+    EXPECT_THAT(circle.systemLanguage(), HoldsValue(Eq(std::nullopt)));
 
     // The stylesheet applies until it is disabled or its media does not match.
     EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(0.5));

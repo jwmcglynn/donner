@@ -25,6 +25,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/XMLDocument.h"
@@ -101,6 +102,34 @@ TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesDocumentLevelWrites) {
             initialRevision + static_cast<std::uint64_t>(kThreadCount * kIterations));
   EXPECT_GT(document.canvasSize().x, 0);
   EXPECT_GT(document.canvasSize().y, 0);
+}
+
+/// Under ThreadSanitizer this finds a write in the getters, which only hold read access.
+TEST(SVGDocumentConcurrencyTests, ConditionalProcessingListsAllowConcurrentReaders) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect requiredExtensions="urn:a urn:b"
+          systemLanguage="en, de"/></svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  const SVGRectElement rect = document.querySelector("rect")->cast<SVGRectElement>();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::latch start(2);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 2; ++i) {
+    threads.emplace_back([rect, &start] {
+      start.arrive_and_wait();
+      EXPECT_THAT(rect.requiredExtensions(),
+                  HoldsValue(testing::Optional(testing::ElementsAre("urn:a", "urn:b"))));
+      EXPECT_THAT(rect.systemLanguage(),
+                  HoldsValue(testing::Optional(testing::ElementsAre("en", "de"))));
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
 }
 
 /// A registry-context entry of its own type per \p Index, so a writer adding many of them makes the

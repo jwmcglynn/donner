@@ -56,11 +56,15 @@ bool VisitRequiredExtensions(std::string_view requiredExtensions, const Visitor&
 /// Visit each non-empty comma-separated entry of a `systemLanguage` value, as above.
 template <typename Visitor>
 bool VisitSystemLanguages(std::string_view systemLanguage, const Visitor& visit) {
-  for (const std::string_view rawTag : StringUtils::Split(systemLanguage, ',')) {
-    const std::string_view tag = StringUtils::TrimWhitespace(rawTag);
+  size_t start = 0;
+  while (start < systemLanguage.size()) {
+    const size_t end = std::min(systemLanguage.find(',', start), systemLanguage.size());
+    const std::string_view tag =
+        StringUtils::TrimWhitespace(systemLanguage.substr(start, end - start));
     if (!tag.empty() && !visit(tag)) {
       return false;
     }
+    start = end + 1;
   }
   return true;
 }

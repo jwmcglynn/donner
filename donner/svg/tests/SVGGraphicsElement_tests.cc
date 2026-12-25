@@ -13,6 +13,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
@@ -20,6 +21,7 @@
 #include "donner/svg/SVGMarkerElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
@@ -513,14 +515,16 @@ TEST(SVGGraphicsElementTests, ConditionalProcessingListsReadTheAttributes) {
   )svg");
 
   // A missing attribute and an empty list differ: only the first one lets the element render.
-  EXPECT_THAT(Graphics(document, "#unset").requiredExtensions(), Eq(std::nullopt));
-  EXPECT_THAT(Graphics(document, "#unset").systemLanguage(), Eq(std::nullopt));
-  EXPECT_THAT(Graphics(document, "#empty").requiredExtensions(), Optional(testing::IsEmpty()));
-  EXPECT_THAT(Graphics(document, "#empty").systemLanguage(), Optional(testing::IsEmpty()));
+  EXPECT_THAT(Graphics(document, "#unset").requiredExtensions(), HoldsValue(Eq(std::nullopt)));
+  EXPECT_THAT(Graphics(document, "#unset").systemLanguage(), HoldsValue(Eq(std::nullopt)));
+  EXPECT_THAT(Graphics(document, "#empty").requiredExtensions(),
+              HoldsValue(Optional(testing::IsEmpty())));
+  EXPECT_THAT(Graphics(document, "#empty").systemLanguage(),
+              HoldsValue(Optional(testing::IsEmpty())));
   EXPECT_THAT(Graphics(document, "#set").requiredExtensions(),
-              Optional(testing::ElementsAre("http://a.test/x", "http://b.test/y")));
+              HoldsValue(Optional(testing::ElementsAre("http://a.test/x", "http://b.test/y"))));
   EXPECT_THAT(Graphics(document, "#set").systemLanguage(),
-              Optional(testing::ElementsAre("en-GB", "de", "fr")));
+              HoldsValue(Optional(testing::ElementsAre("en-GB", "de", "fr"))));
 }
 
 TEST(SVGGraphicsElementTests, ConditionalProcessingSettersChangeWhatRenders) {
@@ -542,10 +546,10 @@ TEST(SVGGraphicsElementTests, ConditionalProcessingSettersChangeWhatRenders) {
   rect.setSystemLanguage(std::vector<RcString>{"de", "en"});
   EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
   rect.setSystemLanguage(std::vector<RcString>());
-  EXPECT_THAT(rect.systemLanguage(), Optional(testing::IsEmpty()));
+  EXPECT_THAT(rect.systemLanguage(), HoldsValue(Optional(testing::IsEmpty())));
   EXPECT_THAT(hitElement(), testing::Eq(std::nullopt));
   rect.setSystemLanguage(std::nullopt);
-  EXPECT_THAT(rect.systemLanguage(), Eq(std::nullopt));
+  EXPECT_THAT(rect.systemLanguage(), HoldsValue(Eq(std::nullopt)));
   EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
 
   rect.setRequiredExtensions(std::vector<RcString>{"http://a.test/x", "http://b.test/y"});
@@ -555,8 +559,121 @@ TEST(SVGGraphicsElementTests, ConditionalProcessingSettersChangeWhatRenders) {
   rect.setRequiredExtensions(std::vector<RcString>{"http://a.test/x"});
   EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
   rect.setRequiredExtensions(std::nullopt);
-  EXPECT_THAT(rect.requiredExtensions(), Eq(std::nullopt));
+  EXPECT_THAT(rect.requiredExtensions(), HoldsValue(Eq(std::nullopt)));
   EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
+}
+
+struct ListAttribute {
+  std::string_view name;       // Refers to a string literal.
+  std::string_view separator;  // Refers to a string literal, the separator that the setter writes.
+  Expected<std::optional<std::vector<RcString>>, DomError> (SVGGraphicsElement::*get)() const;
+  Expected<void, DomError> (SVGGraphicsElement::*set)(const std::optional<std::vector<RcString>>&);
+};
+
+std::ostream& operator<<(std::ostream& os, const ListAttribute& attribute) {
+  return os << attribute.name;
+}
+
+constexpr std::size_t kSmallPayloadLimit = 64 * 1024;
+
+/// The longest value of \p name that fits \ref kSmallPayloadLimit: 64 bytes for each byte of the
+/// name and the value, and 128 bytes for the attribute.
+std::size_t LongestValue(std::string_view name) {
+  return (kSmallPayloadLimit - 128) / 64 - name.size();
+}
+
+/// The longest value of \p name that the parser accepts in \ref ParseWithSmallLimit's document,
+/// where the attribute of the root takes a part of the limit.
+std::size_t LongestParsedValue(std::string_view name) {
+  constexpr std::size_t kRootBytes =
+      64 * std::string_view("xmlnshttp://www.w3.org/2000/svg").size() + 128;
+  return (kSmallPayloadLimit - kRootBytes - 128) / 64 - name.size();
+}
+
+/// A document whose only other attribute is the namespace of the root.
+SVGDocument ParseWithSmallLimit(std::string_view attributes, ParseWarningSink& warnings) {
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = kSmallPayloadLimit;
+  auto result = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect )" + std::string(attributes) + "/></svg>",
+      warnings, options);
+  EXPECT_THAT(result, NoParseError());
+  return std::move(result).result();
+}
+
+class ListAttributeLimitTest : public testing::TestWithParam<ListAttribute> {};
+
+INSTANTIATE_TEST_SUITE_P(Attributes, ListAttributeLimitTest,
+                         testing::Values(ListAttribute{"requiredExtensions", " ",
+                                                       &SVGGraphicsElement::requiredExtensions,
+                                                       &SVGGraphicsElement::setRequiredExtensions},
+                                         ListAttribute{"systemLanguage", ", ",
+                                                       &SVGGraphicsElement::systemLanguage,
+                                                       &SVGGraphicsElement::setSystemLanguage}),
+                         testing::PrintToStringParamName());
+
+TEST_P(ListAttributeLimitTest, GetterRefusesAValueOverTheLimit) {
+  const ListAttribute& attribute = GetParam();
+  const std::size_t longest = LongestValue(attribute.name);
+  const std::size_t longestParsed = LongestParsedValue(attribute.name);
+  for (const std::size_t size : {longestParsed, longestParsed + 1, longest, longest + 1}) {
+    SCOPED_TRACE(size);
+    const bool isParsed = size <= longestParsed;
+    std::string value;
+    while (value.size() < size) {
+      value += value.size() % 2 == 0 ? 'x' : attribute.separator[0];
+    }
+    ParseWarningSink warnings;
+    SVGDocument document =
+        ParseWithSmallLimit(std::string(attribute.name) + "=\"" + value + "\"", warnings);
+    const SVGGraphicsElement rect = Graphics(document, "rect");
+
+    EXPECT_THAT(warnings.warnings(), testing::SizeIs(isParsed ? 0 : 1));
+    EXPECT_THAT(rect.getAttribute(attribute.name), Optional(Eq(value)));
+    // Rendering evaluates this component, so it ignores an attribute that is refused.
+    const auto* rendered =
+        rect.entityHandle().try_get<components::ConditionalProcessingComponent>();
+    EXPECT_THAT(rendered != nullptr, Eq(isParsed));
+    if (size <= longest) {
+      EXPECT_THAT((rect.*attribute.get)(),
+                  HoldsValue(Optional(
+                      testing::AllOf(testing::SizeIs((size + 1) / 2), testing::Each(Eq("x"))))));
+    } else {
+      EXPECT_THAT((rect.*attribute.get)(), IsDomError(DomErrorType::OperationError));
+    }
+  }
+}
+
+TEST_P(ListAttributeLimitTest, SetterRefusesWhatTheGetterWouldRefuse) {
+  const ListAttribute& attribute = GetParam();
+  ParseWarningSink warnings;
+  SVGDocument document = ParseWithSmallLimit("", warnings);
+  SVGGraphicsElement rect = Graphics(document, "rect");
+
+  // Many entries and one that fills the rest, so that the separators count too.
+  constexpr std::size_t kShortEntries = 300;
+  std::vector<RcString> values(kShortEntries, RcString("x"));
+  const std::size_t rest =
+      LongestValue(attribute.name) - kShortEntries * (1 + attribute.separator.size());
+  values.emplace_back(std::string(rest, 'y'));
+  EXPECT_THAT((rect.*attribute.set)(values), Succeeds());
+  EXPECT_THAT((rect.*attribute.get)(), HoldsValue(Optional(Eq(values))));
+
+  std::vector<RcString> tooLong = values;
+  tooLong.back() = RcString(std::string(rest + 1, 'y'));
+  EXPECT_THAT((rect.*attribute.set)(tooLong), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT((rect.*attribute.get)(), HoldsValue(Optional(Eq(values))));
+
+  // An element that is not in the document has the same limit.
+  SVGGraphicsElement detached = SVGRectElement::Create(document);
+  EXPECT_THAT((detached.*attribute.set)(values), Succeeds());
+  EXPECT_THAT((detached.*attribute.get)(), HoldsValue(Optional(Eq(values))));
+  EXPECT_THAT((detached.*attribute.set)(std::nullopt), Succeeds());
+  EXPECT_THAT((detached.*attribute.set)(tooLong), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(detached.getAttribute(attribute.name), Eq(std::nullopt));
+
+  EXPECT_THAT((rect.*attribute.set)(std::nullopt), Succeeds());
+  EXPECT_THAT((rect.*attribute.get)(), HoldsValue(Eq(std::nullopt)));
 }
 
 }  // namespace
