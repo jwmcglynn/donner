@@ -111,6 +111,9 @@ void RejectSelectorContentProjection(EntityHandle parent) {
 
 void AcceptSelectorTextValueProjection(EntityHandle parent) {
   parent.remove<SelectorRejectedTextTag, ProjectedNonWhitespaceTextTag>();
+  if (!HasRawTextChildren(parent)) {
+    parent.remove<TextInTreeTag>();
+  }
 }
 
 void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparsed) {
@@ -124,8 +127,8 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
 }
 
 void ResetSelectorTextContent(EntityHandle parent) {
-  parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
-                SelectorRejectedTextTag>();
+  parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag, SelectorRejectedTextTag,
+                TextInTreeTag>();
   const auto node = xml::XMLNode::TryCast(parent);
   if (!node) {
     return;
@@ -156,6 +159,10 @@ void RecordDiscardedSelectorText(EntityHandle parent, const xml::XMLNode& node) 
       return;
     }
   }
+}
+
+bool TreeHoldsText(EntityHandle element) {
+  return element.all_of<TextInTreeTag>() || HasRawTextChildren(element);
 }
 
 bool IsSelectorEmpty(const Registry& registry, Entity dataEntity,

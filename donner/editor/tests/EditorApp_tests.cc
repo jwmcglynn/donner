@@ -942,6 +942,34 @@ TEST(EditorAppTest, UndoOfDeletedTspanKeepsTextOrder) {
   EXPECT_THAT(TextCharacterStarts(app.document().document()), ::testing::ElementsAreArray(deleted));
 }
 
+// The document inserts an element that was removed before, so its text comes from the element.
+TEST(EditorAppTest, UndoAndRedoOfInsertedTextKeepText) {
+  constexpr std::string_view kText = R"(<text id="t">Hel<tspan>lo</tspan> &lt;you</text>)";
+  const auto source = [](std::string_view first, std::string_view second) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a\">" + std::string(first) +
+           "</g><g id=\"b\">" + std::string(second) + "</g></svg>";
+  };
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(source(kText, "")));
+  svg::SVGDocument& document = app.document().document();
+  svg::SVGElement text = document.querySelector("#t").value();
+  text.remove();
+  document.querySelector("#a")->appendChild(text);
+  ASSERT_THAT(document.source(), ::testing::Eq(source(kText, "")));
+
+  ASSERT_TRUE(app.moveElementBefore(text, *document.querySelector("#b"), std::nullopt, "Move"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source("", kText)));
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source(kText, "")));
+
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source("", kText)));
+}
+
 TEST(EditorAppTest, DeleteSelectionWithUndoKeepsDocumentRootAndDeletesTheRest) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(

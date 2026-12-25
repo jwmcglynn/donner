@@ -357,8 +357,9 @@ public:
    * \ref SVGElement, like a parsed one, but is not added to \ref source. Edits to it change only
    * the tree. Inserting it with \ref SVGElement::insertBefore, \ref SVGElement::appendChild or
    * \ref SVGElement::replaceChild below an element that is in the source writes it to the source.
-   * Until then, a source edit that reads its parent's contents again removes it. Text that is set
-   * through the SVG setters, such as \ref SVGTextContentElement::setTextContent, is not written.
+   * Until then, a source edit that reads its parent's contents again removes it. Text that was set
+   * with \ref SVGTextContentElement::setTextContent before that is written too. For text that was
+   * appended, see \ref SVGTextContentElement::appendText.
    *
    * Moving an element directly does not change \ref source either. If it is moved into an inserted
    * element that is written later, its text is in the source twice.

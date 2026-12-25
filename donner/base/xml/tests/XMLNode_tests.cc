@@ -1020,4 +1020,27 @@ TEST_F(XMLNodeTests, ProjectedTextIgnoresNonXmlTreeEntities) {
   EXPECT_THAT(parent.mapProjectedTextRange("abcd", decoded), Optional(Eq(lastText)));
 }
 
+TEST_F(XMLNodeTests, ReplaceDirectTextPlacesTextBetweenElements) {
+  XMLDocument doc;
+  XMLNode text = XMLNode::CreateElementNode(doc, "text");
+  doc.root().appendChild(text);
+  text.appendChild(XMLNode::CreateDataNode(doc, "old"));
+  text.appendChild(XMLNode::CreateElementNode(doc, "a"));
+  text.appendChild(XMLNode::CreateCommentNode(doc, "note"));
+  text.appendChild(XMLNode::CreateCDataNode(doc, "old"));
+  text.appendChild(XMLNode::CreateElementNode(doc, "b"));
+
+  const std::vector<XMLNode> added = text.replaceDirectText(
+      std::vector<XMLNode::DirectTextPiece>{{.value = "1 < 2", .elementsBefore = 0},
+                                            {.value = "3 < 4", .elementsBefore = 1},
+                                            {.value = "5", .elementsBefore = 2}});
+  EXPECT_THAT(added, testing::SizeIs(3));
+  EXPECT_THAT(text.serializeToString(0, /*prettyPrint=*/false),
+              Eq("<text>1 &lt; 2<a/><!--note-->3 &lt; 4<b/>5</text>"));
+
+  text.replaceDirectText({});
+  EXPECT_THAT(text.serializeToString(0, /*prettyPrint=*/false),
+              Eq("<text><a/><!--note--><b/></text>"));
+}
+
 }  // namespace donner::xml

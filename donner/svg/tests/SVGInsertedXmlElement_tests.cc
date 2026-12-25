@@ -24,6 +24,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
@@ -750,6 +751,56 @@ TEST(SVGInsertedXmlElement, EditsChangeTheTreeUntilTheElementIsInTheSource) {
   EXPECT_THAT(std::string(document.source()), testing::HasSubstr(R"(fill="lime")"));
 }
 
+/// Contents of `#g` in the source. They must not have another `<g>`.
+std::string GroupSource(const SVGDocument& document) {
+  const std::string source(document.source());
+  constexpr std::string_view kStart = R"(<g id="g">)";
+  const std::size_t start = source.find(kStart);
+  return start == std::string::npos
+             ? "not in the source"
+             : source.substr(start + kStart.size(),
+                             source.find("</g>", start) - start - kStart.size());
+}
+
+/// Every element with text that is inserted through the XML API writes the text once, also after
+/// the element is removed and inserted again.
+TEST(SVGInsertedXmlElement, TextIsWrittenWhenTheElementGoesIntoTheSource) {
+  constexpr std::string_view kContent =
+      "<title>name</title><style>rect{fill:red}</style>"
+      R"(<text id="t">One<tspan id="s">two</tspan>three</text>)";
+  SVGDocument document = InsertedDocument(R"(<g id="g">)" + std::string(kContent) + "</g>");
+  SVGElement group = document.querySelector("#g").value();
+  document.svgElement().appendChild(group);
+  EXPECT_THAT(GroupSource(document), Eq(kContent));
+
+  group.remove();
+  document.querySelector("#to")->appendChild(group);
+  EXPECT_THAT(GroupSource(document), Eq(kContent));
+  SVGDocument parsed = ParseSVG(document.source());
+  EXPECT_THAT(Describe(document.svgElement()),
+              testing::ElementsAreArray(Describe(parsed.svgElement())));
+}
+
+/// Text that is changed or created through the DOM is written instead of the inserted text.
+TEST(SVGInsertedXmlElement, TextSetThroughTheDomIsWrittenIntoTheSource) {
+  SVGDocument document = InsertedDocument(
+      R"(<g id="g"><text id="t">old</text><text id="u">One<tspan id="s">two</tspan></text></g>)");
+  const std::string source(document.source());
+  SVGElement group = document.querySelector("#g").value();
+  document.querySelector("#t")->cast<SVGTextElement>().setTextContent("new");
+  document.querySelector("#s")->cast<SVGTSpanElement>().setTextContent("2");
+  SVGTextElement created = SVGTextElement::Create(document);
+  created.appendText("created");
+  group.appendChild(created);
+  EXPECT_THAT(document.source(), Eq(source));
+
+  document.svgElement().appendChild(group);
+
+  EXPECT_THAT(GroupSource(document),
+              Eq(R"(<text id="t">new</text><text id="u">One<tspan id="s">2</tspan></text>)"
+                 "<text>created</text>"));
+}
+
 TEST(SVGInsertedXmlElement, CanBeRemoved) {
   SVGDocument document = InsertedDocument(R"(<g id="g"><rect id="a"/></g><rect id="b"/>)");
   const std::string source(document.source());
@@ -772,6 +823,25 @@ TEST(SVGInsertedXmlElement, TakesAnElementOutOfTheSource) {
   document.svgElement().appendChild(group);
   EXPECT_THAT(std::string(document.source()),
               testing::HasSubstr(R"(<g id="g"><rect height="4" id="last" width="4" y="50"/></g>)"));
+}
+
+/// Parsed text that is moved out of the source is written again with the element that it moved to.
+TEST(SVGInsertedXmlElement, TakesTextOutOfTheSource) {
+  SVGDocument document = ParseSVG(Source(R"(<text id="t">a<tspan id="s">b</tspan>c</text>)"));
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  node.setAttribute("id", "g");
+  XmlNode(document.svgElement()).appendChild(node);
+  SVGElement group = document.querySelector("#g").value();
+
+  group.appendChild(document.querySelector("#t").value());
+  EXPECT_THAT(std::string(document.source()), testing::Not(testing::HasSubstr("text")));
+
+  document.svgElement().appendChild(group);
+  EXPECT_THAT(GroupSource(document), Eq(R"(<text id="t">a<tspan id="s">b</tspan>c</text>)"));
+  SVGDocument parsed = ParseSVG(document.source());
+  EXPECT_THAT(Describe(document.svgElement()),
+              testing::ElementsAreArray(Describe(parsed.svgElement())));
 }
 
 /// An insertion that is refused. It uses the elements of \ref SVGRefusedInsertionTest.
@@ -1015,6 +1085,205 @@ TEST(SVGInsertedXmlElement, RefusedInsertionLeavesANewElementWithoutParent) {
   EXPECT_THAT(line.parentElement(), Eq(std::nullopt));
   EXPECT_THAT(document.source(), Eq(source));
 }
+
+/// A document whose parsed `<text>` was moved into a `<g>` that is only in the tree. Moving `#s` to
+/// the root was refused.
+SVGDocument DocumentAfterARefusedMove() {
+  SVGDocument document = ParseSVG(Source(R"(<text id="t">a<tspan id="s">b</tspan>c</text>)"));
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  node.setAttribute("id", "g");
+  XmlNode(document.svgElement()).appendChild(node);
+  Find(document, "#g").appendChild(Find(document, "#t"));
+
+  // At this limit the insertion is refused after the text was written into the tree.
+  SetSourceEditLimits(document, 100, 100, 1);
+  document.svgElement().appendChild(Find(document, "#s"));
+  EXPECT_THAT(Find(document, "#s").parentElement(), Optional(Eq(Find(document, "#t"))));
+  EXPECT_THAT(XmlNode(Find(document, "#s")).firstChild(), Eq(std::nullopt));
+  SetSourceEditLimits(document, 100, 100, 100);
+  return document;
+}
+
+TEST(SVGInsertedXmlElement, RefusedMoveKeepsThePlaceInTheText) {
+  SVGDocument document = DocumentAfterARefusedMove();
+  document.svgElement().appendChild(Find(document, "#g"));
+  EXPECT_THAT(GroupSource(document), Eq(R"(<text id="t">a<tspan id="s">b</tspan>c</text>)"));
+}
+
+TEST(SVGInsertedXmlElement, TextSetAfterARefusedMoveIsWritten) {
+  SVGDocument document = DocumentAfterARefusedMove();
+  Find(document, "#s").cast<SVGTSpanElement>().setTextContent("B");
+  document.svgElement().appendChild(Find(document, "#g"));
+  EXPECT_THAT(GroupSource(document), Eq(R"(<text id="t">a<tspan id="s">B</tspan>c</text>)"));
+}
+
+TEST(SVGInsertedXmlElement, SecondAttemptAfterARefusedMoveWritesTheTextOnce) {
+  SVGDocument document = DocumentAfterARefusedMove();
+  document.svgElement().appendChild(Find(document, "#s"));
+  EXPECT_THAT(std::string(document.source()),
+              testing::HasSubstr(R"(height="4"/><tspan id="s">b</tspan></svg>)"));
+
+  document.svgElement().appendChild(Find(document, "#g"));
+  EXPECT_THAT(GroupSource(document), Eq(R"(<text id="t">ac</text>)"));
+}
+
+/// A source edit changes the stored text of a parsed element, also if the element was moved
+/// directly.
+TEST(SVGInsertedXmlElement, SourceEditAfterARefusedInsertionIsWritten) {
+  SVGDocument document = ParseSVG(Source(R"(<text id="t">old</text>)"));
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  node.setAttribute("id", "g");
+  XmlNode(document.svgElement()).appendChild(node);
+  node.appendChild(XmlNode(Find(document, "#t")));
+  SetSourceEditLimits(document, 100, 100, 1);
+  document.svgElement().appendChild(Find(document, "#g"));
+  SetSourceEditLimits(document, 100, 100, 100);
+  ASSERT_THAT(GroupSource(document), Eq("not in the source"));
+
+  const std::size_t start = document.source().find("old");
+  const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 3)},
+      .replacement = "new",
+      .sourceVersion = document.sourceVersion(),
+  });
+  ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
+  document.svgElement().appendChild(Find(document, "#g"));
+
+  EXPECT_THAT(GroupSource(document), Eq(R"(<text id="t">new</text>)"));
+}
+
+TEST(SVGInsertedXmlElement, TextAppendedAfterARefusedInsertionIsWritten) {
+  SVGDocument document = ParseSVG(Source(R"(<text id="t">a</text>)"));
+  SVGElement text = Find(document, "#t");
+  text.remove();
+  SetSourceEditLimits(document, 100, 100, 1);
+  document.svgElement().appendChild(text);
+  EXPECT_THAT(text.parentElement(), Eq(std::nullopt));
+  SetSourceEditLimits(document, 100, 100, 100);
+
+  text.cast<SVGTextElement>().appendText("b");
+  document.svgElement().appendChild(text);
+
+  EXPECT_THAT(std::string(document.source()), testing::HasSubstr(R"(<text id="t">ab</text>)"));
+}
+
+/// Content with text for \ref SVGRefusedTextInsertionTest. All views refer to string literals.
+struct RefusedTextCase {
+  std::string_view name;
+  std::string_view content;  ///< Content of `#e` in the source.
+  std::string_view written;  ///< Content that the accepted insertion writes.
+  /// Changes `#e` in the XML tree before the insertion, if not null.
+  void (*changeTree)(xml::XMLDocument& document, xml::XMLNode element) = nullptr;
+  std::string_view tag = "text";  ///< Tag name of `#e`.
+
+  friend void PrintTo(const RefusedTextCase& testCase, std::ostream* os) { *os << testCase.name; }
+};
+
+/// The parameters are whether the element is removed or in a `<g>` that is only in the tree,
+/// whether the depth or the attribute limit refuses the insertion, and the content.
+class SVGRefusedTextInsertionTest
+    : public testing::TestWithParam<std::tuple<bool, bool, RefusedTextCase>> {};
+
+TEST_P(SVGRefusedTextInsertionTest, ChangesNothing) {
+  const auto& [removed, atDepthLimit, testCase] = GetParam();
+  const std::string tag(testCase.tag);
+  SVGDocument document = ParseSVG(Source("<" + tag + R"( id="e" y="40" font-size="20">)" +
+                                         std::string(testCase.content) + "</" + tag + ">"));
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  SVGElement element = Find(document, "#e");
+  if (removed) {
+    element.remove();
+  } else {
+    xml::XMLNode node = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+    XmlNode(document.svgElement()).appendChild(node);
+    document.querySelector("svg > g:last-child")->appendChild(element);
+  }
+  if (testCase.changeTree != nullptr) {
+    testCase.changeTree(xmlDocument, XmlNode(element));
+  }
+  const std::string source(document.source());
+  const auto serialize = [&] {
+    return XmlNode(element).serializeToString(0, /*prettyPrint=*/false).str();
+  };
+  const std::string tree = serialize();
+  const std::optional<SVGElement> parent = element.parentElement();
+  const RendererBitmap bitmap = Render(document);
+  const auto countNodes = [&] {
+    return document.registry().view<xml::components::XMLNodeTypeComponent>().size();
+  };
+  const std::size_t nodes = countNodes();
+
+  for (const std::string_view attempt : {"first", "second"}) {
+    SCOPED_TRACE(attempt);
+    SetSourceEditLimits(document, 100, atDepthLimit ? 1 : 100, atDepthLimit ? 100 : 1);
+    document.svgElement().appendChild(element);
+    EXPECT_THAT(document.source(), Eq(source));
+    EXPECT_THAT(serialize(), Eq(tree));
+    EXPECT_THAT(element.parentElement(), Eq(parent));
+    EXPECT_THAT(countNodes(), Eq(nodes));
+    CompareBitmapToBitmap(Render(document), bitmap, "inserted_xml_refused_text",
+                          PixelmatchIdentityParams());
+  }
+
+  SetSourceEditLimits(document, 100, 100, 100);
+  document.svgElement().appendChild(element);
+  EXPECT_THAT(std::string(document.source()),
+              testing::HasSubstr(">" + std::string(testCase.written) + "</" + tag + "></svg>"));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All, SVGRefusedTextInsertionTest,
+    testing::Combine(
+        testing::Bool(), testing::Bool(),
+        testing::Values(
+            RefusedTextCase{.name = "Nested",
+                            .content = "a<tspan>b<tspan>c</tspan>d</tspan>e",
+                            .written = "a<tspan>b<tspan>c</tspan>d</tspan>e"},
+            RefusedTextCase{.name = "CData",
+                            .content = "a<![CDATA[<b>]]><tspan>c</tspan>d",
+                            .written = "a&lt;b&gt;<tspan>c</tspan>d"},
+            RefusedTextCase{.name = "Comments",
+                            .content = "a<!--x-->b<tspan>c<!--y--></tspan>d",
+                            .written = "ab<tspan>c</tspan>d"},
+            RefusedTextCase{.name = "TextInTheTree",
+                            .content = "a<tspan>b</tspan>c",
+                            .written = "<tspan>b</tspan>tree",
+                            .changeTree =
+                                [](xml::XMLDocument& document, xml::XMLNode element) {
+                                  element.appendChild(
+                                      xml::XMLNode::CreateDataNode(document, "tree"));
+                                }},
+            RefusedTextCase{.name = "CDataInTheTree",
+                            .content = "a<tspan>b</tspan>c",
+                            .written = "<tspan>b</tspan><![CDATA[<tree>]]>",
+                            .changeTree =
+                                [](xml::XMLDocument& document, xml::XMLNode element) {
+                                  element.appendChild(
+                                      xml::XMLNode::CreateCDataNode(document, "<tree>"));
+                                }},
+            RefusedTextCase{
+                .name = "CommentsInTheTree",
+                .content = "a<tspan>b</tspan>c",
+                .written = "<!--x-->a<tspan>b</tspan><!--y-->c",
+                .changeTree =
+                    [](xml::XMLDocument& document, xml::XMLNode element) {
+                      element.insertBefore(xml::XMLNode::CreateCommentNode(document, "x"),
+                                           element.firstChild());
+                      element.appendChild(xml::XMLNode::CreateCommentNode(document, "y"));
+                    }},
+            RefusedTextCase{.name = "Style",
+                            .content = "#last{fill:red}",
+                            .written = "#last{fill:red}",
+                            .tag = "style"},
+            RefusedTextCase{
+                .name = "Title", .content = "name", .written = "name", .tag = "title"})),
+    [](const testing::TestParamInfo<SVGRefusedTextInsertionTest::ParamType>& info) {
+      return std::string(std::get<2>(info.param).name) +
+             (std::get<0>(info.param) ? "Removed" : "InTree") +
+             (std::get<1>(info.param) ? "AtTheDepthLimit" : "AtTheAttributeLimit");
+    });
 
 TEST(SVGInsertedXmlElement, InsertBeforeAnInsertedElement) {
   SVGDocument document = ParseSVG(Source(R"(<circle/>)"));
