@@ -249,10 +249,10 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [painting_properties](../spec_audit/painting_properties.md). The other rows in
         [Renderer and Backend Disagreements](#renderer-and-backend-disagreements) land with the
         milestone that owns their area.
-  - [ ] Animation and linking details: ignore a non-positive `dur`; recognize XLink attributes by
-        namespace URI (1 to 2 days). `attr:dur@animate, animateMotion, animateTransform, set` in
-        [animation](../spec_audit/animation.md); `feat:xml-names/xlink-namespace-matching` in
-        [xml_data_formats](../spec_audit/xml_data_formats.md).
+  - [ ] Animation and linking details: recognize XLink attributes by namespace URI (1 to 2 days).
+        `feat:xml-names/xlink-namespace-matching` in
+        [xml_data_formats](../spec_audit/xml_data_formats.md). (`attr:dur@animate, animateMotion,
+        animateTransform, set` in [animation](../spec_audit/animation.md) is done.)
   - [x] Remove the `arcs` and `miter-clip` values of `stroke-linejoin`. `val:stroke-linejoin/arcs`
         and `val:stroke-linejoin/miter-clip` in
         [painting_properties](../spec_audit/painting_properties.md).
@@ -922,10 +922,9 @@ attribute index rows marked animatable are wired. There is no high row.
 | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `attr:attributeName@animate, animateTransform, set`, `val:attributeName/css-property`, `feat:svg-animations/css-property-vs-attribute` | partial            | medium | M      | Only presentation attribute names are reachable as properties, so CSS-only properties such as `mix-blend-mode` cannot be animated; prefixes are not resolved through namespace declarations. |
 | `val:attributeName/xml-attribute`                                                                                                      | partial            | medium | M      | Eight animatable attributes have no applier; the ledger's sub-table lists them.                                                                                                              |
-| `attr:dur@animate, animateMotion, animateTransform, set`                                                                               | divergent          | low    | S      | A zero or negative `dur` is stored instead of being ignored.                                                                                                                                 |
 | `feat:svg-animations/animateMotion-target-elements`, `el:mpath`                                                                        | divergent, partial | low    | S      | Motion on an unsupported target writes an override; `mpath` references to basic shapes are rejected.                                                                                         |
 | `feat:svg-animations/timing-events`, `feat:svg-animations/conditional-processing`                                                      | partial, missing   | low    | S to M | Begin, end and repeat boundaries are not fed back as events; conditional attributes on animation elements are ignored.                                                                       |
-| `feat:svg-animations/interval-computation`, `feat:svg-animations/sandwich-priority-order`                                              | partial            | low    | S to M | The no-interval case and the syncbase tie-break are not implemented.                                                                                                                         |
+| `feat:svg-animations/interval-computation`, `feat:svg-animations/sandwich-priority-order`                                              | partial            | low    | S to M | Zero-length interval rules and the syncbase tie-break are not implemented.                                                                                                                   |
 | `feat:svg-animations/host-begin-end-control`                                                                                           | partial            | low    | S      | Ending an animation that is not active at the current time is rejected instead of scheduling an end.                                                                                         |
 
 ### Interactivity and accessibility

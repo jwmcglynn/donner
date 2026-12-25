@@ -113,7 +113,32 @@ struct TimelineNode {
   std::vector<std::size_t> dependents;
   double simpleDuration = 0;
   bool queued = true;
+  bool hasIndefiniteEnd = false;
 };
+
+bool HasIndefiniteTimeValue(std::string_view value) {
+  while (!value.empty()) {
+    const auto separator = value.find(';');
+    if (StringUtils::TrimWhitespace(value.substr(0, separator)) == "indefinite") {
+      return true;
+    }
+    if (separator == std::string_view::npos) {
+      break;
+    }
+    value.remove_prefix(separator + 1);
+  }
+  return false;
+}
+
+bool HasOpenEndCondition(const TimelineNode& node) {
+  // Per SMIL Animation #Timing-EvaluationOfBeginEndTimeLists, only event conditions and indefinite
+  // keep the interval open when resolved ends all precede begin; syncbase/repeat values propagate
+  // from their source intervals and re-evaluate through LinkNodeDependents if the source changes.
+  return node.hasIndefiniteEnd ||
+         std::any_of(node.ends.begin(), node.ends.end(), [](const AnimationTimeSpecifier& spec) {
+           return spec.kind == AnimationTimeSpecifier::Kind::Event;
+         });
+}
 
 using NodeIndices = std::unordered_map<Entity, std::size_t>;
 
@@ -200,12 +225,38 @@ double NaturalDuration(const AnimationTimingComponent& timing, double simple) {
   return std::max(0.0, duration);
 }
 
+double ResolveSimpleDuration(const AnimationTimingComponent& timing) {
+  return timing.dur && timing.dur->seconds() > 0.0 ? timing.dur->seconds()
+                                                   : std::numeric_limits<double>::infinity();
+}
+
+bool EndSuppressesInterval(const AnimationTimingComponent& timing, const std::vector<double>& ends,
+                           std::vector<double>::const_iterator end, bool allowOpenEnd) {
+  return end == ends.end() && timing.endValue.has_value() && !ends.empty() && !allowOpenEnd;
+}
+
+double ClampIntervalDuration(const AnimationTimingComponent& timing, double natural, double begin,
+                             const std::vector<double>& ends,
+                             std::vector<double>::const_iterator end) {
+  const double duration = end != ends.end() ? std::min(natural, *end - begin) : natural;
+  const double minimum = timing.min ? std::max(0.0, timing.min->seconds()) : 0.0;
+  const double maximum =
+      timing.max ? std::max(0.0, timing.max->seconds()) : std::numeric_limits<double>::infinity();
+  return minimum <= maximum ? std::clamp(duration, minimum, maximum) : duration;
+}
+
 std::vector<AnimationInterval> BuildIntervals(const AnimationTimingComponent& timing, double simple,
                                               const std::vector<double>& begins,
-                                              const std::vector<double>& ends) {
+                                              const std::vector<double>& ends, bool allowOpenEnd) {
   std::vector<AnimationInterval> result;
   const double natural = NaturalDuration(timing, simple);
   for (double begin : begins) {
+    const auto end = std::lower_bound(ends.begin(), ends.end(), begin);
+    // Per SMIL Animation #Timing-EvaluationOfBeginEndTimeLists, an explicit end list whose
+    // resolved times all precede begin yields no interval unless an event or indefinite remains.
+    if (EndSuppressesInterval(timing, ends, end, allowOpenEnd)) {
+      continue;
+    }
     if (!result.empty()) {
       if (timing.restart == AnimationRestart::Never) {
         break;
@@ -217,20 +268,30 @@ std::vector<AnimationInterval> BuildIntervals(const AnimationTimingComponent& ti
         result.back().end = begin;
       }
     }
-    double duration = natural;
-    const auto end = std::lower_bound(ends.begin(), ends.end(), begin);
-    if (end != ends.end()) {
-      duration = std::min(duration, *end - begin);
-    }
-    const double minimum = timing.min ? std::max(0.0, timing.min->seconds()) : 0.0;
-    const double maximum =
-        timing.max ? std::max(0.0, timing.max->seconds()) : std::numeric_limits<double>::infinity();
-    if (minimum <= maximum) {
-      duration = std::clamp(duration, minimum, maximum);
-    }
+    const double duration = ClampIntervalDuration(timing, natural, begin, ends, end);
     result.push_back({begin, begin + duration, natural});
   }
   return result;
+}
+
+bool LinkNodeDependents(Registry& registry, std::vector<TimelineNode>& nodes,
+                        const NodeIndices& indices, AnimationResourceBudget& budget) {
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    for (const auto* specs : {&nodes[i].begins, &nodes[i].ends}) {
+      for (const auto& spec : *specs) {
+        if (const auto source = SourceIndex(registry, indices, spec, budget)) {
+          auto& dependents = nodes[*source].dependents;
+          if (std::find(dependents.begin(), dependents.end(), i) == dependents.end()) {
+            dependents.push_back(i);
+          }
+        }
+        if (budget.rejected()) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 bool InitializeNodes(Registry& registry, std::span<const Entity> animations,
@@ -249,31 +310,16 @@ bool InitializeNodes(Registry& registry, std::span<const Entity> animations,
     if (!begins || !ends) {
       return false;
     }
-    const double simple = timing.dur && timing.dur->seconds() > 0.0
-                              ? timing.dur->seconds()
-                              : std::numeric_limits<double>::infinity();
+    const bool hasIndefiniteEnd =
+        timing.endValue.has_value() && HasIndefiniteTimeValue(*timing.endValue);
     indices.emplace(entity, nodes.size());
     nodes.push_back({.entity = entity,
                      .begins = std::move(*begins),
                      .ends = std::move(*ends),
-                     .simpleDuration = simple});
+                     .simpleDuration = ResolveSimpleDuration(timing),
+                     .hasIndefiniteEnd = hasIndefiniteEnd});
   }
-  for (std::size_t i = 0; i < nodes.size(); ++i) {
-    for (const auto* specs : {&nodes[i].begins, &nodes[i].ends}) {
-      for (const auto& spec : *specs) {
-        if (const auto source = SourceIndex(registry, indices, spec, budget)) {
-          auto& dependents = nodes[*source].dependents;
-          if (std::find(dependents.begin(), dependents.end(), i) == dependents.end()) {
-            dependents.push_back(i);
-          }
-        }
-        if (budget.rejected()) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
+  return LinkNodeDependents(registry, nodes, indices, budget);
 }
 
 void SelectInterval(AnimationStateComponent& state, const TimelineNode& node, double time) {
@@ -366,7 +412,7 @@ bool ResolveDependencyQueue(Registry& registry, const NodeIndices& indices,
       return false;
     }
     auto intervals = BuildIntervals(registry.get<AnimationTimingComponent>(node.entity),
-                                    node.simpleDuration, begins, ends);
+                                    node.simpleDuration, begins, ends, HasOpenEndCondition(node));
     if (intervals == node.intervals) {
       continue;
     }

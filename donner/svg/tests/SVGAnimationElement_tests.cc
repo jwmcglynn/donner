@@ -141,6 +141,8 @@ TEST(SVGAnimationElementTests, GetStartTimeReportsCurrentInterval) {
       {R"(begin="1s" dur="indefinite")", {{0, 1}, {1000, 1}}},
       {R"(begin="1s")", {{0, 1}, {1000, 1}}},
       {R"(begin="1s" dur="10s" end="4s")", {{3.5, 1}, {4, std::nullopt}}},
+      {R"(begin="5s" dur="4s" end="2s")",
+       {{0, std::nullopt}, {5, std::nullopt}, {6, std::nullopt}}},
       {R"(begin="0s; 3s" dur="5s")", {{1, 0}, {3, 3}, {7.5, 3}, {8, std::nullopt}}},
       {R"(begin="0s; 3s; 6s" dur="5s" restart="whenNotActive")",
        {{3, 0}, {5, 6}, {11, std::nullopt}}},
