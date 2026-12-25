@@ -18,6 +18,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -3089,6 +3090,69 @@ TEST(RendererTinySkiaSecurityTest, ClipMaskAllocationsStopAtTheSurfaceCountCap) 
   EXPECT_EQ(stats.surfaceCount, RendererSurfaceBudget::kMaximumSurfaces);
   EXPECT_TRUE(stats.surfaceBudgetRejected);
   renderer.endFrame();
+}
+
+TEST(RendererTinySkiaSecurityTest, RefusedDrawInsideALayerLeavesTheFrameUsable) {
+  // Once the draw budget refuses a draw, the frame no longer takes any drawing. The layers that are
+  // still open, or that open later, are then drawn onto a frame without a surface, which must do
+  // nothing. The square that was drawn before stays.
+  const std::string dashed =
+      R"svg(<path d="M0 16 H32" stroke="black" stroke-width="4" stroke-dasharray="1 1"/>)svg";
+  // The labels are string literals, which outlive the loop.
+  const std::array<std::pair<std::string_view, std::string>, 13> kCases = {{
+      {"no layer", dashed},
+      {"opacity", R"svg(<g opacity="0.5">)svg" + dashed + "</g>"},
+      {"blend mode", R"svg(<g style="mix-blend-mode: multiply">)svg" + dashed + "</g>"},
+      {"mask", R"svg(<g mask="url(#m)">)svg" + dashed + "</g>"},
+      {"clip path", R"svg(<g clip-path="url(#c)">)svg" + dashed + "</g>"},
+      {"filter", R"svg(<g filter="url(#f)">)svg" + dashed + "</g>"},
+      {"rotated filter",
+       R"svg(<g filter="url(#blur)" transform="rotate(30)">)svg" + dashed + "</g>"},
+      {"pattern", R"svg(<defs><pattern id="p" width="32" height="32"
+                       patternUnits="userSpaceOnUse">)svg" +
+                      dashed + R"svg(</pattern></defs>
+                    <rect y="8" width="32" height="24" fill="url(#p)"/>)svg"},
+      {"all nested", R"svg(<g opacity="0.5"><g mask="url(#m)"><g clip-path="url(#c)">
+                       <g filter="url(#f)">)svg" +
+                         dashed + "</g></g></g></g>"},
+      {"inside mask content", R"svg(<defs><mask id="refused">)svg" + dashed +
+                                  R"svg(</mask></defs>
+                    <rect y="8" width="32" height="24" fill="red" mask="url(#refused)"/>)svg"},
+      {"opacity after the refusal", dashed + R"svg(<g opacity="0.5"><rect width="32" height="32"
+                    fill="red"/></g>)svg"},
+      {"mask after the refusal", dashed + R"svg(<g mask="url(#m)"><rect width="32" height="32"
+                    fill="red"/></g>)svg"},
+      {"filter after the refusal", dashed + R"svg(<g filter="url(#f)"><rect width="32" height="32"
+                    fill="red"/></g>)svg"},
+  }};
+
+  SVGDocument reference = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <rect width="8" height="8" fill="blue"/></svg>)svg");
+  RendererTinySkia referenceRenderer;
+  referenceRenderer.draw(reference);
+  const RendererBitmap expected = referenceRenderer.takeSnapshot();
+
+  for (const auto& [label, body] : kCases) {
+    SCOPED_TRACE(label);
+    SVGDocument document = ParseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+          <defs>
+            <filter id="f"><feOffset dx="1"/></filter>
+            <filter id="blur"><feGaussianBlur stdDeviation="1"/></filter>
+            <mask id="m"><rect width="32" height="32" fill="white"/></mask>
+            <clipPath id="c"><circle cx="16" cy="16" r="12"/></clipPath>
+          </defs>
+          <rect width="8" height="8" fill="blue"/>)svg" +
+        body + "</svg>");
+    RendererTinySkia renderer;
+    renderer.setDashWorkBudgetForTesting(1);
+    renderer.draw(document);
+    EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                         "refused_draw_inside_a_layer",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST(RendererTinySkiaSecurityTest, NestedClipShapeMasksStopAtTheSurfaceCountCap) {
