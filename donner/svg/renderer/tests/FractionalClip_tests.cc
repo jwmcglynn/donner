@@ -224,6 +224,18 @@ TEST(FractionalClipTinySkia, HalfTransparentMaskAndSharedClipEdgeMatchReference)
                <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
                </svg>)svg",
        R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue"/>)svg"},
+      {"OpaqueMaskArtworkSharedEdgeWithMaskRegion",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="10.5" y="8" width="20" height="20">
+               <rect x="10.5" y="8" width="20" height="20" fill="white"/></mask>
+               <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue"/>)svg"},
+      {"OpaqueMaskArtworkSharedEdgeWithMaskRegionInsideOuterSvg",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="10.5" y="8" width="20" height="20">
+               <rect x="10.5" y="8" width="20" height="20" fill="white"/></mask>
+               <svg x="0" y="0" width="64" height="64">
+               <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+               </svg>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue"/>)svg"},
   };
 
   for (const ClipScene& scene : kTinySkiaMaskScenes) {
