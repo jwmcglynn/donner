@@ -5,6 +5,7 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/css/parser/ColorParser.h"
+#include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
 namespace donner::svg::components {
@@ -14,8 +15,9 @@ namespace {
 template <typename T, std::size_t N>
 T KeywordOrInitial(std::string_view value, const std::pair<std::string_view, T> (&keywords)[N],
                    T initial) {
+  const RcString text = parser::KeywordText(value);
   for (const auto& [keyword, result] : keywords) {
-    if (keyword == value) {
+    if (text == keyword) {
       return result;
     }
   }

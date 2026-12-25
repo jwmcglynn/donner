@@ -1,5 +1,6 @@
 #include "donner/svg/SVGFEGaussianBlurElement.h"
 
+#include "donner/svg/FilterAttributes.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 
@@ -28,6 +29,16 @@ void SVGFEGaussianBlurElement::setStdDeviation(double valueX, double valueY) {
   feComponent.stdDeviationX = valueX;
   feComponent.stdDeviationY = valueY;
   invalidateFilter();
+}
+
+FilterEdgeMode SVGFEGaussianBlurElement::edgeMode() const {
+  return details::ParseAuthoredAttribute<components::FEGaussianBlurComponent>(*this, "edgeMode")
+      .edgeMode;
+}
+
+void SVGFEGaussianBlurElement::setEdgeMode(FilterEdgeMode value) {
+  details::SetFilterKeyword<components::FEGaussianBlurComponent>(
+      *this, "edgeMode", KeywordFromEnum(kFilterEdgeModeKeywords, value));
 }
 
 }  // namespace donner::svg

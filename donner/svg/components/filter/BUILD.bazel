@@ -3,9 +3,11 @@ load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 donner_cc_library(
     name = "components",
     srcs = [
+        "FilterAttributeParser.cc",
         "FilterPrimitiveComponent.cc",
     ],
     hdrs = [
+        "FilterAttributeParser.h",
         "FilterComponent.h",
         "FilterGraph.h",
         "FilterPrimitiveComponent.h",
@@ -17,11 +19,13 @@ donner_cc_library(
     deps = [
         ":filter_effect",
         "//donner/base",
+        "//donner/base/parser",
         "//donner/css",
         "//donner/css/parser",
         "//donner/svg:svg_document_handle",
         "//donner/svg/components/animation:components",
         "//donner/svg/core",
+        "//donner/svg/parser:parser_core",
         "//donner/svg/properties:property_parsing",
     ],
 )

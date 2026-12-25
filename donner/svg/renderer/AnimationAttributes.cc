@@ -41,6 +41,7 @@
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/parser/AngleParser.h"
+#include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -339,6 +340,8 @@ UTILS_NOINLINE bool SimpleField(Registry& registry, Entity entity, std::string_v
 }
 
 std::optional<double> Number(std::string_view value) {
+  const parser::CssAttributeText attribute(value);
+  value = StringUtils::TrimCssWhitespace(attribute.text());
   const auto result = donner::parser::NumberParser::Parse(value);
   if (result.hasError() || result.result().consumedChars != value.size() ||
       !std::isfinite(result.result().number)) {
@@ -354,8 +357,9 @@ UTILS_NOINLINE bool SetSeparatedKeyword(Registry& registry, Entity entity,
                                         std::optional<Value> AnimatedComponent::* field,
                                         std::string_view value,
                                         const std::pair<std::string_view, Value> (&values)[N]) {
+  const RcString keyword = parser::KeywordText(value);
   for (const auto& [candidate, parsed] : values) {
-    if (candidate == value) {
+    if (keyword == candidate) {
       return SetSeparatedField<BaseComponent>(registry, entity, field, parsed);
     }
   }
@@ -425,7 +429,8 @@ UTILS_NOINLINE bool ApplyFilterNumber(Registry& registry, Entity entity, std::st
 std::optional<std::vector<double>> AnimationNumbers(std::string_view value,
                                                     std::size_t keepLeading = 0) {
   std::vector<double> result;
-  value = StringUtils::TrimWhitespace(value);
+  const parser::CssAttributeText attribute(value);
+  value = StringUtils::TrimWhitespace(attribute.text());
   while (!value.empty()) {
     if (keepLeading != 0 && result.size() == keepLeading) {
       break;
@@ -469,25 +474,36 @@ UTILS_NOINLINE bool ApplyFilterList(Registry& registry, Entity entity, std::stri
   return true;
 }
 
+/// Parse an animated attribute of one or two numbers, which must not be negative.
+std::optional<Vector2d> AnimationNumberPair(std::string_view value) {
+  const parser::CssAttributeText attribute(value);
+  value = StringUtils::TrimCssWhitespace(attribute.text());
+  const auto parsed = parser::Number2dParser::Parse(value);
+  if (parsed.hasError() || parsed.result().consumedChars != value.size()) {
+    return std::nullopt;
+  }
+  const Vector2d pair(parsed.result().numberX, parsed.result().numberY);
+  if (!std::isfinite(pair.x) || !std::isfinite(pair.y) || pair.x < 0 || pair.y < 0) {
+    return std::nullopt;
+  }
+  return pair;
+}
+
 UTILS_NOINLINE bool ApplyFilterPair(Registry& registry, Entity entity, std::string_view name,
                                     std::string_view value) {
   if (name != "baseFrequency" && name != "radius") {
     return false;
   }
-  const auto parsed = parser::Number2dParser::Parse(value);
-  if (parsed.hasError() || parsed.result().consumedChars != value.size()) {
-    return true;
-  }
-  const Vector2d pair(parsed.result().numberX, parsed.result().numberY);
-  if (!std::isfinite(pair.x) || !std::isfinite(pair.y) || pair.x < 0 || pair.y < 0) {
+  const std::optional<Vector2d> pair = AnimationNumberPair(value);
+  if (!pair) {
     return true;
   }
   if (name == "baseFrequency") {
     (void)SetSeparatedField<FETurbulenceComponent>(
-        registry, entity, &AnimatedFETurbulenceComponent::baseFrequency, pair);
+        registry, entity, &AnimatedFETurbulenceComponent::baseFrequency, *pair);
   } else {
     (void)SetSeparatedField<FEMorphologyComponent>(registry, entity,
-                                                   &AnimatedFEMorphologyComponent::radius, pair);
+                                                   &AnimatedFEMorphologyComponent::radius, *pair);
   }
   return true;
 }
@@ -552,13 +568,17 @@ bool ApplyFilterInteger(Registry& registry, Entity entity, std::string_view name
 
 bool ApplyFilterBoolean(Registry& registry, Entity entity, std::string_view name,
                         std::string_view value) {
-  if (name == "preserveAlpha" && (value == "true" || value == "false")) {
-    return SetSeparatedField<FEConvolveMatrixComponent>(
-        registry, entity, &AnimatedFEConvolveMatrixComponent::preserveAlpha, value == "true");
+  if (name != "preserveAlpha" && name != "stitchTiles") {
+    return false;
   }
-  if (name == "stitchTiles" && (value == "stitch" || value == "noStitch")) {
+  const RcString keyword = parser::KeywordText(value);
+  if (name == "preserveAlpha" && (keyword == "true" || keyword == "false")) {
+    return SetSeparatedField<FEConvolveMatrixComponent>(
+        registry, entity, &AnimatedFEConvolveMatrixComponent::preserveAlpha, keyword == "true");
+  }
+  if (name == "stitchTiles" && (keyword == "stitch" || keyword == "noStitch")) {
     return SetSeparatedField<FETurbulenceComponent>(
-        registry, entity, &AnimatedFETurbulenceComponent::stitchTiles, value == "stitch");
+        registry, entity, &AnimatedFETurbulenceComponent::stitchTiles, keyword == "stitch");
   }
   return false;
 }
@@ -580,8 +600,9 @@ bool ApplyFilterEdgeMode(Registry& registry, Entity entity, std::string_view nam
       {"duplicate", Convolve::Duplicate, Blur::Duplicate},
       {"wrap", Convolve::Wrap, Blur::Wrap},
   };
+  const RcString keyword = parser::KeywordText(value);
   for (const auto& entry : entries) {
-    if (entry.keyword == value) {
+    if (keyword == entry.keyword) {
       return SetSeparatedField<FEConvolveMatrixComponent>(
                  registry, entity, &AnimatedFEConvolveMatrixComponent::edgeMode, entry.convolve) ||
              SetSeparatedField<FEGaussianBlurComponent, AnimatedFEGaussianBlurComponent>(
@@ -1132,27 +1153,19 @@ UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std:
          ApplyPathCalibration(registry, entity, name, value);
 }
 
-bool IsValidNonNegativePair(const Vector2d& pair) {
-  return std::isfinite(pair.x) && std::isfinite(pair.y) && pair.x >= 0.0 && pair.y >= 0.0;
-}
-
 bool ApplyStdDeviation(Registry& registry, Entity entity, std::string_view name,
                        std::string_view value) {
   if (name != "stdDeviation") {
     return false;
   }
-  const auto parsed = parser::Number2dParser::Parse(value);
-  if (!parsed.hasResult() || parsed.result().consumedChars != value.size()) {
-    return true;
-  }
-  const Vector2d deviation(parsed.result().numberX, parsed.result().numberY);
-  if (!IsValidNonNegativePair(deviation)) {
+  const std::optional<Vector2d> deviation = AnimationNumberPair(value);
+  if (!deviation) {
     return true;
   }
   if (!SetSeparatedField<FEGaussianBlurComponent>(
-          registry, entity, &AnimatedFEGaussianBlurComponent::stdDeviation, deviation)) {
+          registry, entity, &AnimatedFEGaussianBlurComponent::stdDeviation, *deviation)) {
     (void)SetSeparatedField<FEDropShadowComponent>(
-        registry, entity, &AnimatedFEDropShadowComponent::stdDeviation, deviation);
+        registry, entity, &AnimatedFEDropShadowComponent::stdDeviation, *deviation);
   }
   return true;
 }

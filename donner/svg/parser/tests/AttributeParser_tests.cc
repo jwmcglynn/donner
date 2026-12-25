@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <limits>
 #include <optional>
 #include <string>
@@ -814,6 +815,41 @@ TEST(AttributeParserTest, CssTokensInAttributeEdits) {
   EXPECT_THAT(linear.getAttribute("x1"), testing::Optional(ToStringIs("/**/7px")));
   EXPECT_THAT(linear.getAttribute("gradientUnits"),
               testing::Optional(ToStringIs("userSpace\\4fnUse/**/")));
+}
+
+/// @test Filter attributes read comments, escapes and white space like the other attributes with a
+/// CSS grammar.
+TEST(AttributeParserTest, CssTokensInFilterAttributes) {
+  SVGDocument document = ParseSVGExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <filter id="filter" filterUnits="/**/userSpaceOnUse" primitiveUnits="\6f bjectBoundingBox"
+              color-interpolation-filters="sRGB/**/">
+        <feGaussianBlur id="blur" stdDeviation=" 2/**/3 " edgeMode="wr\61p/**/"/>
+        <feGaussianBlur id="invalid" stdDeviation="2/**/3/**/4" edgeMode="wr/**/ap"/>
+        <feComposite id="composite" operator="\61rithmetic" k1="/**/1" k2="2/* open"/>
+        <feBlend id="blend" mode="/* a */ screen "/>
+        <feOffset id="offset" dx="/**/3" dy=" 4 "/>
+      </filter>
+    </svg>)");
+
+  const auto& filter = QueryComponent<components::FilterComponent>(document, "#filter");
+  EXPECT_THAT(filter.filterUnits, testing::Optional(FilterUnits::UserSpaceOnUse));
+  EXPECT_THAT(filter.primitiveUnits, testing::Optional(PrimitiveUnits::ObjectBoundingBox));
+  EXPECT_THAT(filter.colorInterpolationFilters, testing::Optional(ColorInterpolationFilters::SRGB));
+  const auto& blur = QueryComponent<components::FEGaussianBlurComponent>(document, "#blur");
+  EXPECT_THAT((std::array{blur.stdDeviationX, blur.stdDeviationY}), testing::ElementsAre(2, 3));
+  EXPECT_THAT(blur.edgeMode, testing::Eq(FilterEdgeMode::Wrap));
+  const auto& invalid = QueryComponent<components::FEGaussianBlurComponent>(document, "#invalid");
+  EXPECT_THAT((std::array{invalid.stdDeviationX, invalid.stdDeviationY}),
+              testing::ElementsAre(0, 0));
+  EXPECT_THAT(invalid.edgeMode, testing::Eq(FilterEdgeMode::None));
+  const auto& composite = QueryComponent<components::FECompositeComponent>(document, "#composite");
+  EXPECT_THAT(composite.op, testing::Eq(CompositeOperator::Arithmetic));
+  EXPECT_THAT((std::array{composite.k1, composite.k2}), testing::ElementsAre(1, 2));
+  EXPECT_THAT(QueryComponent<components::FEBlendComponent>(document, "#blend").mode,
+              testing::Eq(MixBlendMode::Screen));
+  const auto& offset = QueryComponent<components::FEOffsetComponent>(document, "#offset");
+  EXPECT_THAT((std::array{offset.dx, offset.dy}), testing::ElementsAre(3, 4));
 }
 
 /// @test Vertical tab is not CSS white space. XML text cannot hold one, so it only arrives in a

@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGComponentTransferFunctionElement.h"
 
 namespace donner::svg {
 
@@ -58,12 +58,12 @@ namespace donner::svg {
 /**
  * DOM object for a \ref xml_feFuncR element.
  */
-class SVGFEFuncRElement : public SVGElement {
+class SVGFEFuncRElement : public SVGComponentTransferFunctionElement {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEFuncRElement wrapper from an entity.
-  explicit SVGFEFuncRElement(EntityHandle handle) : SVGElement(handle) {}
+  explicit SVGFEFuncRElement(EntityHandle handle) : SVGComponentTransferFunctionElement(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFEFuncRElement CreateOn(EntityHandle handle);

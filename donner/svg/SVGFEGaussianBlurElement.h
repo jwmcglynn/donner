@@ -2,6 +2,7 @@
 /// @file
 
 #include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/FilterEdgeMode.h"
 
 namespace donner::svg {
 
@@ -127,6 +128,21 @@ public:
    * @param valueY Y-axis value of stdDeviation.
    */
   void setStdDeviation(double valueX, double valueY);
+
+  /**
+   * Get how the blur extends its input past the edges, the authored value of the `edgeMode`
+   * attribute. Returns the initial value, \ref FilterEdgeMode::None, if the attribute is missing or
+   * is not one of the keywords.
+   */
+  FilterEdgeMode edgeMode() const;
+
+  /**
+   * Set how the blur extends its input past the edges. This writes the `edgeMode` attribute, and
+   * does not edit the document's source text.
+   *
+   * @param value Edge mode.
+   */
+  void setEdgeMode(FilterEdgeMode value);
 };
 
 }  // namespace donner::svg

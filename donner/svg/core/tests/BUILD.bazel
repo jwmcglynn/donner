@@ -25,6 +25,7 @@ donner_cc_test(
         "DominantBaseline_tests.cc",
         "Event_tests.cc",
         "FillRule_tests.cc",
+        "FilterEnums_tests.cc",
         "Isolation_tests.cc",
         "LengthAdjust_tests.cc",
         "MarkerOrient_tests.cc",

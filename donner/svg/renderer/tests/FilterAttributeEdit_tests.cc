@@ -14,9 +14,13 @@
 #include <vector>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGComponentTransferFunctionElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGFEBlendElement.h"
+#include "donner/svg/SVGFEColorMatrixElement.h"
 #include "donner/svg/SVGFECompositeElement.h"
+#include "donner/svg/SVGFEDropShadowElement.h"
+#include "donner/svg/SVGFEGaussianBlurElement.h"
 #include "donner/svg/SVGFEMergeNodeElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFilterElement.h"
@@ -656,12 +660,84 @@ std::vector<SetterCase> SetterCases() {
   };
 }
 
+std::vector<SetterCase> ColorAndShadowSetterCases() {
+  const auto shadow = [](std::string_view attributes) {
+    return FilterOf("<feDropShadow id='p' flood-color='blue' " + std::string(attributes) + "/>");
+  };
+  const auto blur = [](std::string_view attributes) {
+    return "<filter id='f' filterUnits='userSpaceOnUse' x='4' y='4' width='8' height='8' "
+           "color-interpolation-filters='sRGB'><feOffset dx='2'/><feGaussianBlur id='p' "
+           "stdDeviation='2' " +
+           std::string(attributes) + "/></filter>";
+  };
+  const auto transfer = [](std::string_view attributes) {
+    return FilterOf("<feComponentTransfer><feFuncR id='p' " + std::string(attributes) +
+                    "/></feComponentTransfer>");
+  };
+  using Matrix = SVGFEColorMatrixElement;
+  using Shadow = SVGFEDropShadowElement;
+  using Function = SVGComponentTransferFunctionElement;
+  return {
+      {"matrix-type", FilterOf("<feColorMatrix id='p' type='saturate' values='.5'/>"),
+       [](SVGElement& p) { p.cast<Matrix>().setMatrixType(ColorMatrixType::HueRotate); },
+       FilterOf("<feColorMatrix type='hueRotate' values='.5'/>")},
+      {"matrix-values", FilterOf("<feColorMatrix id='p' type='hueRotate' values='10'/>"),
+       [](SVGElement& p) { p.cast<Matrix>().setValues({120.0}); },
+       FilterOf("<feColorMatrix type='hueRotate' values='120'/>")},
+      {"shadow-dx", shadow(""), [](SVGElement& p) { p.cast<Shadow>().setDx(-3.0); },
+       shadow("dx='-3'")},
+      {"shadow-dy", shadow(""), [](SVGElement& p) { p.cast<Shadow>().setDy(-3.0); },
+       shadow("dy='-3'")},
+      {"shadow-std-deviation", shadow(""),
+       [](SVGElement& p) { p.cast<Shadow>().setStdDeviation(0.5, 3.0); },
+       shadow("stdDeviation='.5 3'")},
+      {"blur-edge-mode", blur(""),
+       [](SVGElement& p) {
+         p.cast<SVGFEGaussianBlurElement>().setEdgeMode(FilterEdgeMode::Duplicate);
+       },
+       blur("edgeMode='duplicate'")},
+      {"function-type", transfer("slope='.25' amplitude='.75'"),
+       [](SVGElement& p) { p.cast<Function>().setFunctionType(TransferFunctionType::Gamma); },
+       transfer("type='gamma' slope='.25' amplitude='.75'")},
+      {"function-table-values", transfer("type='table' tableValues='0 1'"),
+       [](SVGElement& p) { p.cast<Function>().setTableValues({1.0, 0.0}); },
+       transfer("type='table' tableValues='1 0'")},
+      {"function-slope", transfer("type='linear'"),
+       [](SVGElement& p) { p.cast<Function>().setSlope(0.5); },
+       transfer("type='linear' slope='.5'")},
+      {"function-intercept", transfer("type='linear'"),
+       [](SVGElement& p) { p.cast<Function>().setIntercept(0.25); },
+       transfer("type='linear' intercept='.25'")},
+      {"function-amplitude", transfer("type='gamma'"),
+       [](SVGElement& p) { p.cast<Function>().setAmplitude(0.5); },
+       transfer("type='gamma' amplitude='.5'")},
+      {"function-exponent", transfer("type='gamma'"),
+       [](SVGElement& p) { p.cast<Function>().setExponent(2.0); },
+       transfer("type='gamma' exponent='2'")},
+      {"function-offset", transfer("type='gamma'"),
+       [](SVGElement& p) { p.cast<Function>().setOffset(0.25); },
+       transfer("type='gamma' offset='.25'")},
+  };
+}
+
+std::string SetterCaseName(const testing::TestParamInfo<SetterCase>& info) {
+  std::string name = info.param.name;
+  std::replace(name.begin(), name.end(), '-', '_');
+  return name;
+}
+
 INSTANTIATE_TEST_SUITE_P(Setters, FilterTypedSetterTest, testing::ValuesIn(SetterCases()),
-                         [](const testing::TestParamInfo<SetterCase>& info) {
-                           std::string name = info.param.name;
-                           std::replace(name.begin(), name.end(), '-', '_');
-                           return name;
-                         });
+                         SetterCaseName);
+INSTANTIATE_TEST_SUITE_P(ColorAndShadowSetters, FilterTypedSetterTest,
+                         testing::ValuesIn(ColorAndShadowSetterCases()), SetterCaseName);
+
+/// Expects the current frame of \p document to match a document filtered by \p filter.
+void ExpectRendersLike(SVGDocument& document, std::string_view filter, std::string_view label) {
+  SVGDocument expected = FilteredDocument(filter);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                       RenderDocumentWithActiveBackend(expected), label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
 
 /// While an animation presents other values, the typed getters return the authored ones, and the
 /// typed setters change the authored ones without ending the animation.
@@ -671,11 +747,8 @@ TEST(FilterTypedAccessorAnimation, AccessorsUseAuthoredValues) {
                      "<animate attributeName='k2' from='1' to='0' dur='2s'/>"
                      "<set attributeName='in' to='blue' dur='2s'/>"
                      "<set attributeName='operator' to='arithmetic' dur='2s'/></feComposite>"));
-  const auto expectRenders = [&](std::string_view composite, const std::string& name) {
-    SVGDocument expected = FilteredDocument(FloodsFilterOf(composite));
-    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
-                                         RenderDocumentWithActiveBackend(expected), name,
-                                         editor::tests::PixelmatchIdentityParams());
+  const auto expectRenders = [&document](std::string_view composite, std::string_view label) {
+    ExpectRendersLike(document, FloodsFilterOf(composite), label);
   };
   constexpr std::string_view kAnimated =
       "<feComposite in='blue' in2='blue' operator='arithmetic' k2='.5'/>";
@@ -695,6 +768,28 @@ TEST(FilterTypedAccessorAnimation, AccessorsUseAuthoredValues) {
   document.setTime(3.0);
   expectRenders("<feComposite in='SourceGraphic' in2='blue' operator='arithmetic' k2='.75'/>",
                 "typed-setters-after-animation");
+}
+
+/// The same for an attribute with a list of numbers and one with a keyword.
+TEST(FilterTypedAccessorAnimation, ListAccessorsUseAuthoredValues) {
+  SVGDocument document = FilteredDocument(
+      FilterOf("<feColorMatrix id='p' type='saturate' values='1'>"
+               "<animate attributeName='values' from='0' to='180' dur='2s'/>"
+               "<set attributeName='type' to='hueRotate' dur='2s'/></feColorMatrix>"));
+  const std::string animated = FilterOf("<feColorMatrix type='hueRotate' values='90'/>");
+  document.setTime(1.0);
+  ExpectRendersLike(document, animated, "typed-list-accessors-animated");
+
+  SVGFEColorMatrixElement matrix = document.querySelector("#p")->cast<SVGFEColorMatrixElement>();
+  EXPECT_THAT(matrix.matrixType(), testing::Eq(ColorMatrixType::Saturate));
+  EXPECT_THAT(matrix.values(), testing::ElementsAre(1.0));
+
+  matrix.setValues({0.25});
+  ExpectRendersLike(document, animated, "typed-list-setter-during-animation");
+
+  document.setTime(3.0);
+  ExpectRendersLike(document, FilterOf("<feColorMatrix type='saturate' values='.25'/>"),
+                    "typed-list-setter-after-animation");
 }
 
 }  // namespace

@@ -36,6 +36,8 @@ settings, or `href` rather than from an input image.
 
 - \subpage xml_feColorMatrix (\ref donner::svg::SVGFEColorMatrixElement "SVGFEColorMatrixElement")
 - \subpage xml_feComponentTransfer (\ref donner::svg::SVGFEComponentTransferElement "SVGFEComponentTransferElement")
+  - The four transfer functions share their accessors through
+    \ref donner::svg::SVGComponentTransferFunctionElement "SVGComponentTransferFunctionElement"
   - \subpage xml_feFuncR (\ref donner::svg::SVGFEFuncRElement "SVGFEFuncRElement")
   - \subpage xml_feFuncG (\ref donner::svg::SVGFEFuncGElement "SVGFEFuncGElement")
   - \subpage xml_feFuncB (\ref donner::svg::SVGFEFuncBElement "SVGFEFuncBElement")

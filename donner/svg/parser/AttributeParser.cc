@@ -38,6 +38,7 @@
 #include "donner/svg/components/animation/AnimateValueComponent.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
+#include "donner/svg/components/filter/FilterAttributeParser.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
@@ -362,6 +363,22 @@ bool ParseFilterPrimitiveAttributes(SVGElement& element, const XMLQualifiedNameR
     return true;
   }
   return false;
+}
+
+/**
+ * Parses an attribute that is specific to one kind of filter element into its \p Component.
+ *
+ * @param element The filter element, which must have a \p Component.
+ * @param name The attribute name.
+ * @param value The attribute value.
+ * @return True if the element has its own meaning for the attribute.
+ */
+template <typename Component>
+bool ParseFilterElementAttribute(SVGElement& element, const XMLQualifiedNameRef& name,
+                                 std::string_view value) {
+  return name.namespacePrefix.empty() &&
+         components::ParseFilterAttribute(element.entityHandle().get<Component>(), name.name,
+                                          value);
 }
 
 /**
@@ -705,9 +722,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(SVGParserContext
   } else if (name == XMLQualifiedNameRef("filterUnits")) {
     auto& filter = element.entityHandle().get<components::FilterComponent>();
     filter.filterUnits.reset();
-    if (value == "userSpaceOnUse") {
+    if (IsKeyword(value, "userSpaceOnUse")) {
       filter.filterUnits = FilterUnits::UserSpaceOnUse;
-    } else if (value == "objectBoundingBox") {
+    } else if (IsKeyword(value, "objectBoundingBox")) {
       filter.filterUnits = FilterUnits::ObjectBoundingBox;
     } else if (!value.empty()) {
       ParseDiagnostic err;
@@ -717,9 +734,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(SVGParserContext
   } else if (name == XMLQualifiedNameRef("primitiveUnits")) {
     auto& filter = element.entityHandle().get<components::FilterComponent>();
     filter.primitiveUnits.reset();
-    if (value == "userSpaceOnUse") {
+    if (IsKeyword(value, "userSpaceOnUse")) {
       filter.primitiveUnits = PrimitiveUnits::UserSpaceOnUse;
-    } else if (value == "objectBoundingBox") {
+    } else if (IsKeyword(value, "objectBoundingBox")) {
       filter.primitiveUnits = PrimitiveUnits::ObjectBoundingBox;
     } else if (!value.empty()) {
       ParseDiagnostic err;
@@ -729,9 +746,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(SVGParserContext
   } else if (name == XMLQualifiedNameRef("color-interpolation-filters")) {
     auto& filter = element.entityHandle().get<components::FilterComponent>();
     filter.colorInterpolationFilters.reset();
-    if (value == "sRGB") {
+    if (IsKeyword(value, "sRGB")) {
       filter.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
-    } else if (value == "linearRGB") {
+    } else if (IsKeyword(value, "linearRGB")) {
       filter.colorInterpolationFilters = ColorInterpolationFilters::LinearRGB;
     }
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
@@ -760,11 +777,12 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEGaussianBlurElement>(
   } else if (name == XMLQualifiedNameRef("stdDeviation")) {
     const components::FEGaussianBlurComponent defaults;
     element.setStdDeviation(defaults.stdDeviationX, defaults.stdDeviationY);
-    const auto maybeNumber2d = Number2dParser::Parse(value);
+    const CssAttributeText attribute(value);
+    const std::string_view source = StringUtils::TrimCssWhitespace(attribute.text());
+    const auto maybeNumber2d = Number2dParser::Parse(source);
     if (maybeNumber2d.hasResult()) {
       const Number2dParser::Result number2d = maybeNumber2d.result();
-      // TODO: Does this handle whitespace at the end of the string?
-      if (number2d.consumedChars == value.size()) {
+      if (number2d.consumedChars == source.size()) {
         element.setStdDeviation(number2d.numberX, number2d.numberY);
       } else {
         ParseDiagnostic err;
@@ -776,16 +794,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEGaussianBlurElement>(
       err.reason = "Invalid stdDeviation value '" + std::string(value) + "'";
       context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
     }
-  } else if (name == XMLQualifiedNameRef("edgeMode")) {
-    auto& comp = element.entityHandle().get<components::FEGaussianBlurComponent>();
-    comp.edgeMode = components::FEGaussianBlurComponent().edgeMode;
-    if (value == "none") {
-      comp.edgeMode = components::FEGaussianBlurComponent::EdgeMode::None;
-    } else if (value == "duplicate") {
-      comp.edgeMode = components::FEGaussianBlurComponent::EdgeMode::Duplicate;
-    } else if (value == "wrap") {
-      comp.edgeMode = components::FEGaussianBlurComponent::EdgeMode::Wrap;
-    }
+  } else if (ParseFilterElementAttribute<components::FEGaussianBlurComponent>(element, name,
+                                                                              value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -827,89 +838,15 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEComponentTransferElement>(
   return std::nullopt;
 }
 
-namespace {
-
-/// Parse the shared attributes for feFuncR/G/B/A elements.
-bool ParseFuncAttributes(components::FEFuncComponent& comp, const XMLQualifiedNameRef& name,
-                         std::string_view value) {
-  const components::FEFuncComponent defaults(comp.channel);
-  if (name == XMLQualifiedNameRef("type")) {
-    comp.type = defaults.type;
-    if (value == "identity") {
-      comp.type = components::FEFuncComponent::FuncType::Identity;
-    } else if (value == "table") {
-      comp.type = components::FEFuncComponent::FuncType::Table;
-    } else if (value == "discrete") {
-      comp.type = components::FEFuncComponent::FuncType::Discrete;
-    } else if (value == "linear") {
-      comp.type = components::FEFuncComponent::FuncType::Linear;
-    } else if (value == "gamma") {
-      comp.type = components::FEFuncComponent::FuncType::Gamma;
-    }
-  } else if (name == XMLQualifiedNameRef("tableValues")) {
-    std::vector<double> parsedValues;
-    std::string_view remaining = value;
-    bool valid = true;
-    while (!remaining.empty()) {
-      while (!remaining.empty() &&
-             (remaining.front() == ' ' || remaining.front() == ',' || remaining.front() == '\t' ||
-              remaining.front() == '\n' || remaining.front() == '\r')) {
-        remaining.remove_prefix(1);
-      }
-      if (remaining.empty()) {
-        break;
-      }
-      const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
-      if (maybeNumber.hasResult()) {
-        parsedValues.push_back(maybeNumber.result().number);
-        remaining.remove_prefix(maybeNumber.result().consumedChars);
-      } else {
-        valid = false;
-        break;
-      }
-    }
-    while (!remaining.empty() &&
-           (remaining.front() == ' ' || remaining.front() == ',' || remaining.front() == '\t' ||
-            remaining.front() == '\n' || remaining.front() == '\r')) {
-      remaining.remove_prefix(1);
-    }
-    if (!remaining.empty()) {
-      valid = false;
-    }
-
-    if (valid) {
-      comp.tableValues = std::move(parsedValues);
-    } else {
-      comp.tableValues.clear();
-    }
-  } else if (name == XMLQualifiedNameRef("slope")) {
-    comp.slope = ParseNumberNoSuffix(value).value_or(defaults.slope);
-  } else if (name == XMLQualifiedNameRef("intercept")) {
-    comp.intercept = ParseNumberNoSuffix(value).value_or(defaults.intercept);
-  } else if (name == XMLQualifiedNameRef("amplitude")) {
-    comp.amplitude = ParseNumberNoSuffix(value).value_or(defaults.amplitude);
-  } else if (name == XMLQualifiedNameRef("exponent")) {
-    comp.exponent = ParseNumberNoSuffix(value).value_or(defaults.exponent);
-  } else if (name == XMLQualifiedNameRef("offset")) {
-    comp.offset = ParseNumberNoSuffix(value).value_or(defaults.offset);
-  } else {
-    return false;
-  }
-  return true;
-}
-
-}  // namespace
-
 template <>
 std::optional<ParseDiagnostic> ParseAttribute<SVGFEFuncRElement>(SVGParserContext& context,
                                                                  SVGFEFuncRElement element,
                                                                  const XMLQualifiedNameRef& name,
                                                                  std::string_view value) {
-  auto& comp = element.entityHandle().get<components::FEFuncComponent>();
-  if (!ParseFuncAttributes(comp, name, value)) {
-    return ParseCommonAttribute(context, element, name, value);
+  if (ParseFilterElementAttribute<components::FEFuncComponent>(element, name, value)) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return ParseCommonAttribute(context, element, name, value);
 }
 
 template <>
@@ -917,11 +854,10 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEFuncGElement>(SVGParserContex
                                                                  SVGFEFuncGElement element,
                                                                  const XMLQualifiedNameRef& name,
                                                                  std::string_view value) {
-  auto& comp = element.entityHandle().get<components::FEFuncComponent>();
-  if (!ParseFuncAttributes(comp, name, value)) {
-    return ParseCommonAttribute(context, element, name, value);
+  if (ParseFilterElementAttribute<components::FEFuncComponent>(element, name, value)) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return ParseCommonAttribute(context, element, name, value);
 }
 
 template <>
@@ -929,11 +865,10 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEFuncBElement>(SVGParserContex
                                                                  SVGFEFuncBElement element,
                                                                  const XMLQualifiedNameRef& name,
                                                                  std::string_view value) {
-  auto& comp = element.entityHandle().get<components::FEFuncComponent>();
-  if (!ParseFuncAttributes(comp, name, value)) {
-    return ParseCommonAttribute(context, element, name, value);
+  if (ParseFilterElementAttribute<components::FEFuncComponent>(element, name, value)) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return ParseCommonAttribute(context, element, name, value);
 }
 
 template <>
@@ -941,11 +876,10 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEFuncAElement>(SVGParserContex
                                                                  SVGFEFuncAElement element,
                                                                  const XMLQualifiedNameRef& name,
                                                                  std::string_view value) {
-  auto& comp = element.entityHandle().get<components::FEFuncComponent>();
-  if (!ParseFuncAttributes(comp, name, value)) {
-    return ParseCommonAttribute(context, element, name, value);
+  if (ParseFilterElementAttribute<components::FEFuncComponent>(element, name, value)) {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return ParseCommonAttribute(context, element, name, value);
 }
 
 template <>
@@ -956,41 +890,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEColorMatrixElement>(
     return std::nullopt;
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
-  } else if (name == XMLQualifiedNameRef("type")) {
-    auto& comp = element.entityHandle().get<components::FEColorMatrixComponent>();
-    comp.type = components::FEColorMatrixComponent().type;
-    if (value == "matrix") {
-      comp.type = components::FEColorMatrixComponent::Type::Matrix;
-    } else if (value == "saturate") {
-      comp.type = components::FEColorMatrixComponent::Type::Saturate;
-    } else if (value == "hueRotate") {
-      comp.type = components::FEColorMatrixComponent::Type::HueRotate;
-    } else if (value == "luminanceToAlpha") {
-      comp.type = components::FEColorMatrixComponent::Type::LuminanceToAlpha;
-    }
-  } else if (name == XMLQualifiedNameRef("values")) {
-    auto& comp = element.entityHandle().get<components::FEColorMatrixComponent>();
-    comp.values.clear();
-    // Parse space/comma-separated list of numbers.
-    std::string_view remaining = value;
-    while (!remaining.empty()) {
-      // Skip whitespace and commas.
-      while (!remaining.empty() &&
-             (remaining.front() == ' ' || remaining.front() == ',' || remaining.front() == '\t' ||
-              remaining.front() == '\n' || remaining.front() == '\r')) {
-        remaining.remove_prefix(1);
-      }
-      if (remaining.empty()) {
-        break;
-      }
-      const auto maybeNumber = donner::parser::NumberParser::Parse(remaining);
-      if (maybeNumber.hasResult()) {
-        comp.values.push_back(maybeNumber.result().number);
-        remaining.remove_prefix(maybeNumber.result().consumedChars);
-      } else {
-        break;
-      }
-    }
+  } else if (ParseFilterElementAttribute<components::FEColorMatrixComponent>(element, name,
+                                                                             value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1011,16 +913,16 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFECompositeElement>(
         components::FECompositeComponent::OperatorFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("k1")) {
     element.entityHandle().get<components::FECompositeComponent>().k1 =
-        ParseNumberNoSuffix(value).value_or(components::FECompositeComponent().k1);
+        components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k1);
   } else if (name == XMLQualifiedNameRef("k2")) {
     element.entityHandle().get<components::FECompositeComponent>().k2 =
-        ParseNumberNoSuffix(value).value_or(components::FECompositeComponent().k2);
+        components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k2);
   } else if (name == XMLQualifiedNameRef("k3")) {
     element.entityHandle().get<components::FECompositeComponent>().k3 =
-        ParseNumberNoSuffix(value).value_or(components::FECompositeComponent().k3);
+        components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k3);
   } else if (name == XMLQualifiedNameRef("k4")) {
     element.entityHandle().get<components::FECompositeComponent>().k4 =
-        ParseNumberNoSuffix(value).value_or(components::FECompositeComponent().k4);
+        components::ParseFilterNumber(value).value_or(components::FECompositeComponent().k4);
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1036,33 +938,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEDropShadowElement>(
     return std::nullopt;
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
-  }
-
-  auto& comp = element.entityHandle().get<components::FEDropShadowComponent>();
-  const components::FEDropShadowComponent defaults;
-  if (name == XMLQualifiedNameRef("dx")) {
-    comp.dx = ParseNumberNoSuffix(value).value_or(defaults.dx);
-  } else if (name == XMLQualifiedNameRef("dy")) {
-    comp.dy = ParseNumberNoSuffix(value).value_or(defaults.dy);
-  } else if (name == XMLQualifiedNameRef("stdDeviation")) {
-    comp.stdDeviationX = defaults.stdDeviationX;
-    comp.stdDeviationY = defaults.stdDeviationY;
-    // Parse one or two numbers: "sigmaX" or "sigmaX sigmaY".
-    const auto firstNumber = donner::parser::NumberParser::Parse(value);
-    if (firstNumber.hasResult()) {
-      comp.stdDeviationX = firstNumber.result().number;
-      comp.stdDeviationY = firstNumber.result().number;
-      std::string_view remaining = value.substr(firstNumber.result().consumedChars);
-      while (!remaining.empty() && (remaining.front() == ' ' || remaining.front() == ',')) {
-        remaining.remove_prefix(1);
-      }
-      if (!remaining.empty()) {
-        const auto secondNumber = donner::parser::NumberParser::Parse(remaining);
-        if (secondNumber.hasResult()) {
-          comp.stdDeviationY = secondNumber.result().number;
-        }
-      }
-    }
+  } else if (ParseFilterElementAttribute<components::FEDropShadowComponent>(element, name, value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1533,11 +1410,11 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEOffsetElement>(SVGParserConte
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("dx")) {
-    element.setOffset(ParseNumberNoSuffix(value).value_or(components::FEOffsetComponent().dx),
-                      element.dy());
+    const std::optional<double> dx = components::ParseFilterNumber(value);
+    element.setOffset(dx.value_or(components::FEOffsetComponent().dx), element.dy());
   } else if (name == XMLQualifiedNameRef("dy")) {
-    element.setOffset(element.dx(),
-                      ParseNumberNoSuffix(value).value_or(components::FEOffsetComponent().dy));
+    const std::optional<double> dy = components::ParseFilterNumber(value);
+    element.setOffset(element.dx(), dy.value_or(components::FEOffsetComponent().dy));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }

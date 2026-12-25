@@ -27,8 +27,11 @@
 #include "donner/svg/components/animation/ContextualLengthRecipe.h"
 #include "donner/svg/components/filter/FilterUnits.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
+#include "donner/svg/core/ColorMatrixType.h"
+#include "donner/svg/core/FilterEdgeMode.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/core/TransferFunctionType.h"
 
 namespace donner::svg {
 class RendererTextureSnapshot;
@@ -214,11 +217,7 @@ namespace filter_primitive {
 /// Parameters for \c feGaussianBlur.
 struct GaussianBlur {
   /// Edge handling mode.
-  enum class EdgeMode : std::uint8_t {
-    None,       ///< Treat out-of-bounds pixels as transparent black.
-    Duplicate,  ///< Clamp to nearest edge pixel.
-    Wrap,       ///< Wrap around (modular arithmetic).
-  };
+  using EdgeMode = FilterEdgeMode;
 
   double stdDeviationX = 0.0;          ///< Standard deviation in X.
   double stdDeviationY = 0.0;          ///< Standard deviation in Y.
@@ -285,12 +284,7 @@ struct Composite {
 /// Parameters for \c feColorMatrix.
 struct ColorMatrix {
   /// Matrix type.
-  enum class Type : std::uint8_t {
-    Matrix,            ///< 5x4 color matrix (20 values).
-    Saturate,          ///< Single value 0..1.
-    HueRotate,         ///< Angle in degrees.
-    LuminanceToAlpha,  ///< No values.
-  };
+  using Type = ColorMatrixType;
 
   Type type = Type::Matrix;    ///< Matrix type.
   std::vector<double> values;  ///< Matrix values (interpretation depends on type).
@@ -312,13 +306,7 @@ struct DropShadow {
 /// Parameters for \c feComponentTransfer.
 struct ComponentTransfer {
   /// Transfer function type.
-  enum class FuncType : std::uint8_t {
-    Identity,
-    Table,
-    Discrete,
-    Linear,
-    Gamma,
-  };
+  using FuncType = TransferFunctionType;
 
   /// A single channel's transfer function.
   struct Func {
