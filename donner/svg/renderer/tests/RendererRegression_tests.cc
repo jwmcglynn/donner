@@ -10587,7 +10587,7 @@ struct ConditionalResourceCase {
   std::string expected;
 };
 
-// SVG 2 section 5.7.1: conditional processing attributes have no effect on never-rendered elements,
+// SVG 2 section 5.6.1: conditional processing attributes have no effect on never-rendered elements,
 // but decide whether the children of such an element contribute.
 TEST_F(RendererRegressionTests, ConditionalProcessingOfReferencedResources) {
   const auto pattern = [](std::string_view attribute) {
