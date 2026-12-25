@@ -24,6 +24,7 @@
 #include "donner/svg/components/animation/AnimationNumericAttributes.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
+#include "donner/svg/components/filter/FilterAttributeParser.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -43,7 +44,6 @@
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
-#include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
 #include "donner/svg/parser/ViewBoxParser.h"
@@ -476,14 +476,8 @@ UTILS_NOINLINE bool ApplyFilterList(Registry& registry, Entity entity, std::stri
 
 /// Parse an animated attribute of one or two numbers, which must not be negative.
 std::optional<Vector2d> AnimationNumberPair(std::string_view value) {
-  const parser::CssAttributeText attribute(value);
-  value = StringUtils::TrimCssWhitespace(attribute.text());
-  const auto parsed = parser::Number2dParser::Parse(value);
-  if (parsed.hasError() || parsed.result().consumedChars != value.size()) {
-    return std::nullopt;
-  }
-  const Vector2d pair(parsed.result().numberX, parsed.result().numberY);
-  if (!std::isfinite(pair.x) || !std::isfinite(pair.y) || pair.x < 0 || pair.y < 0) {
+  const std::optional<Vector2d> pair = ParseFilterNumberPair(value);
+  if (!pair || !std::isfinite(pair->x) || !std::isfinite(pair->y) || pair->x < 0 || pair->y < 0) {
     return std::nullopt;
   }
   return pair;

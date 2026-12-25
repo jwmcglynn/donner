@@ -472,5 +472,49 @@ TEST(RendererAnimationFilter, WrongValueCountInColorMatrixAndConvolveMatrixPasse
   }
 }
 
+TEST(RendererAnimationFilter, CommaSeparatedNumberPairLastValueAndSetMatchAuthored) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  struct Case {
+    const char* name;
+    const char* base;
+    const char* attribute;
+    const char* fromValue;
+    const char* toValue;
+    const char* expected;
+  };
+  for (const auto& item : {
+           Case{"radius", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius", "2",
+                "1,3", "<feMorphology operator='dilate' radius='1 3'/>"},
+           Case{"baseFrequency", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency",
+                "0.2", "0.1,0.3", "<feTurbulence baseFrequency='0.1 0.3'/>"},
+           Case{"blur_stdDeviation", "<feGaussianBlur id='p' stdDeviation='2'/>", "stdDeviation",
+                "2", "1,3", "<feGaussianBlur stdDeviation='1 3'/>"},
+           Case{"shadow_stdDeviation", "<feDropShadow id='p' dx='1' dy='1' stdDeviation='2'/>",
+                "stdDeviation", "2", "1,3", "<feDropShadow dx='1' dy='1' stdDeviation='1 3'/>"},
+       }) {
+    SCOPED_TRACE(item.name);
+    auto expectedDoc = FilterDocument(item.expected);
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(expectedDoc);
+
+    auto animateDoc =
+        FilterDocument(item.base, std::string("<animate href='#p' attributeName='") +
+                                      item.attribute + "' values='" + item.fromValue + ";" +
+                                      item.toValue + "' dur='10s' fill='freeze'/>");
+    animateDoc.setTime(10.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animateDoc), expected,
+                                         std::string(item.name) + "_frozen_last",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    auto setDoc = FilterDocument(item.base, std::string("<set href='#p' attributeName='") +
+                                                item.attribute + "' to='" + item.toValue + "'/>");
+    setDoc.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(setDoc), expected,
+                                         std::string(item.name) + "_set",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
