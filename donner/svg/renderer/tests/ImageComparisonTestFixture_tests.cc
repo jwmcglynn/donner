@@ -659,5 +659,40 @@ TEST_F(GoldenArtifactTest, CaseScopedFontDirectoryRejectsSymlinkEscape) {
       "Escaping or symlinked case-scoped font directory");
 }
 
+TEST(ImageComparisonTestFixtureFilenameTest,
+     EscapeArtifactFilenameSanitizesDisallowedCharsAndPreservesTail) {
+  EXPECT_EQ(EscapeArtifactFilename(""), "");
+  EXPECT_EQ(EscapeArtifactFilename("dir/sub\\case.png"), "dir_sub_case.png");
+  EXPECT_EQ(EscapeArtifactFilename("normal_case-1.2.png"), "normal_case-1.2.png");
+  EXPECT_EQ(EscapeArtifactFilename(R"(<svg id="s" width="30:10" | * ? >)"
+                                   "\r\n"),
+            "_svg_id__s__width__30_10___________");
+  EXPECT_EQ(EscapeArtifactFilename(std::string_view("\x80\xff", 2)), "__");
+
+  const std::string exact(240, 'a');
+  EXPECT_EQ(EscapeArtifactFilename(exact), exact);
+
+  const std::string overByOne = std::string(237, 'a') + ".png";
+  const std::string truncated = EscapeArtifactFilename(overByOne);
+  EXPECT_EQ(truncated.size(), 240u);
+  EXPECT_THAT(truncated, testing::EndsWith(".png"));
+  EXPECT_EQ(truncated, EscapeArtifactFilename(overByOne));
+
+  const std::string sharedTail = std::string(250, 'x') + ".png";
+  const std::string first = EscapeArtifactFilename("a" + sharedTail);
+  const std::string second = EscapeArtifactFilename("b" + sharedTail);
+  EXPECT_EQ(first.size(), 240u);
+  EXPECT_EQ(second.size(), 240u);
+  EXPECT_THAT(first, testing::EndsWith(".png"));
+  EXPECT_THAT(second, testing::EndsWith(".png"));
+  EXPECT_NE(first, second);
+
+  const std::string firstDisallowed = EscapeArtifactFilename(":" + sharedTail);
+  const std::string secondDisallowed = EscapeArtifactFilename("?" + sharedTail);
+  EXPECT_EQ(firstDisallowed.size(), 240u);
+  EXPECT_EQ(secondDisallowed.size(), 240u);
+  EXPECT_NE(firstDisallowed, secondDisallowed);
+}
+
 }  // namespace
 }  // namespace donner::svg

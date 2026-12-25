@@ -617,6 +617,18 @@ void ExpectBitmapsDiffer(const RendererBitmap& actual, const RendererBitmap& exp
 std::string WriteBitmapToTestOutputs(const RendererBitmap& bitmap, std::string_view label);
 
 /**
+ * @brief Sanitizes a label or path into a single artifact-safe filename component.
+ *
+ * Replaces any byte outside `[A-Za-z0-9._-]` with `_`. Inputs longer than 240 bytes are truncated
+ * to 240 bytes by keeping the trailing 231 sanitized bytes (preserving the distinguishing filename
+ * and extension) prefixed with an 8-hex-digit FNV-1a hash of the original input and `_`.
+ *
+ * @param filename Raw label or path to sanitize.
+ * @return Sanitized filename component of at most 240 bytes.
+ */
+std::string EscapeArtifactFilename(std::string_view filename);
+
+/**
  * @brief The canvas size of one comparison, or why it cannot be determined.
  */
 struct CanvasSizeResult {
