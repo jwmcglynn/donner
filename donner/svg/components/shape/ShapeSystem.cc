@@ -12,7 +12,9 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/SmallVector.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -840,7 +842,43 @@ public:
         targetFromWorld_(targetFromWorld),
         includeStroke_(includeStroke),
         budget_(budget),
-        collector_(collector) {}
+        collector_(collector) {
+    if (const auto* document = root.registry()->ctx().find<SVGDocumentContext>()) {
+      conditionalContext_ = {.userLanguages = document->userLanguages,
+                             .supportedExtensions = document->supportedExtensions};
+    } else {
+      static const std::vector<RcString> kDefaultUserLanguages = {RcString("en")};
+      conditionalContext_ = {.userLanguages = kDefaultUserLanguages};
+    }
+  }
+
+  void run(EntityHandle root) {
+    Registry& registry = *root.registry();
+    SmallVector<Entity, 4> stack;
+    stack.push_back(root.entity());
+    while (!stack.empty()) {
+      const Entity entity = stack[stack.size() - 1];
+      stack.pop_back();
+      const EntityHandle current(registry, entity);
+      if (!visit(current)) {
+        continue;
+      }
+      const EntityHandle light = LightElement(current);
+      const auto* type = light.try_get<ElementTypeComponent>();
+      if (type && type->type() == ElementType::Switch) {
+        const Entity selected = SelectSwitchChild(registry, entity, conditionalContext_);
+        if (selected != entt::null) {
+          stack.push_back(selected);
+        }
+        continue;
+      }
+      const auto& tree = current.get<donner::components::TreeComponent>();
+      for (Entity child = tree.lastChild(); child != entt::null;
+           child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+        stack.push_back(child);
+      }
+    }
+  }
 
   bool visit(EntityHandle child) {
     if (failed_ || (budget_ && !budget_->reserve(1))) {
@@ -848,8 +886,7 @@ public:
       return false;
     }
     const EntityHandle light = LightElement(child);
-    const bool isRoot = child.entity() == root_.entity();
-    if (IsNonrenderedForBounds(child, light, isRoot) || IsDisplayNone(child, warningSink_)) {
+    if (shouldSkipForBounds(child, light)) {
       return false;
     }
 
@@ -875,6 +912,18 @@ public:
   bool failed() const { return failed_; }
 
 private:
+  bool shouldSkipForBounds(EntityHandle child, EntityHandle light) {
+    const bool isRoot = child.entity() == root_.entity();
+    if (IsNonrenderedForBounds(child, light, isRoot) || IsDisplayNone(child, warningSink_)) {
+      return true;
+    }
+    if (isRoot) {
+      return false;
+    }
+    const auto* conditional = light.try_get<ConditionalProcessingComponent>();
+    return conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext_);
+  }
+
   /// Add a box already in the target space.
   void add(const Box2d& bounds) {
     if (collector_) {
@@ -1125,6 +1174,7 @@ private:
   bool includeStroke_;
   CircleClipGeometryBudget* budget_;
   const BoundsGeometryCollector* collector_;
+  ConditionalProcessingContext conditionalContext_;
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();
   std::optional<Box2d> bounds_;
   bool failed_ = false;
@@ -1258,8 +1308,7 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
   std::vector<BoundsGeometryPiece>& pieces = collector.pieces;
   const std::size_t firstPiece = pieces.size();
   ReferenceBoundsAccumulator accumulator(*this, handle, spaceFromWorld, false, nullptr, &collector);
-  donner::components::ForAllChildrenRecursivePruned(
-      handle, [&accumulator](EntityHandle child) { return accumulator.visit(child); });
+  accumulator.run(handle);
   if (accumulator.failed()) {
     pieces.erase(pieces.begin() + static_cast<std::ptrdiff_t>(firstPiece), pieces.end());
     return false;
@@ -1471,8 +1520,7 @@ std::optional<Box2d> ShapeSystem::getTransformedShapeBounds(EntityHandle handle,
   }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
   ReferenceBoundsAccumulator accumulator(*this, handle, targetFromWorld, includeStroke, budget);
-  donner::components::ForAllChildrenRecursivePruned(
-      handle, [&accumulator](EntityHandle child) { return accumulator.visit(child); });
+  accumulator.run(handle);
   return accumulator.result();
 }
 

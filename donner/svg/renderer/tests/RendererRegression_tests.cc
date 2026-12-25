@@ -13090,5 +13090,70 @@ TEST_F(RendererRegressionTests, RootOverflowDoesNotClipTheInputOfTheRootFilter) 
   }
 }
 
+// Children excluded by conditional processing (`systemLanguage`, `requiredExtensions`, or a
+// non-selected `<switch>` branch) must not inflate a group's object bounding box for
+// `objectBoundingBox` clip paths, masks, or filters.
+TEST_F(RendererRegressionTests, ContainerObjectBoundingBoxExcludesConditionallyHiddenChildren) {
+  struct ConditionalCase {
+    std::string_view name;
+    std::string_view extraMarkup;
+  };
+  constexpr std::array<ConditionalCase, 7> kCases = {{
+      {"none", ""},
+      {"display_none",
+       R"svg(<rect x="30" y="10" width="20" height="20" fill="green" display="none"/>)svg"},
+      {"system_language_unmatched",
+       R"svg(<rect x="30" y="10" width="20" height="20" fill="green" systemLanguage="xx"/>)svg"},
+      {"required_extensions_unknown",
+       R"svg(<rect x="30" y="10" width="20" height="20" fill="green" requiredExtensions="https://example.invalid/ext"/>)svg"},
+      {"group_system_language_unmatched",
+       R"svg(<g systemLanguage="xx"><rect x="30" y="10" width="20" height="20" fill="green"/></g>)svg"},
+      {"switch_unselected_child",
+       R"svg(<switch><rect x="10" y="10" width="0" height="0"/><rect x="30" y="10" width="20" height="20" fill="green"/></switch>)svg"},
+      {"use_system_language_unmatched",
+       R"svg(<defs><rect id="hiddenRef" x="30" y="10" width="20" height="20" fill="green" systemLanguage="xx"/></defs><use href="#hiddenRef"/>)svg"},
+  }};
+
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="10" y="10" width="10" height="20" fill="green"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "obb_conditional_expected_visible");
+
+  struct EffectCase {
+    std::string_view name;
+    std::string_view defs;
+    std::string_view groupAttr;
+  };
+  constexpr std::array<EffectCase, 3> kEffects = {{
+      {"clip",
+       R"svg(<clipPath id="half" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>)svg",
+       R"svg(clip-path="url(#half)")svg"},
+      {"mask",
+       R"svg(<mask id="half" maskContentUnits="objectBoundingBox"><rect width="0.5" height="1" fill="white"/></mask>)svg",
+       R"svg(mask="url(#half)")svg"},
+      {"filter",
+       R"svg(<filter id="half" filterUnits="objectBoundingBox" x="0" y="0" width="0.5" height="1"><feFlood flood-color="green"/></filter>)svg",
+       R"svg(filter="url(#half)")svg"},
+  }};
+
+  for (const auto& effect : kEffects) {
+    for (const auto& testCase : kCases) {
+      SCOPED_TRACE(std::string(effect.name) + "_" + std::string(testCase.name));
+      const std::string svg =
+          std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">)svg") +
+          std::string(effect.defs) + "<g " + std::string(effect.groupAttr) + ">" +
+          R"svg(<rect x="10" y="10" width="20" height="20" fill="green"/>)svg" +
+          std::string(testCase.extraMarkup) + "</g></svg>";
+      const RendererBitmap actual = RenderFullSvgDocument64(svg);
+      editor::tests::CompareBitmapToBitmap(
+          actual, expected,
+          "obb_conditional_" + std::string(effect.name) + "_" + std::string(testCase.name),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

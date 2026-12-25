@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -1095,6 +1096,42 @@ TEST(SVGBoundingBoxTests, NestedUseAndClipPathUseInheritTextStyles) {
   ASSERT_THAT(expectedClipped, IsNonEmptyBox());
   EXPECT_THAT(expectedClipped.width(), testing::Gt(definitionBox.width()));
   EXPECT_THAT(Graphics(document, "#clippedByUse").getBBox(clipped), MatchesBox(expectedClipped));
+}
+
+TEST(SVGBoundingBoxTests, GroupBBoxExcludesConditionallyHiddenChildren) {
+  struct ConditionalCase {
+    std::string_view name;
+    std::string_view extraMarkup;
+  };
+  constexpr std::array<ConditionalCase, 7> kCases = {{
+      {"none", ""},
+      {"display_none",
+       R"svg(<rect x="30" y="10" width="20" height="20" display="none"/>)svg"},
+      {"system_language_unmatched",
+       R"svg(<rect x="30" y="10" width="20" height="20" systemLanguage="xx"/>)svg"},
+      {"required_extensions_unknown",
+       R"svg(<rect x="30" y="10" width="20" height="20" requiredExtensions="https://example.invalid/ext"/>)svg"},
+      {"group_system_language_unmatched",
+       R"svg(<g systemLanguage="xx"><rect x="30" y="10" width="20" height="20"/></g>)svg"},
+      {"switch_unselected_child",
+       R"svg(<switch><rect x="10" y="10" width="0" height="0"/><rect x="30" y="10" width="20" height="20"/></switch>)svg"},
+      {"use_system_language_unmatched",
+       R"svg(<defs><rect id="hiddenRef" x="30" y="10" width="20" height="20" systemLanguage="xx"/></defs><use href="#hiddenRef"/>)svg"},
+  }};
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string svg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">
+          <clipPath id="half" clipPathUnits="objectBoundingBox">
+            <rect width="0.5" height="1"/>
+          </clipPath>
+          <g id="grp" clip-path="url(#half)">
+            <rect x="10" y="10" width="20" height="20" fill="green"/>)svg") +
+        std::string(testCase.extraMarkup) + "</g></svg>";
+    SVGDocument document = ParseDocument(svg);
+    EXPECT_THAT(Graphics(document, "#grp").getBBox(), IsBox(10, 10, 20, 20));
+  }
 }
 
 }  // namespace

@@ -1,9 +1,13 @@
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 
 #include "donner/base/StringUtils.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
 namespace donner::svg::components {
 
@@ -207,6 +211,107 @@ bool EvaluateConditionalProcessing(const ConditionalProcessingComponent& conditi
   static const std::vector<RcString> kDefaultUserLanguages = {RcString("en")};
   return EvaluateConditionalProcessing(
       conditional, ConditionalProcessingContext{.userLanguages = kDefaultUserLanguages});
+}
+
+namespace {
+
+/**
+ * Returns true if the element type participates in `<switch>` child selection. Per the SVG spec,
+ * `<switch>` evaluates conditional processing attributes only on its direct children that are
+ * directly-rendered element types (`a`, `foreignObject`, `g`, `svg`, `switch`, `text`, `use`,
+ * `image`, and graphical shape elements). Any other child (descriptive elements such as
+ * `title`/`desc`/`metadata`, `defs`, `symbol`, and unknown elements) is ignored and does not
+ * consume the selection slot.
+ *
+ * This is a positive whitelist of directly-rendered types, so non-rendered children are excluded
+ * regardless of whether they are currently typed as \ref ElementType::Unknown or gain a dedicated
+ * element type later (e.g. `title`/`desc`/`metadata`).
+ */
+bool IsSwitchProcessedElementType(ElementType type) {
+  constexpr std::array kSwitchProcessedTypes = {
+      ElementType::A,       ElementType::Circle,   ElementType::Ellipse, ElementType::ForeignObject,
+      ElementType::G,       ElementType::Image,    ElementType::Line,    ElementType::Path,
+      ElementType::Polygon, ElementType::Polyline, ElementType::Rect,    ElementType::SVG,
+      ElementType::Switch,  ElementType::Text,     ElementType::Use,
+  };
+  return std::ranges::find(kSwitchProcessedTypes, type) != kSwitchProcessedTypes.end();
+}
+
+/**
+ * Selection score for one `<switch>` child. Ineligible children (wrong element type, failing
+ * non-language conditionals, or unmatched `systemLanguage`) never render. Eligible children
+ * either carry a language rank or match unconditionally at their document position.
+ */
+struct SwitchChildScore {
+  bool eligible = false;
+  bool hasLanguage = false;
+  size_t languageRank = 0;
+};
+
+/**
+ * Scores one `<switch>` child for selection against the user's preferred languages and the
+ * declared extensions.
+ *
+ * @param registry Document registry holding the child entity.
+ * @param child Direct child entity of the `<switch>` element (or its shadow instance).
+ * @param context User languages, in priority order, and declared extensions.
+ * @return The child's selection score.
+ */
+SwitchChildScore ScoreSwitchChild(Registry& registry, Entity child,
+                                  const ConditionalProcessingContext& context) {
+  const auto* shadowEntityComponent = registry.try_get<ShadowEntityComponent>(child);
+  const EntityHandle childDataHandle(
+      registry, shadowEntityComponent ? shadowEntityComponent->lightEntity : child);
+
+  const auto* typeComponent = childDataHandle.try_get<ElementTypeComponent>();
+  if (!typeComponent || !IsSwitchProcessedElementType(typeComponent->type())) {
+    return {};
+  }
+
+  const auto* conditional = childDataHandle.try_get<ConditionalProcessingComponent>();
+  if (conditional &&
+      !NonLanguageConditionalProcessingPasses(*conditional, context.supportedExtensions)) {
+    return {};
+  }
+
+  if (!conditional || !conditional->systemLanguage.has_value()) {
+    return {.eligible = true, .hasLanguage = false, .languageRank = 0};
+  }
+
+  const std::optional<size_t> rank =
+      SystemLanguageMatchRank(*conditional->systemLanguage, context.userLanguages);
+  if (!rank.has_value()) {
+    return {};
+  }
+  return {.eligible = true, .hasLanguage = true, .languageRank = *rank};
+}
+
+}  // namespace
+
+Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
+                         const ConditionalProcessingContext& context) {
+  Entity bestChild = entt::null;
+  std::optional<size_t> bestRank;
+
+  for (Entity cur = registry.get<donner::components::TreeComponent>(switchEntity).firstChild();
+       cur != entt::null;
+       cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
+    const SwitchChildScore score = ScoreSwitchChild(registry, cur, context);
+    if (!score.eligible) {
+      continue;
+    }
+
+    if (!score.hasLanguage) {
+      return bestChild != entt::null ? bestChild : cur;
+    }
+
+    if (!bestRank.has_value() || score.languageRank < *bestRank) {
+      bestChild = cur;
+      bestRank = score.languageRank;
+    }
+  }
+
+  return bestChild;
 }
 
 }  // namespace donner::svg::components
