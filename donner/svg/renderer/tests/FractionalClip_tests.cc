@@ -151,25 +151,27 @@ constexpr ClipScene kScenes[] = {
              <rect x="-20" y="-20" width="90" height="90" fill="blue"/></marker>
              <path d="M10.25 9.5 L60 9.5" fill="none" marker-start="url(#m)"/>)svg",
      R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    // A tile is drawn at twice the scale and averaged, and drivers round an average halfway between
+    // two levels differently. No average of these edges in patterns is such a half.
     {"ViewportInPattern",
      R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
              width="64" height="64">
-             <svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <svg x="10.125" y="9.125" width="30.75" height="30.75">
              <rect x="-20" y="-20" width="90" height="90" fill="blue"/></svg></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg",
      R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
              width="64" height="64">
-             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></pattern>
+             <rect x="10.125" y="9.125" width="30.75" height="30.75" fill="blue"/></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
     {"ViewportInScaledPattern",
      R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
-             width="20" height="20" patternTransform="scale(1.3)">
-             <svg x="3" y="5" width="11" height="9">
+             width="20" height="20" patternTransform="scale(1.25)">
+             <svg x="2.5" y="2.5" width="11" height="7">
              <rect x="-20" y="-20" width="90" height="90" fill="blue"/></svg></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg",
      R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
-             width="20" height="20" patternTransform="scale(1.3)">
-             <rect x="3" y="5" width="11" height="9" fill="blue"/></pattern>
+             width="20" height="20" patternTransform="scale(1.25)">
+             <rect x="2.5" y="2.5" width="11" height="7" fill="blue"/></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
     {"ViewportInMarker",
      R"svg(<marker id="m" markerUnits="userSpaceOnUse"
@@ -238,7 +240,7 @@ constexpr ClipScene kScenes[] = {
              <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
              <pattern id="p" patternUnits="userSpaceOnUse"
              width="64" height="64">
-             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             <svg x="10.125" y="9.125" width="30.75" height="30.75"
              mask="url(#n)">
              <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
              <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></pattern>
@@ -248,7 +250,7 @@ constexpr ClipScene kScenes[] = {
              <pattern id="p" patternUnits="userSpaceOnUse"
              width="64" height="64">
              <g mask="url(#n)">
-             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></pattern>
+             <rect x="10.125" y="9.125" width="30.75" height="30.75" fill="blue"/></g></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
     {"ViewportWithOwnMaskInMarker",
      R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
@@ -287,7 +289,7 @@ constexpr ClipScene kScenes[] = {
              <feOffset/></filter>
              <pattern id="p" patternUnits="userSpaceOnUse"
              width="64" height="64">
-             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             <svg x="10.125" y="9.125" width="30.75" height="30.75"
              filter="url(#f)">
              <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
              <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></pattern>
@@ -297,7 +299,7 @@ constexpr ClipScene kScenes[] = {
              <pattern id="p" patternUnits="userSpaceOnUse"
              width="64" height="64">
              <g filter="url(#f)">
-             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></pattern>
+             <rect x="10.125" y="9.125" width="30.75" height="30.75" fill="blue"/></g></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
     {"ViewportWithOwnFilterInMarker",
      R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
