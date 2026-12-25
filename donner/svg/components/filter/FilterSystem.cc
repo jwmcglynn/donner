@@ -788,8 +788,7 @@ void AppendPrimitive(const PrimitiveBuildContext& context,
   primitive.bias = PresentedField(authored.bias, animated, &Animated::bias);
   primitive.targetX = PresentedField(authored.targetX, animated, &Animated::targetX);
   primitive.targetY = PresentedField(authored.targetY, animated, &Animated::targetY);
-  primitive.edgeMode = static_cast<filter_primitive::ConvolveMatrix::EdgeMode>(
-      PresentedField(authored.edgeMode, animated, &Animated::edgeMode));
+  primitive.edgeMode = PresentedField(authored.edgeMode, animated, &Animated::edgeMode);
   primitive.preserveAlpha =
       PresentedField(authored.preserveAlpha, animated, &Animated::preserveAlpha);
   context.graph.nodes.push_back(

@@ -4,6 +4,7 @@
 #include <optional>
 #include <string_view>
 
+#include "donner/base/Vector2.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 
 namespace donner::svg::components {
@@ -16,6 +17,16 @@ namespace donner::svg::components {
  * @return The number, or \c std::nullopt if \p value has anything else in it.
  */
 std::optional<double> ParseFilterNumber(std::string_view value);
+
+/**
+ * Parse the `kernelUnitLength` attribute of \ref xml_feConvolveMatrix, \ref xml_feDiffuseLighting
+ * and \ref xml_feSpecularLighting, one or two numbers above zero.
+ *
+ * @param value Attribute value.
+ * @return The length along each axis, or \c std::nullopt if \p value is invalid or has a number
+ * that is not above zero, which both have the same effect as a missing attribute.
+ */
+std::optional<Vector2d> ParseKernelUnitLength(std::string_view value);
 
 /**
  * Parse one attribute into the parameters of a filter element. The document parser and the typed
@@ -39,6 +50,18 @@ bool ParseFilterAttribute(FEColorMatrixComponent& component, std::string_view na
                           std::string_view value);
 /// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
 bool ParseFilterAttribute(FEFuncComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEConvolveMatrixComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEDiffuseLightingComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FESpecularLightingComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(LightSourceComponent& component, std::string_view name,
                           std::string_view value);
 
 }  // namespace donner::svg::components

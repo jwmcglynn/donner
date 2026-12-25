@@ -1,7 +1,11 @@
 #pragma once
 /// @file
 
+#include <optional>
+#include <vector>
+
 #include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/FilterEdgeMode.h"
 
 namespace donner::svg {
 
@@ -232,12 +236,12 @@ namespace donner::svg {
  * Applies a matrix convolution filter to the input image, enabling effects such as blurring,
  * edge detection, sharpening, embossing, and beveling.
  */
-class SVGFEConvolveMatrixElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
+class SVGFEConvolveMatrixElement : public SVGFilterKernelInput {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEConvolveMatrixElement wrapper from an entity.
-  explicit SVGFEConvolveMatrixElement(EntityHandle handle) : SVGFilterInput(handle) {}
+  explicit SVGFEConvolveMatrixElement(EntityHandle handle) : SVGFilterKernelInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.
@@ -251,6 +255,140 @@ public:
   static constexpr ElementType Type = ElementType::FeConvolveMatrix;
   /// XML tag name, \ref xml_feConvolveMatrix.
   static constexpr std::string_view Tag{"feConvolveMatrix"};
+
+  /**
+   * Get the number of columns in the kernel, the first number in the authored value of the `order`
+   * attribute. Returns the initial value 3 if the attribute is missing or is invalid.
+   *
+   * The largest supported order is 64. The filter does not render with a larger one, which reads as
+   * the initial value.
+   */
+  int orderX() const;
+
+  /**
+   * Get the number of rows in the kernel, the second number in the authored value of the `order`
+   * attribute. This is the same as \ref orderX if there is no valid second number.
+   */
+  int orderY() const;
+
+  /**
+   * Set the size of the kernel. This writes the `order` attribute, and does not edit the document's
+   * source text.
+   *
+   * @param valueX Number of columns, from 1 to 64.
+   * @param valueY Number of rows, from 1 to 64.
+   */
+  void setOrder(int valueX, int valueY);
+
+  /**
+   * Get the kernel in row order, the authored value of the `kernelMatrix` attribute. The list ends
+   * before the first item that is not a number, and is empty if the attribute is missing.
+   *
+   * A valid kernel has \ref orderX times \ref orderY numbers.
+   */
+  std::vector<double> kernelMatrix() const;
+
+  /**
+   * Set the kernel. This writes the `kernelMatrix` attribute, and does not edit the document's
+   * source text. A list with a NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
+   *
+   * @param value \ref orderX times \ref orderY numbers, in row order.
+   */
+  void setKernelMatrix(const std::vector<double>& value);
+
+  /**
+   * Get the number that divides the result of the kernel, the authored value of the `divisor`
+   * attribute. Returns \c std::nullopt if the attribute is missing or does not start with a number.
+   * The divisor is then the sum of the kernel, or 1 if the sum is 0.
+   */
+  std::optional<double> divisor() const;
+
+  /**
+   * Set the number that divides the result of the kernel. This writes the `divisor` attribute, and
+   * does not edit the document's source text. A NaN or infinite value is ignored, since an
+   * attribute cannot represent it.
+   *
+   * @param value Divisor, which must be finite. Pass \c std::nullopt to remove the attribute.
+   */
+  void setDivisor(std::optional<double> value);
+
+  /**
+   * Get the offset that is added to the result after the division, the authored value of the `bias`
+   * attribute. Returns the initial value 0 if the attribute is missing or does not start with a
+   * number.
+   */
+  double bias() const;
+
+  /**
+   * Set the offset that is added to the result after the division. This writes the `bias`
+   * attribute, and does not edit the document's source text. A NaN or infinite value is ignored,
+   * since an attribute cannot represent it.
+   *
+   * @param value Offset, which must be finite.
+   */
+  void setBias(double value);
+
+  /**
+   * Get the column of the kernel that is placed over the output pixel, starting at 0, the authored
+   * value of the `targetX` attribute. Returns \c std::nullopt if the attribute is missing or does
+   * not start with a number. The target is then the center, \ref orderX divided by 2 and rounded
+   * down.
+   */
+  std::optional<int> targetX() const;
+
+  /**
+   * Set the column of the kernel that is placed over the output pixel. This writes the `targetX`
+   * attribute, and does not edit the document's source text.
+   *
+   * @param value Index from 0 to \ref orderX - 1. Pass \c std::nullopt to remove the attribute.
+   */
+  void setTargetX(std::optional<int> value);
+
+  /**
+   * Get the row of the kernel that is placed over the output pixel, starting at 0, the authored
+   * value of the `targetY` attribute. Returns \c std::nullopt if the attribute is missing or does
+   * not start with a number. The target is then the center, \ref orderY divided by 2 and rounded
+   * down.
+   */
+  std::optional<int> targetY() const;
+
+  /**
+   * Set the row of the kernel that is placed over the output pixel. This writes the `targetY`
+   * attribute, and does not edit the document's source text.
+   *
+   * @param value Index from 0 to \ref orderY - 1. Pass \c std::nullopt to remove the attribute.
+   */
+  void setTargetY(std::optional<int> value);
+
+  /**
+   * Get how the input extends past its edges, the authored value of the `edgeMode` attribute.
+   * Returns the initial value, \ref FilterEdgeMode::Duplicate, if the attribute is missing or is
+   * not one of the keywords.
+   */
+  FilterEdgeMode edgeMode() const;
+
+  /**
+   * Set how the input extends past its edges. This writes the `edgeMode` attribute, and does not
+   * edit the document's source text.
+   *
+   * @param value Edge mode.
+   */
+  void setEdgeMode(FilterEdgeMode value);
+
+  /**
+   * Return true if the kernel only applies to the color channels, the authored value of the
+   * `preserveAlpha` attribute. Returns the initial value false unless the attribute is `true`.
+   */
+  bool preserveAlpha() const;
+
+  /**
+   * Set whether the kernel only applies to the color channels. This writes the `preserveAlpha`
+   * attribute, and does not edit the document's source text.
+   *
+   * @param value True to copy the alpha channel from the input.
+   */
+  void setPreserveAlpha(bool value);
 };
 
 }  // namespace donner::svg

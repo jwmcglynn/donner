@@ -169,6 +169,54 @@ public:
   static constexpr ElementType Type = ElementType::FePointLight;
   /// XML tag name, \ref xml_fePointLight.
   static constexpr std::string_view Tag{"fePointLight"};
+
+  /**
+   * Get the X position of the light, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `x` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double x() const;
+
+  /**
+   * Set the X position of the light, in the coordinate system of the filter's `primitiveUnits`.
+   * This writes the `x` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setX(double value);
+
+  /**
+   * Get the Y position of the light, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `y` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double y() const;
+
+  /**
+   * Set the Y position of the light, in the coordinate system of the filter's `primitiveUnits`.
+   * This writes the `y` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setY(double value);
+
+  /**
+   * Get the Z position of the light, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `z` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double z() const;
+
+  /**
+   * Set the Z position of the light, in the coordinate system of the filter's `primitiveUnits`.
+   * This writes the `z` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setZ(double value);
 };
 
 }  // namespace donner::svg

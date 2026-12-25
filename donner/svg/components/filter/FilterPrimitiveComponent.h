@@ -380,11 +380,7 @@ struct AnimatedFEFuncComponent {
  */
 struct FEConvolveMatrixComponent {
   /// Edge mode for out-of-bounds pixels.
-  enum class EdgeMode : std::uint8_t {
-    Duplicate,  ///< Clamp to nearest edge pixel.
-    Wrap,       ///< Wrap around (modular arithmetic).
-    None,       ///< Treat as transparent black.
-  };
+  using EdgeMode = FilterEdgeMode;
 
   int orderX = 3;                           ///< Kernel width.
   int orderY = 3;                           ///< Kernel height.

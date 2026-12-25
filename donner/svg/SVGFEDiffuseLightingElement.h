@@ -291,12 +291,12 @@ namespace donner::svg {
  * surface normals, then applies the Phong diffuse lighting equation with the specified
  * light source.
  */
-class SVGFEDiffuseLightingElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
+class SVGFEDiffuseLightingElement : public SVGFilterKernelInput {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEDiffuseLightingElement wrapper from an entity.
-  explicit SVGFEDiffuseLightingElement(EntityHandle handle) : SVGFilterInput(handle) {}
+  explicit SVGFEDiffuseLightingElement(EntityHandle handle) : SVGFilterKernelInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.
@@ -310,6 +310,38 @@ public:
   static constexpr ElementType Type = ElementType::FeDiffuseLighting;
   /// XML tag name, \ref xml_feDiffuseLighting.
   static constexpr std::string_view Tag{"feDiffuseLighting"};
+
+  /**
+   * Get the height of the surface where the input is opaque, the authored value of the
+   * `surfaceScale` attribute. Returns the initial value 1 if the attribute is missing or is not a
+   * number.
+   */
+  double surfaceScale() const;
+
+  /**
+   * Set the height of the surface where the input is opaque. This writes the `surfaceScale`
+   * attribute, and does not edit the document's source text. A NaN or infinite value is ignored,
+   * since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setSurfaceScale(double value);
+
+  /**
+   * Get the diffuse reflection constant, the authored value of the `diffuseConstant` attribute.
+   * Returns the initial value 1 if the attribute is missing or is not a number. A negative number
+   * is invalid, and reads as 0.
+   */
+  double diffuseConstant() const;
+
+  /**
+   * Set the diffuse reflection constant. This writes the `diffuseConstant` attribute, and does not
+   * edit the document's source text. A NaN or infinite value is ignored, since an attribute cannot
+   * represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setDiffuseConstant(double value);
 };
 
 }  // namespace donner::svg

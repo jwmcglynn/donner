@@ -328,11 +328,7 @@ struct ComponentTransfer {
 /// Parameters for \c feConvolveMatrix.
 struct ConvolveMatrix {
   /// Edge mode for out-of-bounds pixels.
-  enum class EdgeMode : std::uint8_t {
-    Duplicate,
-    Wrap,
-    None,
-  };
+  using EdgeMode = FilterEdgeMode;
 
   int orderX = 3;                           ///< Kernel width.
   int orderY = 3;                           ///< Kernel height.

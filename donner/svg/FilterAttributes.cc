@@ -24,6 +24,14 @@ public:
     apply(handle_, mutation.access(), name, value);
     InvalidateComputedFilters(handle_);
   }
+
+  /// See \ref RemoveFilterAttribute.
+  void remove(std::string_view name, FilterAttributeApplier apply) {
+    DocumentMutationBatch mutation = handle_.mutationBatch();
+    (void)removeAttributeFromXMLMutation(name);
+    apply(handle_, mutation.access(), name, "");
+    InvalidateComputedFilters(handle_);
+  }
 };
 
 }  // namespace
@@ -40,9 +48,20 @@ double GetNumberAttribute(const SVGElement& element, std::string_view name, doub
   return value ? components::ParseFilterNumber(*value).value_or(initialValue) : initialValue;
 }
 
+components::LightSourceComponent ParseAuthoredLight(const SVGElement& element,
+                                                    std::string_view name,
+                                                    components::LightSourceComponent::Type type) {
+  return ParseAuthoredAttribute(element, name, components::LightSourceComponent(type));
+}
+
 void WriteFilterAttribute(const SVGElement& element, std::string_view name, std::string_view value,
                           FilterAttributeApplier apply) {
   AttributeWriter(element).write(name, value, apply);
+}
+
+void RemoveFilterAttribute(const SVGElement& element, std::string_view name,
+                           FilterAttributeApplier apply) {
+  AttributeWriter(element).remove(name, apply);
 }
 
 void WriteFilterNumbers(const SVGElement& element, std::string_view name,
@@ -59,6 +78,12 @@ void WriteFilterNumbers(const SVGElement& element, std::string_view name,
     text += donner::detail::FormatNumberForSVG(value);
   }
   WriteFilterAttribute(element, name, text, apply);
+}
+
+void WriteFilterNumberPair(const SVGElement& element, std::string_view name, double x, double y,
+                           FilterAttributeApplier apply) {
+  const double values[] = {x, y};
+  WriteFilterNumbers(element, name, std::span(values, x == y ? 1 : 2), apply);
 }
 
 }  // namespace donner::svg::details

@@ -19,10 +19,16 @@
 #include "donner/svg/SVGFEBlendElement.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
 #include "donner/svg/SVGFECompositeElement.h"
+#include "donner/svg/SVGFEConvolveMatrixElement.h"
+#include "donner/svg/SVGFEDiffuseLightingElement.h"
+#include "donner/svg/SVGFEDistantLightElement.h"
 #include "donner/svg/SVGFEDropShadowElement.h"
 #include "donner/svg/SVGFEGaussianBlurElement.h"
 #include "donner/svg/SVGFEMergeNodeElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
+#include "donner/svg/SVGFEPointLightElement.h"
+#include "donner/svg/SVGFESpecularLightingElement.h"
+#include "donner/svg/SVGFESpotLightElement.h"
 #include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
@@ -720,6 +726,157 @@ std::vector<SetterCase> ColorAndShadowSetterCases() {
   };
 }
 
+std::vector<SetterCase> ConvolveAndLightingSetterCases() {
+  // Moves the source graphic to the region's top-left corner, so edge modes change the result.
+  const auto convolve = [](std::string_view attributes) {
+    return FloodsFilterOf(
+        "<feOffset in='SourceGraphic' dx='-4' dy='-4'/><feConvolveMatrix id='p' " +
+        std::string(attributes) + "/>");
+  };
+  const auto diffuse = [](std::string_view attributes) {
+    return FloodsFilterOf("<feDiffuseLighting id='p' in='SourceGraphic' " +
+                          std::string(attributes) +
+                          "><feDistantLight azimuth='45' elevation='45'/></feDiffuseLighting>");
+  };
+  const auto specular = [](std::string_view attributes) {
+    return FloodsFilterOf("<feSpecularLighting id='p' in='SourceGraphic' " +
+                          std::string(attributes) +
+                          "><feDistantLight azimuth='45' elevation='45'/></feSpecularLighting>");
+  };
+  const auto lit = [](std::string_view light) {
+    return FloodsFilterOf("<feDiffuseLighting in='SourceGraphic' surfaceScale='5'>" +
+                          std::string(light) + "</feDiffuseLighting>");
+  };
+  return {
+      {"convolve-order", convolve("order='3' kernelMatrix='.5 0 0 .5'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setOrder(2, 2); },
+       convolve("order='2' kernelMatrix='.5 0 0 .5'")},
+      {"convolve-kernel-matrix", convolve("kernelMatrix='0 0 0 0 1 0 0 0 0'"),
+       [](SVGElement& p) {
+         p.cast<SVGFEConvolveMatrixElement>().setKernelMatrix({1, 0, 0, 0, 0, 0, 0, 0, 0});
+       },
+       convolve("kernelMatrix='1 0 0 0 0 0 0 0 0'")},
+      {"convolve-divisor", convolve("kernelMatrix='1 1 1 1 1 1 1 1 1'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setDivisor(18.0); },
+       convolve("kernelMatrix='1 1 1 1 1 1 1 1 1' divisor='18'")},
+      {"convolve-divisor-removed", convolve("kernelMatrix='1 1 1 1 1 1 1 1 1' divisor='18'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setDivisor(std::nullopt); },
+       convolve("kernelMatrix='1 1 1 1 1 1 1 1 1'")},
+      {"convolve-bias", convolve("kernelMatrix='0 0 0 0 .5 0 0 0 0' divisor='1'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setBias(0.25); },
+       convolve("kernelMatrix='0 0 0 0 .5 0 0 0 0' divisor='1' bias='.25'")},
+      {"convolve-target-x", convolve("kernelMatrix='1 0 0 0 0 0 0 0 0'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setTargetX(0); },
+       convolve("kernelMatrix='1 0 0 0 0 0 0 0 0' targetX='0'")},
+      {"convolve-target-x-removed", convolve("kernelMatrix='1 0 0 0 0 0 0 0 0' targetX='0'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setTargetX(std::nullopt); },
+       convolve("kernelMatrix='1 0 0 0 0 0 0 0 0'")},
+      {"convolve-target-y", convolve("kernelMatrix='1 0 0 0 0 0 0 0 0'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setTargetY(0); },
+       convolve("kernelMatrix='1 0 0 0 0 0 0 0 0' targetY='0'")},
+      {"convolve-target-y-removed", convolve("kernelMatrix='1 0 0 0 0 0 0 0 0' targetY='0'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setTargetY(std::nullopt); },
+       convolve("kernelMatrix='1 0 0 0 0 0 0 0 0'")},
+      {"convolve-edge-mode-none", convolve("kernelMatrix='1 1 1 1 1 1 1 1 1'"),
+       [](SVGElement& p) {
+         p.cast<SVGFEConvolveMatrixElement>().setEdgeMode(FilterEdgeMode::None);
+       },
+       convolve("kernelMatrix='1 1 1 1 1 1 1 1 1' edgeMode='none'")},
+      {"convolve-edge-mode-wrap", convolve("kernelMatrix='1 1 1 1 1 1 1 1 1'"),
+       [](SVGElement& p) {
+         p.cast<SVGFEConvolveMatrixElement>().setEdgeMode(FilterEdgeMode::Wrap);
+       },
+       convolve("kernelMatrix='1 1 1 1 1 1 1 1 1' edgeMode='wrap'")},
+      {"convolve-preserve-alpha", convolve("kernelMatrix='0 0 0 0 .5 0 0 0 0' divisor='1'"),
+       [](SVGElement& p) { p.cast<SVGFEConvolveMatrixElement>().setPreserveAlpha(true); },
+       convolve("kernelMatrix='0 0 0 0 .5 0 0 0 0' divisor='1' preserveAlpha='true'")},
+      {"diffuse-surface-scale", diffuse(""),
+       [](SVGElement& p) { p.cast<SVGFEDiffuseLightingElement>().setSurfaceScale(4.0); },
+       diffuse("surfaceScale='4'")},
+      {"diffuse-constant", diffuse(""),
+       [](SVGElement& p) { p.cast<SVGFEDiffuseLightingElement>().setDiffuseConstant(0.5); },
+       diffuse("diffuseConstant='.5'")},
+      {"specular-surface-scale", specular(""),
+       [](SVGElement& p) { p.cast<SVGFESpecularLightingElement>().setSurfaceScale(4.0); },
+       specular("surfaceScale='4'")},
+      {"specular-constant", specular(""),
+       [](SVGElement& p) { p.cast<SVGFESpecularLightingElement>().setSpecularConstant(0.5); },
+       specular("specularConstant='.5'")},
+      {"specular-exponent", specular(""),
+       [](SVGElement& p) { p.cast<SVGFESpecularLightingElement>().setSpecularExponent(8.0); },
+       specular("specularExponent='8'")},
+      {"distant-azimuth", lit("<feDistantLight id='p' azimuth='45' elevation='45'/>"),
+       [](SVGElement& p) { p.cast<SVGFEDistantLightElement>().setAzimuth(200.0); },
+       lit("<feDistantLight azimuth='200' elevation='45'/>")},
+      {"distant-elevation", lit("<feDistantLight id='p' azimuth='45' elevation='45'/>"),
+       [](SVGElement& p) { p.cast<SVGFEDistantLightElement>().setElevation(70.0); },
+       lit("<feDistantLight azimuth='45' elevation='70'/>")},
+      {"point-x", lit("<fePointLight id='p' x='8' y='8' z='2'/>"),
+       [](SVGElement& p) { p.cast<SVGFEPointLightElement>().setX(5.0); },
+       lit("<fePointLight x='5' y='8' z='2'/>")},
+      {"point-y", lit("<fePointLight id='p' x='8' y='8' z='2'/>"),
+       [](SVGElement& p) { p.cast<SVGFEPointLightElement>().setY(5.0); },
+       lit("<fePointLight x='8' y='5' z='2'/>")},
+      {"point-z", lit("<fePointLight id='p' x='8' y='8' z='2'/>"),
+       [](SVGElement& p) { p.cast<SVGFEPointLightElement>().setZ(20.0); },
+       lit("<fePointLight x='8' y='8' z='20'/>")},
+      {"spot-x",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setX(5.0); },
+       lit("<feSpotLight x='5' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>")},
+      {"spot-y",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setY(5.0); },
+       lit("<feSpotLight x='8' y='5' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>")},
+      {"spot-z",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setZ(20.0); },
+       lit("<feSpotLight x='8' y='8' z='20' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>")},
+      {"spot-points-at-x",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setPointsAtX(8.0); },
+       lit("<feSpotLight x='8' y='8' z='12' pointsAtX='8' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>")},
+      {"spot-points-at-y",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setPointsAtY(4.0); },
+       lit("<feSpotLight x='8' y='8' z='12' pointsAtX='4' pointsAtY='4' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>")},
+      {"spot-points-at-z",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setPointsAtZ(0.0); },
+       lit("<feSpotLight x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='0' "
+           "specularExponent='4' limitingConeAngle='30'/>")},
+      {"spot-specular-exponent",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setSpecularExponent(16.0); },
+       lit("<feSpotLight x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='16' limitingConeAngle='30'/>")},
+      {"spot-limiting-cone-angle",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='30'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setLimitingConeAngle(10.0); },
+       lit("<feSpotLight x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='10'/>")},
+      {"spot-limiting-cone-angle-removed",
+       lit("<feSpotLight id='p' x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4' limitingConeAngle='10'/>"),
+       [](SVGElement& p) { p.cast<SVGFESpotLightElement>().setLimitingConeAngle(std::nullopt); },
+       lit("<feSpotLight x='8' y='8' z='12' pointsAtX='4' pointsAtY='8' pointsAtZ='-8' "
+           "specularExponent='4'/>")},
+  };
+}
+
 std::string SetterCaseName(const testing::TestParamInfo<SetterCase>& info) {
   std::string name = info.param.name;
   std::replace(name.begin(), name.end(), '-', '_');
@@ -730,6 +887,8 @@ INSTANTIATE_TEST_SUITE_P(Setters, FilterTypedSetterTest, testing::ValuesIn(Sette
                          SetterCaseName);
 INSTANTIATE_TEST_SUITE_P(ColorAndShadowSetters, FilterTypedSetterTest,
                          testing::ValuesIn(ColorAndShadowSetterCases()), SetterCaseName);
+INSTANTIATE_TEST_SUITE_P(ConvolveAndLightingSetters, FilterTypedSetterTest,
+                         testing::ValuesIn(ConvolveAndLightingSetterCases()), SetterCaseName);
 
 /// Expects the current frame of \p document to match a document filtered by \p filter.
 void ExpectRendersLike(SVGDocument& document, std::string_view filter, std::string_view label) {

@@ -81,4 +81,46 @@ public:
   void setIn2(const std::optional<RcStringOrRef>& value);
 };
 
+/**
+ * Base class of the filter primitives that sample their input on a pixel grid, which have the
+ * `kernelUnitLength` attribute: \ref xml_feConvolveMatrix, \ref xml_feDiffuseLighting and \ref
+ * xml_feSpecularLighting.
+ *
+ * Donner stores the attribute, but always renders with a grid of one device pixel. Filter Effects
+ * deprecates the attribute.
+ */
+class SVGFilterKernelInput : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
+protected:
+  /// Constructor to be called by derived classes. \ref SVGFilterKernelInput cannot be instantiated
+  /// directly.
+  explicit SVGFilterKernelInput(EntityHandle handle) : SVGFilterInput(handle) {}
+
+public:
+  /**
+   * Get the horizontal distance between the columns of the grid, the first number in the authored
+   * value of the `kernelUnitLength` attribute.
+   *
+   * Returns \c std::nullopt, which is one device pixel, if the attribute is missing or is invalid.
+   * Both numbers must be above 0.
+   */
+  std::optional<double> kernelUnitLengthX() const;
+
+  /**
+   * Get the vertical distance between the rows of the grid, the second number in the authored value
+   * of the `kernelUnitLength` attribute. This is the same as \ref kernelUnitLengthX if there is
+   * only one number.
+   */
+  std::optional<double> kernelUnitLengthY() const;
+
+  /**
+   * Set the distance between the columns and the rows of the grid. This writes the
+   * `kernelUnitLength` attribute, and does not edit the document's source text. The call is ignored
+   * if a value is NaN or infinite, since an attribute cannot represent it.
+   *
+   * @param valueX Horizontal distance in the units of the filter's `primitiveUnits`, above 0.
+   * @param valueY Vertical distance in the same units, above 0.
+   */
+  void setKernelUnitLength(double valueX, double valueY);
+};
+
 }  // namespace donner::svg

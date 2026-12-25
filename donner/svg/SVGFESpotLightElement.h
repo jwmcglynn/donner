@@ -1,6 +1,8 @@
 #pragma once
 /// @file
 
+#include <optional>
+
 #include "donner/svg/SVGElement.h"
 
 namespace donner::svg {
@@ -198,6 +200,135 @@ public:
   static constexpr ElementType Type = ElementType::FeSpotLight;
   /// XML tag name, \ref xml_feSpotLight.
   static constexpr std::string_view Tag{"feSpotLight"};
+
+  /**
+   * Get the X position of the light, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `x` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double x() const;
+
+  /**
+   * Set the X position of the light, in the coordinate system of the filter's `primitiveUnits`.
+   * This writes the `x` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setX(double value);
+
+  /**
+   * Get the Y position of the light, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `y` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double y() const;
+
+  /**
+   * Set the Y position of the light, in the coordinate system of the filter's `primitiveUnits`.
+   * This writes the `y` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setY(double value);
+
+  /**
+   * Get the Z position of the light, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `z` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double z() const;
+
+  /**
+   * Set the Z position of the light, in the coordinate system of the filter's `primitiveUnits`.
+   * This writes the `z` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setZ(double value);
+
+  /**
+   * Get the X position of the point the light points at, in the coordinate system of the filter's
+   * `primitiveUnits`, the authored value of the `pointsAtX` attribute. Returns the initial value 0
+   * if the attribute is missing or is not a number.
+   */
+  double pointsAtX() const;
+
+  /**
+   * Set the X position of the point the light points at, in the coordinate system of the filter's
+   * `primitiveUnits`. This writes the `pointsAtX` attribute, and does not edit the document's
+   * source text. A NaN or infinite value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setPointsAtX(double value);
+
+  /**
+   * Get the Y position of the point the light points at, in the coordinate system of the filter's
+   * `primitiveUnits`, the authored value of the `pointsAtY` attribute. Returns the initial value 0
+   * if the attribute is missing or is not a number.
+   */
+  double pointsAtY() const;
+
+  /**
+   * Set the Y position of the point the light points at, in the coordinate system of the filter's
+   * `primitiveUnits`. This writes the `pointsAtY` attribute, and does not edit the document's
+   * source text. A NaN or infinite value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setPointsAtY(double value);
+
+  /**
+   * Get the Z position of the point the light points at, in the coordinate system of the filter's
+   * `primitiveUnits`, the authored value of the `pointsAtZ` attribute. Returns the initial value 0
+   * if the attribute is missing or is not a number.
+   */
+  double pointsAtZ() const;
+
+  /**
+   * Set the Z position of the point the light points at, in the coordinate system of the filter's
+   * `primitiveUnits`. This writes the `pointsAtZ` attribute, and does not edit the document's
+   * source text. A NaN or infinite value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setPointsAtZ(double value);
+
+  /**
+   * Get the exponent that controls the focus of the light, where a larger value is more focused,
+   * the authored value of the `specularExponent` attribute. Returns the initial value 1 if the
+   * attribute is missing or is not a number.
+   */
+  double specularExponent() const;
+
+  /**
+   * Set the exponent that controls the focus of the light, where a larger value is more focused.
+   * This writes the `specularExponent` attribute, and does not edit the document's source text. A
+   * NaN or infinite value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setSpecularExponent(double value);
+
+  /**
+   * Get the angle between the axis of the light and the edge of its cone in degrees, the authored
+   * value of the `limitingConeAngle` attribute. Returns \c std::nullopt if the attribute is missing
+   * or is not a number, in which case no cone limits the light.
+   */
+  std::optional<double> limitingConeAngle() const;
+
+  /**
+   * Set the angle between the axis of the light and the edge of its cone. This writes the
+   * `limitingConeAngle` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value Angle in degrees, which must be finite. Pass \c std::nullopt to remove the
+   * attribute.
+   */
+  void setLimitingConeAngle(std::optional<double> value);
 };
 
 }  // namespace donner::svg

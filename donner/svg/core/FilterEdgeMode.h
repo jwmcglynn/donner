@@ -12,7 +12,7 @@ namespace donner::svg {
 
 /**
  * How a filter primitive extends its input image past the edges, from the `edgeMode` attribute of
- * \ref xml_feGaussianBlur.
+ * \ref xml_feGaussianBlur and \ref xml_feConvolveMatrix.
  *
  * @see https://www.w3.org/TR/filter-effects-1/#element-attrdef-fegaussianblur-edgemode
  */

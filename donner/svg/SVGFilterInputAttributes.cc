@@ -20,6 +20,11 @@ std::optional<FilterInput> ToFilterInput(const std::optional<RcStringOrRef>& val
   return name.empty() ? std::nullopt : std::make_optional(FilterInput::FromAttribute(name));
 }
 
+std::optional<Vector2d> KernelUnitLength(const SVGElement& element) {
+  const std::optional<RcString> value = element.getAttribute("kernelUnitLength");
+  return value ? components::ParseKernelUnitLength(*value) : std::nullopt;
+}
+
 }  // namespace
 
 template <typename Base>
@@ -61,6 +66,23 @@ void SVGFilterTwoInputs::setIn2(const std::optional<RcStringOrRef>& value) {
     removeAttributeFromXMLMutation("in2");
   }
   details::InvalidateComputedFilters(handle_);
+}
+
+std::optional<double> SVGFilterKernelInput::kernelUnitLengthX() const {
+  const std::optional<Vector2d> length = KernelUnitLength(*this);
+  return length ? std::optional(length->x) : std::nullopt;
+}
+
+std::optional<double> SVGFilterKernelInput::kernelUnitLengthY() const {
+  const std::optional<Vector2d> length = KernelUnitLength(*this);
+  return length ? std::optional(length->y) : std::nullopt;
+}
+
+void SVGFilterKernelInput::setKernelUnitLength(double valueX, double valueY) {
+  // No component stores the attribute, since it does not affect rendering.
+  details::WriteFilterNumberPair(
+      *this, "kernelUnitLength", valueX, valueY,
+      [](const ElementAnchor&, DocumentWriteAccess&, std::string_view, std::string_view) {});
 }
 
 }  // namespace donner::svg
