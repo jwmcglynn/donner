@@ -122,7 +122,32 @@ std::ostream& operator<<(std::ostream& os, const ThrowingCall& call) {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
+/// An element outside the tree with attributes that exceed the document's default limit.
+SVGGraphicsElement OversizedElement(Fixture& fixture) {
+  const std::string value(1024 * 1024, 'x');
+  SVGGraphicsElement element = SVGGElement::Create(fixture.document);
+  element.setAttribute("requiredExtensions", value);
+  element.setAttribute("systemLanguage", value);
+  return element;
+}
+
+std::vector<RcString> OversizedList() {
+  return {RcString(std::string(1024 * 1024, 'x'))};
+}
+
 const ThrowingCall kThrowingCalls[] = {
+    {"SVGGraphicsElement.h", "requiredExtensions", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(OversizedElement(f).requiredExtensions()); }},
+    {"SVGGraphicsElement.h", "systemLanguage", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(OversizedElement(f).systemLanguage()); }},
+    {"SVGGraphicsElement.h", "setRequiredExtensions", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(f.group().cast<SVGGElement>().setRequiredExtensions(OversizedList()));
+     }},
+    {"SVGGraphicsElement.h", "setSystemLanguage", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(f.group().cast<SVGGElement>().setSystemLanguage(OversizedList()));
+     }},
     {"SVGTextContentElement.h", "getSubStringLength", DomErrorType::IndexSizeError,
      [](Fixture& f) { return ErrorOf(f.text().getSubStringLength(3, 0)); }},
     {"SVGTextContentElement.h", "getStartPositionOfChar", DomErrorType::IndexSizeError,

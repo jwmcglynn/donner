@@ -626,4 +626,29 @@ TEST_F(DonnerControllerTest, HitTestResolvesUnitBearingStrokeWidth) {
   EXPECT_THAT(snapshot->findIntersecting(Vector2d(8, 50)), Eq(std::nullopt));
 }
 
+/// @test A hit reports the `target` of the link that supplies the href, both for a link around the
+/// hit content and for one inside a `<use>` instance.
+TEST_F(DonnerControllerTest, LinkHitReportsTarget) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <a id="inner" href="#inner-link" target="help"><rect width="20" height="20"/></a>
+      </defs>
+      <a href="#blank" target="_blank"><rect width="20" height="20"/></a>
+      <a href="#none"><rect x="40" width="20" height="20"/></a>
+      <a href="#outer" target="_top"><use href="#inner" y="40"/></a>
+    </svg>
+  )");
+  DonnerController controller(document);
+  const auto targetAt = [&controller](double x, double y) {
+    const auto link = controller.hitTestLink(Vector2d(x, y));
+    EXPECT_THAT(link, testing::Ne(std::nullopt));
+    return link ? link->target : std::nullopt;
+  };
+
+  EXPECT_THAT(targetAt(10, 10), Optional(RcString("_blank")));
+  EXPECT_THAT(targetAt(50, 10), Eq(std::nullopt));
+  EXPECT_THAT(targetAt(10, 50), Optional(RcString("help")));
+}
+
 }  // namespace donner::svg

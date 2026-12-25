@@ -106,6 +106,34 @@ TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesDocumentLevelWrites) {
   EXPECT_GT(document.canvasSize().y, 0);
 }
 
+/// Under ThreadSanitizer this finds a write in the getters, which only hold read access.
+TEST(SVGDocumentConcurrencyTests, ConditionalProcessingListsAllowConcurrentReaders) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect requiredExtensions="urn:a urn:b"
+          systemLanguage="en, de"/></svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  const SVGRectElement rect = document.querySelector("rect")->cast<SVGRectElement>();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::latch start(2);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 2; ++i) {
+    threads.emplace_back([rect, &start] {
+      start.arrive_and_wait();
+      EXPECT_THAT(rect.requiredExtensions(),
+                  HoldsValue(testing::Optional(testing::ElementsAre("urn:a", "urn:b"))));
+      EXPECT_THAT(rect.systemLanguage(),
+                  HoldsValue(testing::Optional(testing::ElementsAre("en", "de"))));
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+}
+
 /// A registry-context entry of its own type per \p Index, so a writer adding many of them makes the
 /// context's map grow and move its entries.
 template <int Index>

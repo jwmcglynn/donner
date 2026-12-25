@@ -71,4 +71,20 @@ TEST(SVGAElementTests, PositionAttributes) {
   EXPECT_THAT(a->rotate(), Optional(testing::DoubleNear(30.0, 1e-6)));
 }
 
+TEST(SVGAElementTests, TargetReflectsTheAttribute) {
+  auto a = instantiateSubtreeElementAs<SVGAElement>(R"(<a target="_blank" />)");
+  EXPECT_THAT(a->target(), Optional(RcString("_blank")));
+
+  a->setTarget("help");
+  EXPECT_THAT(a->target(), Optional(RcString("help")));
+  EXPECT_THAT(a->getAttribute("target"), Optional(RcString("help")));
+
+  a->setTarget(std::nullopt);
+  EXPECT_THAT(a->target(), Eq(std::nullopt));
+  EXPECT_FALSE(a->hasAttribute("target"));
+
+  a->setTarget("");
+  EXPECT_THAT(a->target(), Eq(std::nullopt)) << "an empty target means the same as a missing one";
+}
+
 }  // namespace donner::svg

@@ -1518,6 +1518,54 @@ TEST_F(CompositorGoldenTest, OnlyEditsThatMayRetargetReferencesRedrawEveryTile) 
   }
 }
 
+// Disabling a stylesheet, and enabling it again, repaints what its rules paint, also while another
+// element is being dragged.
+TEST_F(CompositorGoldenTest, TogglingAStylesheetRepaintsWhatItStyles) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style id="sheet">#plain { fill: red } .soft { opacity: 0.5 }</style>
+      <rect width="200" height="100" fill="white"/>
+      <rect id="plain" x="10" y="10" width="40" height="30" fill="green"/>
+      <g class="soft"><circle cx="100" cy="50" r="20" fill="purple"/></g>
+      <rect id="drag" x="150" y="40" width="30" height="30" fill="blue"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  const Entity drag = document.querySelector("#drag")->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(drag, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+
+  // The same picture without a stylesheet, painted as the rules or the attributes ask for.
+  const auto drawWithoutStylesheet = [this](std::string_view fill, std::string_view opacity) {
+    SVGDocument expected = parseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+          <rect width="200" height="100" fill="white"/>
+          <rect x="10" y="10" width="40" height="30" fill=")svg" +
+        std::string(fill) + R"svg("/>
+          <g opacity=")svg" +
+        std::string(opacity) + R"svg("><circle cx="100" cy="50" r="20" fill="purple"/></g>
+          <rect x="150" y="40" width="30" height="30" fill="blue"/>
+        </svg>)svg");
+    svg::Renderer renderer;
+    RendererDriver(renderer).draw(expected, viewport_, Transform2d());
+    return renderer.takeSnapshot();
+  };
+  SVGStyleElement sheet = document.querySelector("#sheet")->cast<SVGStyleElement>();
+  for (const bool disabled : {true, false, true}) {
+    SCOPED_TRACE(disabled ? "disabled" : "enabled");
+    sheet.setDisabled(disabled);
+    compositor.renderFrame(viewport_);
+
+    editor::tests::CompareBitmapToBitmap(
+        renderer_.takeSnapshot(),
+        disabled ? drawWithoutStylesheet("green", "1") : drawWithoutStylesheet("red", "0.5"),
+        disabled ? "toggle_stylesheet_disabled" : "toggle_stylesheet_enabled",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // An `id` edit that retargets an `<feImage>` or `<textPath>` reference (including the
 // unresolved-to- resolved `added` case) redraws the referencing composition while preserving an
 // unrelated promoted layer's tile generation.

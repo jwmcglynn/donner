@@ -854,10 +854,15 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
   components::StylesheetComponent projected = stylesheet->withoutContents();
   const auto changed =
       ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
+  // An edit elsewhere, such as a namespace declaration on an ancestor, can bring the same text
+  // here.
+  projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
   if (auto diagnostic = ReserveStylesheet(handle, node, sourceBytes, projected)) {
     return diagnostic;
   }
-  if (narrowed && changed) {
+  // An edit enables a disabled stylesheet, which brings back every rule and not only the edited
+  // ones.
+  if (narrowed && changed && stylesheet->isActive() == projected.isActive()) {
     *narrowed = TryNarrowStylesheetEdit(*handle.registry(), *stylesheet, projected, *changed);
   }
   *stylesheet = std::move(projected);

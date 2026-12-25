@@ -158,6 +158,43 @@ TEST(CssConditionalRulesTests, EditingTheMediaAttributeRestyles) {
   }
 }
 
+/// Each condition keeps the sheet out of the cascade while the other one changes.
+TEST(CssConditionalRulesTests, DisabledAndMediaBothKeepASheetFromApplying) {
+  SVGDocument document = Parse(
+      RectFile("<style>rect { fill: green }</style><style id='s'>rect { fill: red }</style>"));
+  auto style = document.querySelector("#s")->cast<SVGStyleElement>();
+  EXPECT_THAT(Fill(document), FillIs(kRed));
+
+  style.setMedia("screen");
+  style.setDisabled(true);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media matches";
+  style.setMedia("print");
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media does not match";
+  style.setDisabled(false);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "enabled, media does not match";
+  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  EXPECT_THAT(Fill(document), FillIs(kRed)) << "enabled, media matches";
+  style.setDisabled(true);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media matches the settings";
+}
+
+/// Disabling a new `<style>` creates its stylesheet, which must use the settings of the document.
+TEST(CssConditionalRulesTests, StyleDisabledBeforeItsContentsUsesTheMediaSettings) {
+  SVGDocument document = Parse(RectFileWithCss("rect { fill: green }"));
+  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setDisabled(true);
+  document.svgElement().appendChild(style);
+  style.setContents("@media print { rect { fill: red } }");
+  style.setDisabled(false);
+  EXPECT_THAT(Fill(document), FillIs(kRed));
+
+  style.setDisabled(true);
+  document.setMediaSettings({.mediaType = css::MediaType::Screen});
+  style.setDisabled(false);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "settings changed while disabled";
+}
+
 TEST(CssConditionalRulesTests, CreatedStyleElementUsesItsMediaAttribute) {
   SVGDocument document = Parse(RectFileWithCss("rect { fill: green }"));
   SVGStyleElement style = SVGStyleElement::Create(document);

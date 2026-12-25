@@ -588,6 +588,19 @@ TEST(SVGUseElementTests, InstanceViewportUsesXmlVariableAttributes) {
   }
 }
 
+TEST(SVGUseElementTests, InstanceViewportFollowsADisabledStylesheet) {
+  SVGDocument document =
+      ParseVariableDocument(R"svg(<style id="css">#use { --w: 20 }</style>)svg" +
+                            Symbol(R"svg(width="7" height="10")svg") +
+                            R"svg(<use id="use" href="#target" width="var(--w, 8)"/>)svg");
+  SVGStyleElement css = document.querySelector("#css")->cast<SVGStyleElement>();
+  EXPECT_THAT(UseBox(document), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+  css.setDisabled(true);
+  EXPECT_THAT(UseBox(document), BoxEq(Vector2d(0, 0), Vector2d(8, 10)));
+  css.setDisabled(false);
+  EXPECT_THAT(UseBox(document), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+}
+
 TEST(SVGUseElementTests, InstanceViewportFollowsVariableEdits) {
   SVGDocument document = ParseVariableDocument(
       Symbol(R"svg(width="var(--tw)" height="10")svg") +
@@ -874,6 +887,47 @@ TEST(SVGUseElementTests, FontRelativeUseSizeFollowsTheFontOfTheUse) {
   EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
   edited.querySelector("#use")->setAttribute("font-size", "15");
   EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(30, 15)));
+}
+
+TEST(SVGUseElementTests, InstanceReferenceMapsTheSourceToTheInstance) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <g transform="translate(5 6)"><rect id="source" transform="scale(2)" width="4" height="4"/></g>
+    <use id="use" href="#source" x="30" y="40" transform="scale(3)"/>
+  )svg");
+  SVGUseElement use = document.querySelector("#use")->cast<SVGUseElement>();
+
+  // Both sides end with the rect's own scale(2). The source's parent puts it at (5, 6); the use
+  // puts it at 3 * (30, 40), so a source point p in document space lands at 3 * (p - (5, 6)) +
+  // (90, 120).
+  const auto reference = use.instanceReference();
+  ASSERT_THAT(reference, Ne(std::nullopt));
+  EXPECT_EQ(reference->source, document.querySelector("#source").value());
+  EXPECT_THAT(reference->instanceFromSource, TransformIs(3.0, 0.0, 0.0, 3.0, 75.0, 102.0));
+
+  // It follows edits of the use and of the reference.
+  use.setX(Lengthd(0));
+  use.setY(Lengthd(0));
+  const auto moved = use.instanceReference();
+  ASSERT_THAT(moved, Ne(std::nullopt));
+  EXPECT_THAT(moved->instanceFromSource, TransformIs(3.0, 0.0, 0.0, 3.0, -15.0, -18.0));
+
+  use.setHref("#missing");
+  EXPECT_THAT(use.instanceReference(), Eq(std::nullopt));
+}
+
+TEST(SVGUseElementTests, InstanceReferenceIsEmptyWithoutAnInstance) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <rect id="source" width="4" height="4"/>
+    <rect id="flat" transform="scale(0)" width="4" height="4"/>
+    <use id="none"/>
+    <use id="collapsed" href="#flat"/>
+    <g id="cycle"><use id="recursive" href="#cycle"/></g>
+  )svg");
+  for (const std::string_view id : {"#none", "#collapsed", "#recursive"}) {
+    SCOPED_TRACE(id);
+    EXPECT_THAT(document.querySelector(id)->cast<SVGUseElement>().instanceReference(),
+                Eq(std::nullopt));
+  }
 }
 
 }  // namespace donner::svg

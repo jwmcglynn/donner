@@ -122,6 +122,10 @@ struct StylesheetComponent {
   /// constant for Donner (it can be overridden, but the base style cannot be changed by the user).
   bool isUserAgentStylesheet = false;
 
+  /// True if the document's user turned this stylesheet off with \ref SVGStyleElement::setDisabled.
+  /// Belongs to the current \ref text: a stylesheet with other text starts enabled.
+  bool disabled = false;
+
   /**
    * Stylesheets loaded through `@import`, flattened in cascade order: each imported sheet follows
    * the sheets it imports, and all of them precede \ref stylesheet's own rules. Populated by
@@ -191,11 +195,11 @@ struct StylesheetComponent {
 
   /**
    * Returns true if this stylesheet takes part in the cascade: its rules, font faces, imports and
-   * selector dependencies apply. It does not if its \ref media attribute does not match. Use
-   * \ref isCssType instead to ask whether \ref text is CSS, for example before parsing it or
-   * mapping its rules to the document source.
+   * selector dependencies apply. It does not if it is \ref disabled or if its \ref media
+   * attribute does not match. Use \ref isCssType instead to ask whether \ref text is CSS, for
+   * example before parsing it or mapping its rules to the document source.
    */
-  bool isActive() const { return isCssType() && mediaMatches_; }
+  bool isActive() const { return isCssType() && !disabled && mediaMatches_; }
 
   /// Environment that the stylesheet's media conditions were last evaluated against.
   const css::MediaEnvironment& mediaEnvironment() const UTILS_LIFETIME_BOUND {

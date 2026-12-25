@@ -2,11 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -70,6 +75,39 @@ std::optional<Transform2d> ClipUnitsTransform(
     return std::nullopt;
   }
   return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft);
+}
+
+/// Whether an attribute with a value of \p valueSize bytes can fit the document's limit for parsed
+/// values. The estimate allows for more memory than building a list of the entries takes. It does
+/// not depend on what else the document holds, so a value that a setter wrote can be read again.
+bool ListAttributeFits(const ElementAnchor& handle, std::string_view name, std::size_t valueSize) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  [[maybe_unused]] DocumentReadAccess access = handle.readAccess();
+  const std::optional<std::size_t> bytes =
+      Budget::estimateAttributeBytes(name.size() + valueSize, /*attributeCount=*/1);
+  return bytes && *bytes <= handle.registry()->ctx().get<Budget>().maximumRetainedBytes();
+}
+
+/// Joins \p values to the value of a list attribute, or returns \c std::nullopt if it does not fit
+/// the document's limit, see \ref ListAttributeFits.
+std::optional<std::string> JoinListAttribute(const ElementAnchor& handle, std::string_view name,
+                                             std::span<const RcString> values,
+                                             std::string_view separator) {
+  std::string result;
+  for (const RcString& value : values) {
+    const std::size_t separatorSize = result.empty() ? 0 : separator.size();
+    if (!ListAttributeFits(handle, name, result.size() + separatorSize + value.size())) {
+      return std::nullopt;
+    }
+    result += separator.substr(0, separatorSize);
+    result += std::string_view(value);
+  }
+  return result;
+}
+
+DomError ListTooLargeError() {
+  return DomError{DomErrorType::OperationError,
+                  "The list exceeds the document's limit for parsed values"};
 }
 
 struct SimpleClipSource {
@@ -184,6 +222,60 @@ Box2d SVGGraphicsElement::getBBox(const SVGBoundingBoxOptions& options) const {
                                                      .markers = options.markers,
                                                      .clipped = options.clipped,
                                                  });
+}
+
+Expected<std::optional<std::vector<RcString>>, DomError> SVGGraphicsElement::requiredExtensions()
+    const {
+  const std::optional<RcString> value = getAttribute("requiredExtensions");
+  if (!value) {
+    return std::optional<std::vector<RcString>>();
+  }
+  if (!ListAttributeFits(handle_, "requiredExtensions", value->size())) {
+    return Unexpected(ListTooLargeError());
+  }
+  return std::make_optional(components::SplitRequiredExtensions(*value));
+}
+
+Expected<void, DomError> SVGGraphicsElement::setRequiredExtensions(
+    const std::optional<std::vector<RcString>>& value) {
+  if (!value) {
+    removeAttributeFromXMLMutation("requiredExtensions");
+    return {};
+  }
+  const std::optional<std::string> joined =
+      JoinListAttribute(handle_, "requiredExtensions", *value, " ");
+  if (!joined) {
+    return Unexpected(ListTooLargeError());
+  }
+  (void)setAttributeFromXMLMutation("requiredExtensions", *joined);
+  return {};
+}
+
+Expected<std::optional<std::vector<RcString>>, DomError> SVGGraphicsElement::systemLanguage()
+    const {
+  const std::optional<RcString> value = getAttribute("systemLanguage");
+  if (!value) {
+    return std::optional<std::vector<RcString>>();
+  }
+  if (!ListAttributeFits(handle_, "systemLanguage", value->size())) {
+    return Unexpected(ListTooLargeError());
+  }
+  return std::make_optional(components::SplitSystemLanguage(*value));
+}
+
+Expected<void, DomError> SVGGraphicsElement::setSystemLanguage(
+    const std::optional<std::vector<RcString>>& value) {
+  if (!value) {
+    removeAttributeFromXMLMutation("systemLanguage");
+    return {};
+  }
+  const std::optional<std::string> joined =
+      JoinListAttribute(handle_, "systemLanguage", *value, ", ");
+  if (!joined) {
+    return Unexpected(ListTooLargeError());
+  }
+  (void)setAttributeFromXMLMutation("systemLanguage", *joined);
+  return {};
 }
 
 double SVGGraphicsElement::computedStrokeWidth() const {

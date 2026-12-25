@@ -589,6 +589,39 @@ TEST(FontSelection, FontFacesFollowMediaConditions) {
   }
 }
 
+TEST(FontSelection, FontFacesFollowDisabledStylesheets) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="80">
+      <style>@font-face { font-family: Fallback; src: url("NotoSerif-Regular.ttf"); }</style>
+      <style id="mono">@font-face { font-family: Switched; src: url("NotoMono-Regular.ttf"); }</style>
+      <text id="label" x="10" y="45" font-family="Switched, Fallback" font-size="30">ii</text>
+    </svg>)svg",
+                                            warnings, {});
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  TrustDocumentFontFacesForTesting(document);
+  document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+      std::make_unique<VendoredFaceLoader>());
+  const auto label = document.querySelector("#label");
+  const auto mono = document.querySelector("#mono");
+  ASSERT_THAT(label, testing::Optional(testing::_));
+  ASSERT_THAT(mono, testing::Optional(testing::_));
+
+  const auto selected = [&] {
+    EXPECT_THAT(label->cast<SVGTextElement>().getComputedTextLength(), testing::Gt(0.0));
+    auto& ctx = document.registry().ctx();
+    const auto used = ctx.get<TextEngine>().resolveUsedFont(
+        label->entityHandle(), Box2d(Vector2d::Zero(), Vector2d(200, 80)), FontMetrics());
+    return DescribeFace(ctx.get<FontManager>(), used.font);
+  };
+  EXPECT_THAT(selected(), FaceFrom("NotoMono-Regular.ttf"));
+  mono->cast<SVGStyleElement>().setDisabled(true);
+  EXPECT_THAT(selected(), FaceFrom("NotoSerif-Regular.ttf"));
+  mono->cast<SVGStyleElement>().setDisabled(false);
+  EXPECT_THAT(selected(), FaceFrom("NotoMono-Regular.ttf"));
+}
+
 TEST(FontSelection, LayeredFontFacesUseCurrentDocumentPrecedence) {
   constexpr std::string_view source = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="80">

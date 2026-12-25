@@ -175,12 +175,13 @@ std::vector<SVGMatchedStyleSelector> CollectMatchedStyleSelectors(
 std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& document,
                                                       bool includeUserAgent = false);
 
-/// Whether \p document has author stylesheet rules that the cascade applies but
+/// Whether \p document has author stylesheet rules that the cascade can apply but
 /// \ref CollectStylesheetRules and \ref CollectMatchedStyleRules do not report: rules of
-/// stylesheets loaded through `@import`, and rules without document source ranges. Also true when a
-/// media query keeps author rules from applying, since they can apply later. Callers that must
-/// account for every rule, such as an editor finding every reference to an element, treat a true
-/// result as "some rules are unknown".
+/// stylesheets loaded through `@import`, and rules without document source ranges. Stylesheets that
+/// are turned off with \ref SVGStyleElement::setDisabled count too. Also true when a media query
+/// keeps author rules from applying, since they can apply later. Callers that must account for
+/// every rule, such as an editor finding every reference to an element, treat a true result as
+/// "some rules are unknown".
 ///
 /// @param document SVG document to inspect.
 bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document);

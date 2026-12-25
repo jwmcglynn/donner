@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -777,6 +778,18 @@ TEST(StylesheetComponent, OnlyCssTypesAreActive) {
   }
 }
 
+TEST(StylesheetComponent, ActiveNeedsMatchingMediaAndNotDisabled) {
+  StylesheetComponent stylesheet;
+  for (const bool matches : {true, false}) {
+    for (const bool disabled : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "matches " << matches << ", disabled " << disabled);
+      std::ignore = stylesheet.setMedia(matches ? "screen" : "print");
+      stylesheet.disabled = disabled;
+      EXPECT_THAT(stylesheet.isActive(), testing::Eq(matches && !disabled));
+    }
+  }
+}
+
 TEST_F(StyleSystemTest, InactiveSheetDoesNotOrderLayers) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
@@ -1290,6 +1303,39 @@ TEST_F(StyleSystemTest, InactiveSheetDoesNotAddToLayeredFontFaces) {
   EXPECT_THAT(resources.fontFaces(),
               testing::UnorderedElementsAre(Field(&css::FontFace::familyName, Eq("Used")),
                                             Field(&css::FontFace::familyName, Eq("Unused"))));
+}
+
+TEST_F(StyleSystemTest, DisabledSheetLeavesTheLayeredFontOrder) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style id="sheet">@font-face { font-family: Toggled; src: local(Toggled); }</style>
+      <style>@layer text { @font-face { font-family: Kept; src: local(Kept); } }</style>
+      <rect/>
+    </svg>
+  )");
+  const auto element = document.querySelector("#sheet");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  auto style = element->cast<SVGStyleElement>();
+  ParseWarningSink warnings;
+  Registry& registry = document.registry();
+  const auto orderedFamilies = [&] {
+    styleSystem.computeAllStyles(registry, warnings);
+    const auto& resources = registry.ctx().get<ResourceManagerContext>();
+    std::vector<RcString> families;
+    if (const auto& order = resources.layeredFontFaceOrder()) {
+      for (std::size_t index : *order) {
+        families.push_back(resources.fontFaces()[index].familyName);
+      }
+    }
+    return families;
+  };
+  EXPECT_THAT(orderedFamilies(), ElementsAre("Kept", "Toggled"));
+
+  style.setDisabled(true);
+  EXPECT_THAT(orderedFamilies(), ElementsAre("Kept"));
+
+  style.setDisabled(false);
+  EXPECT_THAT(orderedFamilies(), ElementsAre("Kept", "Toggled"));
 }
 
 TEST_F(StyleSystemTest, ComputeAllStylesRegistersFontFacesDuringIncrementalPass) {

@@ -171,6 +171,33 @@ TEST_F(CssImportTest, InactiveSheetDoesNotLoadItsImports) {
   EXPECT_THAT(warnings_.warnings(), IsEmpty());
 }
 
+TEST_F(CssImportTest, DisabledSheetTakesItsImportsOutOfTheCascade) {
+  respond("theme.css", "rect { fill: green; }");
+  SVGDocument document =
+      parse("<style id='sheet'>@import 'theme.css';</style>" + std::string(kRect));
+  const auto element = document.querySelector("#sheet");
+  ASSERT_THAT(element, Optional(testing::_));
+  auto style = element->cast<SVGStyleElement>();
+
+  style.setDisabled(true);
+  prepare(document);
+  EXPECT_THAT(state_->requests, IsEmpty());
+  EXPECT_THAT(fill(document), Optional(kRed));
+
+  style.setDisabled(false);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+
+  style.setDisabled(true);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kRed));
+
+  style.setDisabled(false);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(state_->requests, ElementsAre("theme.css"));
+}
+
 TEST_F(CssImportTest, ImportedCustomPropertyWinnerHasNoDocumentLocation) {
   respond("theme.css", "rect { --tone: green !important; --local: green; }");
   SVGDocument document = parse(R"svg(

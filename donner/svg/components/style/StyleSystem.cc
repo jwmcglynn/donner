@@ -120,9 +120,10 @@ void SynchronizeStylesheetFonts(ResourceManagerContext& resources, Registry& reg
       stylesheet.fontFaceRevision);
 }
 
-bool IsActiveAuthorStylesheet(const Registry& registry, Entity entity,
-                              const StylesheetComponent& stylesheet) {
-  return HasSvgNamespace(registry, entity) && stylesheet.isActive() &&
+/// Whether \p stylesheet has author rules that map to the document source, applied or not.
+bool IsSourceMappedAuthorStylesheet(const Registry& registry, Entity entity,
+                                    const StylesheetComponent& stylesheet) {
+  return HasSvgNamespace(registry, entity) && stylesheet.isCssType() &&
          !stylesheet.isUserAgentStylesheet && !stylesheet.sourceMap.empty();
 }
 
@@ -4665,7 +4666,7 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
     Registry& registry, std::size_t documentSourceOffset) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
     const auto& stylesheet = view.get<StylesheetComponent>(stylesheetEntity);
-    if (!IsActiveAuthorStylesheet(registry, stylesheetEntity, stylesheet)) {
+    if (!IsSourceMappedAuthorStylesheet(registry, stylesheetEntity, stylesheet)) {
       continue;
     }
 
@@ -4821,11 +4822,11 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
 void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
   auto& resources = registry.ctx().get<ResourceManagerContext>();
   const auto view = registry.view<const StylesheetComponent>();
-  // Registration only ever adds faces, so a stylesheet whose media conditions changed also needs
-  // the explicit order, which leaves out the faces that no longer apply.
+  // Registration only ever adds faces, so a stylesheet that is disabled or whose media conditions
+  // changed also needs the explicit order, which leaves out the faces that no longer apply.
   const auto needsFontOrder = [&](Entity entity) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    return sheet.mediaHasChanged() || HasPotentialLayeredFonts(sheet);
+    return sheet.disabled || sheet.mediaHasChanged() || HasPotentialLayeredFonts(sheet);
   };
   if (resources.layeredFontFaceOrder() || std::ranges::any_of(view, needsFontOrder)) {
     UpdateLayeredFontOrder(registry, resources);

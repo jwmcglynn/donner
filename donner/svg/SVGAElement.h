@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "donner/base/RcString.h"
+#include "donner/base/RcStringOrRef.h"
 #include "donner/svg/SVGTextPositioningElement.h"
 
 namespace donner::svg {
@@ -36,6 +37,7 @@ namespace donner::svg {
  * | Attribute      | Default | Description |
  * | -------------: | :-----: | :---------- |
  * | `href`         | (none)  | Link target retained on the DOM element. `xlink:href` is accepted as an alias. |
+ * | `target`       | (none)  | Name of the browsing context that an embedding application should open the link in, such as `_blank`. |
  * | `x`            | (none)  | Absolute X position(s) in text layout; if omitted, the surrounding text position continues. |
  * | `y`            | (none)  | Absolute Y position(s) in text layout; if omitted, the surrounding text position continues. |
  * | `dx`           | (none)  | Relative X shift(s) for linked text glyphs. |
@@ -109,6 +111,24 @@ public:
    * @return Link target, or \c std::nullopt if not set.
    */
   std::optional<RcString> href() const;
+
+  /**
+   * Set where the link should open, the `target` attribute. This does not edit the document's
+   * source text.
+   *
+   * @param value `_self`, `_parent`, `_top`, `_blank` or the name of a browsing context, or \c
+   *   std::nullopt to remove the attribute.
+   */
+  void setTarget(const std::optional<RcStringOrRef>& value);
+
+  /**
+   * Get where the link should open, the authored value of the `target` attribute. Donner never
+   * navigates on its own, so it is up to the embedding application to apply this.
+   *
+   * @return Target name, or \c std::nullopt if the attribute is missing or empty, which means the
+   *   same as `_self`.
+   */
+  std::optional<RcString> target() const;
 };
 
 }  // namespace donner::svg

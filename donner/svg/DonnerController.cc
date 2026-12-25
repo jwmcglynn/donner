@@ -522,7 +522,7 @@ std::optional<DonnerController::LinkHit> DonnerController::LinkForTarget(
   for (const auto& element : instancePath) {
     if (auto anchor = element.tryCast<SVGAElement>()) {
       if (auto href = anchor->href()) {
-        return LinkHit{*anchor, std::move(*href), hit};
+        return LinkHit{*anchor, std::move(*href), hit, anchor->target()};
       }
     }
   }
@@ -535,7 +535,7 @@ std::optional<DonnerController::LinkHit> DonnerController::LinkForTarget(
   while (current) {
     if (std::optional<SVGAElement> anchor = current->tryCast<SVGAElement>()) {
       if (std::optional<RcString> href = anchor->href()) {
-        return LinkHit{*anchor, std::move(*href), hit};
+        return LinkHit{*anchor, std::move(*href), hit, anchor->target()};
       }
     }
 
