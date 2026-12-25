@@ -1105,8 +1105,7 @@ TEST(SVGBoundingBoxTests, GroupBBoxExcludesConditionallyHiddenChildren) {
   };
   constexpr std::array<ConditionalCase, 7> kCases = {{
       {"none", ""},
-      {"display_none",
-       R"svg(<rect x="30" y="10" width="20" height="20" display="none"/>)svg"},
+      {"display_none", R"svg(<rect x="30" y="10" width="20" height="20" display="none"/>)svg"},
       {"system_language_unmatched",
        R"svg(<rect x="30" y="10" width="20" height="20" systemLanguage="xx"/>)svg"},
       {"required_extensions_unknown",

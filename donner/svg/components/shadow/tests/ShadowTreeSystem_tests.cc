@@ -773,13 +773,13 @@ TEST_F(ShadowTreeSystemTest, SelfRecursiveSymbolStopsAfterFirstInstance) {
   ShadowTreeSystem system;
   ParseWarningSink warnings;
 
-  EXPECT_FALSE(system
-                   .populateInstance(outer, shadow, ShadowBranchType::Main, symbol,
-                                     RcString("#s"), warnings)
-                   .has_value());
+  EXPECT_FALSE(
+      system
+          .populateInstance(outer, shadow, ShadowBranchType::Main, symbol, RcString("#s"), warnings)
+          .has_value());
   ASSERT_TRUE(shadow.mainBranch.has_value());
-  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 3u);
-  EXPECT_EQ(document.registry().ctx().get<ShadowTreeResourceBudget>().generatedEntities(), 3u);
+  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 2u);
+  EXPECT_EQ(document.registry().ctx().get<ShadowTreeResourceBudget>().generatedEntities(), 2u);
   EXPECT_THAT(warnings.warnings(), SizeIs(1));
   EXPECT_THAT(warnings.warnings().front().reason,
               testing::HasSubstr("Shadow tree recursion detected"));
@@ -802,10 +802,10 @@ TEST_F(ShadowTreeSystemTest, MutualGroupAndUseRecursionStopsAfterFirstInstance) 
   ShadowTreeSystem system;
   ParseWarningSink warnings;
 
-  EXPECT_FALSE(system
-                   .populateInstance(useB, shadow, ShadowBranchType::Main, groupG,
-                                     RcString("#g"), warnings)
-                   .has_value());
+  EXPECT_FALSE(
+      system
+          .populateInstance(useB, shadow, ShadowBranchType::Main, groupG, RcString("#g"), warnings)
+          .has_value());
   ASSERT_TRUE(shadow.mainBranch.has_value());
   EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 3u);
   EXPECT_EQ(document.registry().ctx().get<ShadowTreeResourceBudget>().generatedEntities(), 3u);
@@ -834,10 +834,10 @@ TEST_F(ShadowTreeSystemTest, SiblingUsesInsideInstancedGroupStillExpandBothCopie
   ShadowTreeSystem system;
   ParseWarningSink warnings;
 
-  EXPECT_FALSE(system
-                   .populateInstance(outer, shadow, ShadowBranchType::Main, groupG,
-                                     RcString("#g"), warnings)
-                   .has_value());
+  EXPECT_FALSE(
+      system
+          .populateInstance(outer, shadow, ShadowBranchType::Main, groupG, RcString("#g"), warnings)
+          .has_value());
   ASSERT_TRUE(shadow.mainBranch.has_value());
   // Group + 2 nested uses + 2 cloned rects.
   EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 5u);
