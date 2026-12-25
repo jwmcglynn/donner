@@ -1,13 +1,24 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <ostream>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGEllipseElement.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGLineElement.h"
+#include "donner/svg/SVGPolygonElement.h"
+#include "donner/svg/SVGPolylineElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -19,6 +30,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/Renderer.h"
 
 namespace donner::svg {
 
@@ -1484,6 +1496,128 @@ TEST_F(SVGInvalidationTests, InheritedPresentationAttributePropagatesDirtyToDesc
   EXPECT_TRUE(hasDirtyFlags(*child, DirtyFlagsComponent::Paint));
   EXPECT_TRUE(hasDirtyFlags(*child, DirtyFlagsComponent::RenderInstance));
 }
+
+// ---------------------------------------------------------------------------
+// Typed geometry setters on a document that was already drawn
+// ---------------------------------------------------------------------------
+
+/// One typed geometry setter, with the shape before and after it runs. The views refer to string
+/// literals, so they stay valid for the whole program.
+struct GeometrySetterCase {
+  std::string_view name;        //!< Test name.
+  std::string_view before;      //!< Shape as parsed and first drawn.
+  std::string_view after;       //!< The same shape, authored with the value that is set.
+  void (*mutate)(SVGElement&);  //!< Calls the setter on the shape.
+};
+
+std::ostream& operator<<(std::ostream& os, const GeometrySetterCase& value) {
+  return os << value.name;
+}
+
+class SVGGeometrySetterTests : public testing::TestWithParam<GeometrySetterCase> {
+protected:
+  /// Parses a 64x64 document that contains only \p shape.
+  static SVGDocument ParseShape(std::string_view shape) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    auto maybeResult = parser::SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)" + std::string(shape) +
+            "</svg>",
+        disabledSink);
+    EXPECT_THAT(maybeResult, NoParseError());
+    return std::move(maybeResult).result();
+  }
+
+  static RendererBitmap Draw(Renderer& renderer, SVGDocument& document) {
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  }
+};
+
+TEST_P(SVGGeometrySetterTests, RedrawsTheShapeWithTheNewValue) {
+  SVGDocument expectedDocument = ParseShape(GetParam().after);
+  Renderer expectedRenderer;
+  const RendererBitmap expected = Draw(expectedRenderer, expectedDocument);
+
+  SVGDocument document = ParseShape(GetParam().before);
+  Renderer renderer;
+  renderer.draw(document);
+
+  std::optional<SVGElement> shape = document.svgElement().firstChild();
+  ASSERT_THAT(shape, testing::Ne(std::nullopt));
+  GetParam().mutate(*shape);
+
+  editor::tests::CompareBitmapToBitmap(Draw(renderer, document), expected,
+                                       "geometry_setter_" + std::string(GetParam().name),
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AllSetters, SVGGeometrySetterTests,
+    testing::ValuesIn(std::vector<GeometrySetterCase>{
+        {"RectSetX", R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         R"(<rect x="30" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         [](SVGElement& shape) { shape.cast<SVGRectElement>().setX(Lengthd(30)); }},
+        {"RectSetY", R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         R"(<rect x="8" y="28" width="20" height="24" rx="4" ry="6"/>)",
+         [](SVGElement& shape) { shape.cast<SVGRectElement>().setY(Lengthd(28)); }},
+        {"RectSetWidth", R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         R"(<rect x="8" y="8" width="44" height="24" rx="4" ry="6"/>)",
+         [](SVGElement& shape) { shape.cast<SVGRectElement>().setWidth(Lengthd(44)); }},
+        {"RectSetHeight", R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         R"(<rect x="8" y="8" width="20" height="40" rx="4" ry="6"/>)",
+         [](SVGElement& shape) { shape.cast<SVGRectElement>().setHeight(Lengthd(40)); }},
+        {"RectSetRx", R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         R"(<rect x="8" y="8" width="20" height="24" rx="10" ry="6"/>)",
+         [](SVGElement& shape) { shape.cast<SVGRectElement>().setRx(Lengthd(10)); }},
+        {"RectSetRy", R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="6"/>)",
+         R"(<rect x="8" y="8" width="20" height="24" rx="4" ry="12"/>)",
+         [](SVGElement& shape) { shape.cast<SVGRectElement>().setRy(Lengthd(12)); }},
+        {"CircleSetCx", R"(<circle cx="24" cy="24" r="12"/>)",
+         R"(<circle cx="36" cy="24" r="12"/>)",
+         [](SVGElement& shape) { shape.cast<SVGCircleElement>().setCx(Lengthd(36)); }},
+        {"CircleSetCy", R"(<circle cx="24" cy="24" r="12"/>)",
+         R"(<circle cx="24" cy="38" r="12"/>)",
+         [](SVGElement& shape) { shape.cast<SVGCircleElement>().setCy(Lengthd(38)); }},
+        {"CircleSetR", R"(<circle cx="24" cy="24" r="12"/>)", R"(<circle cx="24" cy="24" r="20"/>)",
+         [](SVGElement& shape) { shape.cast<SVGCircleElement>().setR(Lengthd(20)); }},
+        {"EllipseSetCx", R"(<ellipse cx="24" cy="26" rx="12" ry="8"/>)",
+         R"(<ellipse cx="36" cy="26" rx="12" ry="8"/>)",
+         [](SVGElement& shape) { shape.cast<SVGEllipseElement>().setCx(Lengthd(36)); }},
+        {"EllipseSetCy", R"(<ellipse cx="24" cy="26" rx="12" ry="8"/>)",
+         R"(<ellipse cx="24" cy="38" rx="12" ry="8"/>)",
+         [](SVGElement& shape) { shape.cast<SVGEllipseElement>().setCy(Lengthd(38)); }},
+        {"EllipseSetRx", R"(<ellipse cx="24" cy="26" rx="12" ry="8"/>)",
+         R"(<ellipse cx="24" cy="26" rx="20" ry="8"/>)",
+         [](SVGElement& shape) { shape.cast<SVGEllipseElement>().setRx(Lengthd(20)); }},
+        {"EllipseSetRy", R"(<ellipse cx="24" cy="26" rx="12" ry="8"/>)",
+         R"(<ellipse cx="24" cy="26" rx="12" ry="18"/>)",
+         [](SVGElement& shape) { shape.cast<SVGEllipseElement>().setRy(Lengthd(18)); }},
+        {"LineSetX1", R"(<line x1="8" y1="10" x2="40" y2="30" stroke="black" stroke-width="4"/>)",
+         R"(<line x1="30" y1="10" x2="40" y2="30" stroke="black" stroke-width="4"/>)",
+         [](SVGElement& shape) { shape.cast<SVGLineElement>().setX1(Lengthd(30)); }},
+        {"LineSetY1", R"(<line x1="8" y1="10" x2="40" y2="30" stroke="black" stroke-width="4"/>)",
+         R"(<line x1="8" y1="50" x2="40" y2="30" stroke="black" stroke-width="4"/>)",
+         [](SVGElement& shape) { shape.cast<SVGLineElement>().setY1(Lengthd(50)); }},
+        {"LineSetX2", R"(<line x1="8" y1="10" x2="40" y2="30" stroke="black" stroke-width="4"/>)",
+         R"(<line x1="8" y1="10" x2="56" y2="30" stroke="black" stroke-width="4"/>)",
+         [](SVGElement& shape) { shape.cast<SVGLineElement>().setX2(Lengthd(56)); }},
+        {"LineSetY2", R"(<line x1="8" y1="10" x2="40" y2="30" stroke="black" stroke-width="4"/>)",
+         R"(<line x1="8" y1="10" x2="40" y2="58" stroke="black" stroke-width="4"/>)",
+         [](SVGElement& shape) { shape.cast<SVGLineElement>().setY2(Lengthd(58)); }},
+        {"PolygonSetPoints", R"(<polygon points="8,8 40,8 24,40"/>)",
+         R"(<polygon points="8,8 56,20 24,56"/>)",
+         [](SVGElement& shape) {
+           shape.cast<SVGPolygonElement>().setPoints({{8, 8}, {56, 20}, {24, 56}});
+         }},
+        {"PolylineSetPoints", R"(<polyline points="8,8 40,8 24,40"/>)",
+         R"(<polyline points="8,8 56,20 24,56"/>)",
+         [](SVGElement& shape) {
+           shape.cast<SVGPolylineElement>().setPoints({{8, 8}, {56, 20}, {24, 56}});
+         }},
+    }),
+    [](const testing::TestParamInfo<GeometrySetterCase>& info) {
+      return std::string(info.param.name);
+    });
 
 }  // namespace
 
