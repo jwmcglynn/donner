@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -95,6 +96,20 @@ protected:
   /// Prepare the document for rendering, which loads stylesheet imports.
   void prepare(SVGDocument& document) {
     components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings_);
+  }
+
+  /// Parse a document whose sheet with \p bigAttributes uses up the import budget. The import that
+  /// makes `#r` green is then refused, because stylesheets load in registry order, which places the
+  /// big sheet first.
+  SVGDocument parseWithRefusedImport(std::string_view bigAttributes) {
+    std::string bigStyle = "<style " + std::string(bigAttributes) + ">";
+    for (std::size_t i = 0; i < StylesheetImportBudget::kMaximumImports; ++i) {
+      respond("s" + std::to_string(i) + ".css", "circle { fill: blue; }");
+      bigStyle += "@import 's" + std::to_string(i) + ".css';";
+    }
+    respond("late.css", "#r { fill: green; }");
+    return parse("<style>@import 'late.css';</style>" + bigStyle +
+                 "</style><rect id='r' width='10' height='10' fill='red'/>");
   }
 
   static std::optional<PaintServer> fill(SVGDocument& document, std::string_view selector = "#r") {
@@ -695,6 +710,27 @@ TEST_F(CssImportTest, BudgetRefusedImportsRetryWhenAnotherSheetIsRemoved) {
   EXPECT_THAT(fill(document), Optional(kGreen));
 }
 
+/// A sheet whose type stops being CSS gives its share of the document budget back, and takes it
+/// again when it is CSS again, as in a document that always had that type.
+TEST_F(CssImportTest, BudgetRefusedImportsRetryWhenAnotherSheetChangesType) {
+  SVGDocument document = parseWithRefusedImport("id='big'");
+  prepare(document);
+  ASSERT_THAT(fill(document), Optional(kRed));
+
+  auto big = document.querySelector("#big")->cast<SVGStyleElement>();
+  big.setType("text/plain");
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+
+  big.setType("text/css");
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kRed));
+
+  big.setAttribute("type", "text/plain");
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+}
+
 TEST_F(CssImportTest, CachedImportsSurviveAnExhaustedDocumentBudget) {
   respond("theme.css", "#r { fill: green; }");
   respond("huge.css", std::string(UrlLoader::kDefaultMaximumResourceSize + 1, ' '));
@@ -834,6 +870,51 @@ TEST_F(CssImportTest, StyleMediaAttributeKeepsImportsFromLoading) {
   prepare(document);
   EXPECT_THAT(state_->requests, ElementsAre("theme.css"));
   EXPECT_THAT(fill(document), Optional(kGreen));
+}
+
+/// A sheet whose media attribute stops matching gives its share of the document budget back, and
+/// takes it again when it matches again.
+TEST_F(CssImportTest, BudgetRefusedImportsRetryWhenAnotherSheetStopsMatchingItsMedia) {
+  struct Case {
+    std::string label;
+    std::string media;
+    std::function<void(SVGDocument&)> stopMatching;
+    std::function<void(SVGDocument&)> matchAgain;
+  };
+  const Case cases[] = {
+      {"media attribute", "screen",
+       [](SVGDocument& document) {
+         document.querySelector("#big")->setAttribute("media", "print");
+       },
+       [](SVGDocument& document) {
+         document.querySelector("#big")->setAttribute("media", "screen");
+       }},
+      {"canvas size", "(min-width: 50px)",
+       [](SVGDocument& document) { document.setCanvasSize(40, 40); },
+       [](SVGDocument& document) { document.setCanvasSize(100, 100); }},
+      {"media settings", "(prefers-color-scheme: light)",
+       [](SVGDocument& document) {
+         document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
+       },
+       [](SVGDocument& document) {
+         document.setMediaSettings({.colorScheme = css::ColorScheme::Light});
+       }},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = parseWithRefusedImport("id='big' media='" + testCase.media + "'");
+    document.setCanvasSize(100, 100);
+    prepare(document);
+    EXPECT_THAT(fill(document), Optional(kRed));
+
+    testCase.stopMatching(document);
+    prepare(document);
+    EXPECT_THAT(fill(document), Optional(kGreen));
+
+    testCase.matchAgain(document);
+    prepare(document);
+    EXPECT_THAT(fill(document), Optional(kRed));
+  }
 }
 
 TEST_F(CssImportTest, ImportsInsideConditionalBlocksAreNeverFetched) {

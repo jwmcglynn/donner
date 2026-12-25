@@ -858,20 +858,35 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadAdmittedExternalSVG
   return document;
 }
 
+std::vector<Entity> ResourceManagerContext::importingStylesheets() const {
+  std::vector<Entity> result;
+  for (auto view = registry_.view<StylesheetComponent>(); const Entity entity : view) {
+    const auto& stylesheet = view.get<StylesheetComponent>(entity);
+    if (IsAuthorCssStylesheet(registry_, entity, stylesheet) &&
+        !stylesheet.stylesheet.imports().empty()) {
+      result.push_back(entity);
+    }
+  }
+  return result;
+}
+
 bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink) {
-  // Any author stylesheet that was reparsed (gaining or losing imports) or removed since the last
-  // pass can change how the shared budget divides among the remaining importing sheets.
+  // Any author stylesheet that was reparsed (gaining or losing imports), removed, or started or
+  // stopped applying since the last pass can change how the shared budget divides among the
+  // remaining importing sheets.
   auto view = registry_.view<StylesheetComponent>();
-  const bool pending =
-      importRootsChanged_ || std::any_of(view.begin(), view.end(), [&](Entity entity) {
-        const auto& stylesheet = view.get<StylesheetComponent>(entity);
-        return IsAuthorCssStylesheet(registry_, entity, stylesheet) &&
-               stylesheet.importGeneration != cacheGeneration_;
-      });
+  std::vector<Entity> importing = importingStylesheets();
+  const bool pending = importRootsChanged_ || importing != importRoots_ ||
+                       std::any_of(view.begin(), view.end(), [&](Entity entity) {
+                         const auto& stylesheet = view.get<StylesheetComponent>(entity);
+                         return IsAuthorCssStylesheet(registry_, entity, stylesheet) &&
+                                stylesheet.importGeneration != cacheGeneration_;
+                       });
   if (!pending) {
     return false;
   }
   importRootsChanged_ = false;
+  importRoots_ = std::move(importing);
 
   // Reload every importing stylesheet in one pass so the document-wide import budget does not
   // depend on edit history. Repeated URLs are answered by the shared external-fetch cache.
