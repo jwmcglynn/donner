@@ -366,11 +366,17 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ColorMatrix& primit
       colorMatrix.matrix = tiny_skia::filter::identityMatrix();
     }
   } else if (primitive.type == fp::ColorMatrix::Type::Saturate) {
-    const double saturation = primitive.values.empty() ? 1.0 : primitive.values[0];
-    colorMatrix.matrix = tiny_skia::filter::saturateMatrix(saturation);
+    if (primitive.values.size() == 1) {
+      colorMatrix.matrix = tiny_skia::filter::saturateMatrix(primitive.values[0]);
+    } else {
+      colorMatrix.matrix = tiny_skia::filter::identityMatrix();
+    }
   } else if (primitive.type == fp::ColorMatrix::Type::HueRotate) {
-    const double angle = primitive.values.empty() ? 0.0 : primitive.values[0];
-    colorMatrix.matrix = tiny_skia::filter::hueRotateMatrix(angle);
+    if (primitive.values.size() == 1) {
+      colorMatrix.matrix = tiny_skia::filter::hueRotateMatrix(primitive.values[0]);
+    } else {
+      colorMatrix.matrix = tiny_skia::filter::identityMatrix();
+    }
   } else if (primitive.type == fp::ColorMatrix::Type::LuminanceToAlpha) {
     colorMatrix.matrix = tiny_skia::filter::luminanceToAlphaMatrix();
   } else {
@@ -455,6 +461,13 @@ tiny_skia::filter::ConvolveEdgeMode ToConvolveEdgeMode(fp::ConvolveMatrix::EdgeM
 
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& primitive,
                                                    const PrimitiveConversionState&) {
+  if (primitive.orderX > 0 && primitive.orderY > 0 &&
+      primitive.kernelMatrix.size() !=
+          static_cast<std::size_t>(primitive.orderX) * static_cast<std::size_t>(primitive.orderY)) {
+    gp::ColorMatrix passthrough;
+    passthrough.matrix = tiny_skia::filter::identityMatrix();
+    return passthrough;
+  }
   gp::ConvolveMatrix convolveMatrix;
   convolveMatrix.orderX = primitive.orderX;
   convolveMatrix.orderY = primitive.orderY;

@@ -450,5 +450,27 @@ INSTANTIATE_TEST_SUITE_P(Values, RendererAnimationFilterAuthoredValue,
                            return info.param.name;
                          });
 
+TEST(RendererAnimationFilter, WrongValueCountInColorMatrixAndConvolveMatrixPassesThrough) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  auto passthrough = FilterDocument("<feOffset dx='0' dy='0'/>");
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(passthrough);
+
+  for (const auto& [name, primitive] : std::vector<std::pair<const char*, const char*>>{
+           {"saturate_two_values", "<feColorMatrix type='saturate' values='0 1'/>"},
+           {"hue_rotate_two_values", "<feColorMatrix type='hueRotate' values='90 1'/>"},
+           {"convolve_too_few", "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 1 0 0 0'/>"},
+           {"convolve_too_many",
+            "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 1 0 0 0 1 0'/>"},
+           {"convolve_empty", "<feConvolveMatrix order='3' kernelMatrix=''/>"},
+       }) {
+    SCOPED_TRACE(name);
+    auto document = FilterDocument(primitive);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), expected, name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

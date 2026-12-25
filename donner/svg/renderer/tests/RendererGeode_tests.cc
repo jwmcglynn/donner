@@ -8830,9 +8830,8 @@ TEST_F(RendererGeodeTest, FilterInvalidConvolveMatrixClearsReusedTexture) {
     EXPECT_THAT(PixelAt(actual, 18, 18), IsTransparent());
   };
 
-  const std::array<std::pair<const char*, ConvolveMatrix>, 4> invalidCases{{
+  const std::array<std::pair<const char*, ConvolveMatrix>, 3> invalidCases{{
       {"zero order", ConvolveMatrix{.orderX = 0, .orderY = 1}},
-      {"coefficient count", ConvolveMatrix{.orderX = 3, .orderY = 3, .kernelMatrix = {1.0}}},
       {"zero divisor",
        ConvolveMatrix{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .divisor = 0.0}},
       {"target outside kernel",
@@ -8843,6 +8842,15 @@ TEST_F(RendererGeodeTest, FilterInvalidConvolveMatrixClearsReusedTexture) {
     SCOPED_TRACE(name);
     RendererGeode invalidRenderer = createRenderer();
     expectTransparent(renderGraph(invalidRenderer, makeGraph(convolve)));
+  }
+
+  {
+    SCOPED_TRACE("coefficient count passes through");
+    RendererGeode passthroughRenderer = createRenderer();
+    const RendererBitmap actual =
+        renderGraph(passthroughRenderer,
+                    makeGraph(ConvolveMatrix{.orderX = 3, .orderY = 3, .kernelMatrix = {1.0}}));
+    EXPECT_THAT(PixelAt(actual, 18, 18), testing::Not(IsTransparent()));
   }
 
   const ConvolveMatrix zeroDivisor{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .divisor = 0.0};
