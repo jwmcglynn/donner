@@ -932,5 +932,87 @@ TEST_F(CssImportTest, ImportsInsideConditionalBlocksAreNeverFetched) {
   EXPECT_THAT(fill(document), Optional(kGreen));
 }
 
+TEST_F(CssImportTest, XmlStylesheetAndHtmlLinkLoadInDocumentOrder) {
+  respond("pi.css", "rect { fill: red; }");
+  respond("link.css", "rect { fill: blue; }");
+  respond("later.css", "rect { fill: green; }");
+
+  auto parseFull = [&](std::string_view xml,
+                       ProcessingMode mode = ProcessingMode::DynamicInteractive) {
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+    settings.processingMode = mode;
+    ParseWarningSink parseWarnings;
+    auto result = parser::SVGParser::ParseSVG(xml, parseWarnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_FALSE(result.hasError());
+    return std::move(result.result());
+  };
+
+  // 1. <?xml-stylesheet?> before <svg> loads and applies.
+  {
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<rect id='r' width='10' height='10'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(fill(doc), Optional(kRed));
+  }
+
+  // 2. HTML-namespace <link rel="stylesheet"> loads and overrides earlier <?xml-stylesheet?>.
+  {
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='link.css'/>"
+        "<rect id='r' width='10' height='10'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(fill(doc), Optional(kBlue));
+  }
+
+  // 3. Inline <style> after <link> overrides <link>, and later <link> overrides <style>.
+  {
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='link.css'/>"
+        "<style>rect { fill: red; }</style>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='later.css'/>"
+        "<rect id='r' width='10' height='10'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(fill(doc), Optional(kGreen));
+  }
+
+  // 4. Non-CSS type, alternate, non-matching media, and SecureStatic are ignored/refused.
+  {
+    state_->requests.clear();
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/xsl' href='pi.css'?>"
+        "<?xml-stylesheet type='text/css' href='pi.css' alternate='yes'?>"
+        "<?xml-stylesheet type='text/css' href='pi.css' media='print'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='alternate stylesheet' href='link.css'/>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' media='print' "
+        "href='link.css'/>"
+        "<rect id='r' width='10' height='10' fill='green'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(state_->requests, IsEmpty());
+    EXPECT_THAT(fill(doc), Optional(kGreen));
+  }
+
+  {
+    state_->requests.clear();
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='link.css'/>"
+        "<rect id='r' width='10' height='10' fill='green'/></svg>",
+        ProcessingMode::SecureStatic);
+    prepare(doc);
+    EXPECT_THAT(state_->requests, IsEmpty());
+    EXPECT_THAT(fill(doc), Optional(kGreen));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

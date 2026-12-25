@@ -2749,7 +2749,7 @@ styling_properties	feat:svg2/styling-ua-style-display-none	conformant	-	-	yes
 styling_properties	feat:svg2/styling-ua-opentype-text-foreignobject-none	partial	low	M	yes
 styling_properties	feat:svg2/styling-ua-opentype-root-context	partial	medium	M	yes
 styling_properties	feat:svg2/styling-ua-extra-symbol-display-none	not-applicable	-	-	yes
-styling_properties	feat:svg2/styling-css-xml-stylesheet-pi	missing	medium	M	yes
+styling_properties	feat:svg2/styling-css-xml-stylesheet-pi	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-at-media	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-at-import	partial	low	S	yes
 styling_properties	feat:svg2/styling-css-at-charset	conformant	-	-	yes
@@ -2763,7 +2763,7 @@ styling_properties	feat:svg2/styling-css-pseudo-class-lang	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-first-child	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-element-first-letter	missing	low	L	yes
 styling_properties	feat:svg2/styling-css-pseudo-element-first-line	missing	low	L	yes
-styling_properties	feat:svg2/styling-css-mechanisms-required	partial	medium	M	no
+styling_properties	feat:svg2/styling-css-mechanisms-required	partial	low	S	no
 styling_properties	feat:svg2/styling-style-element-content	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-type	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-media	conformant	-	-	yes
@@ -2771,7 +2771,7 @@ styling_properties	feat:svg2/styling-style-element-title	missing	low	S	no
 styling_properties	feat:svg2/styling-style-element-position-independent	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-multiple-sheet-order	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-html-semantics-updates	conformant	-	-	yes
-styling_properties	feat:svg2/styling-link-element-stylesheet	missing	medium	M	no
+styling_properties	feat:svg2/styling-link-element-stylesheet	conformant	-	-	no
 styling_properties	feat:svg2/styling-html-style-element-in-svg	missing	low	S	yes
 styling_properties	feat:svg2/styling-style-sheets-in-html-documents	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-class-attribute	conformant	-	-	yes
@@ -4083,9 +4083,9 @@ xml_data_formats	feat:xml-names/foreign-elements	conformant	-	-	yes
 xml_data_formats	feat:xml-names/xlink-namespace-matching	divergent	medium	S	yes
 xml_data_formats	feat:xml-names/namespace-name-comparison	conformant	-	-	yes
 xml_data_formats	feat:xml-stylesheet/pi-recognition	conformant	-	-	yes
-xml_data_formats	feat:xml-stylesheet/pseudo-attribute-parsing	missing	medium	S	no
-xml_data_formats	feat:xml-stylesheet/pa-href	missing	medium	M	no
-xml_data_formats	feat:xml-stylesheet/pa-type	missing	medium	S	no
+xml_data_formats	feat:xml-stylesheet/pseudo-attribute-parsing	conformant	-	-	no
+xml_data_formats	feat:xml-stylesheet/pa-href	conformant	-	-	no
+xml_data_formats	feat:xml-stylesheet/pa-type	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-title	missing	low	S	no
 xml_data_formats	feat:xml-stylesheet/pa-media	missing	low	S	no
 xml_data_formats	feat:xml-stylesheet/pa-charset	missing	low	S	no

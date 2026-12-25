@@ -115,8 +115,10 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
 void SynchronizeStylesheetFonts(ResourceManagerContext& resources, Registry& registry,
                                 Entity entity, const StylesheetComponent& stylesheet) {
   const css::Stylesheet empty;
+  const bool applicable =
+      stylesheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity);
   resources.synchronizeStylesheetFontFaces(
-      entity, HasSvgNamespace(registry, entity) ? stylesheet.cascadeFontFaces() : empty.fontFaces(),
+      entity, applicable ? stylesheet.cascadeFontFaces() : empty.fontFaces(),
       stylesheet.fontFaceRevision);
 }
 
@@ -133,8 +135,8 @@ css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent
 
 bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent& stylesheet,
                             Entity stylesheetEntity, Entity dataEntity) {
-  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isActive() ||
-      !IsSelectorElement(registry, dataEntity)) {
+  if ((!stylesheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) ||
+      !stylesheet.isActive() || !IsSelectorElement(registry, dataEntity)) {
     return false;
   }
   if (!stylesheet.isUserAgentStylesheet) {
@@ -4864,7 +4866,8 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
   StylesheetFontOrder order(resources);
   const auto add = [&](Entity entity) {
     const auto& sheet = registry.get<StylesheetComponent>(entity);
-    if (sheet.isActive() && HasSvgNamespace(registry, entity)) {
+    if (sheet.isActive() &&
+        (sheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity))) {
       AddStylesheetFontLayers(order, sheet, activeLayers);
     }
   };
@@ -5038,10 +5041,11 @@ void StyleSystem::computeStylesFor(Registry& registry, std::span<const Entity> e
 bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
                                                        std::string_view localName) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
-    if (!HasSvgNamespace(registry, stylesheetEntity)) {
+    const auto& sheet = view.get<StylesheetComponent>(stylesheetEntity);
+    if (!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) {
       continue;
     }
-    if (view.get<StylesheetComponent>(stylesheetEntity).usesAttributeInSelector(localName)) {
+    if (sheet.usesAttributeInSelector(localName)) {
       return true;
     }
   }
@@ -5260,7 +5264,8 @@ std::uint8_t StyleSystem::styleEditDependencies(const Registry& registry,
   std::uint8_t relations = 0;
   for (auto view = registry.view<const StylesheetComponent>(); auto entity : view) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    if (!HasSvgNamespace(registry, entity) || !sheet.isActive()) {
+    if ((!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, entity)) ||
+        !sheet.isActive()) {
       continue;
     }
     const auto& summary = sheet.dependencySummary;
