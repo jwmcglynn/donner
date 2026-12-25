@@ -26,7 +26,7 @@ _POOL = [_LINUX_LANE, _OTHER_LANE]
 # A total bound on concurrent unified jobs, and a lower bound on heavy ones to match
 # cross-platform remote-execution capacity.
 _EXPECTED_CAPACITY = "4"
-_EXPECTED_HEAVY_CAPACITY = "2"
+_EXPECTED_HEAVY_CAPACITY = "3"
 
 
 def _runfile(path):
