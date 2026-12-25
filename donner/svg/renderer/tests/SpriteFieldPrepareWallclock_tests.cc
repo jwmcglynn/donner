@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -30,53 +31,88 @@ namespace {
 constexpr int kWarmupFrames = 4;
 constexpr int kMeasuredFrames = 40;
 
-struct PrepareStats {
-  double medianMs = 0.0;
-  double meanMs = 0.0;
-};
+/// Returns the median of \p values, which must not be empty.
+double Median(std::vector<double> values) {
+  std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+  return values[values.size() / 2];
+}
 
-PrepareStats MeasurePrepare(bool retainedUpdates) {
-  std::optional<SpriteFieldScene> scene = MakeSpriteFieldScene();
-  if (!scene) {
-    return {};
+/// Returns the mean of \p values, which must not be empty.
+double Mean(const std::vector<double>& values) {
+  double sum = 0.0;
+  for (const double value : values) {
+    sum += value;
   }
-  scene->document.registry().ctx().get<components::RenderTreeState>().retainedUpdatesEnabled =
-      retainedUpdates;
-  Renderer renderer;
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
-  std::vector<double> prepareMs;
-  prepareMs.reserve(kMeasuredFrames);
-  for (int frame = 0; frame < kWarmupFrames + kMeasuredFrames; ++frame) {
-    AdvanceSpriteField(*scene, frame);
+  return sum / static_cast<double>(values.size());
+}
+
+/// A sprite field prepared in one of the two modes.
+struct PrepareRun {
+  SpriteFieldScene scene;         //!< Field that this run animates.
+  Renderer renderer;              //!< Draws the frames, untimed.
+  std::vector<double> prepareMs;  //!< Prepare time of every measured frame.
+
+  /// Creates a run of \p sceneToAnimate, with retained updates if \p retainedUpdates is set.
+  PrepareRun(SpriteFieldScene sceneToAnimate, bool retainedUpdates)
+      : scene(std::move(sceneToAnimate)) {
+    scene.document.registry().ctx().get<components::RenderTreeState>().retainedUpdatesEnabled =
+        retainedUpdates;
+    prepareMs.reserve(kMeasuredFrames);
+  }
+
+  /// Advances to \p frame, prepares it and draws it. Only the prepare call is timed.
+  void runFrame(int frame) {
+    AdvanceSpriteField(scene, frame);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
     const auto start = std::chrono::steady_clock::now();
-    RendererUtils::prepareDocumentForRendering(scene->document, /*verbose=*/false, warnings);
+    RendererUtils::prepareDocumentForRendering(scene.document, /*verbose=*/false, warnings);
     const auto end = std::chrono::steady_clock::now();
     // Drawing keeps the sheets' retained state as a game's frames leave it; it is not timed.
-    renderer.draw(scene->document);
+    renderer.draw(scene.document);
     if (frame >= kWarmupFrames) {
       prepareMs.push_back(std::chrono::duration<double, std::milli>(end - start).count());
     }
   }
+};
 
-  PrepareStats stats;
-  for (const double ms : prepareMs) {
-    stats.meanMs += ms / static_cast<double>(prepareMs.size());
-  }
-  std::nth_element(prepareMs.begin(), prepareMs.begin() + prepareMs.size() / 2, prepareMs.end());
-  stats.medianMs = prepareMs[prepareMs.size() / 2];
-  return stats;
-}
-
+/**
+ * Both modes prepare each frame back to back and take turns going first, and the expectation is on
+ * the difference within a frame. A machine that gets slower or faster during the test then affects
+ * both sides of nearly every difference alike, and is unlikely to decide the comparison.
+ */
 TEST(SpriteFieldPrepareWallclockTest, ReportsPrepareTime) {
-  const PrepareStats full = MeasurePrepare(/*retainedUpdates=*/false);
-  const PrepareStats retained = MeasurePrepare(/*retainedUpdates=*/true);
+  std::optional<SpriteFieldScene> fullScene = MakeSpriteFieldScene();
+  std::optional<SpriteFieldScene> retainedScene = MakeSpriteFieldScene();
+  ASSERT_THAT(fullScene, testing::Ne(std::nullopt));
+  ASSERT_THAT(retainedScene, testing::Ne(std::nullopt));
+  PrepareRun full(std::move(*fullScene), /*retainedUpdates=*/false);
+  PrepareRun retained(std::move(*retainedScene), /*retainedUpdates=*/true);
+
+  for (int frame = 0; frame < kWarmupFrames + kMeasuredFrames; ++frame) {
+    PrepareRun& first = frame % 2 == 0 ? full : retained;
+    PrepareRun& second = frame % 2 == 0 ? retained : full;
+    first.runFrame(frame);
+    second.runFrame(frame);
+  }
+
+  std::vector<double> retainedMinusFullMs;
+  retainedMinusFullMs.reserve(kMeasuredFrames);
+  for (std::size_t i = 0; i < full.prepareMs.size(); ++i) {
+    retainedMinusFullMs.push_back(retained.prepareMs[i] - full.prepareMs[i]);
+  }
+  const double fullMedianMs = Median(full.prepareMs);
+  const double retainedMedianMs = Median(retained.prepareMs);
+  const double medianDifferenceMs = Median(std::move(retainedMinusFullMs));
   std::fprintf(stderr,
                "[SpriteFieldPrepare] 150 external uses, 7 sheets | full rebuild median=%.3fms "
-               "mean=%.3fms | retained median=%.3fms mean=%.3fms\n",
-               full.medianMs, full.meanMs, retained.medianMs, retained.meanMs);
-  RecordProperty("fullRebuildMedianMs", std::to_string(full.medianMs));
-  RecordProperty("retainedMedianMs", std::to_string(retained.medianMs));
-  EXPECT_LT(retained.medianMs, full.medianMs);
+               "mean=%.3fms | retained median=%.3fms mean=%.3fms | retained minus full rebuild "
+               "median=%.3fms\n",
+               fullMedianMs, Mean(full.prepareMs), retainedMedianMs, Mean(retained.prepareMs),
+               medianDifferenceMs);
+  RecordProperty("fullRebuildMedianMs", std::to_string(fullMedianMs));
+  RecordProperty("retainedMedianMs", std::to_string(retainedMedianMs));
+  RecordProperty("retainedMinusFullRebuildMedianMs", std::to_string(medianDifferenceMs));
+  EXPECT_LT(medianDifferenceMs, 0.0);
 }
 
 /// Median, 90th percentile and mean per-frame time of the sprite sheets' font dependency
