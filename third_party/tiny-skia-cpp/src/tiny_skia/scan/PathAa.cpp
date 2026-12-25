@@ -94,8 +94,12 @@ class AdditiveBlitter {
   static constexpr int kMaskMaxWidth = 32;
   static constexpr int kMaskMaxStorage = 1024;
 
+  static bool shouldUseMaskMode(std::int64_t pathWidth, std::int64_t pathHeight) {
+    return pathWidth <= kMaskMaxWidth && pathWidth * pathHeight <= kMaskMaxStorage;
+  }
+
   AdditiveBlitter(Blitter& realBlitter, std::int32_t left, std::int32_t width, std::int32_t top,
-                  std::int32_t height)
+                  bool useMaskMode)
       : realBlitter_(realBlitter),
         left_(left),
         width_(width),
@@ -105,8 +109,7 @@ class AdditiveBlitter {
         dirtyMax_(-1),
         row_(static_cast<std::size_t>(width) + 2, 0),
         // Match Skia: small paths use MaskAdditiveBlitter which doesn't snap alpha.
-        useMaskMode_(width <= kMaskMaxWidth &&
-                     static_cast<std::int64_t>(width) * height <= kMaskMaxStorage) {}
+        useMaskMode_(useMaskMode) {}
 
   ~AdditiveBlitter() { flush(); }
 
@@ -1401,9 +1404,13 @@ void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Bl
            bounds.right() <= edgeClip->right() && bounds.bottom() <= edgeClip->bottom();
   }();
 
+  const bool useMaskMode = AdditiveBlitter::shouldUseMaskMode(
+      static_cast<std::int64_t>(boundsOpt->width()),
+      static_cast<std::int64_t>(boundsOpt->height()));
+
   AdditiveBlitter additiveBlitter(
       blitter, static_cast<std::int32_t>(clip.x()), static_cast<std::int32_t>(clip.width()),
-      static_cast<std::int32_t>(clip.y()), static_cast<std::int32_t>(clip.height()));
+      static_cast<std::int32_t>(clip.y()), useMaskMode);
 
   aaaFillPath(path, fillRule, clip, *edgeClip, additiveBlitter, static_cast<int>(boundsOpt->y()),
               static_cast<int>(boundsOpt->y() + boundsOpt->height()), pathContainedInClip);
@@ -1415,10 +1422,12 @@ void fillPathImpl(const Path& path, FillRule fillRule, const IntRect& bounds,
   if (tryFillLinearPath(path, fillRule, clipRect.toRect(), startY, stopY, blitter)) {
     return;
   }
+  const bool useMaskMode = AdditiveBlitter::shouldUseMaskMode(
+      static_cast<std::int64_t>(bounds.width()), static_cast<std::int64_t>(bounds.height()));
   // Analytic coverage is independent of shiftEdgesUp.
   AdditiveBlitter additiveBlitter(
       blitter, static_cast<std::int32_t>(clipRect.x()), static_cast<std::int32_t>(clipRect.width()),
-      static_cast<std::int32_t>(clipRect.y()), static_cast<std::int32_t>(clipRect.height()));
+      static_cast<std::int32_t>(clipRect.y()), useMaskMode);
 
   aaaFillPath(path, fillRule, clipRect, clipRect.toRect(), additiveBlitter, startY, stopY,
               pathContainedInClip);
