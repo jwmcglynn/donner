@@ -451,6 +451,16 @@ bool LengthUsesViewBox(const Lengthd& length) {
   return length.usesPercentage() || length.usesViewportUnit();
 }
 
+/// Stores the size of the viewBox around \p useEntity in \ref ExternalUseInstanceContext if
+/// \p shadowEntity is the root of an external instance.
+void StoreViewBoxSizeAroundUse(LayoutSystem& layoutSystem, Registry& registry, Entity shadowEntity,
+                               EntityHandle useEntity) {
+  if (ExternalUseInstanceRoot(registry) == shadowEntity) {
+    registry.ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse =
+        layoutSystem.getViewBox(useEntity).size();
+  }
+}
+
 /// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
 bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
   const Entity rootEntity = handle.registry()->ctx().get<SVGDocumentContext>().rootEntity;
@@ -2117,10 +2127,7 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
     return false;
   }
 
-  if (ExternalUseInstanceRoot(registry) == shadowEntity) {
-    registry.ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse =
-        getViewBox(useEntity).size();
-  }
+  StoreViewBoxSizeAroundUse(*this, registry, shadowEntity, useEntity);
 
   // Must be sized elements. An external `<use>` inside another instance is a copy, whose size
   // attributes are on the original.

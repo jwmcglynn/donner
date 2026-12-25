@@ -707,6 +707,19 @@ bool HasUnexpandedUse(Registry& registry, Entity root) {
   return false;
 }
 
+/// The size of the viewBox around the external `<use>` that is drawn, if one is.
+Vector2d ViewBoxSizeAroundUse(const Registry& registry) {
+  const auto* instance = registry.ctx().find<ExternalUseInstanceContext>();
+  return instance ? instance->viewBoxSizeAroundUse : Vector2d();
+}
+
+/// Whether the transform of \p root, as of the last build, depends on the size of the viewBox
+/// around the `<use>`. Without a computed transform it may.
+bool RootTransformUsesViewBox(const Registry& registry, Entity root) {
+  const auto* transform = registry.try_get<ComputedLocalTransformComponent>(root);
+  return transform == nullptr || transform->usesViewBox;
+}
+
 }  // namespace
 
 void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
@@ -744,11 +757,8 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
   InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport);
   InstallOtherViewports(registry, *state, occurrence.root);
   const bool retain = state->unretainedRoot == entt::null;
-  const auto* instance = registry.ctx().find<ExternalUseInstanceContext>();
-  const Vector2d viewBoxSizeAroundUse = instance ? instance->viewBoxSizeAroundUse : Vector2d();
-  // The transform of the last build tells whether that size matters.
-  const auto* transform = registry.try_get<ComputedLocalTransformComponent>(occurrence.root);
-  const bool usesViewBox = transform == nullptr || transform->usesViewBox;
+  const Vector2d viewBoxSizeAroundUse = ViewBoxSizeAroundUse(registry);
+  const bool usesViewBox = RootTransformUsesViewBox(registry, occurrence.root);
   if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport) &&
       (!usesViewBox || state->renderTree->viewBoxSizeAroundUse == viewBoxSizeAroundUse)) {
     // An edit may make it matter, and this draw then builds the instances for this size.
