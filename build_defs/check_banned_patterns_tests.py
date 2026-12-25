@@ -456,6 +456,64 @@ const char* text = "it's quoted";
         self.assertNotIn("it's quoted", stripped)
         self.assertEqual(source.count("\n"), stripped.count("\n"))
 
+    def _assert_stripped(self, expected: str, source: str) -> None:
+        stripped = check_banned_patterns._strip_comments_and_strings(source)
+        self.assertEqual(expected, stripped)
+        self.assertEqual(source.count("\n"), stripped.count("\n"))
+
+    def test_comment_markers_inside_literals_do_not_hide_code(self):
+        cases = {
+            "block opener": '"/*"',
+            "block opener in a character literal": "'/*'",
+            "line marker": '"https://example.com"',
+            "raw string": 'R"(/* " // )"',
+            "raw string with a delimiter": 'u8R"x( )" /* )x"',
+            "escaped quote": r'"\"/*"',
+            "escaped backslash": r'"\\"',
+            "quote character": "'\"'",
+            "escaped quote character": r"'\''",
+        }
+        for name, literal in cases.items():
+            with self.subTest(name):
+                source = f"find({literal}); long long a; /* note */ find({literal});\n"
+                self._assert_stripped('find(""); long long a;  find("");\n', source)
+                self.assertEqual(1, len(self._descriptions_for(source)))
+
+    def test_literals_keep_their_line_count(self):
+        self._assert_stripped('find(""\n); int a;\n', 'find("/* \\\n */"); int a;\n')
+        self._assert_stripped(
+            'find(""\n\n); int a;\n', 'find(R"svg(<g>\n"/*"\n</g>)svg"); int a;\n'
+        )
+
+    def test_quotes_inside_comments_do_not_open_literals(self):
+        self._assert_stripped("\nint a;  int b;\n", "// it's \"open\nint a; /* \" */ int b;\n")
+        self._assert_stripped("\n\n\nint a;\n", '/* "\n\' R"(\n*/\nint a;\n')
+
+    def test_a_line_continuation_extends_a_line_comment(self):
+        self._assert_stripped("\n\nint a;\n", "// note \\\nlong long hidden;\nint a;\n")
+
+    def test_include_paths_stay_and_comments_beside_them_go(self):
+        self._assert_stripped(
+            '#include "a//b.h" \n  # include <c/*d.h>\n #include "e.h"\nfind("");\n',
+            '#include "a//b.h" // why\n  # include <c/*d.h>\n/* x */ #include "e.h"\nfind("f.h");\n',
+        )
+        self._assert_stripped('\n\n"";\n', '/*\n#include "a.h" */\nR"(#include "b.h")";\n')
+
+    def test_a_block_opener_in_a_literal_keeps_later_functions_in_their_namespace(self):
+        baseline = (
+            "namespace first {\nbool open(int value) {\n  return true;\n}\n}  // namespace first\n"
+            "/* note */\nnamespace second {\nbool check(int value) {\n"
+            + _complex_branches()
+            + "\n}\n}\n"
+        )
+        path = self._write_source(
+            baseline.replace("  return true;", '  if (find("/*")) {\n    return true;\n  }')
+        )
+        self.assertEqual([], check_banned_patterns.check_file(
+            path, check_method_complexity=True,
+            method_complexity_baseline=check_banned_patterns._strip_comments_and_strings(baseline),
+        ))
+
     def test_blocks_methods_above_the_local_complexity_limit(self):
         branches = "\n".join(
             f"  if (value == {index}) {{ value += {index}; }}" for index in range(11)
