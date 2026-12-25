@@ -203,7 +203,17 @@ donner_perf_sensitive_cc_library(
     name = "renderer_driver",
     srcs = ["RendererDriver.cc"],
     hdrs = ["RendererDriver.h"],
-    implementation_deps = select({
+    implementation_deps = [
+        ":filter_region_context",
+        ":image_sampling",
+        ":renderer_utils",
+        ":rendering_context",
+        ":sub_document_warnings",
+        "//donner/svg/components:attached_id_lookup",
+        "//donner/svg/components/animation:value_sampler",
+        "//donner/svg/components/filter:computed_filter_resource_budget",
+        "//donner/svg/components/shape:stroke_geometry_headers",
+    ] + select({
         ":text_enabled": [
             ":placed_text_geometry",
             "//donner/svg/text:open_type_svg_glyph",
@@ -217,20 +227,11 @@ donner_perf_sensitive_cc_library(
     }),
     visibility = ["//visibility:public"],
     deps = [
-        ":filter_region_context",
-        ":image_sampling",
         ":render_snapshot",
         ":renderer_interface",
-        ":renderer_utils",
-        ":rendering_context",
-        ":sub_document_warnings",
         "//donner/base",
         "//donner/svg",
-        "//donner/svg/components:attached_id_lookup",
         "//donner/svg/components:font_resource_graph",
-        "//donner/svg/components/animation:value_sampler",
-        "//donner/svg/components/filter:computed_filter_resource_budget",
-        "//donner/svg/components/shape:stroke_geometry_headers",
         "//donner/svg/components/style:style_pass_scheduler",
         "//donner/svg/renderer/common",
     ],
@@ -534,32 +535,27 @@ donner_perf_sensitive_cc_library(
     ],
 )
 
-_RENDERER_GEODE_COMMON_DEPS = [
+# Used only in the renderer's sources, so libraries above the renderer do not see these headers.
+_RENDERER_GEODE_IMPLEMENTATION_DEPS = [
     ":filter_region_context",
     ":headless_device_pool",
     ":pattern_tile",
     ":renderer_driver",
-    ":renderer_interface",
-    "//donner/base",
-    "//donner/gpu",
-    "//donner/svg",
-    "//donner/svg/components",
+    ":texture_hand_out_queue",
     "//donner/svg/renderer/geode:geo_encoder",
     "//donner/svg/renderer/geode:geode_anchored_sampling",
-    "//donner/svg/renderer/geode:geode_counters",
+    "//donner/svg/renderer/geode:geode_device",
+    "//donner/svg/renderer/geode:geode_fill_tolerance",
     "//donner/svg/renderer/geode:geode_glyph_residency",
     "//donner/svg/renderer/geode:geode_handle_retirement",
     "//donner/svg/renderer/geode:geode_path_cache_component",
+    "//donner/svg/renderer/geode:geode_path_encoder",
     "//donner/svg/renderer/geode:geode_resident_image_component",
     "//donner/svg/renderer/geode:geode_resident_path_component",
-    "//donner/svg/renderer/geode:geode_path_encoder",
     "//donner/svg/renderer/geode:geode_resource_budget",
-    "//donner/svg/renderer/geode:geode_fill_tolerance",
     "//donner/svg/renderer/geode:geode_stroke_tolerance",
     "//donner/svg/resources:image_resource",
-]
-
-_RENDERER_GEODE_TEXT_DEPS = select({
+] + select({
     ":text_enabled": [
         ":open_type_svg_glyph_renderer",
         ":placed_text_geometry",
@@ -630,12 +626,16 @@ donner_cc_library(
         "//donner/base:threading_disabled": ["//donner/base:geode_requires_threading"],
         "//conditions:default": [],
     }),
-    implementation_deps = _RENDERER_GEODE_TEXT_DEPS,
+    implementation_deps = _RENDERER_GEODE_IMPLEMENTATION_DEPS,
     visibility = ["//visibility:public"],
-    deps = _RENDERER_GEODE_COMMON_DEPS + [
+    deps = [
         ":renderer_image",
-        ":texture_hand_out_queue",
-        "//donner/svg/renderer/geode:geode_device",
+        ":renderer_interface",
+        "//donner/base",
+        "//donner/gpu",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/renderer/geode:geode_counters",
         "//donner/svg/renderer/geode:geode_gpu_wait",
         "//donner/svg/renderer/geode:geode_host_texture_retirement",
     ],
@@ -695,12 +695,26 @@ donner_perf_sensitive_cc_library(
         ":filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
-    implementation_deps = select({
+    implementation_deps = [
+        ":image_sampling",
+        ":pattern_tile",
+        ":pixel_format_utils",
+        ":renderer_driver",
+        ":renderer_image_io",
+        ":tiny_skia_deps",
+    ] + select({
         ":text_enabled": [
             ":open_type_svg_glyph_renderer",
             ":placed_text_geometry",
             "//donner/svg/text:text_engine",
             "//donner/svg/text:text_layout_params",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        ":filters_enabled": [
+            ":filter_graph_executor",
+            ":filter_region_context",
+            ":tiny_skia_filter_deps",
         ],
         "//conditions:default": [],
     }),
@@ -717,26 +731,14 @@ donner_perf_sensitive_cc_library(
     # //donner/svg/renderer:geode_excludes_tiny_skia_audit.
     visibility = ["//visibility:public"],
     deps = [
-        ":image_sampling",
-        ":pattern_tile",
-        ":pixel_format_utils",
-        ":renderer_driver",
-        ":renderer_image_io",
         ":renderer_interface",
         ":renderer_options",
-        ":tiny_skia_deps",
         "//donner/base",
         "//donner/svg",
         "//donner/svg/components",
+        # RendererTinySkia.h includes tiny_skia headers, and only this library passes them on.
         "@tiny-skia-cpp//src/tiny_skia/filter:color_space",
-    ] + select({
-        ":filters_enabled": [
-            ":filter_graph_executor",
-            ":filter_region_context",
-            ":tiny_skia_filter_deps",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 donner_cc_library(
@@ -753,17 +755,10 @@ donner_cc_library(
         ],
     }),
     hdrs = ["Renderer.h"],
-    visibility = ["//visibility:public"],
-    deps = [
+    implementation_deps = [
         ":renderer_driver",
-        ":renderer_image_io",
-        ":renderer_interface",
-        ":renderer_options",
         ":renderer_utils",
-        "//donner/base:threading_config",
         "//donner/base/tasks:task_scheduler",
-        "//donner/svg",
-        "//donner/svg/components",
         "//donner/svg/core",
         "//donner/svg/resources:font_manager",
         "//donner/svg/text:text_engine",
@@ -772,6 +767,16 @@ donner_cc_library(
         ":renderer_backend_geode": [":renderer_geode"],
         "//conditions:default": [":renderer_tiny_skia"],
     }),
+    visibility = ["//visibility:public"],
+    deps = [
+        # Projects that use Donner save rendered bitmaps with RendererImageIO.h.
+        ":renderer_image_io",
+        ":renderer_interface",
+        ":renderer_options",
+        "//donner/base:threading_config",
+        "//donner/svg",
+        "//donner/svg/components",
+    ],
 )
 
 # Dependency audit: the geode *production* renderer must never link the

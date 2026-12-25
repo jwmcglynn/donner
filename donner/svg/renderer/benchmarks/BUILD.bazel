@@ -37,6 +37,7 @@ donner_cc_binary(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_utils",
         "@google_benchmark//:benchmark",
     ],
 )
