@@ -5079,6 +5079,44 @@ Lengthd ResolveTextIndentForFontSize(const Lengthd& indent, double resolvedPx,
   return indent;
 }
 
+Lengthd ResolveFontSizeRelativeLength(const Lengthd& length, double resolvedPx,
+                                      double rootFontSizePx) {
+  if (length.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        length.mathExpr->bindDeclaringLengths(resolvedPx, rootFontSizePx, std::nullopt);
+    if (!bound->usesPercentage() && !bound->usesViewportUnit() && !bound->usesFontMetricUnit()) {
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
+      metrics.rootFontSize = rootFontSizePx;
+      return Lengthd(bound->evaluate(Box2d(), metrics), Lengthd::Unit::Px);
+    }
+    return Lengthd::FromMathExpr(bound);
+  }
+  if (length.unit == Lengthd::Unit::Em) {
+    return Lengthd(length.value * resolvedPx, Lengthd::Unit::Px);
+  }
+  if (length.unit == Lengthd::Unit::Rem) {
+    return Lengthd(length.value * rootFontSizePx, Lengthd::Unit::Px);
+  }
+  return length;
+}
+
+void ResolveStoredFontSizeRelativeLength(Property<Lengthd, PropertyCascade::Inherit>& property,
+                                         double resolvedPx, double rootFontSizePx) {
+  if (const Lengthd* stored = property.getStoredValue()) {
+    property.value = ResolveFontSizeRelativeLength(*stored, resolvedPx, rootFontSizePx);
+  }
+}
+
+void ResolveStoredFontSizeRelativeDasharray(
+    Property<StrokeDasharray, PropertyCascade::Inherit>& property, double resolvedPx,
+    double rootFontSizePx) {
+  if (property.value.has_value()) {
+    for (Lengthd& dash : *property.value) {
+      dash = ResolveFontSizeRelativeLength(dash, resolvedPx, rootFontSizePx);
+    }
+  }
+}
+
 }  // namespace
 
 void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontSizePx,
@@ -5112,6 +5150,14 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
   if (textIndentAncestorHops == 0) {
     textIndent.value = ResolveTextIndentForFontSize(indent, resolvedPx, effectiveRootFontSizePx);
   }
+
+  // Inherited stroke and spacing lengths compute `em`/`rem` on the declaring element so
+  // descendants with a different `font-size` inherit the computed length.
+  ResolveStoredFontSizeRelativeLength(strokeWidth, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeLength(strokeDashoffset, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeDasharray(strokeDasharray, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeLength(letterSpacing, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeLength(wordSpacing, resolvedPx, effectiveRootFontSizePx);
 }
 
 void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {

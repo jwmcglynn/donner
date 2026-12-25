@@ -3285,6 +3285,71 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
   return resolved;
 }
 
+bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
+  const auto hasMetric = [](const auto& prop) {
+    const Lengthd* stored = prop.getStoredValue();
+    return stored && stored->usesFontMetricUnit();
+  };
+  if (hasMetric(properties.strokeWidth) || hasMetric(properties.strokeDashoffset) ||
+      hasMetric(properties.letterSpacing) || hasMetric(properties.wordSpacing)) {
+    return true;
+  }
+  if (const StrokeDasharray* dashes = properties.strokeDasharray.getStoredValue()) {
+    return std::any_of(dashes->begin(), dashes->end(),
+                       [](const Lengthd& dash) { return dash.usesFontMetricUnit(); });
+  }
+  return false;
+}
+
+Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metrics) {
+  if (!length.usesFontMetricUnit()) {
+    return length;
+  }
+  if (length.hasMathExpr()) {
+    if (!length.mathExpr->usesPercentage() && !length.mathExpr->usesViewportUnit()) {
+      return Lengthd(length.mathExpr->evaluate(Box2d(), metrics), Lengthd::Unit::Px);
+    }
+    return length;
+  }
+  return Lengthd(length.toPixels(Box2d(), metrics, Lengthd::Extent::Mixed), Lengthd::Unit::Px);
+}
+
+void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
+  const auto resolveProp = [&](auto& prop) {
+    if (const Lengthd* stored = prop.getStoredValue(); stored && stored->usesFontMetricUnit()) {
+      prop.value = ResolveFontMetricLength(*stored, metrics);
+    }
+  };
+  resolveProp(properties.strokeWidth);
+  resolveProp(properties.strokeDashoffset);
+  resolveProp(properties.letterSpacing);
+  resolveProp(properties.wordSpacing);
+  if (properties.strokeDasharray.value.has_value()) {
+    for (Lengthd& dash : *properties.strokeDasharray.value) {
+      dash = ResolveFontMetricLength(dash, metrics);
+    }
+  }
+}
+
+void ResolveFontMetricInheritedLengthsIfPresent(
+    const Registry& registry, Entity entity, bool isSerial,
+    const std::shared_ptr<ComputedStyle>& mutableRecord) {
+  if (!isSerial || !mutableRecord || !HasFontMetricInheritedLengths(mutableRecord->properties)) {
+    return;
+  }
+  if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
+    fsState->present.store(true, std::memory_order_relaxed);
+  }
+  if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+      provider && provider->resolveReadOnly) {
+    const auto* document = registry.ctx().find<SVGDocumentContext>();
+    const RootFontEvalContext rootCtx =
+        BuildRootFontEvalContext(registry, document, entity, mutableRecord->properties);
+    const FontMetrics resolved = provider->resolveReadOnly(registry, entity, rootCtx.viewportBox);
+    ResolveFontMetricInheritedLengths(mutableRecord->properties, resolved);
+  }
+}
+
 }  // namespace
 
 std::optional<Vector2d> StyleSystem::resolveAutomaticViewportSize(const Registry& registry) {
@@ -3319,7 +3384,8 @@ bool StyleSystem::recomputeViewportFontSizes(Registry& registry, Vector2d viewpo
 
 void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity entity, Entity parent,
                                              PropertyRegistry& properties, StagedRecords* staging) {
-  if (staging && properties.fontSize.get().value().usesFontMetricUnit()) {
+  if (staging && (properties.fontSize.get().value().usesFontMetricUnit() ||
+                  HasFontMetricInheritedLengths(properties))) {
     // Font backends and dependency recording are document-owner operations. Replay this record on
     // the serial owner instead of resolving font-table units from a speculative worker.
     staging->declined_ = true;
@@ -3647,7 +3713,10 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
+  const std::shared_ptr<ComputedStyle> serialRecord = record;
   computedStyle.style = pass.staging ? pass.staging->retain(*record) : std::move(record);
+  ResolveFontMetricInheritedLengthsIfPresent(registry, entity, pass.staging == nullptr,
+                                             serialRecord);
   if (!computedStyle.style) {
     computedStyle = {};
     return;
