@@ -23,7 +23,10 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
 #include "donner/svg/SVGFEConvolveMatrixElement.h"
 #include "donner/svg/SVGFEFuncRElement.h"
@@ -53,11 +56,12 @@ SVGDocument ParseDocument(std::string_view source) {
   return std::move(result.result());
 }
 
-/// A group with an empty path, whose font size is zero, and a text of three characters.
+/// A group with an empty path, whose font size is zero, a text of three characters and an animation
+/// that never begins.
 SVGDocument MakeDocument(DocumentKind kind) {
   if (kind == DocumentKind::Parsed) {
     return ParseDocument(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><path id="p" font-size="0"/><text id="t">ABC</text></g></svg>)");
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><path id="p" font-size="0"/><text id="t">ABC</text><animate id="s" begin="indefinite"/></g></svg>)");
   }
 
   SVGDocument document;
@@ -72,6 +76,10 @@ SVGDocument MakeDocument(DocumentKind kind) {
   text.setId("t");
   text.setTextContent("ABC");
   group.appendChild(text);
+  SVGAnimateElement animation = SVGAnimateElement::Create(document);
+  animation.setId("s");
+  animation.setAttribute("begin", "indefinite");
+  group.appendChild(animation);
   return document;
 }
 
@@ -96,6 +104,7 @@ struct Fixture {
   SVGElement group() { return document.querySelector("#g").value(); }
   SVGPathElement emptyPath() { return document.querySelector("#p")->cast<SVGPathElement>(); }
   SVGTextElement text() { return document.querySelector("#t")->cast<SVGTextElement>(); }
+  SVGAnimateElement animation() { return document.querySelector("#s")->cast<SVGAnimateElement>(); }
 
   /// A path outside the document tree that is longer than the largest double.
   SVGPathElement tooLongPath() {
@@ -208,6 +217,22 @@ const ThrowingCall kThrowingCalls[] = {
      }},
     {"SVGElement.h", "setAttribute", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().setAttribute("a b", "v")); }},
+    {"SVGElement.h", "addClass", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().addClass("")); }},
+    {"SVGElement.h", "addClass", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(f.group().addClass("a b")); }},
+    {"SVGElement.h", "removeClass", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().removeClass("")); }},
+    {"SVGElement.h", "removeClass", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(f.group().removeClass("a b")); }},
+    {"SVGElement.h", "toggleClass", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().toggleClass("")); }},
+    {"SVGElement.h", "toggleClass", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(f.group().toggleClass("a b")); }},
+    {"SVGAnimationElement.h", "getStartTime", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return ErrorOf(f.animation().getStartTime()); }},
+    {"SVGAnimationElement.h", "getSimpleDuration", DomErrorType::NotSupportedError,
+     [](Fixture& f) { return ErrorOf(f.animation().getSimpleDuration()); }},
     {"SVGElement.h", "tryQuerySelector", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().tryQuerySelector("!")); }},
     {"SVGElement.h", "tryQuerySelectorAll", DomErrorType::SyntaxError,
@@ -342,11 +367,11 @@ TEST_P(DomErrorsKindTest, SelectorsWithAMatchReturnIt) {
   const SVGElement text = fixture.text();
 
   EXPECT_THAT(group.tryQuerySelector("text"), HoldsValue(Optional(Eq(text))));
-  EXPECT_THAT(group.tryQuerySelectorAll("*"), HoldsValue(SizeIs(2)));
+  EXPECT_THAT(group.tryQuerySelectorAll("*"), HoldsValue(SizeIs(3)));
   EXPECT_THAT(group.tryMatches("g"), HoldsValue(true));
   EXPECT_THAT(text.tryClosest("g"), HoldsValue(Optional(Eq(group))));
   EXPECT_THAT(fixture.document.tryQuerySelector("text"), HoldsValue(Optional(Eq(text))));
-  EXPECT_THAT(fixture.document.tryQuerySelectorAll("*"), HoldsValue(SizeIs(3)));
+  EXPECT_THAT(fixture.document.tryQuerySelectorAll("*"), HoldsValue(SizeIs(4)));
 }
 
 TEST_P(DomErrorsKindTest, UncheckedSelectorMethodsFindNothingForAnInvalidSelector) {
@@ -426,6 +451,98 @@ TEST_P(DomErrorsKindTest, SetAttributeStoresAValueThatDoesNotParse) {
 
   EXPECT_THAT(group.setAttribute("stroke-width", "wide"), Succeeds());
   EXPECT_THAT(group.getAttribute("stroke-width"), Optional(Eq("wide")));
+}
+
+/// Values that XML source cannot hold: control characters, invalid UTF-8 and U+FFFF.
+constexpr std::string_view kValuesOutsideXml[] = {"a\x01", std::string_view("a\0b", 3), "\x1F",
+                                                  "a\xC3", "\xEF\xBF\xBF"};
+
+TEST(DomErrors, SetAttributeReportsAValueThatTheSourceCannotHold) {
+  Fixture fixture(DocumentKind::Parsed);
+  SVGElement group = fixture.group();
+  ASSERT_THAT(group.setAttribute("title", "old"), Succeeds());
+  const std::string treeBefore = Describe(fixture.document.svgElement());
+  const std::string sourceBefore(fixture.document.source());
+
+  for (const std::string_view value : kValuesOutsideXml) {
+    SCOPED_TRACE(testing::PrintToString(value));
+    // A new attribute, an existing one, and ones that are stored in other ways.
+    for (const char* name : {"data-new", "title", "id", "class", "style", "fill", "xlink:href"}) {
+      SCOPED_TRACE(name);
+      EXPECT_THAT(group.setAttribute(name, value), IsDomError(DomErrorType::OperationError));
+    }
+    EXPECT_THAT(fixture.document.withWriteAccess([&](SVGDocumentMutation& mutation) {
+      return mutation.setAttribute(group, "title", value);
+    }),
+                IsDomError(DomErrorType::OperationError));
+  }
+  EXPECT_THAT(Describe(fixture.document.svgElement()), Eq(treeBefore));
+  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+}
+
+TEST(DomErrors, SetAttributeReportsARefusedValueThatTheTreeAlreadyHas) {
+  Fixture fixture(DocumentKind::Parsed);
+  SVGElement group = fixture.group();
+  group.setClassName("a\x01");  // Changes only the tree.
+  ASSERT_THAT(group.getAttribute("class"), Optional(Eq("a\x01")));
+
+  EXPECT_THAT(group.setAttribute("class", "a\x01"), IsDomError(DomErrorType::OperationError));
+}
+
+TEST(DomErrors, SetAttributeStoresAnyValueInADocumentWithoutSource) {
+  Fixture fixture(DocumentKind::Built);
+  SVGElement group = fixture.group();
+
+  for (const std::string_view value : kValuesOutsideXml) {
+    SCOPED_TRACE(testing::PrintToString(value));
+    for (const char* name : {"title", "class", "fill"}) {
+      SCOPED_TRACE(name);
+      EXPECT_THAT(group.setAttribute(name, value), Succeeds());
+      EXPECT_THAT(group.getAttribute(name), Optional(Eq(value)));
+    }
+  }
+}
+
+// An element that was inserted through the XML API is in the tree, but not in the source.
+TEST(DomErrors, ElementOutsideTheSourceStoresAnyValue) {
+  Fixture fixture(DocumentKind::Parsed);
+  xml::XMLDocument xmlDocument = fixture.document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  node.setAttribute("id", "added");
+  xml::XMLNode::TryCast(fixture.group().entityHandle())->appendChild(node);
+  SVGElement added = fixture.document.querySelector("#added").value();
+  const std::string sourceBefore(fixture.document.source());
+
+  EXPECT_THAT(added.setAttribute("title", "a\x01"), Succeeds());
+  EXPECT_THAT(added.getAttribute("title"), Optional(Eq("a\x01")));
+  EXPECT_THAT(added.addClass("b\x01"), Succeeds());
+  EXPECT_THAT(added.getAttribute("class"), Optional(Eq("b\x01")));
+  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+}
+
+TEST(DomErrors, RemoveClassReportsRemainingNamesThatTheSourceCannotHold) {
+  Fixture fixture(DocumentKind::Parsed);
+  SVGElement group = fixture.group();
+  group.setClassName("a b\x01");  // Changes only the tree.
+
+  EXPECT_THAT(group.removeClass("a"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(group.getAttribute("class"), Optional(Eq("a b\x01")));
+}
+
+TEST(DomErrors, ClassMethodsReportANameThatTheSourceCannotHold) {
+  Fixture fixture(DocumentKind::Parsed);
+  SVGElement group = fixture.group();
+  ASSERT_THAT(group.addClass("a"), Succeeds());
+  const std::string sourceBefore(fixture.document.source());
+
+  EXPECT_THAT(group.addClass("b\x01"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(group.toggleClass("b\x01"), IsDomError(DomErrorType::OperationError));
+  // Nothing has to be written.
+  EXPECT_THAT(group.removeClass("b\x01"), Succeeds());
+  EXPECT_THAT(group.toggleClass("b\x01", false), HoldsValue(false));
+
+  EXPECT_THAT(group.getAttribute("class"), Optional(Eq("a")));
+  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
 }
 
 TEST_P(DomErrorsKindTest, SelectSubStringChecksTheRange) {

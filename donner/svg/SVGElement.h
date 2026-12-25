@@ -476,29 +476,30 @@ public:
    * Add a class name to the "class" attribute, after the existing ones. As in the DOM, this writes
    * the attribute as \ref classList joined with single spaces.
    *
-   * @param name Class name to add. An empty name or one that contains whitespace changes nothing.
-   * @return true if the element has the class afterwards.
+   * @param name Class name to add.
+   * @return `SyntaxError` if \p name is empty, `InvalidCharacterError` if it contains whitespace,
+   *   or an error from \ref setAttribute. After an error, nothing is changed.
    */
-  bool addClass(std::string_view name);
+  Expected<void, DomError> addClass(std::string_view name);
 
   /**
    * Remove a class name from the "class" attribute. As in the DOM, this writes the attribute as
    * \ref classList joined with single spaces, and removing the last name leaves an empty attribute.
    *
-   * @param name Class name to remove. An empty name or one that contains whitespace changes
-   * nothing.
+   * @param name Class name to remove. It is not an error if the element does not have it.
+   * @return The same errors as \ref addClass.
    */
-  void removeClass(std::string_view name);
+  Expected<void, DomError> removeClass(std::string_view name);
 
   /**
    * Add a class name if the element does not have it, or remove it if it does.
    *
-   * @param name Class name to toggle. An empty name or one that contains whitespace changes
-   * nothing.
+   * @param name Class name to toggle.
    * @param force If set, only add the name (true) or only remove it (false).
-   * @return true if the element has the class afterwards.
+   * @return Whether the element has the class afterwards, or the same errors as \ref addClass.
    */
-  bool toggleClass(std::string_view name, std::optional<bool> force = std::nullopt);
+  Expected<bool, DomError> toggleClass(std::string_view name,
+                                       std::optional<bool> force = std::nullopt);
 
   /**
    * Set the element style, the value of the "style" attribute.
@@ -574,9 +575,10 @@ public:
    * @param name Name of the attribute to set.
    * @param value New value to set.
    * @return `InvalidCharacterError` if \p name cannot be written as an attribute name in XML, such
-   *   as `""`, `"a b"` or `"1a"`; the element and the source are then unchanged. The DOM accepts
-   *   some of these names, such as `"1a"`. If the element is in source text that cannot hold
-   *   \p value, the call has no effect and reports no error.
+   *   as `""`, `"a b"` or `"1a"`. The DOM accepts some of these names, such as `"1a"`.
+   *   `OperationError` if the element is in the source text of the document and the source cannot
+   *   be updated, for example because \p value contains a control character. The DOM has no such
+   *   limit. After an error, the element and the source are unchanged.
    */
   Expected<void, DomError> setAttribute(const xml::XMLQualifiedNameRef& name,
                                         std::string_view value);

@@ -10,7 +10,10 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGDocument.h"
@@ -159,7 +162,8 @@ TEST(SVGAnimationElementTests, GetStartTimeReportsCurrentInterval) {
     std::vector<std::pair<double, std::optional<double>>> actual;
     for (const auto& [time, expected] : test.samples) {
       document.setTime(time);
-      actual.emplace_back(animation.getCurrentTime(), animation.getStartTime());
+      const Expected<double, DomError> start = animation.getStartTime();
+      actual.emplace_back(animation.getCurrentTime(), start ? std::optional(*start) : std::nullopt);
     }
     EXPECT_THAT(actual, ElementsAreArray(test.samples));
   }
@@ -174,8 +178,8 @@ TEST(SVGAnimationElementTests, GetStartTimeResolvesSyncbaseAndEventTimes) {
     </rect>)");
   const SVGAnimationElement first = AnimationById(document, "#first");
   const SVGAnimationElement second = AnimationById(document, "#second");
-  EXPECT_THAT(first.getStartTime(), Eq(std::nullopt));
-  EXPECT_THAT(second.getStartTime(), Eq(std::nullopt));
+  EXPECT_THAT(first.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
+  EXPECT_THAT(second.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
 
   document.setTime(4);
   ASSERT_THAT(document.dispatchAnimationEvent("click", *document.querySelector("#r")), Eq(true));
@@ -198,7 +202,7 @@ TEST(SVGAnimationElementTests, TimingFollowsAttributeEdits) {
   animation.removeAttribute("begin");
   animation.removeAttribute("dur");
   EXPECT_THAT(animation.getStartTime(), Optional(0.0));
-  EXPECT_THAT(animation.getSimpleDuration(), Eq(std::nullopt));
+  EXPECT_THAT(animation.getSimpleDuration(), IsDomError(DomErrorType::NotSupportedError));
 }
 
 /// @test An element outside the document has no current interval but keeps its simple duration.
@@ -206,14 +210,14 @@ TEST(SVGAnimationElementTests, DetachedElementHasNoInterval) {
   auto document = ParseTiming(R"(dur="3s")");
   SVGAnimationElement animation = AnimationById(document, "#a");
   animation.remove();
-  EXPECT_THAT(animation.getStartTime(), Eq(std::nullopt));
+  EXPECT_THAT(animation.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
   EXPECT_THAT(animation.getSimpleDuration(), Optional(3.0));
   EXPECT_THAT(animation.beginElement(), Eq(false));
 
   SVGAnimateElement created = SVGAnimateElement::Create(document);
   EXPECT_THAT(created.targetElement(), Eq(std::nullopt));
-  EXPECT_THAT(created.getStartTime(), Eq(std::nullopt));
-  EXPECT_THAT(created.getSimpleDuration(), Eq(std::nullopt));
+  EXPECT_THAT(created.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
+  EXPECT_THAT(created.getSimpleDuration(), IsDomError(DomErrorType::NotSupportedError));
   created.setAttribute("dur", "2s");
   EXPECT_THAT(created.getSimpleDuration(), Optional(2.0));
 }
@@ -281,7 +285,7 @@ TEST(SVGAnimationElementTests, QueriesInsideReadScope) {
     });
     // The scope gave its access back, so a write still succeeds.
     document.setTime(6);
-    EXPECT_THAT(animation.getStartTime(), Eq(std::nullopt));
+    EXPECT_THAT(animation.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
   }
 }
 
@@ -293,7 +297,7 @@ TEST(SVGAnimationElementTests, TooManyAnimationsHaveNoInterval) {
   }
   auto document = ParseContent(content + "</rect>");
   const SVGAnimationElement animation = AnimationById(document, "#a");
-  EXPECT_THAT(animation.getStartTime(), Eq(std::nullopt));
+  EXPECT_THAT(animation.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
   EXPECT_THAT(animation.getSimpleDuration(), Optional(3.0));
 }
 
@@ -314,7 +318,7 @@ TEST(SVGAnimationElementTests, ProcessingModes) {
       R"(<rect><set id="a" attributeName="fill" to="red" begin="2s" dur="3s"/></rect>)";
   auto secureStatic = ParseContent(kContent, ProcessingMode::SecureStatic);
   SVGAnimationElement staticAnimation = AnimationById(secureStatic, "#a");
-  EXPECT_THAT(staticAnimation.getStartTime(), Eq(std::nullopt));
+  EXPECT_THAT(staticAnimation.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
   EXPECT_THAT(staticAnimation.beginElement(), Eq(false));
 
   auto secureAnimated = ParseContent(kContent, ProcessingMode::SecureAnimated);
@@ -347,9 +351,12 @@ TEST(SVGAnimationElementTests, GetSimpleDuration) {
     SCOPED_TRACE(timing);
     auto document = ParseTiming(timing);
     const SVGAnimationElement animation = AnimationById(document, "#a");
-    EXPECT_THAT(animation.getSimpleDuration(), Eq(expected));
+    const testing::Matcher<Expected<double, DomError>> matchesExpected =
+        expected ? testing::Matcher<Expected<double, DomError>>(HoldsValue(*expected))
+                 : IsDomError(DomErrorType::NotSupportedError);
+    EXPECT_THAT(animation.getSimpleDuration(), matchesExpected);
     document.setTime(100);
-    EXPECT_THAT(animation.getSimpleDuration(), Eq(expected));
+    EXPECT_THAT(animation.getSimpleDuration(), matchesExpected);
   }
 }
 
@@ -367,13 +374,13 @@ TEST(SVGAnimationElementTests, BeginAndEndElement) {
   EXPECT_THAT(animation.endElementAt(1.5), Eq(true));
   EXPECT_THAT(animation.getStartTime(), Optional(2.0));
   document.setTime(4.5);
-  EXPECT_THAT(animation.getStartTime(), Eq(std::nullopt));
+  EXPECT_THAT(animation.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
 
   EXPECT_THAT(animation.beginElementAt(2), Eq(true));
   EXPECT_THAT(animation.getStartTime(), Optional(6.5));
   document.setTime(7);
   EXPECT_THAT(animation.endElement(), Eq(true));
-  EXPECT_THAT(animation.getStartTime(), Eq(std::nullopt));
+  EXPECT_THAT(animation.getStartTime(), IsDomError(DomErrorType::InvalidStateError));
 
   EXPECT_THAT(animation.beginElementAt(std::numeric_limits<double>::quiet_NaN()), Eq(false));
 
