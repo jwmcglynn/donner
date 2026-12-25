@@ -4494,15 +4494,15 @@ ApplySourceEditResult XMLDocument::removeNodes(std::span<const XMLNode> nodes) {
     return result;
   }
 
-  XMLSourceStore* store = sourceStore();
-  if (store == nullptr) {
-    result.diagnostic = MakeEditDiagnostic("Cannot remove source-backed nodes without source text",
-                                           MakeNodeDiagnosticRange(nodes.front()));
+  auto [candidates, candidateEntities] = internal::FilterRemovableNodes(*this, nodes);
+  if (candidates.empty()) {
     return result;
   }
 
-  auto [candidates, candidateEntities] = internal::FilterRemovableNodes(*this, nodes);
-  if (candidates.empty()) {
+  XMLSourceStore* store = sourceStore();
+  if (store == nullptr) {
+    result.diagnostic = MakeEditDiagnostic("Cannot remove source-backed nodes without source text",
+                                           MakeNodeDiagnosticRange(candidates.front()));
     return result;
   }
 
