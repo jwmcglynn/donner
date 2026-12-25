@@ -7167,7 +7167,11 @@ void RendererDriver::drawRenderTarget(Registry& registry,
 namespace {
 
 /// Evaluate the media queries of a document that \p host draws against the host's settings and
-/// \p viewport. Prepared state is kept unless this changes which stylesheet rules apply.
+/// \p viewport. For an SVG embedded through `<image>` or `<feImage>`, \p viewport is the image's
+/// positioning box in user units before `preserveAspectRatio` applies (matching CSS Images 3
+/// concrete object size, Media Queries 4, and Chromium, and avoiding a cycle when `@media` rules
+/// change the root `<svg>` dimensions). Prepared state is kept unless this changes which
+/// stylesheet rules apply.
 void SetSubDocumentMedia(SVGDocument& subDocument, const Registry& host, const Vector2d& viewport) {
   Registry& registry = subDocument.registry();
   DocumentMutationBatch mutation(*subDocument.handle(), true);

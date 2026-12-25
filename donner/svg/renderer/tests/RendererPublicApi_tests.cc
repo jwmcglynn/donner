@@ -864,6 +864,53 @@ TEST(RendererPublicApiTest, MediaQueriesOfImagesUseTheirSizeInUserUnits) {
   }
 }
 
+TEST(RendererPublicApiTest, ImageMediaQueriesUseViewportBeforePreserveAspectRatio) {
+  const std::string viewBoxArtwork = SvgDataUrl(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><style>"
+      "rect { fill: red; }"
+      "@media (width: 100px) and (height: 100px) { rect { fill: blue; } }"
+      "@media (width: 200px) and (height: 200px) { rect { fill: yellow; } }"
+      "@media (width: 200px) and (height: 100px) and (aspect-ratio: 2/1) and "
+      "(orientation: landscape) { rect { fill: lime; } }"
+      "</style><rect width='100' height='100'/></svg>");
+  const std::string sizedArtwork = SvgDataUrl(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><style>"
+      "rect { fill: red; }"
+      "@media (width: 100px) and (height: 100px) { rect { fill: blue; } }"
+      "@media (width: 200px) and (height: 100px) and (aspect-ratio: 2/1) and "
+      "(orientation: landscape) { rect { fill: lime; } }"
+      "</style><rect width='100' height='100'/></svg>");
+
+  for (const std::string_view par : {"xMidYMid meet", "xMidYMid slice", "none"}) {
+    for (const auto& [label, href] : std::array<std::pair<std::string_view, std::string>, 2>{
+             {{"viewBox", viewBoxArtwork}, {"explicit width/height", sizedArtwork}}}) {
+      SCOPED_TRACE(testing::Message() << "<image> " << label << ", preserveAspectRatio=" << par);
+      SVGDocument document = ParseDocument(
+          "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'>"
+          "<image width='200' height='100' preserveAspectRatio='" +
+          std::string(par) + "' href='" + href + "'/></svg>");
+      Renderer renderer;
+      renderer.draw(document);
+      const RendererBitmap bitmap = NormalizeSnapshot(renderer.takeSnapshot());
+      EXPECT_THAT(PixelAt(bitmap, 100, 50), test::Rgba(0, 255, 0, 255));
+    }
+
+    if (ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      SCOPED_TRACE(testing::Message() << "<feImage>, preserveAspectRatio=" << par);
+      SVGDocument document = ParseDocument(
+          "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'>"
+          "<filter id='f' x='0' y='0' width='1' height='1'>"
+          "<feImage x='0' y='0' width='200' height='100' preserveAspectRatio='" +
+          std::string(par) + "' href='" + viewBoxArtwork +
+          "'/></filter><rect width='200' height='100' filter='url(#f)'/></svg>");
+      Renderer renderer;
+      renderer.draw(document);
+      const RendererBitmap bitmap = NormalizeSnapshot(renderer.takeSnapshot());
+      EXPECT_THAT(PixelAt(bitmap, 100, 50), test::Rgba(0, 255, 0, 255));
+    }
+  }
+}
+
 TEST(RendererPublicApiTest, FeImagesWithTheSameRasterSizeKeepTheirOwnMediaViewports) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Filter effects are not supported by this backend";
