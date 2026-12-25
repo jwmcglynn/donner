@@ -269,8 +269,9 @@ donner_cc_library(
         "RendererTestBackend.h",
     ],
     # `DONNER_GEODE_BACKEND_AVAILABLE` (geode build only) makes the dispatcher link + register the
-    # geode backend and report it as the primary backend via `ActiveRendererBackend()`.
-    defines = select({
+    # geode backend and report it as the primary backend via `ActiveRendererBackend()`. Kept
+    # private via `local_defines` so backend-neutral test consumers compile once across variants.
+    local_defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
         "//conditions:default": [],
     }),
@@ -341,6 +342,10 @@ donner_cc_library(
     hdrs = [
         "ImageComparisonTestFixture.h",
     ],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
     visibility = [
         "//donner/editor/tests:__pkg__",
         "//donner/svg:__subpackages__",
@@ -790,6 +795,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Branches on DONNER_GEODE_BACKEND_AVAILABLE and pulls Geode resource budget headers in geode.
+    variant_neutral = False,
     variants = [
         "tiny",
         "geode",
@@ -821,6 +828,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Branches on DONNER_GEODE_BACKEND_AVAILABLE and pulls Geode headers in geode.
+    variant_neutral = False,
     variants = [
         "tiny",
         "geode",
@@ -863,7 +872,13 @@ donner_cc_test(
 donner_cc_test(
     name = "gif_invalidation_tests",
     srcs = ["GifInvalidation_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
     opens_gpu_device = True,
+    # Branches on DONNER_GEODE_BACKEND_AVAILABLE in geode.
+    variant_neutral = False,
     variants = [
         "tiny",
         "geode",
@@ -1408,6 +1423,8 @@ donner_cc_test(
         "//donner/svg/renderer:text_full_enabled": ["DONNER_TEXT_FULL"],
         "//conditions:default": [],
     }),
+    # Compiles with DONNER_TEXT_FULL and pulls font_catalog headers only in the full text tier.
+    variant_neutral = False,
     variants = ["text_full"],
     deps = [
         ":mock_renderer_interface",

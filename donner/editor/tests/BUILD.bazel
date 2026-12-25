@@ -1772,6 +1772,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Compiles with DONNER_GEODE_BACKEND_AVAILABLE and geode_device headers in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = [
         "//donner/base",
@@ -1972,6 +1974,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Compiles with DONNER_GEODE_BACKEND_AVAILABLE in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = [
         ":bitmap_golden_compare",
