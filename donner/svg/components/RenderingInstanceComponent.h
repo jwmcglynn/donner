@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "donner/base/Box.h"

@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <optional>
 #include <span>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Utils.h"
