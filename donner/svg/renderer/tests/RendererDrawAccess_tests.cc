@@ -6,9 +6,14 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <functional>
+#include <future>
 #include <latch>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -251,6 +256,155 @@ TEST(RendererDrawAccessConcurrentTest, SeveralThreadsDrawAndChangeOneDocument) {
   renderer.draw(document);
   editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), blue, "frame_after_changes",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererDrawAccessConcurrentTest, AtlasRenderInOppositeOrdersDoesNotDeadlock) {
+  auto makeDoc = [](std::string_view fragment) {
+    SVGDocument document = instantiateSubtree(fragment, {}, Vector2i(16, 16));
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    return document;
+  };
+
+  struct SharedState {
+    std::array<SVGDocument, 4> docs;
+    SVGDocument* docLow = nullptr;
+    SVGDocument* docMid1 = nullptr;
+    SVGDocument* docMid2 = nullptr;
+    SVGDocument* docHigh = nullptr;
+    std::array<AtlasDocumentPlacement, 3> order1{};
+    std::array<AtlasDocumentPlacement, 3> order2{};
+    std::promise<RendererBitmap> p1;
+    std::promise<RendererBitmap> p2;
+    std::latch started{2};
+  };
+
+  auto state = std::make_shared<SharedState>();
+  state->docs = {makeDoc(R"(<rect width="16" height="16" fill="red"/>)"),
+                 makeDoc(R"(<rect width="16" height="16" fill="blue"/>)"),
+                 makeDoc(R"(<rect width="16" height="16" fill="green"/>)"),
+                 makeDoc(R"(<rect width="16" height="16" fill="yellow"/>)")};
+  std::array<SVGDocument*, 4> sortedDocs = {&state->docs[0], &state->docs[1], &state->docs[2],
+                                            &state->docs[3]};
+  std::sort(sortedDocs.begin(), sortedDocs.end(),
+            [](const SVGDocument* lhs, const SVGDocument* rhs) {
+              return std::less<const DocumentState*>{}(lhs->handle().get(), rhs->handle().get());
+            });
+  state->docLow = sortedDocs[0];
+  state->docMid1 = sortedDocs[1];
+  state->docMid2 = sortedDocs[2];
+  state->docHigh = sortedDocs[3];
+
+  state->order1 = {{{state->docLow, Vector2i(0, 0)},
+                    {state->docMid1, Vector2i(16, 0)},
+                    {state->docHigh, Vector2i(32, 0)}}};
+  state->order2 = {{{state->docHigh, Vector2i(0, 0)},
+                    {state->docMid2, Vector2i(16, 0)},
+                    {state->docLow, Vector2i(32, 0)}}};
+
+  Renderer refRenderer1;
+  const RendererBitmap expected1 =
+      RenderDocumentsToAtlasBitmap(refRenderer1, state->order1, Vector2i(48, 16));
+  Renderer refRenderer2;
+  const RendererBitmap expected2 =
+      RenderDocumentsToAtlasBitmap(refRenderer2, state->order2, Vector2i(48, 16));
+
+  const std::uint64_t lowBefore = state->docLow->handle()->accessDiagnostics().writeLocksAcquired;
+
+  std::future<RendererBitmap> f1 = state->p1.get_future();
+  std::future<RendererBitmap> f2 = state->p2.get_future();
+  std::thread t1;
+  std::thread t2;
+
+  {
+    const DocumentReadAccess holdMid1 = state->docMid1->readAccess();
+    const DocumentReadAccess holdMid2 = state->docMid2->readAccess();
+
+    t1 = std::thread([state] {
+      Renderer renderer;
+      state->started.count_down();
+      state->p1.set_value(RenderDocumentsToAtlasBitmap(renderer, state->order1, Vector2i(48, 16)));
+    });
+    t2 = std::thread([state] {
+      Renderer renderer;
+      state->started.count_down();
+      state->p2.set_value(RenderDocumentsToAtlasBitmap(renderer, state->order2, Vector2i(48, 16)));
+    });
+    state->started.wait();
+
+    // Wait for a thread to lock docLow and block on a reader guard before releasing.
+    bool lowLocked = false;
+    const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < waitDeadline) {
+      lowLocked = state->docLow->handle()->accessDiagnostics().writeLocksAcquired > lowBefore;
+      if (lowLocked) {
+        break;
+      }
+      std::this_thread::yield();
+    }
+    EXPECT_TRUE(lowLocked) << "thread 1 did not acquire docLow before releasing reader guards";
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const bool done1 = f1.wait_until(deadline) == std::future_status::ready;
+  const bool done2 = f2.wait_until(deadline) == std::future_status::ready;
+  EXPECT_TRUE(done1) << "atlas thread 1 deadlocked";
+  EXPECT_TRUE(done2) << "atlas thread 2 deadlocked";
+  if (!done1 || !done2) {
+    // Shared state is owned by shared_ptr, so detaching on a deadlock regression cannot UAF.
+    if (done1) {
+      t1.join();
+    } else {
+      t1.detach();
+    }
+    if (done2) {
+      t2.join();
+    } else {
+      t2.detach();
+    }
+    return;
+  }
+
+  t1.join();
+  t2.join();
+  editor::tests::CompareBitmapToBitmap(f1.get(), expected1, "atlas_order1",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(f2.get(), expected2, "atlas_order2",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererDrawAccessConcurrentTest, AtlasRenderDuplicateAndOppositeOrderSequentialForTsan) {
+  auto makeDoc = [](std::string_view fragment) {
+    SVGDocument document = instantiateSubtree(fragment, {}, Vector2i(16, 16));
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    return document;
+  };
+  SVGDocument docA = makeDoc(R"(<rect width="16" height="16" fill="red"/>)");
+  SVGDocument docB = makeDoc(R"(<rect width="16" height="16" fill="blue"/>)");
+  SVGDocument docACopy = docA;
+
+  const AtlasDocumentPlacement orderAB[] = {{&docA, Vector2i(0, 0)}, {&docB, Vector2i(16, 0)}};
+  const AtlasDocumentPlacement orderBA[] = {{&docB, Vector2i(0, 0)}, {&docA, Vector2i(16, 0)}};
+  const AtlasDocumentPlacement orderAA[] = {{&docA, Vector2i(0, 0)}, {&docA, Vector2i(16, 0)}};
+  const AtlasDocumentPlacement orderAliased[] = {{&docA, Vector2i(0, 0)},
+                                                 {&docACopy, Vector2i(16, 0)}};
+
+  Renderer r1;
+  std::thread t1(
+      [&] { EXPECT_FALSE(RenderDocumentsToAtlasBitmap(r1, orderAB, Vector2i(32, 16)).empty()); });
+  t1.join();
+
+  Renderer r2;
+  std::thread t2(
+      [&] { EXPECT_FALSE(RenderDocumentsToAtlasBitmap(r2, orderBA, Vector2i(32, 16)).empty()); });
+  t2.join();
+
+  Renderer r3;
+  EXPECT_FALSE(RenderDocumentsToAtlasBitmap(r3, orderAA, Vector2i(32, 16)).empty());
+
+  const std::uint64_t locksBefore = docA.handle()->accessDiagnostics().writeLocksAcquired;
+  Renderer r4;
+  EXPECT_FALSE(RenderDocumentsToAtlasBitmap(r4, orderAliased, Vector2i(32, 16)).empty());
+  EXPECT_EQ(docA.handle()->accessDiagnostics().writeLocksAcquired - locksBefore, 1u);
 }
 
 }  // namespace
