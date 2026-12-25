@@ -4815,4 +4815,94 @@ TEST_F(StyleSystemTest, InlineStyleSourceMapLookupsDoNotGrowWithAncestorDepth) {
   }
 }
 
+TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xml:lang="en-US">
+      <style>
+        a, a:hover { fill: blue; }
+        a:link { stroke: green; }
+        a:visited { stroke: purple; }
+        a:any-link { opacity: 0.5; }
+        #btn:hover { fill: red; }
+        #btn:active { stroke: orange; }
+        #btn:focus { stroke-width: 4px; }
+        #btn:focus-visible { opacity: 0.25; }
+        #container:focus-within { fill: yellow; }
+        rect:lang(en) { fill: lime; }
+        rect:lang(fr-CA) { fill: cyan; }
+        rect:lang("*-CH") { fill: magenta; }
+      </style>
+      <a id="linked" href="#target"><rect id="r-en"/></a>
+      <a id="unlinked"><rect id="r-reset" xml:lang=""/></a>
+      <g id="container" xml:lang="fr-CA">
+        <rect id="btn"/>
+      </g>
+      <g xml:lang="de-CH">
+        <rect id="r-ch"/>
+      </g>
+    </svg>
+  )");
+
+  const auto linked = document.querySelector("#linked");
+  const auto unlinked = document.querySelector("#unlinked");
+  const auto container = document.querySelector("#container");
+  const auto btn = document.querySelector("#btn");
+  const auto rEn = document.querySelector("#r-en");
+  const auto rReset = document.querySelector("#r-reset");
+  const auto rCh = document.querySelector("#r-ch");
+  ASSERT_THAT(linked, testing::Optional(testing::_));
+  ASSERT_THAT(unlinked, testing::Optional(testing::_));
+  ASSERT_THAT(container, testing::Optional(testing::_));
+  ASSERT_THAT(btn, testing::Optional(testing::_));
+  ASSERT_THAT(rEn, testing::Optional(testing::_));
+  ASSERT_THAT(rReset, testing::Optional(testing::_));
+  ASSERT_THAT(rCh, testing::Optional(testing::_));
+
+  // `a, a:hover { fill: blue }` survives parsing; `:link, :visited { cursor: pointer }` from UA
+  // stylesheet applies only to hyperlinks.
+  EXPECT_EQ(linked->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_EQ(linked->getComputedStyle().stroke.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
+  EXPECT_EQ(linked->getComputedStyle().opacity.get(), 0.5);
+  EXPECT_EQ(linked->getComputedStyle().cursor.get()->fallback, CursorType::Pointer);
+  EXPECT_EQ(unlinked->getComputedStyle().cursor.get()->fallback, CursorType::Auto);
+  EXPECT_EQ(unlinked->getComputedStyle().opacity.get(), 1.0);
+
+  // `:lang()` matches inherited xml:lang, resets on xml:lang="", and supports extended filtering.
+  EXPECT_EQ(rEn->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))));
+  EXPECT_EQ(rReset->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_EQ(btn->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 255, 255))));
+  EXPECT_EQ(rCh->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 0, 255, 255))));
+
+  // Supply host interactive & visited state via PseudoClassStateComponent.
+  {
+    auto access = document.writeAccess();
+    linked->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.visited = true});
+    btn->entityHandle().emplace_or_replace<PseudoClassStateComponent>(PseudoClassStateComponent{
+        .hovered = true, .active = true, .focused = true, .focusVisible = true});
+    styleSystem.invalidateComputed(linked->entityHandle());
+    styleSystem.invalidateComputed(btn->entityHandle());
+    styleSystem.invalidateComputed(container->entityHandle());
+  }
+
+  EXPECT_EQ(linked->getComputedStyle().stroke.get(),
+            PaintServer::Solid(css::Color(css::RGBA(128, 0, 128, 255))));
+  EXPECT_EQ(linked->getComputedStyle().opacity.get(), 0.5);
+  EXPECT_EQ(linked->getComputedStyle().cursor.get()->fallback, CursorType::Pointer);
+  EXPECT_EQ(btn->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+  EXPECT_EQ(btn->getComputedStyle().stroke.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 165, 0, 255))));
+  EXPECT_EQ(btn->getComputedStyle().strokeWidth.get(), Lengthd(4, Lengthd::Unit::Px));
+  EXPECT_EQ(btn->getComputedStyle().opacity.get(), 0.25);
+  EXPECT_EQ(container->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 255, 0, 255))));
+}
+
 }  // namespace donner::svg::components

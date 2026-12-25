@@ -9,6 +9,7 @@
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleElementView.h"
 
 namespace donner::svg::details {
@@ -77,6 +78,56 @@ public:
   bool isKnownType() const {
     const auto* type = registry_->try_get<components::ElementTypeComponent>(entity_);
     return type != nullptr && type->type() != ElementType::Unknown;
+  }
+
+  bool isLink() const {
+    return tagName().name.equalsLowercase("a") &&
+           (getAttribute(xml::XMLQualifiedNameRef("href")).has_value() ||
+            getAttribute(xml::XMLQualifiedNameRef("xlink", "href")).has_value());
+  }
+
+  bool isVisited() const {
+    const auto* state = registry_->try_get<components::PseudoClassStateComponent>(entity_);
+    return state != nullptr && state->visited;
+  }
+
+  bool isHovered() const {
+    const auto* state = registry_->try_get<components::PseudoClassStateComponent>(entity_);
+    return state != nullptr && state->hovered;
+  }
+
+  bool isActive() const {
+    const auto* state = registry_->try_get<components::PseudoClassStateComponent>(entity_);
+    return state != nullptr && state->active;
+  }
+
+  bool isFocused() const {
+    const auto* state = registry_->try_get<components::PseudoClassStateComponent>(entity_);
+    return state != nullptr && state->focused;
+  }
+
+  bool isFocusVisible() const {
+    const auto* state = registry_->try_get<components::PseudoClassStateComponent>(entity_);
+    return state != nullptr && state->focusVisible;
+  }
+
+  bool isFocusWithin() const {
+    if (isFocused()) {
+      return true;
+    }
+    for (const auto [entity, state] :
+         registry_->view<const components::PseudoClassStateComponent>().each()) {
+      if (!state.focused) {
+        continue;
+      }
+      for (Entity current = entity; IsTraversableElement(*registry_, current);
+           current = tree(current).parent()) {
+        if (current == entity_) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   RcString id() const {

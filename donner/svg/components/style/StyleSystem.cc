@@ -857,6 +857,65 @@ struct ShadowedElementAdapter {
     return type != nullptr && type->type() != svg::ElementType::Unknown;
   }
 
+  bool isLink() const {
+    observeOtherKey();
+    if (!tagName().name.equalsLowercase("a")) {
+      return false;
+    }
+    return hasAttribute(xml::XMLQualifiedNameRef("href")) ||
+           hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  }
+
+  bool isVisited() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->visited;
+  }
+
+  bool isHovered() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->hovered;
+  }
+
+  bool isActive() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->active;
+  }
+
+  bool isFocused() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->focused;
+  }
+
+  bool isFocusVisible() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->focusVisible;
+  }
+
+  bool isFocusWithin() const {
+    observeOccurrence();
+    if (isFocused()) {
+      return true;
+    }
+    for (const auto [entity, state] :
+         registry_.get().view<const PseudoClassStateComponent>().each()) {
+      if (!state.focused) {
+        continue;
+      }
+      for (Entity current = entity; current != entt::null;
+           current = StyleParentElement(registry_.get(), current)) {
+        if (current == treeEntity_ || current == dataEntity_) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   RcString id() const {
     observeOtherKey();
     if (const auto* component = registry_.get().try_get<IdComponent>(dataEntity_)) {

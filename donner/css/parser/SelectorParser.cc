@@ -600,6 +600,48 @@ private:
     }
   }
 
+  std::vector<RcString> parseLangArgumentsIfNeeded(const PseudoClassSelector& pseudoClass) {
+    if (!pseudoClass.argsIfFunction || !pseudoClass.ident.equalsLowercase("lang")) {
+      return {};
+    }
+
+    details::ComponentValueStream stream(pseudoClass.argsIfFunction.value());
+    stream.skipWhitespace();
+    if (stream.isEOF()) {
+      return {};
+    }
+
+    std::vector<RcString> ranges;
+    while (true) {
+      const Token* token = stream.peekAs<Token>();
+      if (!token) {
+        return {};
+      }
+      if (token->is<Token::Ident>()) {
+        ranges.push_back(token->get<Token::Ident>().value);
+      } else if (token->is<Token::String>()) {
+        ranges.push_back(token->get<Token::String>().value);
+      } else {
+        return {};
+      }
+      stream.advance();
+      stream.skipWhitespace();
+      if (stream.isEOF()) {
+        break;
+      }
+      if (!stream.peekIsToken<Token::Comma>()) {
+        return {};
+      }
+      stream.advance();
+      stream.skipWhitespace();
+      if (stream.isEOF()) {
+        return {};
+      }
+    }
+
+    return ranges;
+  }
+
   std::optional<PseudoClassSelector> handleSupportedPseudoClass() {
     auto result = handlePseudoClassSelector();
     if (!result) {
@@ -615,6 +657,8 @@ private:
       pseudoClass.selector = std::move(anbAndSelector->selector);
     } else if (auto selector = parseSelectorIfNeeded(pseudoClass)) {
       pseudoClass.selector = std::move(selector);
+    } else if (auto langRanges = parseLangArgumentsIfNeeded(pseudoClass); !langRanges.empty()) {
+      pseudoClass.langRanges = std::move(langRanges);
     }
     if (!pseudoClass.isValid()) {
       setError("Unsupported or invalid pseudo-class :" + pseudoClass.ident);
