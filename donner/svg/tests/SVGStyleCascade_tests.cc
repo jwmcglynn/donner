@@ -2175,6 +2175,119 @@ TEST(SVGStyleCascadeTests, InactiveStylesheetHasNoMatchedRules) {
               testing::Ne(std::nullopt));
 }
 
+TEST(SVGStyleCascadeTests, SourceLookupFindsRulesInNonMatchingMediaAndDisabledStylesheets) {
+  auto verifyCollectedAndVisited = [](const SVGDocument& doc, std::size_t offset,
+                                      std::string_view expectedProperty,
+                                      std::optional<SVGStylesheetRule>* outRule = nullptr) {
+    const auto collected = CollectStylesheetRuleAtSourceOffset(doc, offset);
+    ASSERT_THAT(collected, testing::Optional(testing::_));
+    ASSERT_THAT(collected->stylesheetElement, testing::Optional(testing::_));
+    ASSERT_THAT(collected->ruleCssRange, testing::Optional(testing::_));
+
+    bool visited = false;
+    bool sawProperty = false;
+    const bool ok = VisitAuthoredStylesheetDeclarations(
+        *collected->stylesheetElement, collected->ruleIndex, *collected->ruleCssRange,
+        [&](std::string_view, std::span<const css::Declaration> declarations) {
+          visited = true;
+          for (const css::Declaration& decl : declarations) {
+            if (decl.name == expectedProperty) {
+              sawProperty = true;
+            }
+          }
+        });
+    EXPECT_TRUE(ok);
+    EXPECT_TRUE(visited);
+    EXPECT_TRUE(sawProperty);
+    if (outRule != nullptr) {
+      *outRule = *collected;
+    }
+  };
+
+  // Non-matching media attribute without XML entities: Find, Collect, and Visit all succeed.
+  {
+    auto doc = instantiateSubtree(R"(
+      <style media="print">svg > rect { fill: red; }</style>
+      <rect id="r" width="10" height="10" />
+    )");
+    const std::size_t offset = doc.source().find("fill: red");
+    ASSERT_NE(offset, std::string_view::npos);
+    EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, offset), testing::Optional(testing::_));
+    verifyCollectedAndVisited(doc, offset, "fill");
+  }
+
+  // Non-matching media attribute with XML entity: Collect and Visit succeed.
+  {
+    auto doc = instantiateSubtree(R"(
+      <style media="print">svg &gt; rect { fill: red; }</style>
+      <rect id="r" width="10" height="10" />
+    )");
+    const std::size_t offset = doc.source().find("fill: red");
+    ASSERT_NE(offset, std::string_view::npos);
+    verifyCollectedAndVisited(doc, offset, "fill");
+  }
+
+  // Non-matching @media rule before an active rule: both are found, and the active rule's
+  // ruleIndex matches CollectMatchedStyleRules and CollectStylesheetRules.
+  {
+    auto doc = instantiateSubtree(R"(
+      <style>@media print { svg > rect { fill: red; } } rect { fill: blue; }</style>
+      <rect id="r" width="10" height="10" />
+    )");
+    const std::size_t printOffset = doc.source().find("fill: red");
+    const std::size_t activeOffset = doc.source().find("fill: blue");
+    ASSERT_NE(printOffset, std::string_view::npos);
+    ASSERT_NE(activeOffset, std::string_view::npos);
+
+    const auto printFound = FindStyleRuleAtSourceOffset(doc, printOffset);
+    ASSERT_THAT(printFound, testing::Optional(testing::_));
+    std::optional<SVGStylesheetRule> printCollected;
+    verifyCollectedAndVisited(doc, printOffset, "fill", &printCollected);
+    ASSERT_THAT(printCollected, testing::Optional(testing::_));
+    EXPECT_EQ(printFound->ruleIndex, printCollected->ruleIndex);
+
+    const auto activeFound = FindStyleRuleAtSourceOffset(doc, activeOffset);
+    ASSERT_THAT(activeFound, testing::Optional(testing::_));
+    std::optional<SVGStylesheetRule> activeCollected;
+    verifyCollectedAndVisited(doc, activeOffset, "fill", &activeCollected);
+    ASSERT_THAT(activeCollected, testing::Optional(testing::_));
+    EXPECT_EQ(activeFound->ruleIndex, activeCollected->ruleIndex);
+    EXPECT_NE(printFound->ruleIndex, activeFound->ruleIndex);
+
+    auto matched = CollectMatchedStyleRules(*doc.querySelector("#r"));
+    std::erase_if(matched, [](const auto& rule) { return rule.isUserAgentStylesheet; });
+    ASSERT_THAT(matched, testing::SizeIs(1));
+    EXPECT_EQ(matched.front().ruleIndex, activeFound->ruleIndex);
+
+    const auto activeRules = CollectStylesheetRules(doc);
+    ASSERT_THAT(activeRules, testing::SizeIs(1));
+    EXPECT_EQ(activeRules.front().ruleIndex, activeFound->ruleIndex);
+  }
+
+  // Non-matching @media rule with XML entity: Collect and Visit succeed.
+  {
+    auto doc = instantiateSubtree(R"(
+      <style>@media print { svg &gt; rect { fill: red; } }</style>
+      <rect id="r" width="10" height="10" />
+    )");
+    const std::size_t offset = doc.source().find("fill: red");
+    ASSERT_NE(offset, std::string_view::npos);
+    verifyCollectedAndVisited(doc, offset, "fill");
+  }
+
+  // Disabled stylesheet: Find, Collect, and Visit still succeed.
+  {
+    auto doc = instantiateSubtree(R"(
+      <style id="s">svg &gt; rect { fill: red; }</style>
+      <rect id="r" width="10" height="10" />
+    )");
+    doc.querySelector("#s")->cast<SVGStyleElement>().setDisabled(true);
+    const std::size_t offset = doc.source().find("fill: red");
+    ASSERT_NE(offset, std::string_view::npos);
+    verifyCollectedAndVisited(doc, offset, "fill");
+  }
+}
+
 TEST(SVGStyleCascadeTests, NewContentsEnableAStylesheet) {
   auto doc = instantiateSubtree(R"(
     <style id="s">rect { fill: red; }</style>

@@ -231,6 +231,14 @@ public:
     return conditional_ ? std::span<const SelectorRule>(conditional_->rules) : rules();
   }
 
+  /**
+   * Return the source-order index in \ref rulesInAnyMedia corresponding to the active rule at
+   * \p activeRuleIndex in \ref rules.
+   */
+  std::size_t sourceRuleIndex(std::size_t activeRuleIndex) const {
+    return conditional_ ? activeRuleIndices_[activeRuleIndex] : activeRuleIndex;
+  }
+
   /// Media conditions and the content they govern, or null for a sheet without media conditions.
   const ConditionalStylesheetContent* conditionalContent() const UTILS_LIFETIME_BOUND {
     return conditional_.get();
@@ -298,6 +306,8 @@ private:
   std::shared_ptr<const ConditionalStylesheetContent> conditional_;
   /// Conditions that hold, as last chosen by \ref selectConditions.
   std::vector<bool> activeConditions_;
+  /// Source-order indices in `conditional_->rules` for each active rule in `rules_`.
+  std::vector<std::size_t> activeRuleIndices_;
   SecurityStats securityStats_;
 };
 

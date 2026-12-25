@@ -3684,7 +3684,7 @@ MatchedStyleRule BuildMatchedStyleRule(Registry& registry, const StylesheetCompo
   };
   MatchedStyleRule matchedRule;
   matchedRule.stylesheetEntity = stylesheetEntity;
-  matchedRule.ruleIndex = ruleIndex;
+  matchedRule.ruleIndex = stylesheet.stylesheet.sourceRuleIndex(ruleIndex);
   matchedRule.selectorEntryIndex = selectorEntryIndex;
   matchedRule.specificity = specificity;
   matchedRule.isUserAgentStylesheet = stylesheet.isUserAgentStylesheet;
@@ -4676,7 +4676,7 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
       continue;
     }
 
-    const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
+    const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rulesInAnyMedia();
     for (std::size_t ruleIndex = 0; ruleIndex < rules.size(); ++ruleIndex) {
       const css::SelectorRule& rule = rules[ruleIndex];
       if (!LocalRangeContainsOffset(rule.ruleSourceRange, *localOffset)) {
