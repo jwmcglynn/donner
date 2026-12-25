@@ -140,17 +140,17 @@ bool SVGGeometryElement::isPointInStroke(const Vector2d& point) const {
                                             hostFromEntity, point);
 }
 
-std::optional<Vector2d> SVGGeometryElement::getPointAtLength(double distance) const {
+Expected<Vector2d, DomError> SVGGeometryElement::getPointAtLength(double distance) const {
   if (!std::isfinite(distance)) {
-    return std::nullopt;
+    return Unexpected(DomError{DomErrorType::TypeError, "Distance is not finite"});
   }
   const std::optional<Path> spline = computedSpline();
   if (!spline || spline->empty()) {
-    return std::nullopt;
+    return Unexpected(DomError{DomErrorType::InvalidStateError, "The element has no geometry"});
   }
   const Path::MeasuredPath measured = spline->measure();
   if (!measured.valid() || !std::isfinite(measured.pathLength())) {
-    return std::nullopt;
+    return Unexpected(DomError{DomErrorType::InvalidStateError, "Path cannot be measured"});
   }
   if (measured.segmentCount() == 0) {
     // A path that only moves has no length; its only point is where it starts.
@@ -159,7 +159,7 @@ std::optional<Vector2d> SVGGeometryElement::getPointAtLength(double distance) co
   const Path::PointOnPath result =
       measured.pointAtArcLength(std::clamp(distance, 0.0, measured.pathLength()));
   if (!result.valid) {
-    return std::nullopt;
+    return Unexpected(DomError{DomErrorType::InvalidStateError, "Path cannot be measured"});
   }
   return result.point;
 }

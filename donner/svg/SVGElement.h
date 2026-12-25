@@ -9,7 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/DomError.h"
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
@@ -571,8 +573,13 @@ public:
    *
    * @param name Name of the attribute to set.
    * @param value New value to set.
+   * @return `InvalidCharacterError` if \p name cannot be written as an attribute name in XML, such
+   *   as `""`, `"a b"` or `"1a"`; the element and the source are then unchanged. The DOM accepts
+   *   some of these names, such as `"1a"`. If the document has source text that cannot hold
+   *   \p value, the call has no effect and reports no error.
    */
-  void setAttribute(const xml::XMLQualifiedNameRef& name, std::string_view value);
+  Expected<void, DomError> setAttribute(const xml::XMLQualifiedNameRef& name,
+                                        std::string_view value);
 
   /**
    * Remove an attribute, which may be either a presentation attribute or custom user-provided
@@ -840,10 +847,19 @@ public:
    * `[id="a"]` (#3422). The same applies to \ref querySelectorAll.
    *
    * @param selector CSS selector to match. If the selector string is invalid, returns
-   * \c std::nullopt (no error is reported).
+   * \c std::nullopt; use \ref tryQuerySelector to get the error.
    * @return The first matching element, or `std::nullopt` if no element matches.
    */
   std::optional<SVGElement> querySelector(std::string_view selector);
+
+  /**
+   * Like \ref querySelector, but reports an invalid selector as an error, as the DOM does.
+   *
+   * @param selector CSS selector to match.
+   * @return The first matching element or `std::nullopt`, `SyntaxError` if the selector is
+   *   invalid, or `OperationError` if the search exceeds the selector work budget.
+   */
+  Expected<std::optional<SVGElement>, DomError> tryQuerySelector(std::string_view selector);
 
   /**
    * Find every descendant of this element that matches the given CSS selector, in document
@@ -862,9 +878,19 @@ public:
    * @param selector CSS selector to match. If the selector string is invalid, returns an empty
    * vector (no error is reported), matching \ref querySelector.
    * @return The matching elements in document order, or an empty vector if none match. Also
-   * empty if the search exceeds the selector work budget.
+   * empty if the search exceeds the selector work budget. Use \ref tryQuerySelectorAll to get the
+   * error.
    */
   std::vector<SVGElement> querySelectorAll(std::string_view selector);
+
+  /**
+   * Like \ref querySelectorAll, but reports an invalid selector as an error, as the DOM does.
+   *
+   * @param selector CSS selector to match.
+   * @return The matching elements in document order, `SyntaxError` if the selector is
+   *   invalid, or `OperationError` if the search exceeds the selector work budget.
+   */
+  Expected<std::vector<SVGElement>, DomError> tryQuerySelectorAll(std::string_view selector);
 
   /**
    * Returns true if this element matches the given CSS selector. Inside \p selector, `:scope`
@@ -875,9 +901,18 @@ public:
    * ```
    *
    * @param selector CSS selector to match. An invalid selector string matches nothing and returns
-   * false (no error is reported), matching \ref querySelector.
+   * false; use \ref tryMatches to get the error.
    */
   bool matches(std::string_view selector) const;
+
+  /**
+   * Like \ref matches, but reports an invalid selector as an error, as the DOM does.
+   *
+   * @param selector CSS selector to match.
+   * @return Whether this element matches, `SyntaxError` if the selector is
+   *   invalid, or `OperationError` if the search exceeds the selector work budget.
+   */
+  Expected<bool, DomError> tryMatches(std::string_view selector) const;
 
   /**
    * Find the nearest inclusive ancestor of this element that matches the given CSS selector:
@@ -891,12 +926,21 @@ public:
    * An ancestor inserted through \ref donner::xml::XMLNode has no SVG element type and is never
    * returned: the search continues with its parent (#3422).
    *
-   * @param selector CSS selector to match. An invalid selector string returns `std::nullopt` (no
-   * error is reported), matching \ref querySelector.
+   * @param selector CSS selector to match. An invalid selector string returns `std::nullopt`; use
+   * \ref tryClosest to get the error.
    * @return The closest matching element, which may be this element, or `std::nullopt` if no
    * inclusive ancestor matches.
    */
   std::optional<SVGElement> closest(std::string_view selector) const;
+
+  /**
+   * Like \ref closest, but reports an invalid selector as an error, as the DOM does.
+   *
+   * @param selector CSS selector to match.
+   * @return The closest matching element or `std::nullopt`, `SyntaxError` if the selector is
+   *   invalid, or `OperationError` if the search exceeds the selector work budget.
+   */
+  Expected<std::optional<SVGElement>, DomError> tryClosest(std::string_view selector) const;
 
   /**
    * Get the computed CSS style of this element, after the CSS cascade has been applied. The

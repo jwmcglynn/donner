@@ -18,6 +18,14 @@ donner_cc_library(
     ],
 )
 
+# Lets a test check the declarations of the DOM.
+filegroup(
+    name = "public_headers",
+    testonly = 1,
+    srcs = glob(["*.h"]),
+    visibility = ["//donner/svg/tests:__pkg__"],
+)
+
 # Compile the common element implementations against the system interfaces.
 # The public core below supplies the implementations for the selected text tier.
 config_setting(

@@ -158,7 +158,10 @@ bool ApplyAttributesToElement(EditorApp& app, const svg::SVGElement& elem, const
       return false;
     }
     if (directOnNewElement) {
-      mutableElem.setAttribute(std::string_view(key), value);
+      if (!mutableElem.setAttribute(std::string_view(key), value)) {
+        *error = "invalid attribute name: " + key;
+        return false;
+      }
     } else {
       app.applyMutation(EditorCommand::SetAttributeCommand(elem, key, value));
     }

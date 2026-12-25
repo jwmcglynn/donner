@@ -193,11 +193,6 @@ bool VisitMatchingDescendants(const css::Selector& selector, EntityHandle root,
 
 }  // namespace
 
-std::optional<SVGElement> QuerySelectorSearch(const css::Selector& selector, EntityHandle root) {
-  css::SelectorTraversalBudget traversalBudget;
-  return QuerySelectorSearch(selector, root, traversalBudget);
-}
-
 std::optional<SVGElement> QuerySelectorSearch(const css::Selector& selector, EntityHandle root,
                                               css::SelectorTraversalBudget& traversalBudget) {
   std::optional<SVGElement> found;
@@ -206,11 +201,6 @@ std::optional<SVGElement> QuerySelectorSearch(const css::Selector& selector, Ent
     return VisitResult::Stop;
   });
   return found;
-}
-
-std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, EntityHandle root) {
-  css::SelectorTraversalBudget traversalBudget;
-  return QuerySelectorAllSearch(selector, root, traversalBudget);
 }
 
 std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, EntityHandle root,
@@ -228,11 +218,6 @@ std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, En
   return found;
 }
 
-bool MatchesSelector(const css::Selector& selector, EntityHandle element) {
-  css::SelectorTraversalBudget traversalBudget;
-  return MatchesSelector(selector, element, traversalBudget);
-}
-
 bool MatchesSelector(const css::Selector& selector, EntityHandle element,
                      css::SelectorTraversalBudget& traversalBudget) {
   const QueryElement scope(*element.registry(), element.entity());
@@ -244,11 +229,6 @@ bool MatchesSelector(const css::Selector& selector, EntityHandle element,
 
   const css::SelectorMatchResult result = selector.matches(scope, options);
   return result.matched && !traversalBudget.rejected();
-}
-
-std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element) {
-  css::SelectorTraversalBudget traversalBudget;
-  return ClosestSearch(selector, element, traversalBudget);
 }
 
 std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element,

@@ -1,6 +1,8 @@
 #pragma once
 /// @file
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/Path.h"
 #include "donner/svg/SVGGraphicsElement.h"
 
@@ -113,12 +115,11 @@ public:
    * \ref computedPathLength, the `pathLength` attribute is not taken into account.
    *
    * @param distance Distance along the path, in user units.
-   * @return The point in the element's user space, or \c std::nullopt when the element has no
-   *   geometry (where the DOM method throws `InvalidStateError` for an empty path), when its
-   *   length cannot be measured, or when \p distance is NaN or infinite (the DOM method accepts
-   *   only finite values).
+   * @return The point in the element's user space, `InvalidStateError` when the element has no
+   *   geometry, such as an empty path, or its length cannot be measured, or `TypeError` when
+   *   \p distance is NaN or infinite.
    */
-  std::optional<Vector2d> getPointAtLength(double distance) const;
+  Expected<Vector2d, DomError> getPointAtLength(double distance) const;
 
 protected:
   /**

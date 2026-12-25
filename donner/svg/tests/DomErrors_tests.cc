@@ -1,0 +1,331 @@
+/// @file
+/// Lists every method that reports a \ref donner::DomError, with the exception that the DOM throws.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <optional>
+#include <ostream>
+#include <regex>
+#include <set>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include "donner/base/DomError.h"
+#include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/tests/Runfiles.h"
+#include "donner/svg/SVG.h"
+#include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGTextElement.h"
+
+using testing::Eq;
+using testing::HasSubstr;
+using testing::IsEmpty;
+using testing::Optional;
+using testing::SizeIs;
+
+namespace donner::svg {
+namespace {
+
+enum class DocumentKind { Parsed, Built };
+
+std::ostream& operator<<(std::ostream& os, DocumentKind kind) {
+  return os << (kind == DocumentKind::Parsed ? "Parsed" : "Built");
+}
+
+SVGDocument ParseDocument(std::string_view source) {
+  ParseWarningSink warningSink = ParseWarningSink::Disabled();
+  ParseResult<SVGDocument> result = parser::SVGParser::ParseSVG(source, warningSink);
+  return std::move(result.result());
+}
+
+/// A group with an empty path and a text of three characters.
+SVGDocument MakeDocument(DocumentKind kind) {
+  if (kind == DocumentKind::Parsed) {
+    return ParseDocument(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><path id="p"/><text id="t">ABC</text></g></svg>)");
+  }
+
+  SVGDocument document;
+  SVGGElement group = SVGGElement::Create(document);
+  group.setId("g");
+  document.svgElement().appendChild(group);
+  SVGPathElement path = SVGPathElement::Create(document);
+  path.setId("p");
+  group.appendChild(path);
+  SVGTextElement text = SVGTextElement::Create(document);
+  text.setId("t");
+  text.setTextContent("ABC");
+  group.appendChild(text);
+  return document;
+}
+
+/// Element names and attributes of the subtree.
+std::string Describe(const SVGElement& element) {
+  std::string result = "<" + element.tagName().toString();
+  for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
+    result += " " + name.toString() + "=" + std::string(element.getAttribute(name).value());
+  }
+  result += ">";
+  for (std::optional<SVGElement> child = element.firstChild(); child;
+       child = child->nextSibling()) {
+    result += Describe(*child);
+  }
+  return result + "</>";
+}
+
+/// The elements that the calls in the table use.
+struct Fixture {
+  explicit Fixture(DocumentKind kind) : document(MakeDocument(kind)) {}
+
+  SVGElement group() { return document.querySelector("#g").value(); }
+  SVGPathElement emptyPath() { return document.querySelector("#p")->cast<SVGPathElement>(); }
+  SVGTextElement text() { return document.querySelector("#t")->cast<SVGTextElement>(); }
+
+  SVGDocument document;
+};
+
+template <typename T>
+std::optional<DomError> ErrorOf(const Expected<T, DomError>& result) {
+  return result.has_value() ? std::nullopt : std::make_optional(result.error());
+}
+
+struct ThrowingCall {
+  std::string_view header;  // Refers to a string literal.
+  std::string_view method;  // Refers to a string literal.
+  DomErrorType type;
+  std::optional<DomError> (*call)(Fixture& fixture);
+};
+
+std::ostream& operator<<(std::ostream& os, const ThrowingCall& call) {
+  return os << call.header << " " << call.method << " " << call.type;
+}
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+const ThrowingCall kThrowingCalls[] = {
+    {"SVGTextContentElement.h", "getSubStringLength", DomErrorType::IndexSizeError,
+     [](Fixture& f) { return ErrorOf(f.text().getSubStringLength(3, 0)); }},
+    {"SVGTextContentElement.h", "getStartPositionOfChar", DomErrorType::IndexSizeError,
+     [](Fixture& f) { return ErrorOf(f.text().getStartPositionOfChar(3)); }},
+    {"SVGTextContentElement.h", "getEndPositionOfChar", DomErrorType::IndexSizeError,
+     [](Fixture& f) { return ErrorOf(f.text().getEndPositionOfChar(3)); }},
+    {"SVGTextContentElement.h", "getExtentOfChar", DomErrorType::IndexSizeError,
+     [](Fixture& f) { return ErrorOf(f.text().getExtentOfChar(3)); }},
+    {"SVGTextContentElement.h", "getRotationOfChar", DomErrorType::IndexSizeError,
+     [](Fixture& f) { return ErrorOf(f.text().getRotationOfChar(3)); }},
+    {"SVGTextContentElement.h", "selectSubString", DomErrorType::IndexSizeError,
+     [](Fixture& f) { return ErrorOf(f.text().selectSubString(3, 0)); }},
+    {"SVGGeometryElement.h", "getPointAtLength", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return ErrorOf(f.emptyPath().getPointAtLength(0)); }},
+    {"SVGGeometryElement.h", "getPointAtLength", DomErrorType::TypeError,
+     [](Fixture& f) { return ErrorOf(f.emptyPath().getPointAtLength(kNaN)); }},
+    {"SVGElement.h", "setAttribute", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) { return ErrorOf(f.group().setAttribute("a b", "v")); }},
+    {"SVGElement.h", "tryQuerySelector", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().tryQuerySelector("!")); }},
+    {"SVGElement.h", "tryQuerySelectorAll", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().tryQuerySelectorAll("!")); }},
+    {"SVGElement.h", "tryMatches", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().tryMatches("!")); }},
+    {"SVGElement.h", "tryClosest", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.group().tryClosest("!")); }},
+    {"SVGDocument.h", "tryQuerySelector", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.document.tryQuerySelector("!")); }},
+    {"SVGDocument.h", "tryQuerySelectorAll", DomErrorType::SyntaxError,
+     [](Fixture& f) { return ErrorOf(f.document.tryQuerySelectorAll("!")); }},
+    {"SVGDocument.h", "setAttribute", DomErrorType::InvalidCharacterError,
+     [](Fixture& f) {
+       const SVGElement group = f.group();
+       return f.document.withWriteAccess([&](SVGDocumentMutation& mutation) {
+         return ErrorOf(mutation.setAttribute(group, "a b", "v"));
+       });
+     }},
+};
+
+class DomErrorsTest : public testing::TestWithParam<std::tuple<DocumentKind, ThrowingCall>> {};
+
+TEST_P(DomErrorsTest, ReportsTheExceptionAndChangesNothing) {
+  const auto& [kind, call] = GetParam();
+  Fixture fixture(kind);
+  const std::string treeBefore = Describe(fixture.document.svgElement());
+  const std::string sourceBefore(fixture.document.source());
+  ASSERT_THAT(treeBefore, HasSubstr("id=t"));
+
+  const std::optional<DomError> error = call.call(fixture);
+
+  ASSERT_THAT(error, Optional(testing::Field("type", &DomError::type, Eq(call.type))));
+  EXPECT_THAT(std::string_view(error->message), testing::Not(IsEmpty()));
+  EXPECT_THAT(Describe(fixture.document.svgElement()), Eq(treeBefore));
+  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+}
+
+INSTANTIATE_TEST_SUITE_P(AllMethods, DomErrorsTest,
+                         testing::Combine(testing::Values(DocumentKind::Parsed,
+                                                          DocumentKind::Built),
+                                          testing::ValuesIn(kThrowingCalls)));
+
+/// Finds declarations that return `Expected<..., DomError>`, by header and method name. It cannot
+/// notice a method that should report an error and does not, or a new overload of a listed name.
+TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
+  std::set<std::string> declared;
+  const std::filesystem::path directory =
+      std::filesystem::path(Runfiles::instance().Rlocation("donner/svg/SVGElement.h"))
+          .parent_path();
+  const std::regex declaration(R"(DomError\s*>\s+(\w+)\s*\()");
+  for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+    const std::string name = entry.path().filename().string();
+    if (entry.path().extension() != ".h" || name == "SVGQuerySelector.h") {
+      continue;  // SVGQuerySelector.h is internal.
+    }
+    std::ifstream file(entry.path());
+    const std::string text((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    for (std::sregex_iterator it(text.begin(), text.end(), declaration), end; it != end; ++it) {
+      declared.insert(name + " " + (*it)[1].str());
+    }
+  }
+
+  std::set<std::string> listed;
+  for (const ThrowingCall& call : kThrowingCalls) {
+    listed.insert(std::string(call.header) + " " + std::string(call.method));
+  }
+  EXPECT_THAT(declared, Eq(listed));
+}
+
+class DomErrorsKindTest : public testing::TestWithParam<DocumentKind> {};
+
+INSTANTIATE_TEST_SUITE_P(Kinds, DomErrorsKindTest,
+                         testing::Values(DocumentKind::Parsed, DocumentKind::Built),
+                         testing::PrintToStringParamName());
+
+TEST_P(DomErrorsKindTest, SelectorsWithoutAMatchAreNotErrors) {
+  Fixture fixture(GetParam());
+  SVGElement group = fixture.group();
+
+  EXPECT_THAT(group.tryQuerySelector("rect"), HoldsValue(Eq(std::nullopt)));
+  EXPECT_THAT(group.tryQuerySelectorAll("rect"), HoldsValue(IsEmpty()));
+  EXPECT_THAT(group.tryMatches("rect"), HoldsValue(false));
+  EXPECT_THAT(group.tryClosest("rect"), HoldsValue(Eq(std::nullopt)));
+  EXPECT_THAT(fixture.document.tryQuerySelector("rect"), HoldsValue(Eq(std::nullopt)));
+  EXPECT_THAT(fixture.document.tryQuerySelectorAll("rect"), HoldsValue(IsEmpty()));
+}
+
+TEST_P(DomErrorsKindTest, SelectorsWithAMatchReturnIt) {
+  Fixture fixture(GetParam());
+  SVGElement group = fixture.group();
+  const SVGElement text = fixture.text();
+
+  EXPECT_THAT(group.tryQuerySelector("text"), HoldsValue(Optional(Eq(text))));
+  EXPECT_THAT(group.tryQuerySelectorAll("*"), HoldsValue(SizeIs(2)));
+  EXPECT_THAT(group.tryMatches("g"), HoldsValue(true));
+  EXPECT_THAT(text.tryClosest("g"), HoldsValue(Optional(Eq(group))));
+  EXPECT_THAT(fixture.document.tryQuerySelector("text"), HoldsValue(Optional(Eq(text))));
+  EXPECT_THAT(fixture.document.tryQuerySelectorAll("*"), HoldsValue(SizeIs(3)));
+}
+
+TEST_P(DomErrorsKindTest, UncheckedSelectorMethodsFindNothingForAnInvalidSelector) {
+  Fixture fixture(GetParam());
+  SVGElement group = fixture.group();
+
+  EXPECT_THAT(group.querySelector("!"), Eq(std::nullopt));
+  EXPECT_THAT(group.querySelectorAll("!"), IsEmpty());
+  EXPECT_THAT(group.matches("!"), Eq(false));
+  EXPECT_THAT(group.closest("!"), Eq(std::nullopt));
+  EXPECT_THAT(fixture.document.querySelector("!"), Eq(std::nullopt));
+  EXPECT_THAT(fixture.document.querySelectorAll("!"), IsEmpty());
+}
+
+TEST(DomErrors, ExhaustedSelectorWorkLimit) {
+  // Without a match, every choice of five of the nested groups is tried.
+  constexpr int kDepth = 120;
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  for (int i = 0; i < kDepth; ++i) {
+    source += "<g>";
+  }
+  source += R"(<rect id="r"/>)";
+  for (int i = 0; i < kDepth; ++i) {
+    source += "</g>";
+  }
+  source += "</svg>";
+  SVGDocument document = ParseDocument(source);
+  const SVGElement rect = document.querySelector("#r").value();
+  constexpr std::string_view kSelector = "nope g g g g g rect";
+
+  // All selector methods share the check, and each call uses the whole limit, so test only two.
+  EXPECT_THAT(document.tryQuerySelectorAll(kSelector), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(document.querySelectorAll(kSelector), IsEmpty());
+  EXPECT_THAT(rect.tryMatches(kSelector), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(rect.matches(kSelector), Eq(false));
+}
+
+TEST_P(DomErrorsKindTest, SetAttributeRefusesNamesThatXmlCannotHold) {
+  Fixture fixture(GetParam());
+  SVGElement group = fixture.group();
+  const std::string treeBefore = Describe(fixture.document.svgElement());
+  const std::string sourceBefore(fixture.document.source());
+
+  // The last two contain invalid UTF-8 and U+FFFF.
+  for (const char* name :
+       {"",     " ",   "a b", " a", "a ", "1a", "-a",   "a=",    "a/",    "a>",           "x><y",
+        "a\"b", "a<b", "a&b", ":",  "a:", ":a", "a:1b", "a:b:c", "a\xC3", "a\xEF\xBF\xBF"}) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(group.setAttribute(name, "v"), IsDomError(DomErrorType::InvalidCharacterError));
+  }
+  EXPECT_THAT(group.setAttribute(xml::XMLQualifiedNameRef("a b", "c"), "v"),
+              IsDomError(DomErrorType::InvalidCharacterError));
+  EXPECT_THAT(group.setAttribute(std::string_view("a\0b", 3), "v"),
+              IsDomError(DomErrorType::InvalidCharacterError));
+  EXPECT_THAT(Describe(fixture.document.svgElement()), Eq(treeBefore));
+  EXPECT_THAT(std::string(fixture.document.source()), Eq(sourceBefore));
+}
+
+TEST_P(DomErrorsKindTest, SetAttributeAcceptsXmlNames) {
+  Fixture fixture(GetParam());
+  SVGElement group = fixture.group();
+
+  for (const char* name :
+       {"a", "_a", "data-x.1", "A9", "fill", "xml:space", "xlink:href", "\xC3\xA9", "x\xC2\xB7"}) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(group.setAttribute(name, "v"), Succeeds());
+    EXPECT_THAT(group.getAttribute(name), Optional(Eq("v")));
+  }
+  const xml::XMLQualifiedNameRef prefixed("xlink", "title");
+  EXPECT_THAT(group.setAttribute(prefixed, "v"), Succeeds());
+  EXPECT_THAT(group.getAttribute(prefixed), Optional(Eq("v")));
+}
+
+TEST_P(DomErrorsKindTest, SetAttributeStoresAValueThatDoesNotParse) {
+  Fixture fixture(GetParam());
+  SVGElement group = fixture.group();
+
+  EXPECT_THAT(group.setAttribute("stroke-width", "wide"), Succeeds());
+  EXPECT_THAT(group.getAttribute("stroke-width"), Optional(Eq("wide")));
+}
+
+TEST_P(DomErrorsKindTest, SelectSubStringChecksTheRange) {
+  Fixture fixture(GetParam());
+  SVGTextElement text = fixture.text();
+  constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
+
+  EXPECT_THAT(text.selectSubString(0, 0), Succeeds());
+  EXPECT_THAT(text.selectSubString(0, 2), Succeeds());
+  EXPECT_THAT(text.selectSubString(2, 0), Succeeds());
+  // SVG 2 refuses a range whose end is the number of characters.
+  EXPECT_THAT(text.selectSubString(0, 3), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(text.selectSubString(2, 1), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(text.selectSubString(3, 0), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(text.selectSubString(1, kHuge), IsDomError(DomErrorType::IndexSizeError));
+  EXPECT_THAT(text.selectSubString(kHuge, 1), IsDomError(DomErrorType::IndexSizeError));
+}
+
+}  // namespace
+}  // namespace donner::svg

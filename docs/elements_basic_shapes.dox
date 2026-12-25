@@ -33,7 +33,7 @@ geometry is authored in:
 ```cpp
 SVGGeometryElement shape = document.querySelector("#shape")->cast<SVGGeometryElement>();
 if (shape.isPointInStroke(Vector2d(10, 20))) {
-  std::optional<Vector2d> middle = shape.getPointAtLength(shape.computedPathLength() / 2.0);
+  Expected<Vector2d, DomError> middle = shape.getPointAtLength(shape.computedPathLength() / 2.0);
 }
 ```
 
