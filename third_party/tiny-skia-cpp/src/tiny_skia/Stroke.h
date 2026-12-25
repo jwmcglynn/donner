@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -35,16 +36,22 @@ struct StrokeDash {
   friend bool operator==(const StrokeDash&, const StrokeDash&) = default;
 };
 
-/// Bounds the outline a stroke expansion may emit. Not in upstream tiny-skia: Donner renders
-/// untrusted documents, and under an extreme transform the stroker can emit millions of points
-/// for one curve. A stroke whose outline passes \ref maxPoints stops expanding as soon as it does,
+/// Bounds the outline a stroke expansion may emit and the curve measurement a dash pattern may
+/// perform before it. Not in upstream tiny-skia: Donner renders untrusted documents, and under an
+/// extreme transform one curve can take millions of outline points or measurement steps. A dash
+/// whose measurement passes \ref maxDashSteps stops, produces no path, and sets \ref exceeded. A
+/// stroke whose outline passes \ref maxPoints stops expanding as soon as it does,
 /// produces no outline, and sets \ref exceeded. The finished outline is checked exactly, so no
 /// outline over \ref maxPoints is returned. A limit whose \ref exceeded is already set produces no
-/// outline at all.
+/// dashes and no outline at all.
 struct StrokeOutputLimit {
   std::size_t maxPoints = 0;      ///< Most outline points the expansion may emit.
-  bool exceeded = false;          ///< Set when an expansion stopped at \ref maxPoints.
+  bool exceeded = false;          ///< Set when an expansion or a dash stopped at its bound.
   std::size_t emittedPoints = 0;  ///< Outline points the expansion emitted, set by the stroker.
+  /// Most curve-measurement steps dashing may take. Every line and every subdivision step of a
+  /// curve counts as one, whether or not it adds a measured segment.
+  std::size_t maxDashSteps = std::numeric_limits<std::size_t>::max();
+  std::size_t dashSteps = 0;  ///< Curve-measurement steps taken, counted over every contour.
 };
 
 /// Stroke properties for Painter::strokePath.

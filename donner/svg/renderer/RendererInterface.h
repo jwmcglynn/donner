@@ -406,6 +406,8 @@ public:
   /// Maximum outline points stroke expansions may emit in one frame. Each stroke is also bounded
   /// by Path::kMaximumStrokeOutputPoints; this bounds how many such strokes one frame runs.
   static constexpr std::size_t kMaximumStrokeOutputPoints = 16 * 1024 * 1024;
+  /// Maximum curve-measurement steps dashed strokes may take in one frame.
+  static constexpr std::size_t kMaximumDashMeasureSteps = 1000000;
 
   /// Work charged to the shared budget by one draw operation or batch.
   struct Cost {
@@ -438,6 +440,7 @@ public:
     drawCalls_ = 0;
     pathCommands_ = 0;
     strokeOutputPoints_ = 0;
+    dashMeasureSteps_ = 0;
     pathMeasurementWorkUnits_ = 0;
     gradientStops_ = 0;
     imageDraws_ = 0;
@@ -470,6 +473,28 @@ public:
       return false;
     }
     strokeOutputPoints_ += points;
+    return true;
+  }
+
+  /// Tightens the frame's dash measurement cap for a test without raising it.
+  void setDashMeasureStepLimitForTesting(std::size_t maximum) {
+    dashMeasureStepLimit_ = std::min(dashMeasureStepLimit_, maximum);
+  }
+
+  /// Dash measurement steps the frame may still take; zero once the budget is rejected.
+  [[nodiscard]] std::size_t remainingDashMeasureSteps() const {
+    return rejected_ || dashMeasureSteps_ >= dashMeasureStepLimit_
+               ? 0
+               : dashMeasureStepLimit_ - dashMeasureSteps_;
+  }
+
+  /// Charges the steps dashing a stroke took, or latches rejection past the frame cap.
+  [[nodiscard]] bool reserveDashMeasureSteps(std::size_t steps) {
+    if (rejected_ || steps > remainingDashMeasureSteps()) {
+      rejected_ = true;
+      return false;
+    }
+    dashMeasureSteps_ += steps;
     return true;
   }
 
@@ -558,6 +583,8 @@ public:
   [[nodiscard]] std::uint64_t imageBytes() const { return imageBytes_; }
   /// Stroke outline points charged in this frame.
   [[nodiscard]] std::size_t strokeOutputPoints() const { return strokeOutputPoints_; }
+  /// Dash measurement steps charged in this frame.
+  [[nodiscard]] std::size_t dashMeasureSteps() const { return dashMeasureSteps_; }
   /// Whether any draw charge or external draw work failed.
   [[nodiscard]] bool rejected() const { return rejected_; }
 
@@ -569,8 +596,10 @@ private:
   std::size_t imageDraws_ = 0;
   std::uint64_t imageBytes_ = 0;
   std::size_t strokeOutputPoints_ = 0;
+  std::size_t dashMeasureSteps_ = 0;
   std::size_t gradientStopLimit_ = kMaximumGradientStops;
   std::size_t strokeOutputPointLimit_ = kMaximumStrokeOutputPoints;
+  std::size_t dashMeasureStepLimit_ = kMaximumDashMeasureSteps;
   bool pathMeasurementReservationActive_ = false;
   bool rejected_ = false;
 };
@@ -765,6 +794,8 @@ struct RendererResourceStats {
   bool textMaterializationBudgetRejected = false;
   /// Outline points stroke expansions emitted on the CPU backend.
   std::size_t strokeOutputPoints = 0;
+  /// Curve-measurement steps dashed strokes took on the CPU backend.
+  std::size_t dashMeasureSteps = 0;
 };
 
 /// Backend type for \ref donner::svg::RendererTextureSnapshot "RendererTextureSnapshot" payloads.

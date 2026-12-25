@@ -272,6 +272,9 @@ public:
   void setStrokeOutputPointLimitForTesting(std::size_t maximumPoints);
   /// Tightens the stroke outline points one frame may emit, for a test; this never raises it.
   void setFrameStrokeOutputPointLimitForTesting(std::size_t maximumPoints);
+  /// Tightens the curve-measurement steps dashed strokes may take in one frame, for a test; this
+  /// never raises it.
+  void setFrameDashMeasureStepLimitForTesting(std::size_t maximumSteps);
   /// Reduce materialized gradient stops for a boundary test.
   void setGradientStopBudgetForTesting(std::size_t maximumStops);
   /// Reduce decoded-outline and path-copy ceilings for a boundary test.
@@ -446,8 +449,9 @@ private:
                                const tiny_skia::Stroke& stroke, const tiny_skia::Mask* mask,
                                tiny_skia::Pixmap* strokePaintPixmap);
   /// Strokes \p path into \p target with the expansion bounded by \ref strokeOutputPointLimit_
-  /// and the frame's remaining stroke output, charging what it emits; a stroke past either bound
-  /// draws nothing and rejects the draw budget, and nothing is stroked once the budget is rejected.
+  /// and the frame's remaining stroke output, and its dash measurement by the frame's remaining
+  /// steps, charging what it uses; a stroke past any of these bounds draws nothing and rejects the
+  /// draw budget, and nothing is stroked once the budget is rejected.
   void strokeIntoWithinOutputLimit(tiny_skia::MutablePixmapView& target,
                                    const tiny_skia::Path& path, const tiny_skia::Paint& paint,
                                    const tiny_skia::Stroke& stroke, const tiny_skia::Mask* mask);

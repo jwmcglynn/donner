@@ -58,6 +58,11 @@ struct ContourMeasure {
   std::vector<Point> points;
   float length = 0.0f;
   bool isClosed = false;
+  /// Donner addition: the caller's bound on measurement steps, if any (see StrokeOutputLimit).
+  StrokeOutputLimit* limit = nullptr;
+
+  /// Donner addition: counts one measurement step against \ref limit; false once it is exceeded.
+  [[nodiscard]] bool takeMeasureStep() const;
 
   /// Push a sub-range of this contour [startD, stopD] into a PathBuilder.
   void pushSegment(float startD, float stopD, bool startWithMoveTo, PathBuilder& pb) const;
@@ -81,7 +86,9 @@ struct ContourMeasure {
 /// Iterator that yields ContourMeasure for each contour in a path.
 class ContourMeasureIter {
  public:
-  ContourMeasureIter(const Path& path, float resScale);
+  /// @param limit Optional bound on the measurement steps of all contours together (a Donner
+  ///   addition; see StrokeOutputLimit).
+  ContourMeasureIter(const Path& path, float resScale, StrokeOutputLimit* limit = nullptr);
 
   /// Yield the next measured contour, skipping zero-length contours.
   std::optional<ContourMeasure> next();
@@ -89,11 +96,15 @@ class ContourMeasureIter {
  private:
   PathSegmentsIter iter_;
   float tolerance_;
+  StrokeOutputLimit* limit_ = nullptr;
 };
 
 /// Apply the dash pattern to src, returning a new dashed path.
 /// Returns std::nullopt when more than 1,000,000 dashes would be produced
-/// or when the final path has an invalid bounding box.
-[[nodiscard]] std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resScale);
+/// or when the final path has an invalid bounding box. With \p limit, also returns std::nullopt
+/// once the measurement passes `limit->maxDashSteps`, or when `limit->exceeded` is already set (a
+/// Donner addition; see StrokeOutputLimit).
+[[nodiscard]] std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resScale,
+                                           StrokeOutputLimit* limit = nullptr);
 
 }  // namespace tiny_skia

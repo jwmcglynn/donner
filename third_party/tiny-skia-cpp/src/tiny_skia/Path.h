@@ -189,8 +189,10 @@ class Path {
   [[nodiscard]] std::optional<Path> stroke(const Stroke& stroke, float resScale,
                                            StrokeOutputLimit* limit = nullptr) const;
 
-  /// Applies a dash pattern, returning a new dashed path.
-  [[nodiscard]] std::optional<Path> dash(const StrokeDash& dash, float resScale) const;
+  /// Applies a dash pattern, returning a new dashed path. With \p limit, returns no path once
+  /// measuring the curves passes `limit->maxDashSteps` (a Donner addition; see StrokeOutputLimit).
+  [[nodiscard]] std::optional<Path> dash(const StrokeDash& dash, float resScale,
+                                         StrokeOutputLimit* limit = nullptr) const;
 
  private:
   void recomputeBounds() {

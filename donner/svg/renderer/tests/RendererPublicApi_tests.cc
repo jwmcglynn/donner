@@ -3115,6 +3115,79 @@ TEST(RendererTinySkiaSecurityTest, StrokesThatEachFitShareTheFrameStrokeOutput) 
   EXPECT_THAT(limited.frameCounters().limitedStrokes, testing::Lt(20u));
 }
 
+/// A dashed circle of four cubics, radius 40, magnified 10,000 times about its leftmost point,
+/// which sits at the canvas center inside a dash. It fits the default limits.
+std::string DashedMagnifiedCircle() {
+  return R"svg(<path transform="translate(50 50) scale(10000)" fill="none" stroke="black"
+                  stroke-width="2" stroke-dasharray="4 4" stroke-dashoffset="4"
+                  d="M0 0 C0 -22.09 17.91 -40 40 -40 C62.09 -40 80 -22.09 80 0
+                     C80 22.09 62.09 40 40 40 C17.91 40 0 22.09 0 0 Z"/>)svg";
+}
+
+/// Draws \p body in a fresh 100x100 document with the frame's dash measurement limited to
+/// \p maximumSteps, and returns the statistics of that frame.
+RendererResourceStats DrawWithDashMeasureStepLimit(std::string_view body, std::size_t maximumSteps,
+                                                   bool retainedSpans = false) {
+  SVGDocument document =
+      ParseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)svg" +
+                    std::string(body) + "</svg>");
+  RendererTinySkia renderer;
+  renderer.setRetainedSpansEnabled(retainedSpans);
+  renderer.setFrameDashMeasureStepLimitForTesting(maximumSteps);
+  renderer.draw(document);
+  return renderer.resourceStats();
+}
+
+TEST(RendererTinySkiaSecurityTest, DashMeasurementStopsAtTheFrameLimit) {
+  // Measuring a dashed curve subdivides it to the device tolerance. Each of these documents fits
+  // the default limit; it still draws under exactly the steps it takes and is rejected one below.
+  // The dashed circles of one frame add up, whether they are siblings, nested, repeated by <use>,
+  // in a pattern tile, or stroked a second time for a filter that reads the stroke paint. A pattern
+  // tile has its own resolution, so its steps are not a multiple of the single circle's.
+  const std::string circle = DashedMagnifiedCircle();
+  // The labels are string literals, which outlive the loop.
+  const std::array<std::tuple<std::string_view, std::string, std::optional<std::size_t>>, 5>
+      kCases = {{
+          {"single", circle, 1u},
+          {"siblings", circle + "<g>" + circle + "</g>" + circle, 3u},
+          {"use",
+           "<defs><g id=\"dashed\">" + circle +
+               R"svg(</g></defs><use href="#dashed"/><use href="#dashed"/>)svg",
+           2u},
+          {"pattern",
+           R"svg(<defs><pattern id="tile" width="100" height="100" patternUnits="userSpaceOnUse">)svg" +
+               circle +
+               R"svg(</pattern></defs><rect width="100" height="100" fill="url(#tile)"/>)svg",
+           std::nullopt},
+          {"stroke paint",
+           R"svg(<defs><filter id="f" x="0" y="0" width="100" height="100"
+               filterUnits="userSpaceOnUse"><feMerge><feMergeNode in="StrokePaint"/><feMergeNode
+               in="SourceGraphic"/></feMerge></filter></defs><g filter="url(#f)">)svg" +
+               circle + "</g>",
+           2u},
+      }};
+  constexpr std::size_t kDefaultLimit = RendererDrawBudget::kMaximumDashMeasureSteps;
+  const std::size_t single = DrawWithDashMeasureStepLimit(circle, kDefaultLimit).dashMeasureSteps;
+  ASSERT_THAT(single, Gt(0u));
+  for (const bool retainedSpans : {false, true}) {
+    for (const auto& [label, body, count] : kCases) {
+      SCOPED_TRACE(testing::Message() << label << (retainedSpans ? ", span capture" : ""));
+      const RendererResourceStats unlimited =
+          DrawWithDashMeasureStepLimit(body, kDefaultLimit, retainedSpans);
+      EXPECT_FALSE(unlimited.drawBudgetRejected);
+      if (count) {
+        EXPECT_EQ(unlimited.dashMeasureSteps, *count * single);
+      } else {
+        EXPECT_THAT(unlimited.dashMeasureSteps, Gt(0u));
+      }
+      EXPECT_FALSE(DrawWithDashMeasureStepLimit(body, unlimited.dashMeasureSteps, retainedSpans)
+                       .drawBudgetRejected);
+      EXPECT_TRUE(DrawWithDashMeasureStepLimit(body, unlimited.dashMeasureSteps - 1, retainedSpans)
+                      .drawBudgetRejected);
+    }
+  }
+}
+
 void SetStrokePaint(RendererInterface& renderer) {
   PaintParams paint;
   paint.fill = PaintServer::None{};

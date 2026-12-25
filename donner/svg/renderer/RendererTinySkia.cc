@@ -233,8 +233,9 @@ void ReserveEstimatedDashWork(const std::optional<tiny_skia::StrokeDash>& dash,
 
 /**
  * Captures a stroke with its expansion bounded by \p maxPoints and by what \p drawBudget's frame
- * stroke output allows, charging what it emits. A stroke past either bound draws and records
- * nothing and rejects \p drawBudget; nothing is stroked once the budget is rejected.
+ * stroke output allows, and its dash measurement by the frame's remaining steps, charging what it
+ * uses. A stroke past any of these bounds draws and records nothing and rejects \p drawBudget;
+ * nothing is stroked once the budget is rejected.
  *
  * @return Whether the stroke was captured.
  */
@@ -248,9 +249,11 @@ bool CaptureTinyStrokeWithinOutputLimit(tiny_skia::SpanCapture& capture,
     return false;
   }
   tiny_skia::StrokeOutputLimit limit{
-      .maxPoints = std::min(maxPoints, drawBudget.remainingStrokeOutputPoints())};
+      .maxPoints = std::min(maxPoints, drawBudget.remainingStrokeOutputPoints()),
+      .maxDashSteps = drawBudget.remainingDashMeasureSteps()};
   const bool captured = capture.strokePath(target, path, paint, stroke, transform, mask, &limit);
-  if (limit.exceeded || !drawBudget.reserveStrokeOutputPoints(limit.emittedPoints)) {
+  if (limit.exceeded || !drawBudget.reserveStrokeOutputPoints(limit.emittedPoints) ||
+      !drawBudget.reserveDashMeasureSteps(limit.dashSteps)) {
     drawBudget.reject();
     return false;
   }
@@ -3462,10 +3465,12 @@ void RendererTinySkia::strokeIntoWithinOutputLimit(tiny_skia::MutablePixmapView&
   }
   ++frameCounters_.limitedStrokes;
   tiny_skia::StrokeOutputLimit limit{
-      .maxPoints = std::min(strokeOutputPointLimit_, drawBudget_->remainingStrokeOutputPoints())};
+      .maxPoints = std::min(strokeOutputPointLimit_, drawBudget_->remainingStrokeOutputPoints()),
+      .maxDashSteps = drawBudget_->remainingDashMeasureSteps()};
   tiny_skia::Painter::strokePath(target, path, paint, stroke,
                                  toTinyTransform(deviceFromLocalTransform_), mask, nullptr, &limit);
-  if (limit.exceeded || !drawBudget_->reserveStrokeOutputPoints(limit.emittedPoints)) {
+  if (limit.exceeded || !drawBudget_->reserveStrokeOutputPoints(limit.emittedPoints) ||
+      !drawBudget_->reserveDashMeasureSteps(limit.dashSteps)) {
     drawBudget_->reject();
   }
 }
@@ -3476,6 +3481,10 @@ void RendererTinySkia::setStrokeOutputPointLimitForTesting(std::size_t maximumPo
 
 void RendererTinySkia::setFrameStrokeOutputPointLimitForTesting(std::size_t maximumPoints) {
   drawBudget_->setStrokeOutputPointLimitForTesting(maximumPoints);
+}
+
+void RendererTinySkia::setFrameDashMeasureStepLimitForTesting(std::size_t maximumSteps) {
+  drawBudget_->setDashMeasureStepLimitForTesting(maximumSteps);
 }
 
 void RendererTinySkia::setDashWorkBudgetForTesting(std::size_t maximumWorkUnits) {
@@ -3532,6 +3541,7 @@ RendererResourceStats RendererTinySkia::resourceStats() const {
       .textGlyphOccurrences = textMaterializationBudget_->glyphOccurrences(),
       .textMaterializationBudgetRejected = textMaterializationBudget_->rejected(),
       .strokeOutputPoints = drawBudget_->strokeOutputPoints(),
+      .dashMeasureSteps = drawBudget_->dashMeasureSteps(),
   };
 }
 

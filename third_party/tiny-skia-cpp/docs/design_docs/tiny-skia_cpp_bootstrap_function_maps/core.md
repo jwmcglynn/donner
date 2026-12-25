@@ -312,10 +312,10 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `StrokeDash::new` | `StrokeDash::create` | 🟢 | Line-by-line audited: Even entry count, positive, finite validation matches Rust. Validated in audit 2026-03-02. |
 | `ContourMeasure` struct | `ContourMeasure` (Dash.h) | 🟢 | Line-by-line audited: Segment storage with distance/t-value pairs matches Rust. Validated in audit 2026-03-02. |
 | `ContourMeasureIter` struct | `ContourMeasureIter` (Dash.h) | 🟢 | Line-by-line audited: Contour iteration with cumulative lengths matches Rust. Validated in audit 2026-03-02. |
-| `ContourMeasureIter::next` | `ContourMeasureIter::next` | 🟢 | Line-by-line audited: Next contour ContourMeasure return matches Rust. Validated in audit 2026-03-02. |
+| `ContourMeasureIter::next` | `ContourMeasureIter::next` | 🟢 | Line-by-line audited: Next contour ContourMeasure return matches Rust. Validated in audit 2026-03-02. Donner addition: an optional `StrokeOutputLimit` stops the measurement once it passes `maxDashSteps` and returns no path; without a limit the function matches Rust. |
 | `ContourMeasure::length` | `ContourMeasure::length` | 🟢 | Line-by-line audited: Total arc length accessor matches Rust. Validated in audit 2026-03-02. |
 | `ContourMeasure::segment_to` | `ContourMeasure::segmentTo` | 🟢 | Line-by-line audited: Sub-path extraction between distance values matches Rust. Validated in audit 2026-03-02. |
-| `Path::dash` | `Path::dash` | 🟢 | Line-by-line audited: Dash pattern application via ContourMeasureIter matches Rust. Validated in audit 2026-03-02. |
+| `Path::dash` | `Path::dash` | 🟢 | Line-by-line audited: Dash pattern application via ContourMeasureIter matches Rust. Validated in audit 2026-03-02. Donner addition: an optional `StrokeOutputLimit` stops the measurement once it passes `maxDashSteps` and returns no path; without a limit the function matches Rust. |
 
 ### `third_party/tiny-skia/path/src/path_builder.rs`
 | Rust function/item | C++ function/item | Status | Evidence / Notes |

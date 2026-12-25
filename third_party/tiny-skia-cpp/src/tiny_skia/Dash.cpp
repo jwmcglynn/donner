@@ -399,7 +399,25 @@ std::optional<std::pair<std::size_t, NormalizedF32>> ContourMeasure::distanceToS
   return std::make_pair(uindex, *tNorm);
 }
 
+// Donner addition: counts one measurement step against the caller's limit, if any, and returns
+// false once the limit is exceeded. Steps whose length float rounding absorbs into the distance so
+// far add no segment but count too, so the limit bounds the time measuring takes.
+bool ContourMeasure::takeMeasureStep() const {
+  if (limit == nullptr) {
+    return true;
+  }
+  if (limit->exceeded || limit->dashSteps >= limit->maxDashSteps) {
+    limit->exceeded = true;
+    return false;
+  }
+  limit->dashSteps += 1;
+  return true;
+}
+
 float ContourMeasure::computeLineSeg(Point p0, Point p1, float distance, std::size_t pointIndex) {
+  if (!takeMeasureStep()) {
+    return distance;  // Donner addition: stop measuring once the step limit is passed.
+  }
   float d = p0.distance(p1);
   assert(d >= 0.0f);
   float prevD = distance;
@@ -419,6 +437,9 @@ float ContourMeasure::computeLineSeg(Point p0, Point p1, float distance, std::si
 float ContourMeasure::computeQuadSegs(Point p0, Point p1, Point p2, float distance,
                                       std::uint32_t minT, std::uint32_t maxT,
                                       std::size_t pointIndex, float tolerance) {
+  if (!takeMeasureStep()) {
+    return distance;  // Donner addition: stop measuring once the step limit is passed.
+  }
   if (tSpanBigEnough(maxT - minT) != 0 && quadTooCurvy(p0, p1, p2, tolerance)) {
     Point tmp[5];
     std::uint32_t halfT = (minT + maxT) >> 1;
@@ -449,6 +470,9 @@ float ContourMeasure::computeQuadSegs(Point p0, Point p1, Point p2, float distan
 float ContourMeasure::computeCubicSegs(Point p0, Point p1, Point p2, Point p3, float distance,
                                        std::uint32_t minT, std::uint32_t maxT,
                                        std::size_t pointIndex, float tolerance) {
+  if (!takeMeasureStep()) {
+    return distance;  // Donner addition: stop measuring once the step limit is passed.
+  }
   if (tSpanBigEnough(maxT - minT) != 0 && cubicTooCurvy(p0, p1, p2, p3, tolerance)) {
     Point tmp[7];
     std::uint32_t halfT = (minT + maxT) >> 1;
@@ -480,7 +504,8 @@ float ContourMeasure::computeCubicSegs(Point p0, Point p1, Point p2, Point p3, f
 // ContourMeasureIter
 // ---------------------------------------------------------------------------
 
-ContourMeasureIter::ContourMeasureIter(const Path& path, float resScale) : iter_(path) {
+ContourMeasureIter::ContourMeasureIter(const Path& path, float resScale, StrokeOutputLimit* limit)
+    : iter_(path), limit_(limit) {
   // can't use tangents, since we need [0..1..................2] to be seen
   // as definitely not a line (it is when drawn, but not parametrically)
   // so we compare midpoints
@@ -499,6 +524,7 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
   // We do this check below, and in computeQuadSegs and computeCubicSegs
 
   ContourMeasure contour;
+  contour.limit = limit_;
 
   std::size_t pointIndex = 0;
   float distance = 0.0f;
@@ -586,7 +612,14 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
 // dashImpl
 // ---------------------------------------------------------------------------
 
-std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resScale) {
+std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resScale,
+                             StrokeOutputLimit* limit) {
+  // Donner addition: nothing more is dashed once the caller's limit is exceeded.
+  const auto exceeded = [limit] { return limit != nullptr && limit->exceeded; };
+  if (exceeded()) {
+    return std::nullopt;
+  }
+
   // We do not support the `cull_path` branch here.
   // Skia has a lot of code for cases when a path contains only a single
   // zero-length line or when a path is a rect. Not sure why.
@@ -602,8 +635,12 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
   PathBuilder pb;
   float dashCount = 0.0f;
 
-  ContourMeasureIter contourIter(src, resScale);
+  ContourMeasureIter contourIter(src, resScale, limit);
   while (auto contour = contourIter.next()) {
+    if (exceeded()) {
+      return std::nullopt;  // Donner addition: the measurement passed the caller's limit.
+    }
+
     bool skipFirstSegment = contour->isClosed;
     bool addedSegment = false;
     float length = contour->length;
@@ -661,6 +698,12 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     }
   }
 
+  // Donner addition: a contour whose length is not finite ends the loop after it was measured, so
+  // the limit can be passed after the last contour returned.
+  if (exceeded()) {
+    return std::nullopt;
+  }
+
   return pb.finish();
 }
 
@@ -668,8 +711,9 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
 // Path::dash
 // ---------------------------------------------------------------------------
 
-std::optional<Path> Path::dash(const StrokeDash& dashPattern, float resScale) const {
-  return dashImpl(*this, dashPattern, resScale);
+std::optional<Path> Path::dash(const StrokeDash& dashPattern, float resScale,
+                               StrokeOutputLimit* limit) const {
+  return dashImpl(*this, dashPattern, resScale, limit);
 }
 
 }  // namespace tiny_skia

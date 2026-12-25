@@ -256,7 +256,7 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
   std::optional<Path> dashPath;
   const Path* pathPtr = &path;
   if (stroke.dash.has_value()) {
-    dashPath = path.dash(*stroke.dash, resScale);
+    dashPath = path.dash(*stroke.dash, resScale, limit);
     if (!dashPath.has_value()) {
       return;
     }
