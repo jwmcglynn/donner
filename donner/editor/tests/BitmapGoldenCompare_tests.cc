@@ -6,6 +6,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include "donner/editor/tests/BitmapCompareCommon.h"
 #include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::editor::tests {
@@ -72,6 +73,34 @@ TEST(BitmapGoldenCompareTest, BitmapToBitmapFailsForATruncatedExpectedBitmap) {
 TEST(BitmapGoldenCompareTest, BitmapToBitmapFailsForARowStrideShorterThanTheWidth) {
   EXPECT_FATAL_FAILURE(CompareShortStride(),
                        "[short_stride] actual rowBytes is shorter than its width");
+}
+
+TEST(BitmapGoldenCompareTest, FlattenSanitizesDisallowedArtifactCharactersAndCapsLength) {
+  EXPECT_EQ(detail::Flatten(""), "");
+  EXPECT_EQ(detail::Flatten("dir/sub\\case.png"), "dir_sub_case.png");
+  EXPECT_EQ(detail::Flatten("normal_case-1.2.png"), "normal_case-1.2.png");
+  EXPECT_EQ(detail::Flatten(R"(<svg id="s" width="30:10" | * ? >)"
+                            "\r\n"),
+            "_svg_id__s__width__30_10___________");
+  EXPECT_EQ(detail::Flatten(std::string_view("\x80\xff", 2)), "__");
+
+  const std::string exact(128, 'a');
+  EXPECT_EQ(detail::Flatten(exact), exact);
+
+  const std::string overByOne = std::string(125, 'a') + ".png";
+  const std::string truncated = detail::Flatten(overByOne);
+  EXPECT_EQ(truncated.size(), 128u);
+  EXPECT_TRUE(truncated.ends_with(".png"));
+  EXPECT_EQ(truncated, detail::Flatten(overByOne));
+
+  const std::string sharedTail = std::string(140, 'x') + ".png";
+  const std::string first = detail::Flatten("a" + sharedTail);
+  const std::string second = detail::Flatten("b" + sharedTail);
+  EXPECT_EQ(first.size(), 128u);
+  EXPECT_EQ(second.size(), 128u);
+  EXPECT_TRUE(first.ends_with(".png"));
+  EXPECT_TRUE(second.ends_with(".png"));
+  EXPECT_NE(first, second);
 }
 
 }  // namespace

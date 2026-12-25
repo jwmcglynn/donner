@@ -489,38 +489,9 @@ std::filesystem::path parityOutputDir() {
   return TestTempDir();
 }
 
-std::string escapeFilename(std::string filename) {
-  std::transform(filename.begin(), filename.end(), filename.begin(), [](char c) {
-    if (c == '\\' || c == '/') {
-      return '_';
-    } else {
-      return c;
-    }
-  });
-  // macOS (and most common filesystems) cap filename components at 255
-  // bytes. The test runfiles paths we escape into single names can blow
-  // past that - `resvg_test_suite_geode_text` sandbox runfiles reach
-  // ~290 chars - which makes the resulting `/tmp/<escaped>.png` impossible
-  // to open for debugging. Truncate overlong names, preserving the tail
-  // (where the distinguishing test filename lives) and keeping a short
-  // hash prefix so collisions between long names stay detectable.
-  constexpr size_t kMaxComponentBytes = 240;
-  if (filename.size() > kMaxComponentBytes) {
-    // Simple 32-bit FNV-1a over the full original string.
-    uint32_t hash = 2166136261u;
-    for (char c : filename) {
-      hash ^= static_cast<uint8_t>(c);
-      hash *= 16777619u;
-    }
-    char hashBuf[9];
-    std::snprintf(hashBuf, sizeof(hashBuf), "%08x", hash);
-    // Keep the tail (the distinguishing filename + extension); replace the
-    // long prefix with an 8-char hash so the result fits in 240 bytes.
-    const size_t tailLen = kMaxComponentBytes - 9;  // 9 = 8 hash chars + '_'
-    std::string tail = filename.substr(filename.size() - tailLen);
-    filename = std::string(hashBuf) + "_" + std::move(tail);
-  }
-  return filename;
+bool isSafeArtifactChar(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+         c == '_' || c == '-';
 }
 
 bool isBackendAllowed(RendererBackend backend, const ImageComparisonParams& params) {
@@ -813,9 +784,49 @@ std::string_view EmptyBitmapSides(const RendererBitmap& actual, const RendererBi
 
 }  // namespace
 
+std::string EscapeArtifactFilename(std::string_view filename) {
+  // macOS (and most common filesystems) cap filename components at 255
+  // bytes. The test runfiles paths we escape into single names can blow
+  // past that - `resvg_test_suite_geode_text` sandbox runfiles reach
+  // ~290 chars - which makes the resulting `/tmp/<escaped>.png` impossible
+  // to open for debugging. Truncate overlong names, preserving the tail
+  // (where the distinguishing test filename lives) and keeping a short
+  // hash prefix so collisions between long names stay detectable.
+  constexpr size_t kMaxComponentBytes = 240;
+  constexpr size_t kHashHexLength = 8;
+  std::string out;
+  if (filename.size() > kMaxComponentBytes) {
+    // Simple 32-bit FNV-1a over the full original string.
+    uint32_t hash = 2166136261u;
+    for (unsigned char c : filename) {
+      hash ^= static_cast<uint32_t>(c);
+      hash *= 16777619u;
+    }
+    char hashBuf[kHashHexLength + 1];
+    std::snprintf(hashBuf, sizeof(hashBuf), "%08x", hash);
+    // Keep the tail (the distinguishing filename + extension); replace the
+    // long prefix with an 8-char hash so the result fits in 240 bytes.
+    const size_t tailLen = kMaxComponentBytes - kHashHexLength - 1;
+    out.reserve(kMaxComponentBytes);
+    out.append(hashBuf, kHashHexLength);
+    out.push_back('_');
+    for (char raw : filename.substr(filename.size() - tailLen)) {
+      const unsigned char c = static_cast<unsigned char>(raw);
+      out.push_back(isSafeArtifactChar(c) ? static_cast<char>(c) : '_');
+    }
+    return out;
+  }
+  out.reserve(filename.size());
+  for (char raw : filename) {
+    const unsigned char c = static_cast<unsigned char>(raw);
+    out.push_back(isSafeArtifactChar(c) ? static_cast<char>(c) : '_');
+  }
+  return out;
+}
+
 std::string WriteBitmapToTestOutputs(const RendererBitmap& bitmap, std::string_view label) {
   const std::filesystem::path path =
-      parityOutputDir() / ("actual_" + escapeFilename(std::string(label)) + ".png");
+      parityOutputDir() / ("actual_" + EscapeArtifactFilename(label) + ".png");
   RendererImageIO::writeRgbaPixelsToPngFile(path.string().c_str(), bitmap.pixels,
                                             bitmap.dimensions.x, bitmap.dimensions.y,
                                             bitmap.rowBytes / 4u);
@@ -855,7 +866,7 @@ void ExpectBitmapsIdentical(const RendererBitmap& actual, const RendererBitmap& 
   }
 
   const std::filesystem::path outDir = parityOutputDir();
-  const std::string flat = escapeFilename(std::string(label));
+  const std::string flat = EscapeArtifactFilename(label);
   RendererImageIO::writeRgbaPixelsToPngFile((outDir / ("actual_" + flat + ".png")).string().c_str(),
                                             actual.pixels, width, height, strideInPixels);
   RendererImageIO::writeRgbaPixelsToPngFile(
@@ -1204,17 +1215,17 @@ void ImageComparisonTestFixture::renderAndCompare(SVGDocument& document,
               << " max)\n";
 
     const std::filesystem::path actualImagePath =
-        parityOutputDir() / ("actual_" + escapeFilename(effectiveGoldenFilename));
+        parityOutputDir() / ("actual_" + EscapeArtifactFilename(effectiveGoldenFilename));
     RendererImageIO::writeRgbaPixelsToPngFile(actualImagePath.string().c_str(), snapshot.pixels,
                                               width, height, strideInPixels);
 
     const std::filesystem::path expectedImagePath =
-        parityOutputDir() / ("expected_" + escapeFilename(effectiveGoldenFilename));
+        parityOutputDir() / ("expected_" + EscapeArtifactFilename(effectiveGoldenFilename));
     EXPECT_TRUE(RendererImageIO::writeRgbaPixelsToPngFile(
         expectedImagePath.string().c_str(), goldenImage.data, width, height, strideInPixels));
 
     const std::filesystem::path diffFilePath =
-        parityOutputDir() / ("diff_" + escapeFilename(effectiveGoldenFilename));
+        parityOutputDir() / ("diff_" + EscapeArtifactFilename(effectiveGoldenFilename));
     RendererImageIO::writeRgbaPixelsToPngFile(diffFilePath.string().c_str(), diffImage, width,
                                               height, strideInPixels);
 

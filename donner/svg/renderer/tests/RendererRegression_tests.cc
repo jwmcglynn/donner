@@ -10826,11 +10826,15 @@ TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) 
 // SVG 2 section 5.5: a zero `width` or `height` on a `<use>` disables rendering of the referenced
 // `<symbol>` or `<svg>`. A negative `calc()` is clamped to zero.
 TEST_F(RendererRegressionTests, ZeroUseSizeDisablesRendering) {
-  constexpr std::string_view kTargets[] = {
-      R"svg(<symbol id="s" width="30" height="10" overflow="visible">
-        <rect width="20" height="10" fill="white"/></symbol>)svg",
-      R"svg(<svg id="s" width="30" height="10" overflow="visible">
-        <rect width="20" height="10" fill="white"/></svg>)svg",
+  struct TargetCase {
+    std::string_view label;
+    std::string_view markup;
+  };
+  constexpr TargetCase kTargets[] = {
+      {"symbol", R"svg(<symbol id="s" width="30" height="10" overflow="visible">
+        <rect width="20" height="10" fill="white"/></symbol>)svg"},
+      {"svg", R"svg(<svg id="s" width="30" height="10" overflow="visible">
+        <rect width="20" height="10" fill="white"/></svg>)svg"},
   };
   constexpr std::string_view kSizes[] = {
       R"svg(width="0")svg",
@@ -10839,12 +10843,13 @@ TEST_F(RendererRegressionTests, ZeroUseSizeDisablesRendering) {
       R"svg(height="var(--h)" style="--h: calc(5px - 10px)")svg",
   };
   const RendererBitmap empty = RenderReferenceContract("");
-  for (const std::string_view target : kTargets) {
-    const std::string defs = "<defs>" + std::string(target) + "</defs>";
-    ExpectVisibleBitmap(RenderReferenceContract(defs + R"svg(<use href="#s"/>)svg"), target);
+  for (const TargetCase& target : kTargets) {
+    const std::string defs = "<defs>" + std::string(target.markup) + "</defs>";
+    ExpectVisibleBitmap(RenderReferenceContract(defs + R"svg(<use href="#s"/>)svg"),
+                        "zero_use_size_" + std::string(target.label) + "_visible");
     for (const std::string_view size : kSizes) {
       SCOPED_TRACE(size);
-      SCOPED_TRACE(target);
+      SCOPED_TRACE(target.label);
       editor::tests::CompareBitmapToBitmap(
           RenderReferenceContract(defs + R"svg(<use href="#s" )svg" + std::string(size) + "/>"),
           empty, "zero_use_size", editor::tests::PixelmatchIdentityParams());
