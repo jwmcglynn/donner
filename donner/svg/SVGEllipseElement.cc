@@ -93,7 +93,7 @@ Lengthd SVGEllipseElement::computedRy() const {
 void SVGEllipseElement::invalidate() const {
   DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedEllipseComponent>(access);
-  handle_.remove<components::ComputedPathComponent>(access);
+  SVGGeometryElement::invalidate();
 }
 
 FontMetrics SVGEllipseElement::compute() const {

@@ -137,7 +137,7 @@ std::optional<Path> SVGRectElement::computedSpline() const {
 void SVGRectElement::invalidate() const {
   DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedRectComponent>(access);
-  handle_.remove<components::ComputedPathComponent>(access);
+  SVGGeometryElement::invalidate();
 }
 
 FontMetrics SVGRectElement::compute() const {

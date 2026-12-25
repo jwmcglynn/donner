@@ -126,7 +126,7 @@ protected:
    * Invalidates the computed shape for this element, should be called when the shape geometry
    * changes.
    */
-  void invalidate();
+  void invalidate() const;
 };
 
 }  // namespace donner::svg
