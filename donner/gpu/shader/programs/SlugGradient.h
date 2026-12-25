@@ -30,7 +30,7 @@ struct alignas(16) SlugGradientParams {
   uint32_t hasClipPolygon;                      //!< One enables the convex clip half-planes.
   uint32_t hasClipMask;                         //!< One intersects the path-clip texture.
   uint32_t antialias;             //!< One enables analytic coverage; zero uses binary coverage.
-  uint32_t _clipPad2;             //!< Reserved layout padding.
+  uint32_t hasFractionalClip;     //!< One takes coverage inside `clipRect`.
   float gridYBase;                //!< Horizontal-band grid origin.
   float gridHStride;              //!< Horizontal-band grid spacing.
   uint32_t gridHBandCount;        //!< Horizontal-band grid cell count.
@@ -48,13 +48,14 @@ struct alignas(16) SlugGradientParams {
   float pathFromPixel[4];         //!< Inverse linear transform, two columns, pixel to path.
   float pixelOrigin[2];           //!< Integer pixel the mapping is taken relative to.
   float pathOffset[2];            //!< Path position of `pixelOrigin`'s fractional remainder.
+  float clipRect[4];              //!< Exact edges of a clip between pixels, in target pixels.
 };
 /// Host element of either gradient band array.
 struct SlugGradientBand {
   uint32_t curveStart;  //!< First curve reference.
   uint32_t curveCount;  //!< Number of curve references.
 };
-static_assert(sizeof(SlugGradientParams) == 704);
+static_assert(sizeof(SlugGradientParams) == 720);
 static_assert(sizeof(SlugGradientBand) == 8);
 /// Returns the WGSL gradient artifact.
 /// @return Stable view into process-lifetime data.

@@ -388,6 +388,21 @@ public:
    */
   void setScissorRect(const Box2d& pixelRect);
 
+  /**
+   * Clip to a rectangle in target pixels, covering the pixels its edges cross in part.
+   *
+   * With every edge on a whole pixel this is `setScissorRect`. Otherwise the scissor is the
+   * rectangle rounded outward and the shaders scale each edge pixel by the part of it inside.
+   * Edges closer to a whole pixel than 8-bit color can show count as whole. Without
+   * anti-aliasing the clip keeps the pixels whose centers are inside, so call `setAntialias` first.
+   *
+   * @param pixelRect Clip bounds in target pixels. Any `NaN` coordinate clips everything.
+   */
+  void setClipRect(const Box2d& pixelRect);
+
+  /// True when `setClipRect` holds a clip with an edge between pixels.
+  bool hasFractionalClip() const;
+
   /// Remove any active scissor, restoring full-target rasterization.
   void clearScissorRect();
 
@@ -504,6 +519,12 @@ public:
   /// Remove any active clip mask, restoring unclipped rasterisation.
   void clearClipMask();
 
+  /// How a composite treats the pixels that the edges of a rectangular clip cross.
+  enum class ClipEdges : uint8_t {
+    Cover,           ///< Scale them by the part inside the clip.
+    AlreadyCovered,  ///< Keep them: what drew the source texture was clipped by the same rectangle.
+  };
+
   /**
    * Blit an offscreen texture across the entire target with an alpha
    * multiplier. Used by `RendererGeode::popIsolatedLayer` to composite a
@@ -518,9 +539,11 @@ public:
    * @param retained Uniform buffer and bind group this composite keeps across frames, or null to
    *   allocate both for this frame only. See \ref GeodeTextureEncoder::RetainedQuadBinding for
    *   when a caller may pass one.
+   * @param clipEdges Whether the source still needs the clip's partly covered edge pixels.
    */
   void blitFullTarget(const gpu::Texture& src, double opacity,
-                      GeodeTextureEncoder::RetainedQuadBinding* retained = nullptr);
+                      GeodeTextureEncoder::RetainedQuadBinding* retained = nullptr,
+                      ClipEdges clipEdges = ClipEdges::Cover);
 
   /**
    * `<mask>` compositing. Same as @ref blitFullTarget but additionally samples a mask texture and
@@ -556,6 +579,9 @@ public:
    * must be in a `LoadOp::Clear` state - the blend shader writes the
    * final pixel directly and relies on the render target being
    * zeroed before the draw.
+   *
+   * Pixels on the edges of a rectangular clip keep the layer as it is, since the draws inside the
+   * layer were clipped by the same rectangle.
    *
    * @param layer Offscreen RGBA8 layer texture (premultiplied).
    * @param dstSnapshot Frozen copy of the parent target's current
@@ -1031,7 +1057,7 @@ public:
    * slot.
    *
    * The slot's combined buffer holds the encoded band/curve/grid data and
-   * the 704-byte gradient uniform block; on an unchanged frame the draw
+   * the gradient uniform block; on an unchanged frame the draw
    * rewrites nothing and reuses the cached 11-binding bind group, which
    * binds the active path-clip mask's view (or the identity dummy) and is
    * rebuilt when the draw is clipped by a different view. A draw under a

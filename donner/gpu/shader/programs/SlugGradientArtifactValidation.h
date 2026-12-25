@@ -72,9 +72,9 @@ consteval bool ValidateSlugGradientArtifact() {
   static_assert(
       shader.matchesMember("uniforms", "antialias", offsetof(SlugGradientParams, antialias),
                            sizeof(SlugGradientParams::antialias), ShaderScalarType::U32, 1));
-  static_assert(
-      shader.matchesMember("uniforms", "_clipPad2", offsetof(SlugGradientParams, _clipPad2),
-                           sizeof(SlugGradientParams::_clipPad2), ShaderScalarType::U32, 1));
+  static_assert(shader.matchesMember(
+      "uniforms", "hasFractionalClip", offsetof(SlugGradientParams, hasFractionalClip),
+      sizeof(SlugGradientParams::hasFractionalClip), ShaderScalarType::U32, 1));
   static_assert(shader.matchesMember("uniforms", "yBase", offsetof(SlugGradientParams, gridYBase),
                                      sizeof(SlugGradientParams::gridYBase), ShaderScalarType::F32,
                                      1));
@@ -126,6 +126,9 @@ consteval bool ValidateSlugGradientArtifact() {
   static_assert(
       shader.matchesMember("uniforms", "pathOffset", offsetof(SlugGradientParams, pathOffset),
                            sizeof(SlugGradientParams::pathOffset), ShaderScalarType::F32, 2));
+  static_assert(shader.matchesMember("uniforms", "clipRect", offsetof(SlugGradientParams, clipRect),
+                                     sizeof(SlugGradientParams::clipRect), ShaderScalarType::F32,
+                                     4));
   static_assert(shader.resource("bands") &&
                 shader.resource("bands")->type == BindingType::ReadOnlyStorageBuffer);
   static_assert(shader.resource("bands")->minSizeBytes == sizeof(SlugGradientBand));

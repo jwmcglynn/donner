@@ -4283,6 +4283,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// corresponds to a `pushClip` with a non-empty `clipRect`. The active
   /// scissor is the intersection of every entry's `pixelRect` on this
   /// stack.
+  /// An axis-aligned clip keeps its exact edges, which may lie between pixels;
+  /// any other rectangle is rounded outward to whole pixels.
   /// Entries with `valid == false` represent pushClip calls that had no
   /// `clipRect` component (path- or mask-only clips) - they're tracked
   /// so `popClip` stays balanced with `pushClip`.
@@ -5044,6 +5046,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return hull && missesTarget(*hull, targetExtent());
   }
 
+  /// The smallest rectangle on whole pixels that holds \p rect.
+  static Box2d RoundOutward(const Box2d& rect) {
+    return Box2d(Vector2d(std::floor(rect.topLeft.x), std::floor(rect.topLeft.y)),
+                 Vector2d(std::ceil(rect.bottomRight.x), std::ceil(rect.bottomRight.y)));
+  }
+
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
     if (rejectedFilterDepth != 0) {
       pushClipEntry(std::move(entry));
@@ -5065,6 +5073,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (axisAligned) {
       return true;
     }
+    // The polygon clips the edges; its bounds only limit where it is tested.
+    entry.pixelRect = RoundOutward(entry.pixelRect);
     const Box2d& local = *clip.clipRect;
     entry.polygonCorners[0] =
         deviceFromClip.transformPosition(Vector2d(local.topLeft.x, local.topLeft.y));
@@ -5368,7 +5378,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     newEncoder->clear(css::RGBA(0, 0, 0, 0));
     replaceActiveEncoder(std::move(newEncoder));
     ClipStackEntry filterClipEntry;
-    filterClipEntry.pixelRect = deviceFromLocalTransform.transformBox(admission.region);
+    // Round outward like the CPU executor's source crop.
+    filterClipEntry.pixelRect =
+        RoundOutward(deviceFromLocalTransform.transformBox(admission.region));
     filterClipEntry.valid = true;
     pushClipEntry(std::move(filterClipEntry));
     updateEncoderScissor();
@@ -6025,7 +6037,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       encoder->clearScissorRect();
       return;
     }
-    encoder->setScissorRect(*fold.scissor);
+    encoder->setClipRect(*fold.scissor);
+    if (encoder->hasFractionalClip()) {
+      ++counters.fractionalClips;
+    }
   }
 
   // Stub-state latches - set on first warning in verbose mode so each
@@ -10671,7 +10686,8 @@ void RendererGeode::pushClip(const ResolvedClip& clip) {
   impl_->flushPendingBatch();
 
   // Rectangular clip (the nested-`<svg>` viewport, `overflow: hidden`, and
-  // `<image>` dest-rect cases) is implemented via the WebGPU scissor rect
+  // `<image>` dest-rect cases) is implemented via the WebGPU scissor rect, with
+  // the shaders covering the pixels that edges between pixels cross
   // (plus the convex polygon clip for non-axis-aligned ancestors).
   // Path-based clip-paths are implemented via the mask pipeline below.
   // `<mask>` alpha masks run through the mask
@@ -10889,7 +10905,8 @@ void RendererGeode::popIsolatedLayer() {
   impl_->updateEncoderScissor();
   impl_->encoder->blitFullTarget(
       frame.layerTexture, frame.opacity,
-      impl_->layerComposites.binding(frame.compositeIndex, frame.layerTexture));
+      impl_->layerComposites.binding(frame.compositeIndex, frame.layerTexture),
+      geode::GeoEncoder::ClipEdges::AlreadyCovered);
   // The composite just recorded is the layer's last reader, so a later surface of this frame may
   // take the layer: a frame of many sibling layers holds one target-sized texture, not one each.
   impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);

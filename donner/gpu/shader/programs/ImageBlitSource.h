@@ -76,7 +76,9 @@ struct Uniforms {
   // 3 = Mitchell-Netravali cubic (B = C = 1/3) over the source rectangle,
   // 4 = bilinear through the anchored texel mapping below.
   samplingMode: u32,
-  _blendPad1: u32,
+  // Nonzero when an edge of the rectangular clip lies between pixels; `clipRect`
+  // then holds its exact edges. The scissor applies a clip on whole pixels.
+  hasFractionalClip: u32,
   // Device pixels per source texel after the complete image transform.
   pixelatedScale: vec2f,
   // Anchored bilinear sampling: whole texel coordinate of the anchor pixel.
@@ -93,6 +95,7 @@ struct Uniforms {
   anchorX: i32,
   anchorY: i32,
   _anchorPad: vec2u,
+  clipRect: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -118,6 +121,14 @@ fn clip_mask_coverage(pixel_center: vec2f) -> f32 {
   let texel = clamp(vec2i(round(pixel_center - vec2f(0.5))), vec2i(0), dims - vec2i(1));
   let sample = textureLoad(clipMaskTexture, texel, 0);
   return clamp((sample.r + sample.g + sample.b + sample.a) * 0.25, 0.0, 1.0);
+}
+
+// Area of the pixel inside a rectangular clip whose edges lie between pixels.
+fn fractional_clip_coverage(pixel_center: vec2f) -> f32 {
+  let low = max(pixel_center - vec2f(0.5), uniforms.clipRect.xy);
+  let high = min(pixel_center + vec2f(0.5), uniforms.clipRect.zw);
+  let size = max(high - low, vec2f(0.0));
+  return size.x * size.y;
 }
 
 fn pixelated_texel(intermediate_coord: vec2i, source_origin: vec2i, source_size: vec2i,
@@ -614,6 +625,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
   if (uniforms.hasClipMask != 0u) {
     let clipCoverage = clip_mask_coverage(in.clip_pos.xy);
     color = color * clipCoverage;
+  }
+  if (uniforms.hasFractionalClip != 0u) {
+    color = color * fractional_clip_coverage(in.clip_pos.xy);
   }
 
   if (uniforms.blendMode != 0u) {

@@ -191,6 +191,9 @@ struct InstanceRecord {
   // scissor of the same rectangle keeps. Carrying the rectangle per instance
   // is what lets a rect-clipped fill stay inside a deferred batch, whose one
   // draw is recorded after the clip may already have moved on.
+  // `clipRectActive` is 0 without a clip and 1 for a clip on whole pixels. It is
+  // 2 when an edge lies between pixels: `clipRect` then holds the exact edges,
+  // and a pixel they cross is covered in part.
   clipRect: vec4f,
   clipRectActive: u32,
   // Element index of this instance's gradient paint block in `paintData`.
@@ -1062,12 +1065,30 @@ fn fill_coverage(horizontal: RayCoverage, vertical: RayCoverage,
 // comparison keeps precisely the pixels a rasterizer scissor of the same
 // rectangle would keep.
 fn sample_in_clip_rect(paint: PaintParams, pixel_pos: vec2f) -> bool {
-  if (paint.clipRectActive == 0u) {
+  if (paint.clipRectActive != 1u) {
     return true;
   }
   let pixel = floor(pixel_pos);
   return pixel.x >= paint.clipRect.x && pixel.x < paint.clipRect.z &&
          pixel.y >= paint.clipRect.y && pixel.y < paint.clipRect.w;
+}
+
+// The part of a pixel inside a rectangular clip whose edges lie between pixels. Coverage of the path
+// is taken over this part, so a path edge on the clip edge fades once and not twice.
+struct PixelPart {
+  // From the pixel center to the center of the part, in pixels.
+  offset: vec2f,
+  // Width and height of the part, in pixels; not positive when the clip misses the pixel.
+  size: vec2f,
+};
+
+fn pixel_part_in_clip(pixel_center: vec2f, clip: vec4f) -> PixelPart {
+  let low = max(pixel_center - vec2f(0.5), clip.xy);
+  let high = min(pixel_center + vec2f(0.5), clip.zw);
+  var part: PixelPart;
+  part.offset = (low - pixel_center + (high - pixel_center)) * 0.5;
+  part.size = high - low;
+  return part;
 }
 
 fn sample_in_clip_polygon(pixel_pos: vec2f) -> bool {
@@ -1090,14 +1111,27 @@ struct FragOutput {
 /// Analytic coverage of this fragment, folded through the fill rule and every
 /// clip. Returns zero when nothing of this path covers the pixel; the caller
 /// discards rather than blending a fully transparent fragment.
-fn shade_coverage(paint: PaintParams, in: VertexOutput, sample: vec2f) -> f32 {
+fn shade_coverage(paint: PaintParams, in: VertexOutput, pixel_sample: vec2f) -> f32 {
   let pixel_center = in.clip_pos.xy;
   if (maps_no_pixel(in.path_from_pixel)) {
     return 0.0;
   }
 
+  var sample = pixel_sample;
+  var mapping = in.path_from_pixel;
+  var part_area: f32 = 1.0;
+  if (paint.clipRectActive == 2u) {
+    let part = pixel_part_in_clip(pixel_center, paint.clipRect);
+    if (part.size.x <= 0.0 || part.size.y <= 0.0) {
+      return 0.0;
+    }
+    sample = sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
+    mapping = vec4f(mapping.xy * part.size.x, mapping.zw * part.size.y);
+    part_area = part.size.x * part.size.y;
+  }
+
   // Pixels per path unit, per axis.
-  let ppem = 1.0 / path_units_per_pixel(in.path_from_pixel);
+  let ppem = 1.0 / path_units_per_pixel(mapping);
 
   // Look up this pixel's horizontal and vertical bands in O(1).
   var hCov = empty_ray();
@@ -1135,7 +1169,7 @@ fn shade_coverage(paint: PaintParams, in: VertexOutput, sample: vec2f) -> f32 {
   if (uniforms.hasClipMask != 0u) {
     clipCoverage = clip_mask_coverage(pixel_center);
   }
-  return coverage * clipCoverage;
+  return coverage * part_area * clipCoverage;
 }
 
 fn shade_pattern(paint: PaintParams, sample: vec2f, coverage: f32) -> vec4f {

@@ -410,7 +410,9 @@ donner_cc_test(
         "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
+            ":bitmap_golden_compare",
             ":compositor_debug_panel_test_access",
+            ":frame_presentation_test_access",
             "//donner/base:base_test_utils",
             "//donner/editor:render_worker",
             "//donner/editor:compositor_debug_panel",

@@ -41,7 +41,7 @@ struct alignas(16) SlugFillParams {
   uint32_t vRefsBase;            //!< Base element in vertical curve references.
   float boundingVertices[16];    //!< Two path-space corners per vec4.
   float clipRect[4];             //!< Half-open pixel-space clip rectangle.
-  uint32_t clipRectActive;       //!< Enables the instance clip rectangle.
+  uint32_t clipRectActive;       //!< Zero without a clip, one on whole pixels, two between them.
   uint32_t paintBase;            //!< Base element in gradient paint rows.
   uint32_t gradientSpread;       //!< Pad, reflect or repeat spread selector.
   uint32_t gradientStopCount;    //!< Number of active gradient stops.
@@ -79,7 +79,7 @@ struct alignas(16) SlugFillInstance {
   uint32_t hRefsBase;             //!< Base element in horizontal curve references.
   uint32_t vRefsBase;             //!< Base element in vertical curve references.
   float clipRect[4];              //!< Half-open pixel-space clip rectangle.
-  uint32_t clipRectActive;        //!< Enables the instance clip rectangle.
+  uint32_t clipRectActive;        //!< Zero without a clip, one on whole pixels, two between them.
   uint32_t paintBase;             //!< Base element in gradient paint rows.
   uint32_t gradientSpread;        //!< Pad, reflect or repeat spread selector.
   uint32_t gradientStopCount;     //!< Number of active gradient stops.

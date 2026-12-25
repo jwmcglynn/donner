@@ -1537,7 +1537,7 @@ private:
 /// GPU-resident geometry for one gradient-painted fill. Mirrors
 /// \ref GeodeResidentSlot. A combined-usage
 /// buffer holds the same eight analytic dual-ray SSBO regions, but the
-/// uniform region holds the 704-byte gradient uniform block (stops inline,
+/// uniform region holds the gradient uniform block (stops inline,
 /// `donner/gpu/shader/programs/SlugGradientSource.h`) and the cached bind group uses the
 /// reflected gradient pipeline layout with the active clip mask's view (or the device-owned
 /// placeholder) and the placeholder stop-ramp texture. Residence is not taken while a mask pass
@@ -1547,7 +1547,7 @@ struct GeodeResidentGradientSlot {
   /// Combined Storage|Uniform|CopyDst buffer, borrowed from the owning
   /// `GeodeResidentSlab` chunk; region offsets are ABSOLUTE buffer
   /// offsets. Region layout matches \ref GeodeResidentSlot, with the
-  /// uniform region sized for `GradientUniforms` (704 bytes).
+  /// uniform region sized for `GradientUniforms`.
   gpu::BufferRef buffer;
   /// Stable identity of `buffer` (see `GeodeDevice::AllocateBufferId`), so
   /// returning the allocation matches the owning chunk by identity rather

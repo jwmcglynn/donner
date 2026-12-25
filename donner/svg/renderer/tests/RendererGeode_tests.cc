@@ -1989,6 +1989,80 @@ std::string MarkersInTurnedViewportsSvg(int depth, int placements) {
   return source;
 }
 
+/// Shapes in alternating colors, which one draw call paints when nothing splits the batch, in a
+/// nested viewport of \p size.
+/// @param size Width and height of the viewport.
+/// @param transform Transform of the group around it.
+std::string ShapesInViewportSvg(std::string_view size, std::string_view transform) {
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\">";
+  source += "<g transform=\"" + std::string(transform) + "\"><svg x=\"4\" y=\"4\" width=\"" +
+            std::string(size) + "\" height=\"" + std::string(size) + "\">";
+  for (int i = 0; i < 32; ++i) {
+    source += "<rect x=\"" + std::to_string((i % 8) * 6) + "\" y=\"" +
+              std::to_string((i / 8) * 12) + "\" width=\"9\" height=\"14\" fill=\"" +
+              (i % 2 == 0 ? "red" : "blue") + "\"/>";
+  }
+  return source + "</svg></g></svg>";
+}
+
+// A clip with edges between pixels travels with each shape, as one on whole pixels does, so it
+// costs no extra draw, pipeline switch or texture.
+TEST_F(RendererGeodeTest, FractionalClipKeepsTheBatch) {
+  const auto countersFor = [this](std::string_view size) {
+    std::optional<SVGDocument> document = ParseFilterDocument(ShapesInViewportSvg(size, ""));
+    EXPECT_TRUE(document.has_value());
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    return renderer.lastFrameTimings().counters;
+  };
+  const geode::GeodeCounters whole = countersFor("40");
+  const geode::GeodeCounters fractional = countersFor("40.5");
+  EXPECT_EQ(fractional.drawCalls, whole.drawCalls);
+  EXPECT_EQ(fractional.pipelineSwitches, whole.pipelineSwitches);
+  EXPECT_EQ(fractional.textureCreates, whole.textureCreates);
+}
+
+// A clip on whole pixels stays with the scissor and never reaches the shader's coverage code.
+TEST_F(RendererGeodeTest, OnlyClipEdgesBetweenPixelsNeedCoverage) {
+  const auto fractionalClips = [this](std::string_view size, std::string_view transform) {
+    std::optional<SVGDocument> document = ParseFilterDocument(ShapesInViewportSvg(size, transform));
+    EXPECT_TRUE(document.has_value());
+    RendererGeode renderer = createRenderer();
+    renderer.draw(*document);
+    return renderer.lastFrameTimings().counters.fractionalClips;
+  };
+  EXPECT_EQ(fractionalClips("40", ""), 0u);
+  EXPECT_EQ(fractionalClips("40", "scale(0.5)"), 0u);
+  EXPECT_EQ(fractionalClips("40", "translate(50 0) rotate(90)"), 0u);
+  // The edges are at 5 and 38, except for rounding.
+  EXPECT_EQ(fractionalClips("30", "translate(0.6 0.6) scale(1.1)"), 0u);
+  EXPECT_EQ(fractionalClips("40.5", ""), 1u);
+  EXPECT_EQ(fractionalClips("41", "scale(0.5)"), 1u);
+}
+
+TEST_F(RendererGeodeTest, FractionalClipWithoutAntialiasingKeepsPixelsWithTheirCenterInside) {
+  RendererGeode renderer = createRenderer();
+  renderer.setAntialias(false);
+  beginFrame(renderer);
+  ResolvedClip clip;
+  clip.clipRect = Box2d({10.25, 9.75}, {40.75, 39.25});
+  renderer.pushClip(clip);
+  renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  renderer.popClip();
+  renderer.endFrame();
+
+  const RendererBitmap actual = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(actual, 9, 20), IsTransparent());
+  EXPECT_THAT(PixelAt(actual, 10, 20), RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(actual, 40, 20), RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(actual, 41, 20), IsTransparent());
+  EXPECT_THAT(PixelAt(actual, 20, 9), IsTransparent());
+  EXPECT_THAT(PixelAt(actual, 20, 10), RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(actual, 20, 38), RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(actual, 20, 39), IsTransparent());
+}
+
 // Each pushed clip folds its polygon into the fold cached on the entry below it, so the clip stack
 // performs one polygon intersection per pushed polygon that has a polygon beneath it: the
 // viewports after the first, and every marker. Popping a marker's clip, and reapplying the clip

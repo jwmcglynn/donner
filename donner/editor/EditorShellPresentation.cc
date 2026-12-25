@@ -49,10 +49,17 @@ Box2d PresentedTileQuadBounds(const PresentedTileQuad& tileQuad) {
   return bounds;
 }
 
-Box2d FramebufferBoxFromScreenBox(const Box2d& screenBox,
-                                  const Vector2d& framebufferFromLogicalScale) {
-  return Box2d(screenBox.topLeft * framebufferFromLogicalScale,
-               screenBox.bottomRight * framebufferFromLogicalScale);
+/// The smallest box on whole pixels that holds \p box. The checkerboard rounds the same way, so a
+/// clip rounded like this lets none of it show through at the edges.
+Box2d RoundOutward(const Box2d& box) {
+  return Box2d(Vector2d(std::floor(box.topLeft.x), std::floor(box.topLeft.y)),
+               Vector2d(std::ceil(box.bottomRight.x), std::ceil(box.bottomRight.y)));
+}
+
+Box2d FramebufferClipFromScreenBox(const Box2d& screenBox,
+                                   const Vector2d& framebufferFromLogicalScale) {
+  return RoundOutward(Box2d(screenBox.topLeft * framebufferFromLogicalScale,
+                            screenBox.bottomRight * framebufferFromLogicalScale));
 }
 
 }  // namespace
@@ -89,14 +96,14 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
   renderer.beginFrame(renderViewport);
 
   svg::ResolvedClip clip;
-  clip.clipRect = FramebufferBoxFromScreenBox(imageClipRect, target.framebufferFromLogicalScale);
+  clip.clipRect = FramebufferClipFromScreenBox(imageClipRect, target.framebufferFromLogicalScale);
   renderer.pushClip(clip);
   renderer.setTransform(Transform2d());
 
   const Transform2d framebufferFromDocument =
       frame.framebufferFromDocument(target.framebufferFromLogicalScale);
   const Box2d framebufferClipRect =
-      FramebufferBoxFromScreenBox(imageClipRect, target.framebufferFromLogicalScale);
+      FramebufferClipFromScreenBox(imageClipRect, target.framebufferFromLogicalScale);
 
   const auto computeTileQuad = [&](const GlTextureCache::TileView& tile) {
     if (tile.textureSnapshot == nullptr) {
@@ -214,7 +221,7 @@ double DrawImmediateChromeToFramebuffer(svg::RendererGeode& renderer,
   renderer.beginFrame(renderViewport);
 
   svg::ResolvedClip clip;
-  clip.clipRect = FramebufferBoxFromScreenBox(paneClipRect, target.framebufferFromLogicalScale);
+  clip.clipRect = FramebufferClipFromScreenBox(paneClipRect, target.framebufferFromLogicalScale);
   renderer.setTransform(Transform2d());
   renderer.pushClip(clip);
 

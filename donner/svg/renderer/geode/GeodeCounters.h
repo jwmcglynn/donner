@@ -159,6 +159,11 @@ struct GeodeCounters {
   /// whatever the stack depth, and popping a clip, or reapplying the clip state, performs none.
   uint64_t clipPolygonIntersections = 0;
 
+  /// Rectangular clips set on an encoder this frame with an edge between pixels. Only these reach
+  /// the shader's coverage code; a clip on whole pixels is applied by the scissor and by the
+  /// comparison each shape carries.
+  uint64_t fractionalClips = 0;
+
   /// Glyph occurrences this frame that resolved to an already-cached glyph
   /// outline. A text run repeats a handful of outlines across many
   /// occurrences, so this is the direct measure of the glyph cache doing its
@@ -182,7 +187,7 @@ struct GeodeCounters {
   /// Include the completed work of a nested renderer in its owning frame.
   /// @param other Counters from the nested frame, including any of its own nested work.
   void add(const GeodeCounters& other) {
-    static_assert(sizeof(GeodeCounters) == 25 * sizeof(uint64_t),
+    static_assert(sizeof(GeodeCounters) == 26 * sizeof(uint64_t),
                   "Include every counter in the frame total");
     bufferCreates += other.bufferCreates;
     bindgroupCreates += other.bindgroupCreates;
@@ -206,6 +211,7 @@ struct GeodeCounters {
     strokeOutlinePoints += other.strokeOutlinePoints;
     textStrokeBoundsTests += other.textStrokeBoundsTests;
     clipPolygonIntersections += other.clipPolygonIntersections;
+    fractionalClips += other.fractionalClips;
     glyphResidencyHits += other.glyphResidencyHits;
     glyphResidencyUploads += other.glyphResidencyUploads;
     glyphResidencyEvictions += other.glyphResidencyEvictions;
