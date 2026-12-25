@@ -5,13 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <functional>
+#include <latch>
 #include <limits>
+#include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -151,6 +156,7 @@ SVGDocument ParseSecureDataDocument(std::string_view source) {
 }
 
 SVGDocumentHandle LoadOnlySvgImage(SVGDocument& document, ParseWarningSink& warnings) {
+  const DocumentWriteAccess access = document.writeAccess();
   document.registry().ctx().get<ResourceManagerContext>().loadResources(warnings);
   const auto image = document.querySelector("image");
   if (!image) {
@@ -174,6 +180,7 @@ TEST(SubDocumentCacheFamilyTest, RootDocumentLimitIncludesNestedDataDescendants)
   auto first = LoadOnlySvgImage(root, warnings);
   ASSERT_TRUE(first);
   auto child = SVGDocument::CreateFromHandle(first);
+  const DocumentWriteAccess access = child.writeAccess();
   EXPECT_EQ(child.registry().ctx().get<DocumentResourceFamilyContext>().budget,
             root.registry().ctx().get<DocumentResourceFamilyContext>().budget);
   EXPECT_EQ(rootCache.size(), 1u);
@@ -198,6 +205,7 @@ TEST(SubDocumentCacheFamilyTest, RootEntityLimitIncludesRootAndNestedDataDescend
   ASSERT_TRUE(first);
   EXPECT_EQ(rootCache.securityStats().entities, childEntities);
   auto child = SVGDocument::CreateFromHandle(first);
+  const DocumentWriteAccess access = child.writeAccess();
   EXPECT_FALSE(LoadOnlySvgImage(child, warnings));
   EXPECT_EQ(child.registry().ctx().get<SubDocumentCache>().size(), 0u);
 }
@@ -213,6 +221,7 @@ TEST(SubDocumentCacheFamilyTest, RootParseAttemptLimitAppliesBeforeNestedCallbac
   ASSERT_EQ(rootCache.securityStats().parseAttempts, 1u);
   ASSERT_FALSE(warnings.hasWarnings());
   auto child = SVGDocument::CreateFromHandle(first);
+  const DocumentWriteAccess access = child.writeAccess();
   int nestedCalls = 0;
   child.registry().ctx().get<ResourceManagerContext>().setSvgParseCallback(
       [&nestedCalls](const std::vector<uint8_t>&,
@@ -250,6 +259,7 @@ TEST(SubDocumentCacheFamilyTest, CacheHitPreservesAttemptForNestedDataChild) {
   EXPECT_EQ(cacheHitCalls, 0);
   EXPECT_EQ(rootCache.securityStats().parseAttempts, 1u);
   auto child = SVGDocument::CreateFromHandle(first);
+  const DocumentWriteAccess access = child.writeAccess();
   EXPECT_TRUE(LoadOnlySvgImage(child, warnings));
   EXPECT_EQ(child.registry().ctx().get<SubDocumentCache>().securityStats().parseAttempts, 1u);
 }
@@ -273,8 +283,29 @@ TEST(SubDocumentCacheFamilyTest, RootPayloadLimitIncludesNestedDataDescendants) 
   ASSERT_TRUE(first);
   EXPECT_EQ(rootCache.securityStats().payloadBytes, childPayload);
   auto child = SVGDocument::CreateFromHandle(first);
+  const DocumentWriteAccess access = child.writeAccess();
   EXPECT_FALSE(LoadOnlySvgImage(child, warnings));
   EXPECT_EQ(child.registry().ctx().get<SubDocumentCache>().size(), 0u);
+}
+
+TEST(SubDocumentCacheFamilyTest, AdmissionTakesTheAccessOfEveryNestedDocument) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  auto root = ParseSecureDataDocument(SvgContainingDataImage(SvgContainingDataImage(kEmptySvg)));
+  ParseWarningSink warnings;
+  const SVGDocumentHandle child = LoadOnlySvgImage(root, warnings);
+  ASSERT_THAT(child, testing::NotNull());
+  auto childDocument = SVGDocument::CreateFromHandle(child);
+  const SVGDocumentHandle nested = LoadOnlySvgImage(childDocument, warnings);
+  ASSERT_THAT(nested, testing::NotNull());
+  child->resetAccessDiagnostics();
+  nested->resetAccessDiagnostics();
+  const RcString href = root.querySelector("image")->entityHandle().get<ImageComponent>().href;
+  EXPECT_THAT(root.registry().ctx().get<SubDocumentCache>().get(href),
+              testing::Optional(testing::Eq(child)));
+  EXPECT_THAT(child->accessDiagnostics().writeLocksAcquired, testing::Eq(1u));
+  EXPECT_THAT(nested->accessDiagnostics().writeLocksAcquired, testing::Eq(1u));
 }
 
 TEST(SubDocumentCacheTest, GetOrParseCachesResult) {
@@ -2056,6 +2087,77 @@ TEST(SubDocumentAdmissionTest, CyclicReturnedGraphAndOwnerReferenceAreRejected) 
       warnings));
   EXPECT_EQ(AdmissionStats(root).documents, 0u);
   EXPECT_EQ(AdmissionStats(root).pending, 0u);
+}
+
+TEST(SubDocumentAdmissionTest, NestedReferenceToTheOwnerIsRejectedWithoutItsAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  SVGDocument root;
+  auto& cache = BindAdmissionCache(root);
+  SVGDocument foreign;
+  AddFilterSvgReference(foreign, root.handle());
+  root.setThreadingMode(ThreadingMode::ConcurrentDom);
+  foreign.setThreadingMode(ThreadingMode::ConcurrentDom);
+  ParseWarningSink warnings;
+  EXPECT_THAT(
+      cache.getOrParse(
+          "cycle.svg", {},
+          [&](const std::vector<uint8_t>&, ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+            return foreign.handle();
+          },
+          warnings),
+      testing::Eq(std::nullopt));
+  EXPECT_THAT(foreign.handle()->accessDiagnostics().writeAccesses, testing::Eq(1u));
+  EXPECT_THAT(root.handle()->accessDiagnostics().writeAccesses, testing::Eq(0u));
+}
+
+TEST(SubDocumentAdmissionTest, WalkHoldsNoDocumentWhileItWaitsForAnother) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
+  SVGDocument root;
+  auto& cache = BindAdmissionCache(root);
+  SVGDocument first;
+  SVGDocument second;
+  AddFilterSvgReference(first, second.handle());
+  AddFilterSvgReference(second, first.handle());
+  first.setThreadingMode(ThreadingMode::ConcurrentDom);
+  second.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::latch reading(1);
+  std::latch checked(1);
+  std::thread reader([&] {
+    const DocumentReadAccess access(*second.handle());
+    reading.count_down();
+    checked.wait();
+  });
+  reading.wait();
+  std::optional<SVGDocumentHandle> admitted;
+  std::atomic<bool> finished = false;
+  std::thread walker([&] {
+    ParseWarningSink warnings;
+    admitted = cache.getOrParse(
+        "cycle.svg", {},
+        [&](const std::vector<uint8_t>&, ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+          return first.handle();
+        },
+        warnings);
+    finished = true;
+  });
+  // No reader can enter a document once a writer waits for it.
+  while (!finished && DocumentReadAccess::tryAcquire(*second.handle())) {
+    std::this_thread::yield();
+  }
+  EXPECT_THAT(finished.load(), testing::IsFalse()) << "The walk did not wait for the document";
+  EXPECT_THAT(first.handle()->accessDiagnostics().writeLockHeld, testing::IsFalse());
+  checked.count_down();
+  reader.join();
+  walker.join();
+  EXPECT_THAT(admitted, testing::Eq(std::nullopt));
+  // The documents own each other through their filters.
+  const DocumentWriteAccess access = first.writeAccess();
+  first.svgElement().entityHandle().remove<ComputedFilterComponent>();
 }
 
 TEST(SubDocumentAdmissionTest, TraversalBoundsAliasedEdgesAsWellAsDistinctDocuments) {

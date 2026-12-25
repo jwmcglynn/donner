@@ -123,6 +123,8 @@ public:
    * @param warningSink Optional destination for warnings found while preparing and drawing
    *   documents. When null, warnings are printed to stderr in verbose mode and discarded
    *   otherwise; \ref drawDocumentIntoCurrentFrame always discards them. Must outlive the driver.
+   *   A call that takes the document's access itself delivers its warnings at its end, after it has
+   *   released that access.
    */
   explicit RendererDriver(
       RendererInterface& renderer, bool verbose = false, SecurityStats* securityStats = nullptr,
@@ -946,6 +948,8 @@ private:
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
   SecurityStats* securityStats_ = nullptr;
+  class DeferredWarnings;
+
   /// Host destination for render warnings, or null to print them only in verbose mode.
   ParseWarningSink* warningSink_ = nullptr;
   StylePassScheduler scheduler_ = {};

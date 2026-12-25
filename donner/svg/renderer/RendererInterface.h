@@ -1738,6 +1738,11 @@ public:
    * @p warningSink; one that renders through \ref RendererDriver passes the sink to the driver's
    * constructor.
    *
+   * The consumer of a \ref ParseWarningSink::Streaming sink runs on the calling thread at the end
+   * of the draw, when the draw has released its access to the document. If the caller has access to
+   * the document around this call, the consumer still runs with that access, and must not wait for
+   * a thread that needs the document.
+   *
    * @param document The SVG document to render.
    * @param warningSink Receives preparation warnings. Pass \ref ParseWarningSink::Disabled to
    *   discard them.

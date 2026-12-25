@@ -4161,8 +4161,7 @@ TEST(SVGDocument, AnimationSystemNextFrameTimeCoversStaticSmilGifAndSecureStatic
     EXPECT_THAT(NextAnimationFrameTime(freezeDoc), testing::Eq(std::nullopt));
   }
 
-  // Inline SVG <image> sub-documents are static and must not invoke svgParseCallback under
-  // ConcurrentDom write access.
+  // Inline SVG <image> sub-documents are static, so the query does not load them.
   {
     auto svgImageDoc = ParseSVG(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">

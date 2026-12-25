@@ -22,6 +22,7 @@
 #include "donner/base/FileUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/TestTempDir.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -236,6 +237,14 @@ SVGDocument::SvgParseCallback SvgParseCallbackWithTestFonts(
     SVGDocument document = std::move(result.result());
     for (const auto& dir : fontDirs) {
       registerFontsFromDirectory(document, dir);
+    }
+    // This callback runs no application code.
+    document.registry()
+        .ctx()
+        .get<components::ResourceManagerContext>()
+        .markSvgParseCallbackBuiltIn();
+    if constexpr (kThreadingEnabled) {
+      document.setThreadingMode(ThreadingMode::ConcurrentDom);
     }
     return document.handle();
   };

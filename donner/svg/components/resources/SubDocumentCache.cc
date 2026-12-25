@@ -45,6 +45,7 @@ struct DocumentFootprint {
 };
 
 DocumentFootprint MeasureDocument(const SVGDocumentHandle& document) {
+  const DocumentReadAccess access(*document);
   const auto* payload = document->registry().ctx().find<ParsedPayloadResourceBudget>();
   return {document->registry().storage<Entity>().size(),
           payload ? payload->securityStats().retainedBytes : 0};
