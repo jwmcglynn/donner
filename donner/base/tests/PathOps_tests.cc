@@ -1990,36 +1990,52 @@ TEST(PathOpsTest, SampledEdgeHasFillIgnoresCanceledContours) {
 }
 
 /// Pins up to which size \ref FindFilledArea is exact, because callers fall back to the whole path
-/// beyond it. `SVGSVGElement` documents these numbers.
-TEST(PathOpsTest, FindFilledAreaComplexityLimit) {
-  const auto isTooComplex = [](const Path& path) {
+/// beyond it. `SVGSVGElement` documents these numbers. Each size is a test of its own, because the
+/// time grows with the square of it.
+class FindFilledAreaComplexityLimitTest : public testing::Test {
+protected:
+  static bool IsTooComplex(const Path& path) {
     return FindFilledArea(path, FillRule::EvenOdd, Transform2d(), path.bounds().inflatedBy(1.0))
         .tooComplex;
-  };
-  const auto canceledSquares = [](int count) {
+  }
+
+  static Path CanceledSquares(int count) {
     PathBuilder builder;
     for (int i = 0; i < count; ++i) {
       builder.addRect(Box2d::FromXYWH(i * 4.0, 0, 2, 2)).addRect(Box2d::FromXYWH(i * 4.0, 0, 2, 2));
     }
     return builder.build();
-  };
-  const auto canceledCircles = [](int count) {
+  }
+
+  static Path CanceledCircles(int count) {
     PathBuilder builder;
     for (int i = 0; i < count; ++i) {
       builder.addCircle({i * 4.0, 0}, 1).addCircle({i * 4.0, 0}, 1);
     }
     return builder.build();
-  };
+  }
+};
 
-  // Only the segments near the rectangle count.
-  EXPECT_FALSE(FindFilledArea(canceledSquares(1000), FillRule::EvenOdd, Transform2d(),
+TEST_F(FindFilledAreaComplexityLimitTest, OnlySegmentsNearTheRectangleCount) {
+  EXPECT_FALSE(FindFilledArea(CanceledSquares(1000), FillRule::EvenOdd, Transform2d(),
                               Box2d::FromXYWH(100, 0, 50, 2))
                    .tooComplex);
+}
 
-  EXPECT_FALSE(isTooComplex(canceledSquares(100))) << "800 lines";
-  EXPECT_TRUE(isTooComplex(canceledSquares(120))) << "960 lines";
-  EXPECT_FALSE(isTooComplex(canceledCircles(50))) << "400 curves";
-  EXPECT_TRUE(isTooComplex(canceledCircles(65))) << "520 curves";
+TEST_F(FindFilledAreaComplexityLimitTest, Accepts800Lines) {
+  EXPECT_FALSE(IsTooComplex(CanceledSquares(100)));
+}
+
+TEST_F(FindFilledAreaComplexityLimitTest, Refuses960Lines) {
+  EXPECT_TRUE(IsTooComplex(CanceledSquares(120)));
+}
+
+TEST_F(FindFilledAreaComplexityLimitTest, Accepts400Curves) {
+  EXPECT_FALSE(IsTooComplex(CanceledCircles(50)));
+}
+
+TEST_F(FindFilledAreaComplexityLimitTest, Refuses520Curves) {
+  EXPECT_TRUE(IsTooComplex(CanceledCircles(65)));
 }
 
 /// A diagonal line whose bounds contain a small rectangle is not compared with other segments
