@@ -341,7 +341,7 @@ jobs:
           # after a base-branch change, so its runs share the pool.
           pool-workflows: main.yml pr_base_change.yml
           capacity: "4"
-          heavy-capacity: "2"
+          heavy-capacity: "3"
           class: ${{ steps.classify.outputs.class }}
           turnstile-job: linux-self-hosted-turnstile
           priority-label: ci:priority
@@ -435,7 +435,7 @@ jobs:
           TURNSTILE_POOL: linux-self-hosted
           TURNSTILE_POOL_WORKFLOWS: main.yml pr_base_change.yml
           TURNSTILE_CAPACITY: "4"
-          TURNSTILE_HEAVY_CAPACITY: "2"
+          TURNSTILE_HEAVY_CAPACITY: "3"
           TURNSTILE_JOB: linux-self-hosted-turnstile
           TURNSTILE_PRIORITY_LABEL: ci:priority
           TURNSTILE_AUTO_PRIORITY_PREFIXES: >-
