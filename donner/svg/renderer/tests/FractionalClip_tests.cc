@@ -185,7 +185,66 @@ constexpr ClipScene kScenes[] = {
              href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
              2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/>)svg",
      R"svg(<rect x="10.25" y="9.25" width="30.5" height="30.5" fill="blue"/>)svg"},
+    {"HalfTransparentMaskInsideNestedSvg",
+     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             <svg x="10.5" y="8" width="20" height="20">
+             <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+             </svg>)svg",
+     R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue" opacity="0.5"/>)svg"},
+    {"HalfTransparentMaskInsideClipPath",
+     R"svg(<defs><clipPath id="c"><rect x="10.5" y="8" width="20" height="20"/></clipPath>
+             <mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             </defs><g clip-path="url(#c)"><g mask="url(#m)">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/></g></g>)svg",
+     R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue" opacity="0.5"/>)svg"},
 };
+
+TEST(FractionalClipTinySkia, HalfTransparentMaskAndSharedClipEdgeAlpha) {
+  auto alphaAt = [](const RendererBitmap& bitmap, int x, int y) -> uint8_t {
+    const std::size_t index =
+        (static_cast<std::size_t>(y) * static_cast<std::size_t>(bitmap.dimensions.x) +
+         static_cast<std::size_t>(x)) *
+            4u +
+        3u;
+    return bitmap.pixels[index];
+  };
+
+  const RendererBitmap nested = Render(
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+              <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+              <svg x="10.5" y="8" width="20" height="20">
+              <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+              </svg>)svg",
+      RendererBackend::TinySkia);
+  ASSERT_FALSE(nested.empty());
+  EXPECT_THAT(alphaAt(nested, 10, 18), testing::Eq(64));
+  EXPECT_THAT(alphaAt(nested, 11, 18), testing::Eq(128));
+
+  const RendererBitmap clipPath = Render(
+      R"svg(<defs><clipPath id="c"><rect x="10.5" y="8" width="20" height="20"/></clipPath>
+              <mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+              <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+              </defs><g clip-path="url(#c)"><g mask="url(#m)">
+              <rect x="-20" y="-20" width="90" height="90" fill="blue"/></g></g>)svg",
+      RendererBackend::TinySkia);
+  ASSERT_FALSE(clipPath.empty());
+  EXPECT_THAT(alphaAt(clipPath, 10, 18), testing::Eq(64));
+  EXPECT_THAT(alphaAt(clipPath, 11, 18), testing::Eq(128));
+
+  const RendererBitmap sharedEdge = Render(
+      R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+              <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+              <svg x="10.5" y="8" width="20" height="20">
+              <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+              </svg>)svg",
+      RendererBackend::TinySkia);
+  ASSERT_FALSE(sharedEdge.empty());
+  EXPECT_THAT(alphaAt(sharedEdge, 10, 18), testing::Eq(128));
+  EXPECT_THAT(alphaAt(sharedEdge, 11, 18), testing::Eq(255));
+  EXPECT_THAT(alphaAt(sharedEdge, 30, 18), testing::Eq(128));
+}
 
 // TinySkia draws the shape, since Geode does not cover the corner pixels of a shape by their area.
 TEST_P(FractionalClip, GeodeMatchesTheSameShapeWithoutAClip) {
