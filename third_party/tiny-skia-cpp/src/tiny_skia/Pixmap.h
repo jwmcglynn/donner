@@ -24,7 +24,7 @@ class Pixmap;
 struct MutableSubPixmapView;
 
 /// Immutable view into RGBA pixel data. Does not own memory.
-class PixmapView {
+class alignas(32) PixmapView {
  public:
   PixmapView() = default;
 
@@ -110,7 +110,7 @@ class MutablePixmapView {
 
 /// @internal
 /// Mutable sub-region view used internally by the rendering pipeline.
-struct MutableSubPixmapView {
+struct alignas(32) MutableSubPixmapView {
   IntSize size{};
   std::size_t realWidth = 0;
   std::uint8_t* data = nullptr;

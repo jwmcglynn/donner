@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <span>
 
@@ -35,7 +36,10 @@ using tiny_skia::wide::F32x16T;
 using tiny_skia::wide::F32x8T;
 using tiny_skia::wide::U16x16T;
 
-struct Pipeline {
+/// State that the stages of a run share. \ref start keeps it on the stack and writes the position
+/// of each batch into it, which the first stage reads back at once. The alignment keeps these
+/// members in one cache line wherever the stack is: a write across two pages stalls every batch.
+struct alignas(64) Pipeline {
   U16x16T r{};
   U16x16T g{};
   U16x16T b{};
@@ -84,6 +88,10 @@ struct Pipeline {
     next(*this);
   }
 };
+
+static_assert(offsetof(Pipeline, functions) / 64 ==
+                  (offsetof(Pipeline, tail) + sizeof(Pipeline::tail) - 1) / 64,
+              "The members that change with every batch must share a cache line");
 
 bool fnPtrEq(StageFn a, StageFn b) { return a == b; }
 

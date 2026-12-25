@@ -138,7 +138,7 @@ inline constexpr std::size_t kStagesCount = 1 + static_cast<std::size_t>(Stage::
 inline constexpr std::size_t kMaxStages = 32;
 
 /// @internal
-struct AAMaskCtx {
+struct alignas(16) AAMaskCtx {
   std::array<std::uint8_t, 2> pixels = {0, 0};
   std::uint32_t stride = 0;
   std::size_t shift = 0;
@@ -164,7 +164,7 @@ struct AAMaskCtx {
 };
 
 /// @internal
-struct MaskCtx {
+struct alignas(16) MaskCtx {
   const std::uint8_t* data = nullptr;
   std::uint32_t realWidth = 0;
 
@@ -179,14 +179,14 @@ struct MaskCtx {
 };
 
 /// @internal
-struct SamplerCtx {
+struct alignas(16) SamplerCtx {
   SpreadMode spreadMode = SpreadMode::Pad;
   float invWidth = 0.0f;
   float invHeight = 0.0f;
 };
 
 /// @internal
-struct UniformColorCtx {
+struct alignas(32) UniformColorCtx {
   float r = 0.0f;
   float g = 0.0f;
   float b = 0.0f;
@@ -209,7 +209,7 @@ struct GradientColor {
 };
 
 /// @internal
-struct EvenlySpaced2StopGradientCtx {
+struct alignas(32) EvenlySpaced2StopGradientCtx {
   GradientColor factor{};
   GradientColor bias{};
 };
@@ -217,7 +217,7 @@ struct EvenlySpaced2StopGradientCtx {
 /// @internal
 /// Fused context combining SeedShader + Transform + PadX1 + EvenlySpaced2StopGradient +
 /// optionally Premultiply into a single stage for 2-stop linear gradients.
-struct FusedLinearGradient2StopCtx {
+struct alignas(64) FusedLinearGradient2StopCtx {
   float sx = 0.0f;   ///< Transform x-row: t = sx * x + kx * y + tx
   float kx = 0.0f;
   float tx = 0.0f;
@@ -229,7 +229,7 @@ struct FusedLinearGradient2StopCtx {
 /// @internal
 /// Fused context for simple radial gradient (same center, startRadius=0, 2-stop, Pad mode).
 /// Combines SeedShader + Transform + XYToRadius + PadX1 + EvenlySpaced2StopGradient + Premultiply.
-struct FusedRadialGradient2StopCtx {
+struct alignas(64) FusedRadialGradient2StopCtx {
   float sx = 0.0f;   ///< Transform row 1: u = sx * x + kx * y + tx
   float kx = 0.0f;
   float tx = 0.0f;
@@ -244,7 +244,7 @@ struct FusedRadialGradient2StopCtx {
 /// @internal
 /// Fused context for pattern sampling (SeedShader+Transform+Gather/Bilinear).
 /// Stores pixel data pointer so lowp can access it without Pipeline::pixmapSrc.
-struct FusedBilinearPatternCtx {
+struct alignas(64) FusedBilinearPatternCtx {
   float sx = 0.0f;   ///< Transform row 1: u = sx * x + kx * y + tx
   float kx = 0.0f;
   float tx = 0.0f;
@@ -265,43 +265,48 @@ struct FusedBilinearPatternCtx {
 };
 
 /// @internal
-struct TwoPointConicalGradientCtx {
+struct alignas(64) TwoPointConicalGradientCtx {
   std::array<std::uint32_t, 8> mask = {};
   float p0 = 0.0f;
   float p1 = 0.0f;
 };
 
 /// @internal
-struct TileCtx {
+struct alignas(8) TileCtx {
   float scale = 0.0f;
   float invScale = 0.0f;
 };
 
 /// @internal
+/// Parameters of the stages, which live on the stack of the caller. The stages read them again for
+/// every batch or pixel, and a compiler may join neighbouring members into one load. Such a load is
+/// many times slower where it straddles two pages. So each group of parameters is aligned to its
+/// size, up to a cache line of 64 bytes, and the groups are in an order that needs little padding.
 struct Context {
-  float currentCoverage = 0.0f;
+  TileCtx limitX;
+  TileCtx limitY;
   SamplerCtx sampler;
   UniformColorCtx uniformColor;
+  alignas(32) Transform transform;
+  float currentCoverage = 0.0f;
   EvenlySpaced2StopGradientCtx evenlySpaced2StopGradient;
   FusedLinearGradient2StopCtx fusedLinearGradient2Stop;
   FusedRadialGradient2StopCtx fusedRadialGradient2Stop;
   FusedBilinearPatternCtx fusedBilinearPattern;
+  TwoPointConicalGradientCtx twoPointConicalGradient;
+
+  /// The begin and end of each vector lie in one cache line.
   struct GradientCtx {
-    std::size_t len = 0;
     std::vector<GradientColor> factors;
     std::vector<GradientColor> biases;
     std::vector<float> tValues;
+    std::size_t len = 0;
 
     void pushConstColor(GradientColor color) {
       factors.push_back(GradientColor{0.0f, 0.0f, 0.0f, 0.0f});
       biases.push_back(color);
     }
   } gradient;
-
-  TwoPointConicalGradientCtx twoPointConicalGradient;
-  TileCtx limitX;
-  TileCtx limitY;
-  Transform transform;
 };
 
 /// @internal

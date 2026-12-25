@@ -273,7 +273,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `PixmapRef::pixel` | `PixmapRef::pixel` | 🟢 | Line-by-line audited: checked index computation parity |
 | `PixmapRef::pixels` | `PixmapRef::pixels` | 🟢 | Line-by-line audited: immutable pixel reinterpret view |
 | `PixmapMut` APIs | `PixmapMut` APIs | 🟢 | Line-by-line audited: mutable borrowed view shape mapped for Rust parity |
-| `SubPixmapMut` struct | `SubPixmapMut` struct | 🟢 | Line-by-line audited: stride + data pointer scaffold mapped for pipeline integration |
+| `SubPixmapMut` struct | `SubPixmapMut` struct | 🟢 | Line-by-line audited: stride + data pointer scaffold mapped for pipeline integration. C++ additionally aligns the view (`MutableSubPixmapView`) and `PixmapView` to 32 bytes for the pipeline stages. Covered by `tiny_skia_pipeline_state_tests` |
 | `Pixmap::fill` | `Pixmap::fill` | 🟢 | Line-by-line audited: premultiply once and broadcast fill across full pixmap storage |
 | `Pixmap::take_demultiplied` | `Pixmap::takeDemultiplied` | 🟢 | Line-by-line audited: per-pixel demultiply conversion before ownership move-out |
 | `Pixmap::clone_rect` | `Pixmap::cloneRect` | 🟢 | Line-by-line audited: contained-rect check + row-wise copy into new pixmap |
