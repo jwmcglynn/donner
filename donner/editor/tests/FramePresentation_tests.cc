@@ -9,7 +9,9 @@
 namespace donner::editor {
 namespace {
 
+using testing::ElementsAre;
 using testing::Eq;
+using testing::IsEmpty;
 using testing::IsFalse;
 using testing::IsTrue;
 using testing::Ne;
@@ -22,6 +24,7 @@ constexpr std::string_view kRect =
 PresentationIdentity Identity(EditorApp& app, std::uint64_t captureId) {
   return PresentationIdentity{.captureId = captureId,
                               .documentGeneration = app.document().documentGeneration(),
+                              .documentRevision = app.document().document().handle()->revision(),
                               .version = app.document().currentFrameVersion(),
                               .geometryRevision = app.document().nonTransformRevision(),
                               .fontResourceRevision = app.document().fontResourceRevision()};
@@ -184,8 +187,8 @@ TEST(FramePresentationTest, DifferentCapturedSelectionCannotAnnotateTheRaster) {
   const auto frame = FramePresentation::Build(resources, input).frame;
   ASSERT_THAT(frame, Ne(nullptr));
   EXPECT_THAT(frame->hasSelectionGeometry(), IsFalse());
-  EXPECT_THAT(frame->chrome().paths, testing::IsEmpty());
-  EXPECT_THAT(frame->chrome().handleAnchorsDoc, testing::IsEmpty());
+  EXPECT_THAT(frame->chrome().paths, IsEmpty());
+  EXPECT_THAT(frame->chrome().handleAnchorsDoc, IsEmpty());
   EXPECT_THAT(frame->tiles(), SizeIs(1));
 }
 
@@ -225,6 +228,9 @@ TEST(FramePresentationTest,
   auto deselected = Input(app, tool, 2);
   deselected.selection.clear();
   deselected.desired.reset();
+  // The movement is still queued for the document, so the raster is not the final scene.
+  deselected.pendingDocumentMutations = app.document().hasPendingMutations();
+  ASSERT_THAT(deselected.pendingDocumentMutations, IsTrue());
   const auto retained = FramePresentation::Build(resources, deselected, nullptr, moved).frame;
   ASSERT_NE(retained, nullptr);
   EXPECT_TRUE(retained->chrome().paths.empty());
@@ -304,6 +310,376 @@ TEST(FramePresentationTest, ZoomOutRequiresCompatibleCompleteOverview) {
   const auto torn =
       FramePresentationTestAccess::resources(changed, {tile}, coverage, capture, {tile});
   EXPECT_EQ(FramePresentation::Build(torn, input).frame, nullptr);
+}
+
+/// Sharp tiles for the left upper quarter of a selected document, and an overview of all of it.
+class OverviewInfillTest : public testing::Test {
+protected:
+  void SetUp() override {
+    ASSERT_THAT(app_.loadFromString(kRect), IsTrue());
+    tool_.onMouseDown(app_, Vector2d(15.0, 15.0), MouseModifiers{});
+    capture_ = Capture(app_, 1);
+    entity_ = capture_->selection().front();
+    resources_ = Resources(capture_, capture_, 50.0);
+  }
+
+  /// Active tiles for the left upper \p activeSize of the document, and an overview of all of it.
+  /// The layer tiles hold the pose of their capture, \p activeMove and \p overviewMove to the
+  /// right.
+  std::shared_ptr<const GlTextureCache::PresentationResources> Resources(
+      const std::shared_ptr<const CapturedPresentation>& active,
+      const std::shared_ptr<const CapturedPresentation>& overview, double activeSize,
+      double activeMove = 0.0, double overviewMove = 0.0) const {
+    return FramePresentationTestAccess::resources(
+        active,
+        {Background("active", activeSize, static_cast<int>(activeSize)),
+         Layer("active layer", activeMove)},
+        {.activeTilesViewportBounded = true,
+         .overviewInfillAvailable = true,
+         .activeRasterDocumentRect = Box2d::FromXYWH(0, 0, activeSize, activeSize),
+         .overviewRasterDocumentRect = Box2d::FromXYWH(0, 0, 100, 100)},
+        overview, {Background("overview", 100.0, 25), Layer("overview layer", overviewMove)});
+  }
+
+  /// Where the frame draws the rectangle, once for each part of the pane that draws it.
+  static std::vector<double> RectPositions(const FramePresentation& frame) {
+    std::vector<double> positions;
+    for (const auto* tiles : {&frame.tiles(), &frame.overviewTiles()}) {
+      for (const auto& tile : *tiles) {
+        if (tile.kind == RenderResult::CompositedTile::Kind::Layer) {
+          positions.push_back(
+              tile.documentFromCachedDocument.transformPosition(tile.canvasOffsetDoc).x);
+        }
+      }
+    }
+    return positions;
+  }
+
+  static GlTextureCache::TileView Background(std::string id, double sizeDoc, int sizePx) {
+    GlTextureCache::TileView tile;
+    tile.texture = 1;
+    tile.id = std::move(id);
+    tile.bitmapDimsDoc = Vector2d(sizeDoc, sizeDoc);
+    tile.bitmapDimsPx = Vector2i(sizePx, sizePx);
+    return tile;
+  }
+
+  GlTextureCache::TileView Layer(std::string id, double move) const {
+    GlTextureCache::TileView tile = RectTile(entity_, 10, move);
+    tile.id = std::move(id);
+    return tile;
+  }
+
+  /// A pane of 50 by 50 pixels at 100%, with \p center of the document in its middle.
+  FramePresentationInput InputAt(const Vector2d& center) {
+    auto input = Input(app_, tool_, nextFrameId_++);
+    input.desired.reset();
+    input.viewport.zoom = 1.0;
+    input.viewport.paneSize = Vector2d(50, 50);
+    input.viewport.panDocPoint = center;
+    input.viewport.panScreenPoint = Vector2d(25, 25);
+    input.paneClipRect = Box2d::FromXYWH(0, 0, 50, 50);
+    return input;
+  }
+
+  static std::vector<std::string> Ids(const std::vector<GlTextureCache::TileView>& tiles) {
+    std::vector<std::string> ids;
+    for (const auto& tile : tiles) {
+      ids.push_back(tile.id);
+    }
+    return ids;
+  }
+
+  EditorApp app_;
+  SelectTool tool_;
+  std::shared_ptr<const CapturedPresentation> capture_;
+  std::shared_ptr<const GlTextureCache::PresentationResources> resources_;
+  Entity entity_ = entt::null;
+  std::uint64_t nextFrameId_ = 1;
+};
+
+TEST_F(OverviewInfillTest, FillsOnlyWhatTheActiveTilesLeaveUncovered) {
+  const auto covered = FramePresentation::Build(resources_, InputAt(Vector2d(25, 25))).frame;
+  ASSERT_THAT(covered, testing::NotNull());
+  EXPECT_THAT(Ids(covered->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(covered->overviewTiles()), IsEmpty());
+
+  // The document moves five pixels to the left, and the active tiles leave a strip on the right.
+  const auto input = InputAt(Vector2d(30, 25));
+  const auto panned = FramePresentation::Build(resources_, input, nullptr, covered).frame;
+  ASSERT_THAT(panned, testing::NotNull());
+  EXPECT_THAT(Ids(panned->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(panned->overviewTiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(panned->usesOverviewRaster(), IsFalse());
+  EXPECT_THAT(panned->rasterDocumentRect(), Eq(Box2d::FromXYWH(0, 0, 50, 50)));
+  EXPECT_THAT(FramePresentation::CaptureForFrame(resources_, input), Eq(resources_->capture()));
+}
+
+TEST_F(OverviewInfillTest, OverviewAloneIsShownWhereNoActiveTileReaches) {
+  const auto frame = FramePresentation::Build(resources_, InputAt(Vector2d(75, 75))).frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), IsEmpty());
+  EXPECT_THAT(frame->usesOverviewRaster(), IsTrue());
+}
+
+TEST_F(OverviewInfillTest, MovedObjectsAreShownFromTheOverviewAlone) {
+  // The active layer has no pixels from outside its raster, so moving it would open a gap.
+  auto dragged = InputAt(Vector2d(30, 25));
+  tool_.onMouseMove(app_, Vector2d(35, 15), true);
+  dragged.desired = tool_.activeDragPreview();
+  const auto frame = FramePresentation::Build(resources_, dragged).frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(frame->followsPointer(), IsTrue());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), IsEmpty());
+
+  // The pose stays displayed until a raster holds it, also without a pointer that moves it.
+  auto held = InputAt(Vector2d(30, 25));
+  held.pendingDocumentMutations = true;
+  EXPECT_THAT(FramePresentation::CaptureForFrame(resources_, held, frame.get()),
+              Eq(resources_->overviewCapture()));
+  const auto retained = FramePresentation::Build(resources_, held, nullptr, frame).frame;
+  ASSERT_THAT(retained, testing::NotNull());
+  EXPECT_THAT(retained->overrides(), SizeIs(1));
+  EXPECT_THAT(Ids(retained->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(retained->overviewTiles()), IsEmpty());
+}
+
+TEST_F(OverviewInfillTest, EveryFrameOfADragShowsTheWholePaneAtOnePose) {
+  const Vector2d center(30, 25);
+  std::shared_ptr<const FramePresentation> shown;
+  const auto show = [&](const auto& resources, const FramePresentationInput& input) {
+    const auto outcome = FramePresentation::Build(resources, input, nullptr, shown);
+    if (outcome.frame != nullptr) {
+      shown = outcome.frame;  // The editor keeps the last frame when it gets no new one.
+    }
+    return outcome.failure;
+  };
+  const auto dragTo = [&](double x) {
+    tool_.onMouseMove(app_, Vector2d(x, 15), true);
+    auto input = InputAt(center);
+    input.desired = tool_.activeDragPreview();
+    return input;
+  };
+
+  // At rest, both parts draw the rectangle where it was captured.
+  ASSERT_THAT(show(resources_, InputAt(center)), Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(10.0, 10.0));
+
+  // The drag starts and goes on: the overview alone, at the pose of the pointer.
+  ASSERT_THAT(show(resources_, dragTo(25)), Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(20.0));
+  ASSERT_THAT(show(resources_, dragTo(30)), Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(25.0));
+
+  // The missing part arrives during the drag: the active tiles alone, at the next pose.
+  const auto complete = Resources(capture_, capture_, 100.0);
+  ASSERT_THAT(show(complete, dragTo(35)), Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(shown->overviewTiles()), IsEmpty());
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(30.0));
+
+  // The pointer is released and the document takes the pose, but the raster is still the old one.
+  tool_.onMouseUp(app_, Vector2d(35, 15));
+  ASSERT_THAT(app_.flushFrame(), IsTrue());
+  ASSERT_THAT(show(resources_, InputAt(center)), Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(30.0));
+
+  // New active tiles beside the overview of the old pose are refused, and the last frame stays.
+  const auto released = Capture(app_, 2);
+  const auto before = shown;
+  EXPECT_THAT(show(Resources(released, capture_, 50.0, 20.0), InputAt(center)),
+              Eq(FramePresentationFailure::MissingOverview));
+  EXPECT_THAT(shown, Eq(before));
+
+  // With the overview of the new pose, both parts draw the rectangle there.
+  ASSERT_THAT(show(Resources(released, released, 50.0, 20.0, 20.0), InputAt(center)),
+              Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(shown->overviewTiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(30.0, 30.0));
+
+  // The last part arrives, and the overview goes.
+  ASSERT_THAT(show(Resources(released, released, 100.0, 20.0, 20.0), InputAt(center)),
+              Eq(FramePresentationFailure::None));
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(shown->overviewTiles()), IsEmpty());
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(30.0));
+}
+
+TEST_F(OverviewInfillTest, RasterOfTheReleasedPoseIsSplitWhileAnotherEditWaits) {
+  // A drag is released, and the frame holds its pose over the raster from before.
+  auto dragged = InputAt(Vector2d(30, 25));
+  tool_.onMouseMove(app_, Vector2d(35, 15), true);
+  dragged.desired = tool_.activeDragPreview();
+  const auto moved = FramePresentation::Build(resources_, dragged).frame;
+  ASSERT_THAT(moved, testing::NotNull());
+  tool_.onMouseUp(app_, Vector2d(35, 15));
+  ASSERT_THAT(app_.flushFrame(), IsTrue());
+  const auto held =
+      FramePresentation::Build(resources_, InputAt(Vector2d(30, 25)), nullptr, moved).frame;
+  ASSERT_THAT(held, testing::NotNull());
+  ASSERT_THAT(held->overrides(), SizeIs(1));
+
+  // The raster of that pose arrives after the next edit of the same object was made.
+  const auto released = Capture(app_, 2);
+  const auto rasters = Resources(released, released, 50.0, 20.0, 20.0);
+  const auto rect = app_.document().document().querySelector("#rect");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  app_.document().applyMutation(
+      EditorCommand::SetTransformCommand(*rect, Transform2d::Translate(40, 0)));
+  const auto expectSplitAtReleasedPose = [&](const FramePresentationInput& input) {
+    const auto frame = FramePresentation::Build(rasters, input, nullptr, held).frame;
+    ASSERT_THAT(frame, testing::NotNull());
+    EXPECT_THAT(Ids(frame->tiles()), ElementsAre("active", "active layer"));
+    EXPECT_THAT(Ids(frame->overviewTiles()), ElementsAre("overview", "overview layer"));
+    EXPECT_THAT(RectPositions(*frame), ElementsAre(30.0, 30.0));
+  };
+  auto queued = InputAt(Vector2d(30, 25));
+  queued.pendingDocumentMutations = app_.document().hasPendingMutations();
+  ASSERT_THAT(queued.pendingDocumentMutations, IsTrue());
+  {
+    SCOPED_TRACE("the edit is queued");
+    expectSplitAtReleasedPose(queued);
+  }
+
+  ASSERT_THAT(app_.flushFrame(), IsTrue());
+  const auto applied = InputAt(Vector2d(30, 25));
+  ASSERT_THAT(applied.documentIdentity.documentRevision, Ne(released->identity().documentRevision));
+  {
+    SCOPED_TRACE("the edit is applied");
+    expectSplitAtReleasedPose(applied);
+  }
+}
+
+TEST_F(OverviewInfillTest, OnlyAMovementHidesTheActiveTiles) {
+  std::shared_ptr<const FramePresentation> shown;
+  const auto show = [&] {
+    auto input = InputAt(Vector2d(30, 25));
+    input.desired = tool_.activeDragPreview();
+    ASSERT_THAT(input.desired.has_value(), IsTrue());
+    shown = FramePresentation::Build(resources_, input, nullptr, shown).frame;
+    ASSERT_THAT(shown, testing::NotNull());
+  };
+
+  // The button is pressed, and nothing has moved yet.
+  ASSERT_NO_FATAL_FAILURE(show());
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(shown->overviewTiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(10.0, 10.0));
+
+  // The first movement.
+  tool_.onMouseMove(app_, Vector2d(35, 15), true);
+  ASSERT_NO_FATAL_FAILURE(show());
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(shown->overviewTiles()), IsEmpty());
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(30.0));
+
+  // Back to the exact start. The first frame still replaces the pose of the one before.
+  tool_.onMouseMove(app_, Vector2d(15, 15), true);
+  ASSERT_NO_FATAL_FAILURE(show());
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(10.0));
+  ASSERT_NO_FATAL_FAILURE(show());
+  EXPECT_THAT(Ids(shown->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(shown->overviewTiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*shown), ElementsAre(10.0, 10.0));
+}
+
+TEST_F(OverviewInfillTest, RasterOfTheFinalPoseIsSplitWhileTheReleaseSettles) {
+  auto dragged = InputAt(Vector2d(30, 25));
+  tool_.onMouseMove(app_, Vector2d(35, 15), true);
+  dragged.desired = tool_.activeDragPreview();
+  const auto moved = FramePresentation::Build(resources_, dragged).frame;
+  ASSERT_THAT(moved, testing::NotNull());
+  tool_.onMouseUp(app_, Vector2d(35, 15));
+  ASSERT_THAT(app_.flushFrame(), IsTrue());
+
+  // The released pose is still requested when the raster of it arrives.
+  const auto released = Capture(app_, 2);
+  auto settling = InputAt(Vector2d(30, 25));
+  settling.desired = dragged.desired;
+  const auto frame = FramePresentation::Build(Resources(released, released, 50.0, 20.0, 20.0),
+                                              settling, nullptr, moved)
+                         .frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(RectPositions(*frame), ElementsAre(30.0, 30.0));
+}
+
+TEST_F(OverviewInfillTest, ObjectThatTheRasterDoesNotKnowCountsAsMoved) {
+  const auto unselected =
+      CapturedPresentation::Capture(app_.document().document(), Identity(app_, 2), {});
+  ASSERT_THAT(unselected->pose(entity_), Eq(std::nullopt));
+  auto pressed = InputAt(Vector2d(30, 25));
+  pressed.desired = tool_.activeDragPreview();
+  ASSERT_THAT(pressed.desired.has_value(), IsTrue());
+  const auto frame =
+      FramePresentation::Build(Resources(unselected, unselected, 50.0), pressed).frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), IsEmpty());
+}
+
+TEST_F(OverviewInfillTest, OneMovedObjectOfSeveralHidesTheActiveTiles) {
+  EditorApp app;
+  ASSERT_THAT(
+      app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    <rect id="rect" x="10" y="10" width="20" height="20"/>
+    <rect id="peer" x="20" y="10" width="20" height="20"/>
+  </svg>)"),
+      IsTrue());
+  app.setSelection(std::vector<svg::SVGElement>{*app.document().document().querySelector("#rect"),
+                                                *app.document().document().querySelector("#peer")});
+  const auto capture = Capture(app, 1);
+  ASSERT_THAT(capture->poses(), SizeIs(2));
+  const auto layers = [&](const std::string& id) {
+    std::vector<GlTextureCache::TileView> tiles;
+    for (const auto& pose : capture->poses()) {
+      tiles.push_back(RectTile(pose.entity, tiles.empty() ? 10 : 20, 0));
+      tiles.back().id = id;
+    }
+    return tiles;
+  };
+  const auto resources = FramePresentationTestAccess::resources(
+      capture, layers("active"),
+      {.activeTilesViewportBounded = true,
+       .activeRasterDocumentRect = Box2d::FromXYWH(0, 0, 50, 50)},
+      capture, layers("overview"));
+
+  auto input = InputAt(Vector2d(30, 25));
+  input.documentIdentity = Identity(app, 0);
+  input.selection = capture->selection();
+  input.desired = SelectTool::ActiveDragPreview{.entity = capture->poses().front().entity,
+                                                .contentIdentity = capture->identity(),
+                                                .poses = capture->poses(),
+                                                .startPoses = capture->poses()};
+  const auto resting = FramePresentation::Build(resources, input).frame;
+  ASSERT_THAT(resting, testing::NotNull());
+  EXPECT_THAT(Ids(resting->tiles()), ElementsAre("active", "active"));
+
+  auto& last = input.desired->poses.back();
+  last.documentFromElement = last.documentFromElement * Transform2d::Translate(5, 0);
+  const auto moved = FramePresentation::Build(resources, input).frame;
+  ASSERT_THAT(moved, testing::NotNull());
+  EXPECT_THAT(Ids(moved->tiles()), ElementsAre("overview", "overview"));
+  EXPECT_THAT(Ids(moved->overviewTiles()), IsEmpty());
+  EXPECT_THAT(RectPositions(*moved), ElementsAre(10.0, 25.0));
+}
+
+TEST_F(OverviewInfillTest, HiddenLayersAreLeftOutOfBothParts) {
+  auto input = InputAt(Vector2d(30, 25));
+  input.suppressedLayerEntity = entity_;
+  const auto frame = FramePresentation::Build(resources_, input).frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("active"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), ElementsAre("overview"));
 }
 
 TEST(FramePresentationTest, CompleteActiveRasterNeverSamplesStaleOverviewAfterPanOrZoomOut) {
@@ -957,7 +1333,7 @@ TEST(FramePresentationTest, CurrentCommittedCaptureReplacesAnOlderDisplayedOverr
   const auto adopted = FramePresentation::Build(replacement, input, nullptr, held).frame;
   ASSERT_NE(adopted, nullptr);
   ExpectRectAt(*adopted, 60);
-  EXPECT_THAT(adopted->overrides(), testing::IsEmpty());
+  EXPECT_THAT(adopted->overrides(), IsEmpty());
 }
 
 TEST(FramePresentationTest, FractionalCoverageKeepsCompleteOwnedFamilyUntilPairedReplacement) {
@@ -1056,7 +1432,7 @@ TEST(FramePresentationTest, BuildCannotRewindCommittedPoseWhenPreviousOverridesA
           FramePresentationTestAccess::resources(current, {RectTile(entity, 30, 0)}), input)
           .frame;
   ASSERT_THAT(previous, Ne(nullptr));
-  ASSERT_THAT(previous->overrides(), testing::IsEmpty());
+  ASSERT_THAT(previous->overrides(), IsEmpty());
   ExpectRectAt(*previous, 30);
   input.frameId = 2;
   const auto rejected = FramePresentation::Build(

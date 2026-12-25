@@ -354,33 +354,85 @@ bool CompatibleOverview(const GlTextureCache::PresentationResources& resources) 
   return active->identity().sameScene(overview->identity());
 }
 
-std::optional<bool> ChooseOverview(
+/// The raster families a frame draws.
+enum class RasterChoice {
+  Active,                //!< The active tiles cover the pane.
+  ActiveBesideOverview,  //!< The active tiles, and the overview where they do not reach.
+  Overview,              //!< The overview alone.
+};
+
+bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
+                             const FramePresentationInput& input) {
+  return capture.identity().sameScene(input.documentIdentity) && !input.pendingDocumentMutations &&
+         !input.desired;
+}
+
+/// Whether a pose that the frame may show differs from the one in the raster. An object that the
+/// raster does not know counts as different. The active tiles hold no pixels from outside their
+/// raster, so only the whole overview can move an object without a gap.
+bool MayMoveObjects(const CapturedPresentation& capture, const FramePresentationInput& input,
+                    const FramePresentation* previous) {
+  if (input.livePathReplacement != nullptr) {
+    return true;
+  }
+  const auto differs = [&](const PresentationPose& shown) {
+    const auto source = capture.pose(shown.entity);
+    return !source.has_value() ||
+           !SamePresentationTransform(source->documentFromElement, shown.documentFromElement);
+  };
+  if (input.desired.has_value() && std::ranges::any_of(input.desired->poses, differs)) {
+    return true;
+  }
+  // The poses that Build would keep from the previous frame.
+  return previous != nullptr && !IsCurrentCommittedFrame(capture, input) &&
+         capture.identity().sameContent(previous->identity()) &&
+         std::ranges::any_of(previous->overrides(), [&](const PresentationPose& held) {
+           return !capture.absent(held.entity) && differs(held);
+         });
+}
+
+bool ActiveRasterReachesPane(const PresentationCoverageDiagnostics& coverage,
+                             const FramePresentationInput& input) {
+  const auto visibleClip =
+      PresentedImageClipRect(input.paneClipRect, input.viewport.imageScreenRect());
+  return visibleClip.has_value() &&
+         IntersectFrameBoxes(coverage.activeRasterDocumentRect,
+                             input.viewport.screenToDocument(*visibleClip))
+             .has_value();
+}
+
+std::optional<RasterChoice> ChooseRaster(
     const std::shared_ptr<const GlTextureCache::PresentationResources>& resources,
-    const FramePresentationInput& input) {
+    const FramePresentationInput& input, const FramePresentation* previous) {
   const bool needsOverview = !resources->hasActiveTileSet() ||
                              !FramePresentation::ActiveRasterCoversPane(
                                  resources->coverage(), input.viewport, input.paneClipRect);
-  const bool compatibleOverview = CompatibleOverview(*resources);
-  if (needsOverview && !compatibleOverview &&
-      (resources->hasActiveTileSet() || !resources->overviewTiles().empty())) {
-    return std::nullopt;
+  if (!needsOverview) {
+    return RasterChoice::Active;
   }
-  const bool useOverview = needsOverview && compatibleOverview;
-  return useOverview;
+  if (!CompatibleOverview(*resources)) {
+    return resources->hasActiveTileSet() || !resources->overviewTiles().empty()
+               ? std::nullopt
+               : std::optional<RasterChoice>(RasterChoice::Active);
+  }
+  return resources->hasActiveTileSet() && ActiveRasterReachesPane(resources->coverage(), input) &&
+                 !MayMoveObjects(*resources->capture(), input, previous)
+             ? RasterChoice::ActiveBesideOverview
+             : RasterChoice::Overview;
 }
 }  // namespace
 
 std::shared_ptr<const CapturedPresentation> FramePresentation::CaptureForFrame(
     const std::shared_ptr<const GlTextureCache::PresentationResources>& resources,
-    const FramePresentationInput& input) {
+    const FramePresentationInput& input, const FramePresentation* previous) {
   if (resources == nullptr || resources->capture() == nullptr || !ValidFrameInput(input)) {
     return nullptr;
   }
-  const auto useOverview = ChooseOverview(resources, input);
-  if (!useOverview.has_value()) {
+  const auto choice = ChooseRaster(resources, input, previous);
+  if (!choice.has_value()) {
     return nullptr;
   }
-  return *useOverview ? resources->overviewCapture() : resources->capture();
+  return *choice == RasterChoice::Overview ? resources->overviewCapture() : resources->capture();
 }
 
 namespace {
@@ -403,11 +455,6 @@ std::shared_ptr<const CapturedPresentation> SelectionCaptureForRaster(
              ? std::move(selection)
              : raster;
 }
-bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
-                             const FramePresentationInput& input) {
-  return capture.identity().sameScene(input.documentIdentity) && !input.pendingDocumentMutations &&
-         !input.desired;
-}
 FramePresentationBuildResult FinishFrameResult(std::shared_ptr<const FramePresentation> frame,
                                                const FramePresentationInput& input) {
   const auto failure = input.detail != SelectionChromeDetail::Hidden && !input.selection.empty() &&
@@ -427,11 +474,12 @@ FramePresentationBuildResult FramePresentation::Build(
   if (validation != FramePresentationFailure::None) {
     return {.failure = validation};
   }
-  const auto useOverview = ChooseOverview(resources, input);
-  if (!useOverview.has_value()) {
+  const auto choice = ChooseRaster(resources, input, previous.get());
+  if (!choice.has_value()) {
     return {.failure = FramePresentationFailure::MissingOverview};
   }
-  const auto rasterCapture = *useOverview ? resources->overviewCapture() : resources->capture();
+  const bool useOverview = *choice == RasterChoice::Overview;
+  const auto rasterCapture = useOverview ? resources->overviewCapture() : resources->capture();
   if (CaptureWouldRewind(*rasterCapture, previous.get())) {
     return {.failure = FramePresentationFailure::IncompatiblePose};
   }
@@ -440,7 +488,7 @@ FramePresentationBuildResult FramePresentation::Build(
   frame->resources_ = std::move(resources);
   frame->rasterCapture_ = rasterCapture;
   frame->selectionCapture_ = std::move(selectionCapture);
-  frame->initialize(input, *useOverview);
+  frame->initialize(input, useOverview, *choice == RasterChoice::ActiveBesideOverview);
   const bool currentCommitted = IsCurrentCommittedFrame(*rasterCapture, input);
   if (!frame->retainDisplayedPoses(currentCommitted ? nullptr : previous.get())) {
     return {.failure = FramePresentationFailure::IncompatiblePose};
@@ -458,7 +506,8 @@ FramePresentationBuildResult FramePresentation::Build(
   return FinishFrameResult(std::move(frame), input);
 }
 
-void FramePresentation::initialize(const FramePresentationInput& input, bool useOverview) {
+void FramePresentation::initialize(const FramePresentationInput& input, bool useOverview,
+                                   bool overviewBeside) {
   identity_ = rasterCapture_->identity();
   frameId_ = input.frameId;
   inputIdentity_ = input.inputIdentity;
@@ -469,6 +518,9 @@ void FramePresentation::initialize(const FramePresentationInput& input, bool use
   chromeEnabled_ = input.includeChrome;
   useOverview_ = useOverview;
   tiles_ = useOverview ? resources_->overviewTiles() : resources_->tiles();
+  if (overviewBeside) {
+    overviewTiles_ = resources_->overviewTiles();
+  }
 }
 
 bool FramePresentation::retainDisplayedPoses(const FramePresentation* previous) {
@@ -568,16 +620,21 @@ void FramePresentation::resolveTiles(const FramePresentationInput& input) {
            SamePresentationTransform(source->documentFromElement, pose.documentFromElement);
   });
   PlaceTiles(tiles_, *rasterCapture_, overrides_);
+  if (!overviewTiles_.empty()) {
+    PlaceTiles(overviewTiles_, *resources_->overviewCapture(), overrides_);
+  }
   for (auto& tile : tiles_) {
     tile.isDragTarget =
         input.desired.has_value() && ContainsSelection(input.selection, tile.layerEntity);
   }
-  std::erase_if(tiles_, [&](const auto& tile) {
+  const auto suppressed = [&](const auto& tile) {
     return tile.layerEntity != entt::null &&
            (tile.layerEntity == input.suppressedLayerEntity ||
             (input.suppressSelectionPixels &&
              ContainsSelection(input.selection, tile.layerEntity)));
-  });
+  };
+  std::erase_if(tiles_, suppressed);
+  std::erase_if(overviewTiles_, suppressed);
 }
 
 bool FramePresentation::finishChrome(const FramePresentationInput& input,

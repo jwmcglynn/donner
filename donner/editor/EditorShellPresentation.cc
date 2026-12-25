@@ -8,7 +8,6 @@
 #include <cmath>
 #include <optional>
 #include <utility>
-#include <vector>
 
 #include "donner/editor/RenderPanePresenter.h"
 #include "donner/editor/TracyWrapper.h"
@@ -41,25 +40,48 @@ PresentedFrameTileGeometry PresentedGeometryFromTileView(const GlTextureCache::T
 
 namespace {
 
-Box2d PresentedTileQuadBounds(const PresentedTileQuad& tileQuad) {
-  Box2d bounds = Box2d::CreateEmpty(tileQuad.topLeft);
-  bounds.addPoint(tileQuad.topRight);
-  bounds.addPoint(tileQuad.bottomRight);
-  bounds.addPoint(tileQuad.bottomLeft);
-  return bounds;
-}
-
-/// The smallest box on whole pixels that holds \p box. The checkerboard rounds the same way, so a
-/// clip rounded like this lets none of it show through at the edges.
-Box2d RoundOutward(const Box2d& box) {
-  return Box2d(Vector2d(std::floor(box.topLeft.x), std::floor(box.topLeft.y)),
-               Vector2d(std::ceil(box.bottomRight.x), std::ceil(box.bottomRight.y)));
-}
-
 Box2d FramebufferClipFromScreenBox(const Box2d& screenBox,
                                    const Vector2d& framebufferFromLogicalScale) {
-  return RoundOutward(Box2d(screenBox.topLeft * framebufferFromLogicalScale,
-                            screenBox.bottomRight * framebufferFromLogicalScale));
+  return RoundOutwardToWholePixels(Box2d(screenBox.topLeft * framebufferFromLogicalScale,
+                                         screenBox.bottomRight * framebufferFromLogicalScale));
+}
+
+/// Push a clip in framebuffer pixels. A clip is composed with the current transform, and drawing a
+/// tile leaves its texture transform active, so the transform is reset first.
+void PushFramebufferClip(svg::RendererGeode& renderer, const Box2d& clipRect) {
+  svg::ResolvedClip clip;
+  clip.clipRect = clipRect;
+  renderer.setTransform(Transform2d());
+  renderer.pushClip(clip);
+}
+
+/// Draw the overview tiles of \p frame beside its active raster.
+/// @param drawTile Draws one tile and returns whether it did.
+/// @param cost Receives the number of overview tiles drawn and the time taken.
+/// @return The clip that is left for the active tiles.
+template <typename DrawTile>
+Box2d DrawOverviewBesideActiveTiles(svg::RendererGeode& renderer, const FramePresentation& frame,
+                                    const Box2d& framebufferClipRect,
+                                    const Transform2d& framebufferFromDocument,
+                                    const DrawTile& drawTile,
+                                    FrameCostBreakdown::DirectPresentation& cost) {
+  if (frame.overviewTiles().empty()) {
+    return framebufferClipRect;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const PresentedOverviewSplit split = SplitClipForOverview(
+      framebufferClipRect, framebufferFromDocument.transformBox(frame.rasterDocumentRect()));
+  for (const Box2d& overviewClipRect : split.overviewClips) {
+    PushFramebufferClip(renderer, overviewClipRect);
+    for (const GlTextureCache::TileView& tile : frame.overviewTiles()) {
+      if (drawTile(tile)) {
+        ++cost.overviewTileDrawCount;
+      }
+    }
+    renderer.popClip();
+  }
+  cost.overviewTilesMs = ElapsedMs(start);
+  return split.activeClip;
 }
 
 }  // namespace
@@ -71,8 +93,6 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     return {};
   }
   const auto& imageClipRect = *frame.documentClipRect();
-  const auto& tiles = frame.tiles();
-  const auto& overviewTiles = frame.overviewTiles();
 
   FrameCostBreakdown::DirectPresentation cost;
   const auto totalStart = std::chrono::steady_clock::now();
@@ -94,11 +114,6 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
   renderer.setTargetTexture(target.texture);
   renderer.setPreserveTargetOnBeginFrame(true);
   renderer.beginFrame(renderViewport);
-
-  svg::ResolvedClip clip;
-  clip.clipRect = FramebufferClipFromScreenBox(imageClipRect, target.framebufferFromLogicalScale);
-  renderer.pushClip(clip);
-  renderer.setTransform(Transform2d());
 
   const Transform2d framebufferFromDocument =
       frame.framebufferFromDocument(target.framebufferFromLogicalScale);
@@ -138,42 +153,12 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
     return true;
   };
 
-  if (!overviewTiles.empty()) {
-    const auto overviewStart = std::chrono::steady_clock::now();
-    std::vector<Box2d> activeTileBounds;
-    activeTileBounds.reserve(tiles.size());
-    for (const GlTextureCache::TileView& tile : tiles) {
-      const std::optional<PresentedTileQuad> tileQuad = computeTileQuad(tile);
-      if (tileQuad.has_value()) {
-        activeTileBounds.push_back(PresentedTileQuadBounds(*tileQuad));
-      }
-    }
-
-    const std::vector<Box2d> overviewClipRects =
-        SubtractPresentedTileBoundsFromClip(framebufferClipRect, activeTileBounds);
-    for (const Box2d& overviewClipRect : overviewClipRects) {
-      svg::ResolvedClip overviewClip;
-      overviewClip.clipRect = overviewClipRect;
-      // pushClip composes the rect with the CURRENT transform, and drawTile
-      // leaves the previous tile's texture transform active - reset to
-      // identity so every subtract-rect scissors in framebuffer pixels.
-      // Without this only the first rect clips correctly and the remaining
-      // overview infill regions show checkerboard (high-zoom zoom/pan
-      // clipping).
-      renderer.setTransform(Transform2d());
-      renderer.pushClip(overviewClip);
-      for (const GlTextureCache::TileView& tile : overviewTiles) {
-        if (drawTile(tile)) {
-          ++cost.overviewTileDrawCount;
-        }
-      }
-      renderer.popClip();
-    }
-    cost.overviewTilesMs = ElapsedMs(overviewStart);
-  }
+  const Box2d activeClipRect = DrawOverviewBesideActiveTiles(
+      renderer, frame, framebufferClipRect, framebufferFromDocument, drawTile, cost);
   const auto activeTilesStart = std::chrono::steady_clock::now();
+  PushFramebufferClip(renderer, activeClipRect);
   bool replacementPaintDrawn = false;
-  for (const GlTextureCache::TileView& tile : tiles) {
+  for (const GlTextureCache::TileView& tile : frame.tiles()) {
     if (frame.replacementPaint().has_value() &&
         tile.layerEntity == frame.replacementPaint()->livePathPreview->entity) {
       if (!replacementPaintDrawn) {

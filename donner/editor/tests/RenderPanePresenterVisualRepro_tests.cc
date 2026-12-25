@@ -1,5 +1,6 @@
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -200,16 +202,17 @@ svg::RendererBitmap CapturePresenterFrame(
     std::optional<SelectTool::ActiveDragPreview> activePreview = std::nullopt,
     std::optional<SelectTool::ActiveDragPreview> displayedPreview = std::nullopt,
     bool documentPresentedDirectly = false, bool compositorTileOverlay = false,
-    std::optional<double> liveZoomAheadOfPresentation = std::nullopt) {
+    std::optional<double> liveZoomAheadOfPresentation = std::nullopt,
+    const Vector2d& pan = Vector2d::Zero()) {
   ViewportState viewport;
   viewport.paneOrigin = Vector2d(0.0, 0.0);
   viewport.paneSize = Vector2d(kLogicalWidth, kLogicalHeight);
   viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, static_cast<double>(kLogicalWidth),
                                              static_cast<double>(kLogicalHeight));
-  viewport.devicePixelRatio = 1.0;
+  viewport.devicePixelRatio = window->contentScale().x;
   viewport.zoom = 1.0;
   viewport.panDocPoint = Vector2d(0.0, 0.0);
-  viewport.panScreenPoint = Vector2d(0.0, 0.0);
+  viewport.panScreenPoint = pan;
 
   FrameHistory frameHistory;
   frameHistory.push(1000.0f / 60.0f);
@@ -1034,6 +1037,104 @@ TEST(RenderPanePresenterVisualReproTest, OverviewInfillDoesNotBleedThroughOldDra
       << "Overview infill must not redraw stale drag-target pixels at the old background "
          "position while the active tile is presented at the live drag position.";
 }
+
+/// The presented picture of an active tile in \p activeRect and an overview of the whole document.
+svg::RendererBitmap CaptureActiveBesideOverview(gui::EditorWindow* window, const Box2d& activeRect,
+                                                std::uint8_t alpha, const Vector2d& pan) {
+  RenderResult::CompositedPreview overview;
+  overview.tiles.push_back(MakeTile("overview", RenderResult::CompositedTile::Kind::Segment,
+                                    entt::null, Vector2d::Zero(),
+                                    Vector2d(kLogicalWidth, kLogicalHeight), {224, 67, 57, alpha},
+                                    /*isDragTarget=*/false));
+  RenderResult::CompositedPreview active;
+  active.tiles.push_back(MakeTile("active", RenderResult::CompositedTile::Kind::Segment, entt::null,
+                                  activeRect.topLeft, activeRect.size(), {33, 150, 243, alpha},
+                                  /*isDragTarget=*/false));
+  EditorRasterViewport activeRaster = RasterViewportForTest(/*viewportBounded=*/true);
+  activeRaster.documentRect = activeRect;
+  activeRaster.outputSizePx = active.tiles.front().bitmapDimsPx;
+
+  GlTextureCache textures(PresentationDevice(*window));
+  textures.initialize();
+  textures.uploadCompositedOverview(overview, RasterViewportForTest(/*viewportBounded=*/false));
+  textures.uploadComposited(active, activeRaster);
+  return CapturePresenterFrame(window, &textures, entt::null, std::nullopt, std::nullopt,
+                               /*documentPresentedDirectly=*/false,
+                               /*compositorTileOverlay=*/false,
+                               /*liveZoomAheadOfPresentation=*/std::nullopt, pan);
+}
+
+/// Opacity of the tiles, content scale of the window, and pan in logical pixels. Every pan puts the
+/// four edges of the active tile between pixels.
+struct OverviewSeamCase {
+  std::uint8_t alpha;
+  double scale;
+  Vector2d pan;
+
+  friend std::ostream& operator<<(std::ostream& os, const OverviewSeamCase& value) {
+    return os << "alpha " << int{value.alpha} << ", scale " << value.scale << ", pan " << value.pan;
+  }
+};
+
+class OverviewSeamTest : public testing::TestWithParam<OverviewSeamCase> {};
+
+TEST_P(OverviewSeamTest, OverviewFillsUpToTheActiveTile) {
+  const auto& [alpha, scale, pan] = GetParam();
+  gui::EditorWindow window(gui::EditorWindowOptions{
+      .title = "Overview Beside Active Tile",
+      .initialWidth = kLogicalWidth,
+      .initialHeight = kLogicalHeight,
+      .visible = false,
+      .offscreen = true,
+      .offscreenContentScale = scale,
+      .clearColor = {0.08f, 0.09f, 0.10f, 1.0f},
+      .enableFramebufferReadback = true,
+  });
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+
+  const Box2d activeRect = Box2d::FromXYWH(40.0, 30.0, 160.0, 110.0);
+  // Outside the pane on the right, so that this picture shows the overview alone.
+  const Box2d unseenRect = Box2d::FromXYWH(kLogicalWidth, 0.0, 10.0, 10.0);
+  const svg::RendererBitmap activeOnly = CaptureActiveBesideOverview(
+      &window, Box2d::FromXYWH(0.0, 0.0, kLogicalWidth, kLogicalHeight), alpha, pan);
+  const svg::RendererBitmap overviewOnly =
+      CaptureActiveBesideOverview(&window, unseenRect, alpha, pan);
+  const svg::RendererBitmap both = CaptureActiveBesideOverview(&window, activeRect, alpha, pan);
+  ASSERT_THAT(both.dimensions, Eq(Vector2i(static_cast<int>(kLogicalWidth * scale),
+                                           static_cast<int>(kLogicalHeight * scale))));
+  ASSERT_THAT(activeOnly.dimensions, Eq(both.dimensions));
+  ASSERT_THAT(overviewOnly.dimensions, Eq(both.dimensions));
+  ASSERT_THAT(activeOnly.rowBytes, Eq(overviewOnly.rowBytes));
+  ASSERT_THAT(PixelAtLogical(activeOnly, 100, 80),
+              testing::Ne(PixelAtLogical(overviewOnly, 100, 80)));
+
+  // The whole pixels of the active tile come from the first picture, and all others from the
+  // second.
+  const Vector2d topLeft = (activeRect.topLeft + pan) * scale;
+  const Vector2d bottomRight = (activeRect.bottomRight + pan) * scale;
+  svg::RendererBitmap expected = overviewOnly;
+  const auto left = static_cast<std::size_t>(std::ceil(topLeft.x)) * 4u;
+  const auto right = static_cast<std::size_t>(std::floor(bottomRight.x)) * 4u;
+  for (auto y = static_cast<std::size_t>(std::ceil(topLeft.y)); y < std::floor(bottomRight.y);
+       ++y) {
+    const auto row =
+        activeOnly.pixels.begin() + static_cast<std::ptrdiff_t>(y * activeOnly.rowBytes);
+    std::copy(row + static_cast<std::ptrdiff_t>(left), row + static_cast<std::ptrdiff_t>(right),
+              expected.pixels.begin() + static_cast<std::ptrdiff_t>(y * expected.rowBytes + left));
+  }
+  tests::CompareBitmapToBitmap(
+      both, expected,
+      "overview_beside_active_" + std::to_string(alpha) + "_" + std::to_string(scale),
+      tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(EdgesBetweenPixels, OverviewSeamTest,
+                         testing::Values(OverviewSeamCase{255, 1.0, Vector2d(0.25, 0.25)},
+                                         OverviewSeamCase{128, 1.0, Vector2d(-0.25, 0.75)},
+                                         OverviewSeamCase{255, 1.25, Vector2d(-0.25, 0.75)},
+                                         OverviewSeamCase{128, 1.25, Vector2d(0.25, 0.25)}));
 
 TEST(RenderPanePresenterVisualReproTest, RotatedDragTileUsesItsQuadInsteadOfAxisAlignedBounds) {
   gui::EditorWindow window(gui::EditorWindowOptions{

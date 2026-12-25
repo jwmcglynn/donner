@@ -168,4 +168,27 @@ struct PresentedPixelRect {
 [[nodiscard]] std::vector<Box2d> SubtractPresentedTileBoundsFromClip(
     const Box2d& clipRect, std::span<const Box2d> coveredRects);
 
+/// The smallest box on whole pixels that holds \p box. The checkerboard rounds the same way, so a
+/// clip rounded like this lets none of it show through at the edges.
+[[nodiscard]] Box2d RoundOutwardToWholePixels(const Box2d& box);
+
+/// Where a frame draws its active tiles and where the overview fills in, in output pixels. No pixel
+/// belongs to both, so neither shows through the other where they meet.
+struct PresentedOverviewSplit {
+  Box2d activeClip;                  //!< Whole pixels that the active raster covers; may be empty.
+  std::vector<Box2d> overviewClips;  //!< The rest of the clip, in rectangles that do not overlap.
+};
+
+/**
+ * Divide a clip between the active tiles and the overview beside them.
+ *
+ * The clip is rounded outward to whole pixels. A pixel that the active raster covers only in part
+ * goes to the overview.
+ *
+ * @param clipRect Output-space clip of the document.
+ * @param activeRasterRect Output-space rectangle of the active raster.
+ */
+[[nodiscard]] PresentedOverviewSplit SplitClipForOverview(const Box2d& clipRect,
+                                                          const Box2d& activeRasterRect);
+
 }  // namespace donner::editor

@@ -281,14 +281,6 @@ struct Vertex {
   float v = 0.0f;
 };
 
-Box2d QuadBounds(const PresentedTileQuad& quad) {
-  Box2d bounds = Box2d::CreateEmpty(quad.topLeft);
-  bounds.addPoint(quad.topRight);
-  bounds.addPoint(quad.bottomRight);
-  bounds.addPoint(quad.bottomLeft);
-  return bounds;
-}
-
 bool IsValidSize(const Vector2i& size) {
   return size.x > 0 && size.y > 0 && size.x <= ViewportState::kMaxCanvasDim &&
          size.y <= ViewportState::kMaxCanvasDim;
@@ -591,7 +583,6 @@ void main() {
   void drawFrameTiles(const FramePresentation& frame, const Vector2i& outputSize) {
     const auto& viewport = frame.viewport();
     const auto& imageClipRect = *frame.documentClipRect();
-    const auto& tiles = frame.tiles();
     const auto& overviewTiles = frame.overviewTiles();
     const double dpr = viewport.devicePixelRatio;
     glViewport(0, 0, outputSize.x, outputSize.y);
@@ -629,23 +620,19 @@ void main() {
     };
 
     glEnable(GL_SCISSOR_TEST);
+    Box2d activeClipRect = outputClipRect;
     if (!overviewTiles.empty()) {
-      std::vector<Box2d> activeTileBounds;
-      activeTileBounds.reserve(tiles.size() * 2u);
-      for (const GlTextureCache::TileView& tile : tiles) {
-        if (const std::optional<PresentedTileQuad> quad = computeTileQuad(tile)) {
-          activeTileBounds.push_back(QuadBounds(*quad));
-        }
-      }
-      for (const Box2d& overviewClipRect :
-           SubtractPresentedTileBoundsFromClip(outputClipRect, activeTileBounds)) {
+      const PresentedOverviewSplit split = SplitClipForOverview(
+          outputClipRect, outputFromDocument.transformBox(frame.rasterDocumentRect()));
+      activeClipRect = split.activeClip;
+      for (const Box2d& overviewClipRect : split.overviewClips) {
         setClip(overviewClipRect, outputSize);
         for (const GlTextureCache::TileView& tile : overviewTiles) {
           drawTile(tile);
         }
       }
     }
-    setClip(outputClipRect, outputSize);
+    setClip(activeClipRect, outputSize);
     drawActivePaint(frame, paneOriginPx, outputSize, drawTile);
   }
 

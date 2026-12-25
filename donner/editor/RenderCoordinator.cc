@@ -1798,7 +1798,8 @@ std::shared_ptr<const FramePresentation> RenderCoordinator::buildFramePresentati
   const auto buildStart = std::chrono::steady_clock::now();
   auto input =
       makeFrameInput(app, tool, viewport, paneClipRect, detail, includeChrome, inputIdentity);
-  if (const auto selectedSource = FramePresentation::CaptureForFrame(resources, input)) {
+  if (const auto selectedSource =
+          FramePresentation::CaptureForFrame(resources, input, framePresentation_.get())) {
     refreshFrameSelectionCapture(app, selectedSource, input.selection);
   }
   refreshLivePathCapture(app, input);

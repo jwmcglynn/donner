@@ -1257,41 +1257,49 @@ TEST(RenderCoordinatorTest, SelectionRecaptureRequiresActualDocumentRevision) {
             Box2d::FromXYWH(60.0, 50.0, 20.0, 20.0));
 }
 
-TEST(RenderCoordinatorTest, SelectionRecaptureBindsToTheOverviewChosenForThisCamera) {
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
-  RenderCoordinator coordinator;
-  SelectTool tool;
-  GlTextureCache textures;
-  const auto viewport = MakeViewport(app);
-  const PresentationIdentity identity{.captureId = 1,
-                                      .documentGeneration = app.document().documentGeneration(),
-                                      .version = app.document().currentFrameVersion(),
-                                      .geometryRevision = app.document().nonTransformRevision()};
-  const auto overview = CapturedPresentation::Capture(app.document().document(), identity, {});
-  app.setSelection(QuerySelector(app, "#r1"));
-  auto selectedIdentity = identity;
-  selectedIdentity.captureId = 2;
-  const auto active = CapturedPresentation::Capture(app.document().document(), selectedIdentity,
-                                                    app.selectedElements());
-  ASSERT_EQ(active->identity().documentRevision, overview->identity().documentRevision);
-  GlTextureCache::TileView tile;
-  tile.texture = 1;
-  tile.bitmapDimsDoc = Vector2d(100, 100);
-  tile.bitmapDimsPx = Vector2i(100, 100);
-  const auto resources = FramePresentationTestAccess::resources(
-      active, {tile},
-      PresentationCoverageDiagnostics{.activeTilesViewportBounded = true,
-                                      .activeRasterDocumentRect = Box2d::FromXYWH(0, 0, 50, 50)},
-      overview, {tile});
-  coordinator.compositedPresentation().notePreparedResources(resources, active->selection().front(),
-                                                             std::nullopt);
-  const auto frame = BuildFrame(coordinator, app, tool, viewport, textures);
-  ASSERT_NE(frame, nullptr);
-  EXPECT_EQ(frame->identity().captureId, overview->identity().captureId);
-  EXPECT_TRUE(frame->hasSelectionGeometry());
-  ASSERT_THAT(frame->chrome().paths, ::testing::SizeIs(1));
-  EXPECT_EQ(frame->chrome().paths.front().pathDoc.bounds(), Box2d::FromXYWH(10, 10, 20, 20));
+TEST(RenderCoordinatorTest, SelectionRecaptureBindsToTheRasterChosenForThisCamera) {
+  // The active raster covers a part of the pane, or lies outside it and leaves the pane to the
+  // overview.
+  for (const bool activeReachesPane : {true, false}) {
+    SCOPED_TRACE(activeReachesPane ? "active raster in the pane" : "active raster elsewhere");
+    const Box2d activeRect =
+        activeReachesPane ? Box2d::FromXYWH(0, 0, 50, 50) : Box2d::FromXYWH(500, 500, 50, 50);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
+    RenderCoordinator coordinator;
+    SelectTool tool;
+    GlTextureCache textures;
+    const auto viewport = MakeViewport(app);
+    const PresentationIdentity identity{.captureId = 1,
+                                        .documentGeneration = app.document().documentGeneration(),
+                                        .version = app.document().currentFrameVersion(),
+                                        .geometryRevision = app.document().nonTransformRevision()};
+    const auto overview = CapturedPresentation::Capture(app.document().document(), identity, {});
+    app.setSelection(QuerySelector(app, "#r1"));
+    auto selectedIdentity = identity;
+    selectedIdentity.captureId = 2;
+    const auto active = CapturedPresentation::Capture(app.document().document(), selectedIdentity,
+                                                      app.selectedElements());
+    ASSERT_EQ(active->identity().documentRevision, overview->identity().documentRevision);
+    GlTextureCache::TileView tile;
+    tile.texture = 1;
+    tile.bitmapDimsDoc = Vector2d(100, 100);
+    tile.bitmapDimsPx = Vector2i(100, 100);
+    const auto resources = FramePresentationTestAccess::resources(
+        active, {tile},
+        PresentationCoverageDiagnostics{.activeTilesViewportBounded = true,
+                                        .activeRasterDocumentRect = activeRect},
+        overview, {tile});
+    coordinator.compositedPresentation().notePreparedResources(
+        resources, active->selection().front(), std::nullopt);
+    const auto frame = BuildFrame(coordinator, app, tool, viewport, textures);
+    ASSERT_NE(frame, nullptr);
+    EXPECT_EQ(frame->identity().captureId,
+              (activeReachesPane ? active : overview)->identity().captureId);
+    EXPECT_TRUE(frame->hasSelectionGeometry());
+    ASSERT_THAT(frame->chrome().paths, ::testing::SizeIs(1));
+    EXPECT_EQ(frame->chrome().paths.front().pathDoc.bounds(), Box2d::FromXYWH(10, 10, 20, 20));
+  }
 }
 
 TEST(RenderCoordinatorTest, SameSceneSelectionChangeRecapturesWithoutNewRaster) {
