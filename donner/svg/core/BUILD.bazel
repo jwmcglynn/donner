@@ -10,6 +10,7 @@ cc_library(
         "TransformFunction.cc",
     ],
     hdrs = [
+        "ChannelSelector.h",
         "ClipPathUnits.h",
         "ClipRule.h",
         "ColorInterpolation.h",
@@ -45,6 +46,7 @@ cc_library(
         "MaskType.h",
         "MaskUnits.h",
         "MixBlendMode.h",
+        "MorphologyOperator.h",
         "NonScalingStroke.h",
         "Overflow.h",
         "OverflowWrap.h",
@@ -60,6 +62,7 @@ cc_library(
         "TextPath.h",
         "TextTransform.h",
         "TransferFunctionType.h",
+        "TurbulenceType.h",
         "UnicodeBidi.h",
         "TransformFunction.h",
         "TransformOrigin.h",

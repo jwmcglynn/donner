@@ -2,9 +2,12 @@
 /// @file
 /// Defines PreserveAspectRatio for SVG aspect ratio preservation.
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <string>
+#include <string_view>
 
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
@@ -33,6 +36,14 @@ public:
     Meet,  ///< Scale to fit within viewport
     Slice  ///< Scale to cover entire viewport, clipping the content if necessary
   };
+
+  /// Attribute keywords of \ref Align, in the order of its enumerators.
+  static constexpr std::array<std::string_view, 10> kAlignKeywords = {
+      "none",     "xMinYMin", "xMidYMin", "xMaxYMin", "xMinYMid",
+      "xMidYMid", "xMaxYMid", "xMinYMax", "xMidYMax", "xMaxYMax"};
+
+  /// Attribute keywords of \ref MeetOrSlice, in the order of its enumerators.
+  static constexpr std::array<std::string_view, 2> kMeetOrSliceKeywords = {"meet", "slice"};
 
   /// Default: XMidYMid per SVG spec
   Align align = Align::XMidYMid;
@@ -104,6 +115,9 @@ public:
    */
   Transform2d elementContentFromViewBoxTransform(const Box2d& size,
                                                  std::optional<Box2d> viewBox) const;
+
+  /// Get the value as a `preserveAspectRatio` attribute, such as `xMidYMid meet`.
+  std::string toAttributeValue() const;
 
   /// Equality operator.
   bool operator==(const PreserveAspectRatio& other) const {

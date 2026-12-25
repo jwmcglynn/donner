@@ -21,14 +21,18 @@
 #include "donner/svg/SVGFECompositeElement.h"
 #include "donner/svg/SVGFEConvolveMatrixElement.h"
 #include "donner/svg/SVGFEDiffuseLightingElement.h"
+#include "donner/svg/SVGFEDisplacementMapElement.h"
 #include "donner/svg/SVGFEDistantLightElement.h"
 #include "donner/svg/SVGFEDropShadowElement.h"
 #include "donner/svg/SVGFEGaussianBlurElement.h"
+#include "donner/svg/SVGFEImageElement.h"
 #include "donner/svg/SVGFEMergeNodeElement.h"
+#include "donner/svg/SVGFEMorphologyElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFEPointLightElement.h"
 #include "donner/svg/SVGFESpecularLightingElement.h"
 #include "donner/svg/SVGFESpotLightElement.h"
+#include "donner/svg/SVGFETurbulenceElement.h"
 #include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
@@ -42,6 +46,12 @@ constexpr std::string_view kRedImageDataUri =
     "data:image/png;base64,"
     "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5E"
     "rkJggg==";
+
+/// A 2x2 solid blue PNG as a data URI.
+constexpr std::string_view kBlueImageDataUri =
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR42mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSu"
+    "QmCC";
 
 /// A 16x16 document whose rect is filtered by \p filter, a complete `<filter id="f">` element.
 SVGDocument FilteredDocument(std::string_view filter) {
@@ -877,6 +887,83 @@ std::vector<SetterCase> ConvolveAndLightingSetterCases() {
   };
 }
 
+std::vector<SetterCase> DisplacementMorphologyAndTurbulenceSetterCases() {
+  const auto displace = [](std::string_view attributes) {
+    return FloodsFilterOf("<feDisplacementMap id='p' in='SourceGraphic' in2='red' " +
+                          std::string(attributes) + "/>");
+  };
+  const auto morph = [](std::string_view attributes) {
+    return FloodsFilterOf("<feMorphology id='p' in='SourceGraphic' " + std::string(attributes) +
+                          "/>");
+  };
+  const auto noise = [](std::string_view attributes) {
+    return FilterOf("<feTurbulence id='p' " + std::string(attributes) + "/>");
+  };
+  return {
+      {"displacement-scale", displace("scale='8' xChannelSelector='B' yChannelSelector='B'"),
+       [](SVGElement& p) { p.cast<SVGFEDisplacementMapElement>().setScale(-8.0); },
+       displace("scale='-8' xChannelSelector='B' yChannelSelector='B'")},
+      {"displacement-x-channel", displace("scale='8' xChannelSelector='B' yChannelSelector='B'"),
+       [](SVGElement& p) {
+         p.cast<SVGFEDisplacementMapElement>().setXChannelSelector(ChannelSelector::R);
+       },
+       displace("scale='8' xChannelSelector='R' yChannelSelector='B'")},
+      {"displacement-y-channel", displace("scale='8' xChannelSelector='B' yChannelSelector='B'"),
+       [](SVGElement& p) {
+         p.cast<SVGFEDisplacementMapElement>().setYChannelSelector(ChannelSelector::R);
+       },
+       displace("scale='8' xChannelSelector='B' yChannelSelector='R'")},
+      {"morphology-operator", morph("radius='1'"),
+       [](SVGElement& p) {
+         p.cast<SVGFEMorphologyElement>().setMorphologyOperator(MorphologyOperator::Dilate);
+       },
+       morph("radius='1' operator='dilate'")},
+      {"morphology-radius", morph("radius='1' operator='dilate'"),
+       [](SVGElement& p) { p.cast<SVGFEMorphologyElement>().setRadius(1.0, 2.0); },
+       morph("radius='1 2' operator='dilate'")},
+      {"turbulence-base-frequency", noise("type='fractalNoise' baseFrequency='.2'"),
+       [](SVGElement& p) { p.cast<SVGFETurbulenceElement>().setBaseFrequency(0.1, 0.3); },
+       noise("type='fractalNoise' baseFrequency='.1 .3'")},
+      {"turbulence-octaves", noise("type='fractalNoise' baseFrequency='.2'"),
+       [](SVGElement& p) { p.cast<SVGFETurbulenceElement>().setNumOctaves(3); },
+       noise("type='fractalNoise' baseFrequency='.2' numOctaves='3'")},
+      {"turbulence-seed", noise("type='fractalNoise' baseFrequency='.2'"),
+       [](SVGElement& p) { p.cast<SVGFETurbulenceElement>().setSeed(7.0); },
+       noise("type='fractalNoise' baseFrequency='.2' seed='7'")},
+      {"turbulence-stitch", noise("type='fractalNoise' baseFrequency='.2'"),
+       [](SVGElement& p) { p.cast<SVGFETurbulenceElement>().setStitchTiles(true); },
+       noise("type='fractalNoise' baseFrequency='.2' stitchTiles='stitch'")},
+      {"turbulence-type", noise("type='fractalNoise' baseFrequency='.2'"),
+       [](SVGElement& p) {
+         p.cast<SVGFETurbulenceElement>().setTurbulenceType(TurbulenceType::Turbulence);
+       },
+       noise("type='turbulence' baseFrequency='.2'")},
+  };
+}
+
+std::vector<SetterCase> ImageSetterCases() {
+  const std::string redImage = "href='" + std::string(kRedImageDataUri) + "' ";
+  const auto image = [](const std::string& attributes) {
+    return FilterOf("<feImage id='p' " + attributes + "/>");
+  };
+  const std::string wide = redImage + "x='4' y='4' width='8' height='4' ";
+  return {
+      {"image-href", image(""),
+       [](SVGElement& p) { p.cast<SVGFEImageElement>().setHref(kRedImageDataUri); },
+       image(redImage)},
+      {"image-href-replaced", image("href='" + std::string(kBlueImageDataUri) + "' "),
+       [](SVGElement& p) { p.cast<SVGFEImageElement>().setHref(kRedImageDataUri); },
+       image(redImage)},
+      {"image-href-removed", image(redImage),
+       [](SVGElement& p) { p.cast<SVGFEImageElement>().setHref(""); }, image("")},
+      {"image-aspect-ratio", image(wide),
+       [](SVGElement& p) {
+         p.cast<SVGFEImageElement>().setPreserveAspectRatio(PreserveAspectRatio::None());
+       },
+       image(wide + "preserveAspectRatio='none'")},
+  };
+}
+
 std::string SetterCaseName(const testing::TestParamInfo<SetterCase>& info) {
   std::string name = info.param.name;
   std::replace(name.begin(), name.end(), '-', '_');
@@ -889,6 +976,11 @@ INSTANTIATE_TEST_SUITE_P(ColorAndShadowSetters, FilterTypedSetterTest,
                          testing::ValuesIn(ColorAndShadowSetterCases()), SetterCaseName);
 INSTANTIATE_TEST_SUITE_P(ConvolveAndLightingSetters, FilterTypedSetterTest,
                          testing::ValuesIn(ConvolveAndLightingSetterCases()), SetterCaseName);
+INSTANTIATE_TEST_SUITE_P(DisplacementMorphologyAndTurbulenceSetters, FilterTypedSetterTest,
+                         testing::ValuesIn(DisplacementMorphologyAndTurbulenceSetterCases()),
+                         SetterCaseName);
+INSTANTIATE_TEST_SUITE_P(ImageSetters, FilterTypedSetterTest, testing::ValuesIn(ImageSetterCases()),
+                         SetterCaseName);
 
 /// Expects the current frame of \p document to match a document filtered by \p filter.
 void ExpectRendersLike(SVGDocument& document, std::string_view filter, std::string_view label) {
@@ -949,6 +1041,29 @@ TEST(FilterTypedAccessorAnimation, ListAccessorsUseAuthoredValues) {
   document.setTime(3.0);
   ExpectRendersLike(document, FilterOf("<feColorMatrix type='saturate' values='.25'/>"),
                     "typed-list-setter-after-animation");
+}
+
+/// The same for the image of an feImage, whose animation also changes the loaded image.
+TEST(FilterTypedAccessorAnimation, ImageHrefUsesAuthoredValue) {
+  const std::string red(kRedImageDataUri);
+  const std::string blue(kBlueImageDataUri);
+  SVGDocument document =
+      FilteredDocument(FilterOf("<feImage id='p' href='#missing'><set attributeName='href' to='" +
+                                red + "' dur='2s'/></feImage>"));
+  const auto expectShows = [&document](const std::string& href, std::string_view label) {
+    ExpectRendersLike(document, FilterOf("<feImage href='" + href + "'/>"), label);
+  };
+  document.setTime(1.0);
+  expectShows(red, "typed-image-accessor-animated");
+
+  SVGFEImageElement image = document.querySelector("#p")->cast<SVGFEImageElement>();
+  EXPECT_THAT(image.href(), testing::Eq("#missing"));
+  image.setHref(std::string_view(blue));
+  EXPECT_THAT(image.href(), testing::Eq(std::string_view(blue)));
+  expectShows(red, "typed-image-setter-during-animation");
+
+  document.setTime(3.0);
+  expectShows(blue, "typed-image-setter-after-animation");
 }
 
 }  // namespace

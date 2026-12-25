@@ -8,6 +8,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/css/ComponentValue.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/svg/core/EnumKeywords.h"
 #include "donner/svg/parser/CssAttributeText.h"
 
 namespace donner::svg::parser {
@@ -16,44 +17,6 @@ namespace {
 
 using Align = PreserveAspectRatio::Align;
 using MeetOrSlice = PreserveAspectRatio::MeetOrSlice;
-
-/// The `<align>` that \p ident names, if any.
-std::optional<Align> AlignFromIdent(const RcString& ident) {
-  if (ident == "none") {
-    return Align::None;
-  } else if (ident == "xMinYMin") {
-    return Align::XMinYMin;
-  } else if (ident == "xMidYMin") {
-    return Align::XMidYMin;
-  } else if (ident == "xMaxYMin") {
-    return Align::XMaxYMin;
-  } else if (ident == "xMinYMid") {
-    return Align::XMinYMid;
-  } else if (ident == "xMidYMid") {
-    return Align::XMidYMid;
-  } else if (ident == "xMaxYMid") {
-    return Align::XMaxYMid;
-  } else if (ident == "xMinYMax") {
-    return Align::XMinYMax;
-  } else if (ident == "xMidYMax") {
-    return Align::XMidYMax;
-  } else if (ident == "xMaxYMax") {
-    return Align::XMaxYMax;
-  }
-
-  return std::nullopt;
-}
-
-/// The `<meetOrSlice>` that \p ident names, if any.
-std::optional<MeetOrSlice> MeetOrSliceFromIdent(const RcString& ident) {
-  if (ident == "meet") {
-    return MeetOrSlice::Meet;
-  } else if (ident == "slice") {
-    return MeetOrSlice::Slice;
-  }
-
-  return std::nullopt;
-}
 
 /// The CSS component values of a `preserveAspectRatio` attribute, read one after the other.
 class ComponentReader {
@@ -118,7 +81,8 @@ ParseResult<PreserveAspectRatio> PreserveAspectRatioParser::Parse(std::string_vi
     return err;
   }
 
-  const std::optional<Align> align = AlignFromIdent(reader.ident());
+  const std::optional<Align> align =
+      FindEnumKeyword<Align>(PreserveAspectRatio::kAlignKeywords, reader.ident());
   if (!align) {
     return reader.invalid("Invalid align");
   }
@@ -130,7 +94,8 @@ ParseResult<PreserveAspectRatio> PreserveAspectRatioParser::Parse(std::string_vi
     return result;
   }
 
-  const std::optional<MeetOrSlice> meetOrSlice = MeetOrSliceFromIdent(reader.ident());
+  const std::optional<MeetOrSlice> meetOrSlice =
+      FindEnumKeyword<MeetOrSlice>(PreserveAspectRatio::kMeetOrSliceKeywords, reader.ident());
   if (!meetOrSlice) {
     return reader.invalid("Invalid meetOrSlice");
   }

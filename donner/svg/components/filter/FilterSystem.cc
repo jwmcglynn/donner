@@ -757,7 +757,7 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FEDropShadowCom
 
 void AppendPrimitive(const PrimitiveBuildContext& context, const FEMorphologyComponent& component) {
   filter_primitive::Morphology prim;
-  prim.op = static_cast<filter_primitive::Morphology::Operator>(component.op);
+  prim.op = component.op;
   prim.radiusX = component.radiusX;
   prim.radiusY = component.radiusY;
   context.graph.nodes.push_back(
@@ -802,7 +802,7 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FETileComponent
 
 void AppendPrimitive(const PrimitiveBuildContext& context, const FETurbulenceComponent& component) {
   filter_primitive::Turbulence prim;
-  prim.type = static_cast<filter_primitive::Turbulence::Type>(component.type);
+  prim.type = component.type;
   prim.baseFrequencyX = component.baseFrequencyX;
   prim.baseFrequencyY = component.baseFrequencyY;
   prim.numOctaves = component.numOctaves;
@@ -816,10 +816,8 @@ void AppendPrimitive(const PrimitiveBuildContext& context,
                      const FEDisplacementMapComponent& component) {
   filter_primitive::DisplacementMap prim;
   prim.scale = component.scale;
-  prim.xChannelSelector =
-      static_cast<filter_primitive::DisplacementMap::Channel>(component.xChannelSelector);
-  prim.yChannelSelector =
-      static_cast<filter_primitive::DisplacementMap::Channel>(component.yChannelSelector);
+  prim.xChannelSelector = component.xChannelSelector;
+  prim.yChannelSelector = component.yChannelSelector;
   context.graph.nodes.push_back(
       makeFilterNode2(prim, context.attributes, context.colorInterpolation));
 }

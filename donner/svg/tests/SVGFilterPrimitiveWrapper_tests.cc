@@ -747,6 +747,123 @@ TEST(SVGFilterPrimitiveWrapperTests, LightSourcesReflectTheAttributes) {
                                &Spot::setLimitingConeAngle);
 }
 
+/// Checks an accessor of \p ElementT for one or two numbers in \p attribute.
+template <typename ElementT>
+void ExpectNumberPairReflects(std::string_view attribute, double (ElementT::*getX)() const,
+                              double (ElementT::*getY)() const,
+                              void (ElementT::*set)(double, double)) {
+  SCOPED_TRACE(attribute);
+  const xml::XMLQualifiedNameRef name(attribute);
+  SVGDocument document = DocumentWith<ElementT>("");
+  ElementT element = ElementP<ElementT>(document);
+  const auto read = [&] { return std::array{(element.*getX)(), (element.*getY)()}; };
+  EXPECT_THAT(read(), ElementsAre(0.0, 0.0));
+  element.setAttribute(name, ".5");
+  EXPECT_THAT(read(), ElementsAre(0.5, 0.5));
+  element.setAttribute(name, "1, 2");
+  EXPECT_THAT(read(), ElementsAre(1.0, 2.0));
+  element.setAttribute(name, "5\t6");
+  EXPECT_THAT(read(), ElementsAre(5.0, 6.0));
+  element.setAttribute(name, "/**/3/**/4/* open");
+  EXPECT_THAT(read(), ElementsAre(3.0, 4.0));
+  element.setAttribute(name, "x");
+  EXPECT_THAT(read(), ElementsAre(0.0, 0.0));
+  (element.*set)(0.25, 3.0);
+  EXPECT_THAT(read(), ElementsAre(0.25, 3.0));
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("0.25 3")));
+  (element.*set)(3.0, 3.0);
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("3")));
+  (element.*set)(std::numeric_limits<double>::quiet_NaN(), 1.0);
+  EXPECT_THAT(read(), ElementsAre(3.0, 3.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeDisplacementMapReflectsTheAttributes) {
+  using Map = SVGFEDisplacementMapElement;
+  ExpectNumberReflects<Map>("scale", &Map::scale, &Map::setScale, 0.0);
+  const std::pair<ChannelSelector, std::string_view> keywords[] = {{ChannelSelector::R, "R"},
+                                                                   {ChannelSelector::G, "G"},
+                                                                   {ChannelSelector::B, "B"},
+                                                                   {ChannelSelector::A, "A"}};
+  ExpectKeywordsReflect<Map>("xChannelSelector", &Map::xChannelSelector, &Map::setXChannelSelector,
+                             ChannelSelector::A, keywords);
+  ExpectKeywordsReflect<Map>("yChannelSelector", &Map::yChannelSelector, &Map::setYChannelSelector,
+                             ChannelSelector::A, keywords);
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeMorphologyReflectsTheAttributes) {
+  using Morphology = SVGFEMorphologyElement;
+  ExpectKeywordsReflect<Morphology>(
+      "operator", &Morphology::morphologyOperator, &Morphology::setMorphologyOperator,
+      MorphologyOperator::Erode,
+      {{MorphologyOperator::Erode, "erode"}, {MorphologyOperator::Dilate, "dilate"}});
+  ExpectNumberPairReflects("radius", &Morphology::radiusX, &Morphology::radiusY,
+                           &Morphology::setRadius);
+
+  SVGDocument document = DocumentWith<Morphology>("radius='1 2 3'");
+  EXPECT_THAT(ElementP<Morphology>(document).radiusX(), Eq(0.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeTurbulenceReflectsTheAttributes) {
+  using Turbulence = SVGFETurbulenceElement;
+  ExpectNumberPairReflects("baseFrequency", &Turbulence::baseFrequencyX,
+                           &Turbulence::baseFrequencyY, &Turbulence::setBaseFrequency);
+  ExpectNumberReflects<Turbulence>("seed", &Turbulence::seed, &Turbulence::setSeed, 0.0);
+  ExpectKeywordsReflect<Turbulence>(
+      "type", &Turbulence::turbulenceType, &Turbulence::setTurbulenceType,
+      TurbulenceType::Turbulence,
+      {{TurbulenceType::FractalNoise, "fractalNoise"}, {TurbulenceType::Turbulence, "turbulence"}});
+  ExpectKeywordsReflect<Turbulence>("stitchTiles", &Turbulence::stitchTiles,
+                                    &Turbulence::setStitchTiles, false,
+                                    {{true, "stitch"}, {false, "noStitch"}});
+
+  SVGDocument document = DocumentWith<Turbulence>("");
+  Turbulence turbulence = ElementP<Turbulence>(document);
+  EXPECT_THAT(turbulence.numOctaves(), Eq(1));
+  turbulence.setNumOctaves(4);
+  EXPECT_THAT(turbulence.numOctaves(), Eq(4));
+  EXPECT_THAT(turbulence.getAttribute("numOctaves"), Optional(RcString("4")));
+  turbulence.setAttribute("numOctaves", "/**/3/**/");
+  EXPECT_THAT(turbulence.numOctaves(), Eq(3));
+  turbulence.setAttribute("numOctaves", "2x");
+  EXPECT_THAT(turbulence.numOctaves(), Eq(1));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeImageHrefReflectsTheAttributes) {
+  SVGDocument document = DocumentWith<SVGFEImageElement>("xlink:href='#old'");
+  SVGFEImageElement image = ElementP<SVGFEImageElement>(document);
+  EXPECT_THAT(image.href(), Eq("#old"));
+  image.setHref("#new");
+  EXPECT_THAT(image.href(), Eq("#new"));
+  EXPECT_THAT(image.getAttribute("href"), Optional(RcString("#new")));
+  image.setHref("");
+  EXPECT_THAT(image.href(), Eq(""));
+  image.removeAttribute("href");
+  EXPECT_THAT(image.href(), Eq("#old"));
+  image.removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  EXPECT_THAT(image.href(), Eq(""));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeImagePreserveAspectRatioReflectsTheAttribute) {
+  SVGDocument document = DocumentWith<SVGFEImageElement>("");
+  SVGFEImageElement image = ElementP<SVGFEImageElement>(document);
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::Default()));
+  image.setAttribute("preserveAspectRatio", "xMinYMax slice");
+  const PreserveAspectRatio sliced{PreserveAspectRatio::Align::XMinYMax,
+                                   PreserveAspectRatio::MeetOrSlice::Slice};
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(sliced));
+  image.setPreserveAspectRatio(PreserveAspectRatio::None());
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::None()));
+  EXPECT_THAT(image.getAttribute("preserveAspectRatio"), Optional(RcString("none meet")));
+  image.setPreserveAspectRatio(sliced);
+  EXPECT_THAT(image.getAttribute("preserveAspectRatio"), Optional(RcString("xMinYMax slice")));
+  image.setAttribute("preserveAspectRatio", "/**/n\\6f ne/**/slice");
+  EXPECT_THAT(image.preserveAspectRatio(),
+              Eq(PreserveAspectRatio{PreserveAspectRatio::Align::None,
+                                     PreserveAspectRatio::MeetOrSlice::Slice}));
+  image.setAttribute("preserveAspectRatio", "bogus");
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::Default()));
+}
+
 TEST(SVGFilterPrimitiveWrapperTests, OnlyTransferFunctionsCastToTheirBase) {
   SVGDocument document = DocumentWith<SVGFEComponentTransferElement>("");
   EXPECT_THAT(document.querySelector("#p")->tryCast<SVGComponentTransferFunctionElement>(),

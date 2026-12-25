@@ -13,12 +13,15 @@
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/core/ChannelSelector.h"
 #include "donner/svg/core/ColorMatrixType.h"
 #include "donner/svg/core/CompositeOperator.h"
 #include "donner/svg/core/FilterEdgeMode.h"
 #include "donner/svg/core/MixBlendMode.h"
+#include "donner/svg/core/MorphologyOperator.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/core/TransferFunctionType.h"
+#include "donner/svg/core/TurbulenceType.h"
 #include "donner/svg/properties/Property.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
@@ -425,10 +428,7 @@ struct AnimatedFEConvolveMatrixComponent {
  */
 struct FEMorphologyComponent {
   /// Morphology operator.
-  enum class Operator : std::uint8_t {
-    Erode,   ///< Per-channel minimum in the window.
-    Dilate,  ///< Per-channel maximum in the window.
-  };
+  using Operator = MorphologyOperator;
 
   Operator op = Operator::Erode;  ///< Erode or dilate.
   double radiusX = 0.0;           ///< Horizontal radius.
@@ -474,7 +474,7 @@ struct FEImageComponent {
  */
 struct FEDisplacementMapComponent {
   /// Channel selector.
-  enum class Channel : std::uint8_t { R, G, B, A };
+  using Channel = ChannelSelector;
 
   double scale = 0.0;                     ///< Displacement scale factor.
   Channel xChannelSelector = Channel::A;  ///< Channel to use for X displacement.
@@ -506,10 +506,7 @@ struct AnimatedFEDisplacementMapComponent {
  */
 struct FETurbulenceComponent {
   /// Noise type.
-  enum class Type : std::uint8_t {
-    FractalNoise,  ///< Fractal Brownian motion.
-    Turbulence,    ///< Turbulence (absolute value noise).
-  };
+  using Type = TurbulenceType;
 
   Type type = Type::Turbulence;  ///< Noise type.
   double baseFrequencyX = 0.0;   ///< Base frequency X.

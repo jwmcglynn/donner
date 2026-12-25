@@ -2,6 +2,7 @@
 /// @file
 
 #include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/core/TurbulenceType.h"
 
 namespace donner::svg {
 
@@ -215,6 +216,88 @@ public:
   static constexpr ElementType Type = ElementType::FeTurbulence;
   /// XML tag name, \ref xml_feTurbulence.
   static constexpr std::string_view Tag{"feTurbulence"};
+
+  /**
+   * Get the base frequency of the noise along the X-axis, the first number in the authored value of
+   * the `baseFrequency` attribute. Returns the initial value 0 if the attribute is missing or is
+   * invalid.
+   */
+  double baseFrequencyX() const;
+
+  /**
+   * Get the base frequency of the noise along the Y-axis, the second number in the authored value
+   * of the `baseFrequency` attribute. This is the same as \ref baseFrequencyX if there is no valid
+   * second number.
+   */
+  double baseFrequencyY() const;
+
+  /**
+   * Set the base frequency of the noise. This writes the `baseFrequency` attribute, and does not
+   * edit the document's source text. The call is ignored if a value is NaN or infinite, since an
+   * attribute cannot represent it.
+   *
+   * @param valueX Value along the X-axis, which must be finite.
+   * @param valueY Value along the Y-axis, which must be finite.
+   */
+  void setBaseFrequency(double valueX, double valueY);
+
+  /**
+   * Get the number of noise octaves, the authored value of the `numOctaves` attribute. Returns the
+   * initial value 1 if the attribute is missing, is not a number, or does not fit in an \c int.
+   */
+  int numOctaves() const;
+
+  /**
+   * Set the number of noise octaves. This writes the `numOctaves` attribute, and does not edit the
+   * document's source text.
+   *
+   * @param value Number of octaves, up to 16. The filter does not render with more.
+   */
+  void setNumOctaves(int value);
+
+  /**
+   * Get the starting number of the random number generator, the authored value of the `seed`
+   * attribute. Returns the initial value 0 if the attribute is missing or is not a number.
+   */
+  double seed() const;
+
+  /**
+   * Set the starting number of the random number generator. This writes the `seed` attribute, and
+   * does not edit the document's source text. A NaN or infinite value is ignored, since an
+   * attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setSeed(double value);
+
+  /**
+   * Return true if the noise is continuous across the border of tiles of the primitive subregion,
+   * which is when the authored value of the `stitchTiles` attribute is `stitch`. The initial value
+   * is false, for `noStitch`.
+   */
+  bool stitchTiles() const;
+
+  /**
+   * Set whether the noise is continuous across the border of tiles of the primitive subregion. This
+   * writes the `stitchTiles` attribute, and does not edit the document's source text.
+   *
+   * @param value True for `stitch`, false for `noStitch`.
+   */
+  void setStitchTiles(bool value);
+
+  /**
+   * Get the noise function, the authored value of the `type` attribute. Returns the initial value,
+   * \ref TurbulenceType::Turbulence, if the attribute is missing or is not one of the keywords.
+   */
+  TurbulenceType turbulenceType() const;
+
+  /**
+   * Set the noise function. This writes the `type` attribute, and does not edit the document's
+   * source text.
+   *
+   * @param value New value.
+   */
+  void setTurbulenceType(TurbulenceType value);
 };
 
 }  // namespace donner::svg

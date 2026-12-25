@@ -13,6 +13,7 @@
 #include "donner/svg/core/EnumKeywords.h"
 #include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
+#include "donner/svg/parser/PreserveAspectRatioParser.h"
 
 namespace donner::svg::components {
 namespace {
@@ -57,8 +58,9 @@ NumberList ParseNumberList(std::string_view value) {
 
 /// Value of a `<number-optional-number>` attribute.
 struct NumberPair {
-  double x = 0.0;  ///< First number.
-  double y = 0.0;  ///< Second number, or the first if there is no valid second number.
+  double x = 0.0;             ///< First number.
+  double y = 0.0;             ///< Second number, or the first if there is no valid second number.
+  bool hasExtraData = false;  ///< True if there is more than separators after a second number.
 };
 
 /// Converts to an integer, towards zero. Returns \c std::nullopt if \p value is outside the range.
@@ -97,6 +99,8 @@ std::optional<NumberPair> ParseNumberPair(std::string_view value) {
   value.remove_prefix(std::min(value.find_first_not_of(kSeparators), value.size()));
   if (const auto second = NumberParser::Parse(value); second.hasResult()) {
     pair.y = second.result().number;
+    value.remove_prefix(second.result().consumedChars);
+    pair.hasExtraData = value.find_first_not_of(kSeparators) != std::string_view::npos;
   }
   return pair;
 }
@@ -309,6 +313,77 @@ bool ParseFilterAttribute(LightSourceComponent& component, std::string_view name
     numbers = numbers.first(3);
   }
   return ParseNumberField<Light>(component, Light(component.type), numbers, name, value);
+}
+
+bool ParseFilterAttribute(FEDisplacementMapComponent& component, std::string_view name,
+                          std::string_view value) {
+  const FEDisplacementMapComponent initial;
+  if (name == "scale") {
+    component.scale = ParseFilterNumber(value).value_or(initial.scale);
+  } else if (name == "xChannelSelector") {
+    component.xChannelSelector =
+        ParseKeyword(kChannelSelectorKeywords, value, initial.xChannelSelector);
+  } else if (name == "yChannelSelector") {
+    component.yChannelSelector =
+        ParseKeyword(kChannelSelectorKeywords, value, initial.yChannelSelector);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool ParseFilterAttribute(FEMorphologyComponent& component, std::string_view name,
+                          std::string_view value) {
+  const FEMorphologyComponent initial;
+  if (name == "operator") {
+    component.op = ParseKeyword(kMorphologyOperatorKeywords, value, initial.op);
+  } else if (name == "radius") {
+    // More than two numbers are invalid.
+    const std::optional<NumberPair> radius = ParseNumberPair(value);
+    const bool valid = radius && !radius->hasExtraData;
+    component.radiusX = valid ? radius->x : initial.radiusX;
+    component.radiusY = valid ? radius->y : initial.radiusY;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool ParseFilterAttribute(FETurbulenceComponent& component, std::string_view name,
+                          std::string_view value) {
+  const FETurbulenceComponent initial;
+  if (name == "baseFrequency") {
+    const std::optional<NumberPair> frequency = ParseNumberPair(value);
+    component.baseFrequencyX = frequency ? frequency->x : initial.baseFrequencyX;
+    component.baseFrequencyY = frequency ? frequency->y : initial.baseFrequencyY;
+  } else if (name == "numOctaves") {
+    const std::optional<double> number = ParseFilterNumber(value);
+    const std::optional<int> numOctaves =
+        number ? CheckedInteger(*number, std::numeric_limits<int>::min(),
+                                std::numeric_limits<int>::max())
+               : std::nullopt;
+    component.numOctaves = numOctaves.value_or(initial.numOctaves);
+  } else if (name == "seed") {
+    component.seed = ParseFilterNumber(value).value_or(initial.seed);
+  } else if (name == "stitchTiles") {
+    component.stitchTiles = parser::IsKeyword(value, "stitch");
+  } else if (name == "type") {
+    component.type = ParseKeyword(kTurbulenceTypeKeywords, value, initial.type);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool ParseFilterAttribute(FEImageComponent& component, std::string_view name,
+                          std::string_view value) {
+  if (name != "preserveAspectRatio") {
+    return false;
+  }
+  const auto parsed = parser::PreserveAspectRatioParser::Parse(value);
+  component.preserveAspectRatio =
+      parsed.hasResult() ? parsed.result() : FEImageComponent().preserveAspectRatio;
+  return true;
 }
 
 }  // namespace donner::svg::components
