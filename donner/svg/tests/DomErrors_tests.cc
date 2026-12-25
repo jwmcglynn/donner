@@ -18,11 +18,14 @@
 #include <vector>
 
 #include "donner/base/DomError.h"
+#include "donner/base/Length.h"
+#include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
 
@@ -47,11 +50,11 @@ SVGDocument ParseDocument(std::string_view source) {
   return std::move(result.result());
 }
 
-/// A group with an empty path and a text of three characters.
+/// A group with an empty path, whose font size is zero, and a text of three characters.
 SVGDocument MakeDocument(DocumentKind kind) {
   if (kind == DocumentKind::Parsed) {
     return ParseDocument(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><path id="p"/><text id="t">ABC</text></g></svg>)");
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><path id="p" font-size="0"/><text id="t">ABC</text></g></svg>)");
   }
 
   SVGDocument document;
@@ -60,6 +63,7 @@ SVGDocument MakeDocument(DocumentKind kind) {
   document.svgElement().appendChild(group);
   SVGPathElement path = SVGPathElement::Create(document);
   path.setId("p");
+  path.setAttribute("font-size", "0");
   group.appendChild(path);
   SVGTextElement text = SVGTextElement::Create(document);
   text.setId("t");
@@ -89,6 +93,13 @@ struct Fixture {
   SVGElement group() { return document.querySelector("#g").value(); }
   SVGPathElement emptyPath() { return document.querySelector("#p")->cast<SVGPathElement>(); }
   SVGTextElement text() { return document.querySelector("#t")->cast<SVGTextElement>(); }
+
+  /// A path outside the document tree that is longer than the largest double.
+  SVGPathElement tooLongPath() {
+    SVGPathElement path = SVGPathElement::Create(document);
+    path.setSpline(PathBuilder().moveTo({-1e308, 0}).lineTo({1e308, 0}).build());
+    return path;
+  }
 
   SVGDocument document;
 };
@@ -128,6 +139,25 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) { return ErrorOf(f.emptyPath().getPointAtLength(0)); }},
     {"SVGGeometryElement.h", "getPointAtLength", DomErrorType::TypeError,
      [](Fixture& f) { return ErrorOf(f.emptyPath().getPointAtLength(kNaN)); }},
+    {"SVGPathElement.h", "getPathSegmentAtLength", DomErrorType::TypeError,
+     [](Fixture& f) { return ErrorOf(f.emptyPath().getPathSegmentAtLength(kNaN)); }},
+    {"SVGPathElement.h", "getPathSegmentAtLength", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return ErrorOf(f.tooLongPath().getPathSegmentAtLength(0)); }},
+    {"SVGLength.h", "LengthToUserUnits", DomErrorType::NotSupportedError,
+     [](Fixture& f) {
+       return ErrorOf(
+           LengthToUserUnits(f.tooLongPath(), Lengthd(1, Lengthd::Unit::Em), Lengthd::Extent::X));
+     }},
+    {"SVGLength.h", "ConvertLengthToUnit", DomErrorType::NotSupportedError,
+     [](Fixture& f) {
+       return ErrorOf(
+           ConvertLengthToUnit(f.tooLongPath(), Lengthd(1), Lengthd::Unit::Em, Lengthd::Extent::X));
+     }},
+    {"SVGLength.h", "ConvertLengthToUnit", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(
+           ConvertLengthToUnit(f.emptyPath(), Lengthd(1), Lengthd::Unit::Em, Lengthd::Extent::X));
+     }},
     {"SVGElement.h", "setAttribute", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().setAttribute("a b", "v")); }},
     {"SVGElement.h", "tryQuerySelector", DomErrorType::SyntaxError,

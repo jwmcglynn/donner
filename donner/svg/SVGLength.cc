@@ -48,16 +48,17 @@ Box2d PercentageBox(EntityHandle handle, const components::ComputedStyleComponen
   return layout.getViewBox(EntityHandle(registry, parent));
 }
 
-/// The basis of the relative units for \p element, or nullopt if it is not in the document tree.
-std::optional<LengthBasis> ResolveLengthBasis(const SVGElement& element,
-                                              bool needsFontTableMetrics) {
+/// The basis of the relative units for \p element, or an error if it is not in the document tree.
+Expected<LengthBasis, DomError> ResolveLengthBasis(const SVGElement& element,
+                                                   bool needsFontTableMetrics) {
   // SVGElement::withWriteAccess() is for edits: it takes the animated values off the element.
   const SVGDocument document = SVGElement(element).ownerDocument();
   const DocumentWriteAccess access(*document.handle());
   const EntityHandle handle = element.entityHandle();
   Registry& registry = *handle.registry();
   if (!IsInDocumentTree(registry, handle.entity())) {
-    return std::nullopt;
+    return Unexpected(DomError{DomErrorType::NotSupportedError,
+                               "Relative lengths need an element in the document tree"});
   }
   components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
   // The font size and the viewports around the element can depend on font metrics too, so prepare
@@ -78,30 +79,37 @@ std::optional<LengthBasis> ResolveLengthBasis(const SVGElement& element,
 
 }  // namespace
 
-std::optional<double> LengthToUserUnits(const SVGElement& element, const Lengthd& length,
-                                        Lengthd::Extent extent) {
+Expected<double, DomError> LengthToUserUnits(const SVGElement& element, const Lengthd& length,
+                                             Lengthd::Extent extent) {
   if (length.isAbsoluteSize()) {
     return length.toPixels(Box2d(), FontMetrics(), extent);
   }
-  const std::optional<LengthBasis> basis = ResolveLengthBasis(element, length.usesFontMetricUnit());
-  return basis ? std::make_optional(length.toPixels(basis->viewBox, basis->fontMetrics, extent))
-               : std::nullopt;
+  const Expected<LengthBasis, DomError> basis =
+      ResolveLengthBasis(element, length.usesFontMetricUnit());
+  if (!basis) {
+    return Unexpected(basis.error());
+  }
+  return length.toPixels(basis->viewBox, basis->fontMetrics, extent);
 }
 
-std::optional<Lengthd> ConvertLengthToUnit(const SVGElement& element, const Lengthd& length,
-                                           Lengthd::Unit unit, Lengthd::Extent extent) {
+Expected<Lengthd, DomError> ConvertLengthToUnit(const SVGElement& element, const Lengthd& length,
+                                                Lengthd::Unit unit, Lengthd::Extent extent) {
   const Lengthd one(1.0, unit);
-  std::optional<LengthBasis> basis = LengthBasis();
+  Expected<LengthBasis, DomError> basis = LengthBasis();
   if (!length.isAbsoluteSize() || !one.isAbsoluteSize()) {
     basis = ResolveLengthBasis(element, length.usesFontMetricUnit() || one.usesFontMetricUnit());
   }
   if (!basis) {
-    return std::nullopt;
+    return Unexpected(basis.error());
   }
   // Every unit is a multiple of a user unit, so the size of one of them is all that is needed.
   const double value = length.toPixels(basis->viewBox, basis->fontMetrics, extent) /
                        one.toPixels(basis->viewBox, basis->fontMetrics, extent);
-  return std::isfinite(value) ? std::make_optional(Lengthd(value, unit)) : std::nullopt;
+  if (!std::isfinite(value)) {
+    return Unexpected(
+        DomError{DomErrorType::OperationError, "The length cannot be expressed in this unit"});
+  }
+  return Lengthd(value, unit);
 }
 
 }  // namespace donner::svg

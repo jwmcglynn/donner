@@ -1,6 +1,11 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <optional>
+
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/svg/SVGGeometryElement.h"
 
 namespace donner::svg {
@@ -160,18 +165,20 @@ public:
    *
    * ```
    * const std::optional<Path> spline = path.computedSpline();
-   * if (const auto index = path.getPathSegmentAtLength(10.0)) {
-   *   const Path::Command& command = spline->commands()[*index];
+   * const Expected<std::optional<std::size_t>, DomError> index = path.getPathSegmentAtLength(10.0);
+   * if (index.has_value() && index->has_value()) {
+   *   const Path::Command& command = spline->commands()[index->value()];
    * }
    * ```
    *
    * @param distance Distance along the path in user units, clamped to `[0, total length]`.
    * @return Index into the commands of \ref computedSpline, or \c std::nullopt when the element has
-   *   no geometry, where the draft returns `null`, when its length cannot be measured, or when
-   *   \p distance is NaN or infinite, for which the DOM throws a `TypeError`.
+   *   no geometry, where the draft returns `null`. The errors are `TypeError` when \p distance is
+   *   NaN or infinite, and `InvalidStateError` when the path cannot be measured, as for
+   *   \ref getPointAtLength.
    * @see https://svgwg.org/specs/paths/#InterfaceSVGPathElement
    */
-  std::optional<std::size_t> getPathSegmentAtLength(double distance) const;
+  Expected<std::optional<std::size_t>, DomError> getPathSegmentAtLength(double distance) const;
 };
 
 }  // namespace donner::svg

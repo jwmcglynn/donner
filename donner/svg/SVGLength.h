@@ -1,8 +1,8 @@
 #pragma once
 /// @file
 
-#include <optional>
-
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/Length.h"
 
 namespace donner::svg {
@@ -33,7 +33,7 @@ class SVGElement;
  *
  * ```
  * // Half the width of the viewport that contains the element.
- * std::optional<double> x =
+ * Expected<double, DomError> x =
  *     LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X);
  * ```
  *
@@ -42,13 +42,13 @@ class SVGElement;
  * @param extent Which size of the viewport a percentage refers to: its width for a horizontal
  *   length such as `x`, its height for a vertical one such as `y`, or its normalized diagonal for
  *   others such as `r`.
- * @return The length in user units, or \c std::nullopt if it is relative and \p element is not in
- *   the document tree. SVG 2 names no exception for that; Chromium throws `NotSupportedError`.
+ * @return The length in user units, or `NotSupportedError` if it is relative and \p element is not
+ *   in the document tree. SVG 2 names no exception for that; this is the one that Chromium throws.
  * @see https://www.w3.org/TR/SVG2/types.html#InterfaceSVGLength
  */
-[[nodiscard]] std::optional<double> LengthToUserUnits(const SVGElement& element,
-                                                      const Lengthd& length,
-                                                      Lengthd::Extent extent);
+[[nodiscard]] Expected<double, DomError> LengthToUserUnits(const SVGElement& element,
+                                                           const Lengthd& length,
+                                                           Lengthd::Extent extent);
 
 /**
  * Express a length in another unit, so that it still resolves to the same number of user units for
@@ -59,15 +59,18 @@ class SVGElement;
  * @param length Length to convert, which may be a `calc()` expression.
  * @param unit Unit of the result.
  * @param extent Which size of the viewport a percentage refers to, see \ref LengthToUserUnits.
- * @return The converted length, or \c std::nullopt in two cases. SVG 2 names no exception for them.
- *   - A relative unit is involved and \p element is not in the document tree. Chromium throws
- *     `NotSupportedError`.
- *   - \p unit has no size for the element, for example a percentage when the viewport is empty,
- *     or `em` when the font size is zero. Chromium converts to zero there.
+ * @return The converted length, or an error in two cases. SVG 2 names no exception for them.
+ *   - `NotSupportedError`, as in Chromium, if a relative unit is involved and \p element is not in
+ *     the document tree.
+ *   - `OperationError` if the result is not a finite number. The usual reason is that the unit has
+ *     no size for the element, for which even a zero length is refused. Examples are a percentage
+ *     when the viewport is empty, and `em` when the font size is zero. Only Donner refuses this.
+ *     Chromium converts to zero there, which loses the length.
  * @see https://www.w3.org/TR/SVG2/types.html#__svg__SVGLength__convertToSpecifiedUnits
  */
-[[nodiscard]] std::optional<Lengthd> ConvertLengthToUnit(const SVGElement& element,
-                                                         const Lengthd& length, Lengthd::Unit unit,
-                                                         Lengthd::Extent extent);
+[[nodiscard]] Expected<Lengthd, DomError> ConvertLengthToUnit(const SVGElement& element,
+                                                              const Lengthd& length,
+                                                              Lengthd::Unit unit,
+                                                              Lengthd::Extent extent);
 
 }  // namespace donner::svg

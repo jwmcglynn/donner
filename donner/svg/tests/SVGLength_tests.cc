@@ -4,12 +4,12 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
-#include <optional>
 #include <string_view>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -20,7 +20,6 @@
 #include "donner/svg/renderer/RendererUtils.h"
 
 using testing::DoubleNear;
-using testing::Eq;
 using testing::Optional;
 
 namespace donner::svg {
@@ -145,16 +144,19 @@ TEST(SVGLengthTests, ConvertKeepsTheResolvedLength) {
   EXPECT_THAT(convert(Lengthd(-20), Unit::Vw), Optional(LengthIs(Near(-5), Unit::Vw)));
 
   const auto inEx = convert(Lengthd(12), Unit::Ex);
-  ASSERT_THAT(inEx, testing::Ne(std::nullopt));
+  ASSERT_THAT(inEx, HoldsValue(testing::_));
   EXPECT_THAT(LengthToUserUnits(inside, *inEx, Extent::X), Optional(Near(12)));
 }
 
 TEST(SVGLengthTests, ConvertNeedsAUnitThatHasASize) {
   SVGDocument document = NestedViewports();
   EXPECT_THAT(ConvertLengthToUnit(Query(document, "#noFont"), Lengthd(5), Unit::Em, Extent::X),
-              Eq(std::nullopt));
+              IsDomError(DomErrorType::OperationError));
   const SVGElement noWidth = Query(document, "#noWidth");
-  EXPECT_THAT(ConvertLengthToUnit(noWidth, Lengthd(5), Unit::Percent, Extent::X), Eq(std::nullopt));
+  EXPECT_THAT(ConvertLengthToUnit(noWidth, Lengthd(5), Unit::Percent, Extent::X),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(ConvertLengthToUnit(noWidth, Lengthd(0), Unit::Percent, Extent::X),
+              IsDomError(DomErrorType::OperationError));
   EXPECT_THAT(ConvertLengthToUnit(noWidth, Lengthd(15), Unit::Percent, Extent::Y),
               Optional(LengthIs(Near(50), Unit::Percent)));
 }
@@ -171,10 +173,12 @@ TEST(SVGLengthTests, OnlyAbsoluteUnitsResolveOutsideTheDocumentTree) {
     EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(48), Unit::In, Extent::X),
                 Optional(LengthIs(Near(0.5), Unit::In)));
     for (const Unit unit : {Unit::Percent, Unit::Em, Unit::Rem, Unit::Vw}) {
-      EXPECT_THAT(LengthToUserUnits(element, Lengthd(50, unit), Extent::X), Eq(std::nullopt));
-      EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(50), unit, Extent::X), Eq(std::nullopt));
+      EXPECT_THAT(LengthToUserUnits(element, Lengthd(50, unit), Extent::X),
+                  IsDomError(DomErrorType::NotSupportedError));
+      EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(50), unit, Extent::X),
+                  IsDomError(DomErrorType::NotSupportedError));
       EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(50, unit), Unit::Px, Extent::X),
-                  Eq(std::nullopt));
+                  IsDomError(DomErrorType::NotSupportedError));
     }
   }
 
@@ -182,7 +186,8 @@ TEST(SVGLengthTests, OnlyAbsoluteUnitsResolveOutsideTheDocumentTree) {
   Query(document, "#inner").appendChild(rect);
   EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X), Optional(Near(20)));
   rect.remove();
-  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X), Eq(std::nullopt));
+  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X),
+              IsDomError(DomErrorType::NotSupportedError));
 }
 
 TEST(SVGLengthTests, OutermostPercentagesFollowTheCanvasSize) {
@@ -215,11 +220,11 @@ TEST(SVGLengthTests, SizesInFontUnitsUseTheFontInTheFirstQuery) {
     SVGDocument document = std::move(result.result());
 
     // Both lengths are four times the x-height of the root element.
-    const std::optional<double> value =
+    const Expected<double, DomError> value =
         LengthToUserUnits(Query(document, selector), length, Extent::X);
-    const std::optional<double> ex =
+    const Expected<double, DomError> ex =
         LengthToUserUnits(document.svgElement(), Lengthd(1, Unit::Ex), Extent::X);
-    ASSERT_THAT(ex, testing::Ne(std::nullopt));
+    ASSERT_THAT(ex, HoldsValue(testing::_));
     EXPECT_THAT(value, Optional(Near(4 * *ex)));
   }
 }

@@ -26,6 +26,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/Color.h"
@@ -1345,8 +1346,10 @@ double LineWidth(const SVGElement& element) {
 }
 
 double HalfViewportWidth(const SVGElement& element) {
-  return LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X)
-      .value_or(0.0);
+  const Expected<double, DomError> width =
+      LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X);
+  EXPECT_THAT(width, HoldsValue(testing::_));
+  return width.value_or(0.0);
 }
 
 std::vector<uint8_t> AhemBytes() {
