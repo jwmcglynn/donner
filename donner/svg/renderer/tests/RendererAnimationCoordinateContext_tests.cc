@@ -1050,5 +1050,70 @@ TEST(RendererAnimationCoordinateContext, AnimatedResourceFontMetricUnitsUseFaceM
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererAnimationCoordinateContext,
+     StrokeAnimatedBetweenNumberAndPercentageUsesInstanceViewport) {
+  // stroke-width: 0 -> 25% in a 64x64 <use> instance inside a 128x128 SVG.
+  // At t=1s (50%), 25% of 64 is 16, so 50% is 8px (not 16px from the 128x128 document).
+  {
+    auto expected = instantiateSubtree(
+        "<symbol id='s' overflow='visible'>"
+        "<path d='M0 32H64' stroke='blue' stroke-width='8'/></symbol>"
+        "<use href='#s' width='64' height='64'/>",
+        parser::SVGParser::Options(), Vector2i(128, 128));
+    auto animated = instantiateSubtree(
+        "<symbol id='s' overflow='visible'>"
+        "<path d='M0 32H64' stroke='blue'>"
+        "<animate attributeName='stroke-width' from='0' to='25%' dur='2s' fill='freeze'/>"
+        "</path></symbol><use href='#s' width='64' height='64'/>",
+        parser::SVGParser::Options(), Vector2i(128, 128));
+    animated.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(animated), RenderDocumentWithActiveBackend(expected),
+        "stroke_width_mixed_number_percent_instance", editor::tests::PixelmatchIdentityParams());
+  }
+
+  // stroke-dasharray: "4 16" -> "25% 16" at t=1s => "10 16" in 64x64 instance.
+  {
+    auto expected = instantiateSubtree(
+        "<symbol id='s' overflow='visible'>"
+        "<path d='M0 32H64' stroke='blue' stroke-width='8' stroke-dasharray='10 16'/></symbol>"
+        "<use href='#s' width='64' height='64'/>",
+        parser::SVGParser::Options(), Vector2i(128, 128));
+    auto animated = instantiateSubtree(
+        "<symbol id='s' overflow='visible'>"
+        "<path d='M0 32H64' stroke='blue' stroke-width='8'>"
+        "<animate attributeName='stroke-dasharray' from='4 16' to='25% 16' dur='2s' "
+        "fill='freeze'/>"
+        "</path></symbol><use href='#s' width='64' height='64'/>",
+        parser::SVGParser::Options(), Vector2i(128, 128));
+    animated.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animated),
+                                         RenderDocumentWithActiveBackend(expected),
+                                         "stroke_dasharray_mixed_number_percent_instance",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // stroke-dashoffset: 0 -> 25% at t=1s => 8 in 64x64 instance.
+  {
+    auto expected = instantiateSubtree(
+        "<symbol id='s' overflow='visible'>"
+        "<path d='M0 32H64' stroke='blue' stroke-width='8' stroke-dasharray='16' "
+        "stroke-dashoffset='8'/></symbol>"
+        "<use href='#s' width='64' height='64'/>",
+        parser::SVGParser::Options(), Vector2i(128, 128));
+    auto animated = instantiateSubtree(
+        "<symbol id='s' overflow='visible'>"
+        "<path d='M0 32H64' stroke='blue' stroke-width='8' stroke-dasharray='16'>"
+        "<animate attributeName='stroke-dashoffset' from='0' to='25%' dur='2s' fill='freeze'/>"
+        "</path></symbol><use href='#s' width='64' height='64'/>",
+        parser::SVGParser::Options(), Vector2i(128, 128));
+    animated.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animated),
+                                         RenderDocumentWithActiveBackend(expected),
+                                         "stroke_dashoffset_mixed_number_percent_instance",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

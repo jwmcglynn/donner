@@ -44,7 +44,8 @@ struct AnimationValueContext {
   /// longer list stays over the limit and fails closed like the authored value.
   bool keepLeadingNumbers = false;
   bool percentageNumbers =
-      false;                  ///< Percentages represent fractions of one, not viewport lengths.
+      false;  ///< Percentages represent fractions of one, not viewport lengths.
+  bool preserveCalcPercentage = false;  ///< Keep mixed length/percentage interpolation as `calc()`.
   bool numberPair = false;    ///< Repeat one coordinate for number-optional-number values.
   bool integerValue = false;  ///< Round interpolated numeric values to the nearest integer.
   /// Integer values above this stay unrounded, so a value over an integer limit stays over it

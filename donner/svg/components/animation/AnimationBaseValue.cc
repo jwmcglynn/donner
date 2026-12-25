@@ -1003,11 +1003,13 @@ void ConfigureAnimationStyleContext(Registry& registry, Entity target,
   }
 }
 
-void ConfigureValueKinds(Registry& registry, Entity target, const AnimationAttributeTraits& traits,
-                         AnimationValueContext& context) {
+void ConfigureValueKinds(Registry& registry, Entity target, std::string_view attribute,
+                         const AnimationAttributeTraits& traits, AnimationValueContext& context) {
   context.angleValue =
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
+  context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
+                                   attribute == "stroke-dashoffset";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {
@@ -1021,7 +1023,7 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
                                           AnimationResourceBudget& budget) {
   AnimationValueContext result;
   const AnimationAttributeTraits& traits = LookupAnimationAttributeTraits(attribute);
-  ConfigureValueKinds(registry, target, traits, result);
+  ConfigureValueKinds(registry, target, attribute, traits, result);
   ConfigureNumericContext(registry, target, attribute, traits, result);
   const EntityHandle handle(registry, target);
   // The tile of a pattern does not refer to the `viewBox` of the pattern.
