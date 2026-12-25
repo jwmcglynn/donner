@@ -68,6 +68,58 @@ public:
   static constexpr ElementType Type = ElementType::FeDropShadow;
   /// XML tag name, \ref xml_feDropShadow.
   static constexpr std::string_view Tag{"feDropShadow"};
+
+  /**
+   * Get the horizontal offset of the shadow, the authored value of the `dx` attribute. Returns the
+   * initial value 2 if the attribute is missing or is not a number.
+   */
+  double dx() const;
+
+  /**
+   * Get the vertical offset of the shadow, the authored value of the `dy` attribute. Returns the
+   * initial value 2 if the attribute is missing or is not a number.
+   */
+  double dy() const;
+
+  /**
+   * Set the horizontal offset of the shadow. This writes the `dx` attribute, and does not edit the
+   * document's source text. A NaN or infinite value is ignored, since an attribute cannot represent
+   * it.
+   *
+   * @param value Offset, which must be finite.
+   */
+  void setDx(double value);
+
+  /**
+   * Set the vertical offset of the shadow, see \ref setDx.
+   *
+   * @param value Offset, which must be finite.
+   */
+  void setDy(double value);
+
+  /**
+   * Get the standard deviation of the blur along the X-axis, the first number in the authored value
+   * of the `stdDeviation` attribute. Returns the initial value 2 if the attribute is missing or
+   * does not start with a number.
+   */
+  double stdDeviationX() const;
+
+  /**
+   * Get the standard deviation of the blur along the Y-axis, the second number in the authored
+   * value of the `stdDeviation` attribute. This is the same as \ref stdDeviationX if there is no
+   * valid second number.
+   */
+  double stdDeviationY() const;
+
+  /**
+   * Set the standard deviation of the blur. This writes the `stdDeviation` attribute, and does not
+   * edit the document's source text. The call is ignored if a value is NaN or infinite, since an
+   * attribute cannot represent it.
+   *
+   * @param valueX Standard deviation along the X-axis, which must be finite.
+   * @param valueY Standard deviation along the Y-axis, which must be finite.
+   */
+  void setStdDeviation(double valueX, double valueY);
 };
 
 }  // namespace donner::svg

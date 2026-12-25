@@ -179,6 +179,7 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGAnimationElement      | (none, base class)      |
 | \ref donner::svg::SVGCircleElement         | \ref xml_circle         |
 | \ref donner::svg::SVGClipPathElement       | \ref xml_clipPath       |
+| \ref donner::svg::SVGComponentTransferFunctionElement | (none, base class) |
 | \ref donner::svg::SVGDefsElement           | \ref xml_defs           |
 | \ref donner::svg::SVGDescElement           | \ref xml_desc           |
 | \ref donner::svg::SVGElement               | (none, base class)      |

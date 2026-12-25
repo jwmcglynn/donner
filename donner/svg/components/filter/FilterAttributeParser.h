@@ -1,0 +1,44 @@
+#pragma once
+/// @file
+
+#include <optional>
+#include <string_view>
+
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+
+namespace donner::svg::components {
+
+/**
+ * Parse a filter attribute that takes a single `<number>`, with optional CSS white space and
+ * comments around it.
+ *
+ * @param value Attribute value.
+ * @return The number, or \c std::nullopt if \p value has anything else in it.
+ */
+std::optional<double> ParseFilterNumber(std::string_view value);
+
+/**
+ * Parse one attribute into the parameters of a filter element. The document parser and the typed
+ * DOM accessors share these overloads, one for each element with its own attributes.
+ *
+ * Values follow the CSS syntax rules: comments are accepted, and escapes in keywords. A missing
+ * part or an invalid value sets the initial value.
+ *
+ * @param component Parameters to update.
+ * @param name Attribute name, without a namespace.
+ * @param value Attribute value.
+ * @return False if this overload does not handle \p name.
+ */
+bool ParseFilterAttribute(FEGaussianBlurComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEDropShadowComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEColorMatrixComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEFuncComponent& component, std::string_view name,
+                          std::string_view value);
+
+}  // namespace donner::svg::components

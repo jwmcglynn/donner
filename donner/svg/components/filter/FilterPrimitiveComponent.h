@@ -13,9 +13,12 @@
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/core/ColorMatrixType.h"
 #include "donner/svg/core/CompositeOperator.h"
+#include "donner/svg/core/FilterEdgeMode.h"
 #include "donner/svg/core/MixBlendMode.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/core/TransferFunctionType.h"
 #include "donner/svg/properties/Property.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
@@ -136,11 +139,7 @@ struct AnimatedFilterPrimitiveComponent {
  */
 struct FEGaussianBlurComponent {
   /// Edge handling mode for the blur.
-  enum class EdgeMode : std::uint8_t {
-    None,       ///< Treat out-of-bounds pixels as transparent black.
-    Duplicate,  ///< Clamp to nearest edge pixel.
-    Wrap,       ///< Wrap around (modular arithmetic).
-  };
+  using EdgeMode = FilterEdgeMode;
 
   double stdDeviationX = 0.0;  ///< The standard deviation of the Gaussian blur in the x direction.
   double stdDeviationY = 0.0;  ///< The standard deviation of the Gaussian blur in the y direction.
@@ -247,12 +246,7 @@ struct AnimatedFECompositeComponent {
  */
 struct FEColorMatrixComponent {
   /// Matrix type.
-  enum class Type : std::uint8_t {
-    Matrix,            ///< 5x4 color matrix (20 values).
-    Saturate,          ///< Single value 0..1.
-    HueRotate,         ///< Angle in degrees.
-    LuminanceToAlpha,  ///< No values.
-  };
+  using Type = ColorMatrixType;
 
   Type type = Type::Matrix;    ///< Matrix type.
   std::vector<double> values;  ///< Matrix values (interpretation depends on type).
@@ -352,13 +346,7 @@ struct FEFuncComponent {
   enum class Channel : std::uint8_t { R, G, B, A };
 
   /// Transfer function type.
-  enum class FuncType : std::uint8_t {
-    Identity,  ///< No change.
-    Table,     ///< Piecewise linear lookup.
-    Discrete,  ///< Step function lookup.
-    Linear,    ///< slope * C + intercept.
-    Gamma,     ///< amplitude * pow(C, exponent) + offset.
-  };
+  using FuncType = TransferFunctionType;
 
   Channel channel;                     ///< Which channel this applies to.
   FuncType type = FuncType::Identity;  ///< Transfer function type.

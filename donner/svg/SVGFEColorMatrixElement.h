@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
+#include <vector>
+
 #include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/ColorMatrixType.h"
 
 namespace donner::svg {
 
@@ -78,6 +81,40 @@ public:
   static constexpr ElementType Type = ElementType::FeColorMatrix;
   /// XML tag name, \ref xml_feColorMatrix.
   static constexpr std::string_view Tag{"feColorMatrix"};
+
+  /**
+   * Get the matrix operation, the authored value of the `type` attribute. Returns the initial
+   * value, \ref ColorMatrixType::Matrix, if the attribute is missing or is not one of the keywords.
+   */
+  ColorMatrixType matrixType() const;
+
+  /**
+   * Set the matrix operation. This writes the `type` attribute, and does not edit the document's
+   * source text.
+   *
+   * @param value Matrix operation, which determines the meaning of \ref values.
+   */
+  void setMatrixType(ColorMatrixType value);
+
+  /**
+   * Get the parameters of the matrix operation, the authored value of the `values` attribute. The
+   * list ends before the first item that is not a number, and is empty if the attribute is missing.
+   *
+   * A missing attribute behaves as the identity matrix for \ref ColorMatrixType::Matrix, 1 for \ref
+   * ColorMatrixType::Saturate and 0 for \ref ColorMatrixType::HueRotate.
+   */
+  std::vector<double> values() const;
+
+  /**
+   * Set the parameters of the matrix operation. This writes the `values` attribute, and does not
+   * edit the document's source text. A list with a NaN or infinite value is ignored, since an
+   * attribute cannot represent it.
+   *
+   * @param values 20 numbers in row order for \ref ColorMatrixType::Matrix, one number for \ref
+   * ColorMatrixType::Saturate and \ref ColorMatrixType::HueRotate, and none for \ref
+   * ColorMatrixType::LuminanceToAlpha.
+   */
+  void setValues(const std::vector<double>& values);
 };
 
 }  // namespace donner::svg

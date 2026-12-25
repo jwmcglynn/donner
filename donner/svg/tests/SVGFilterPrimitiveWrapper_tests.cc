@@ -4,11 +4,14 @@
 #include <array>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/svg/SVGComponentTransferFunctionElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGFEBlendElement.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
@@ -42,7 +45,9 @@
 namespace donner::svg {
 namespace {
 
+using testing::ElementsAre;
 using testing::Eq;
+using testing::IsEmpty;
 using testing::Optional;
 
 template <typename ElementT>
@@ -324,7 +329,7 @@ TEST(SVGFilterPrimitiveWrapperTests, FeCompositeOperatorReflectsTheAttribute) {
 /// A missing or invalid keyword or number reads as the initial value, and an invalid one stays in
 /// the content attribute.
 TEST(SVGFilterPrimitiveWrapperTests, MissingAndInvalidValuesReadAsInitial) {
-  for (const std::string_view attributes : {"", "mode='SCREEN'"}) {
+  for (const std::string_view attributes : {"", "mode='SCREEN'", "mode='scr/**/een'"}) {
     SCOPED_TRACE(attributes);
     SVGDocument document = DocumentWith<SVGFEBlendElement>(attributes);
     EXPECT_THAT(ElementP<SVGFEBlendElement>(document).mode(), Eq(MixBlendMode::Normal));
@@ -353,6 +358,8 @@ TEST(SVGFilterPrimitiveWrapperTests, FeCompositeCoefficientsReflectTheAttributes
     return std::array{composite.k1(), composite.k2(), composite.k3(), composite.k4()};
   };
   EXPECT_THAT(coefficients(), testing::ElementsAre(0.5, -2.0, 10.0, 3.0));
+  composite.setAttribute("k4", "/**/ 4 /* a */");
+  EXPECT_THAT(composite.k4(), Eq(4.0));
 
   composite.setK1(-0.25);
   composite.setK2(1.0 / 3.0);
@@ -366,6 +373,198 @@ TEST(SVGFilterPrimitiveWrapperTests, FeCompositeCoefficientsReflectTheAttributes
   composite.setK2(std::numeric_limits<double>::infinity());
   EXPECT_THAT(coefficients(), testing::ElementsAre(-0.25, 1.0 / 3.0, 1e-7, 1e21));
   EXPECT_THAT(composite.getAttribute("k1"), Optional(RcString("-0.25")));
+}
+
+/// \p keyword with its first letter written as a CSS escape.
+std::string WithEscape(std::string_view keyword) {
+  std::ostringstream result;
+  result << '\\' << std::hex << static_cast<int>(keyword.front()) << ' ' << keyword.substr(1);
+  return result.str();
+}
+
+/// Checks a keyword accessor of \p ElementT against \p keywords: each keyword parses, each value
+/// writes its keyword, comments and escapes are read by the CSS syntax rules, and a missing or
+/// invalid attribute reads as \p initial.
+template <typename ElementT, typename Enum, typename Base, std::size_t N>
+void ExpectKeywordsReflect(std::string_view attribute, Enum (Base::*get)() const,
+                           void (Base::*set)(Enum), Enum initial,
+                           const std::pair<Enum, std::string_view> (&keywords)[N]) {
+  SCOPED_TRACE(std::string(ElementT::Tag) + " " + std::string(attribute));
+  const auto documentWith = [&](std::string_view value) {
+    return DocumentWith<ElementT>(std::string(attribute) + "='" + std::string(value) + "'");
+  };
+  SVGDocument missing = DocumentWith<ElementT>("");
+  EXPECT_THAT((ElementP<ElementT>(missing).*get)(), Eq(initial));
+
+  for (const auto& [value, keyword] : keywords) {
+    SCOPED_TRACE(keyword);
+    SVGDocument parsed = documentWith(keyword);
+    EXPECT_THAT((ElementP<ElementT>(parsed).*get)(), Eq(value));
+    SVGDocument commented = documentWith("/**/ " + std::string(keyword) + "/* a */");
+    EXPECT_THAT((ElementP<ElementT>(commented).*get)(), Eq(value));
+    SVGDocument escaped = documentWith(WithEscape(keyword));
+    EXPECT_THAT((ElementP<ElementT>(escaped).*get)(), Eq(value));
+
+    SVGDocument document = documentWith("bogus");
+    ElementT element = ElementP<ElementT>(document);
+    EXPECT_THAT((element.*get)(), Eq(initial));
+    (element.*set)(value);
+    EXPECT_THAT((element.*get)(), Eq(value));
+    EXPECT_THAT(element.getAttribute(xml::XMLQualifiedNameRef(attribute)),
+                Optional(RcString(keyword)));
+  }
+}
+
+/// Checks a number accessor of \p ElementT: it parses, also between comments, it writes the
+/// attribute, a missing or invalid attribute reads as \p initial, and a value that is not finite is
+/// ignored.
+template <typename ElementT, typename Base>
+void ExpectNumberReflects(std::string_view attribute, double (Base::*get)() const,
+                          void (Base::*set)(double), double initial) {
+  SCOPED_TRACE(std::string(ElementT::Tag) + " " + std::string(attribute));
+  const xml::XMLQualifiedNameRef name(attribute);
+  for (const std::string_view value : {"", "='1px'", "=''", "='1/**/2'", "='\\31'"}) {
+    SCOPED_TRACE(value);
+    SVGDocument document =
+        DocumentWith<ElementT>(value.empty() ? "" : std::string(attribute) + std::string(value));
+    EXPECT_THAT((ElementP<ElementT>(document).*get)(), Eq(initial));
+  }
+
+  SVGDocument commented = DocumentWith<ElementT>(std::string(attribute) + "='/**/ 7 /* a */'");
+  EXPECT_THAT((ElementP<ElementT>(commented).*get)(), Eq(7.0));
+
+  SVGDocument document = DocumentWith<ElementT>(std::string(attribute) + "='-.5e1'");
+  ElementT element = ElementP<ElementT>(document);
+  EXPECT_THAT((element.*get)(), Eq(-5.0));
+  (element.*set)(1.0 / 3.0);
+  EXPECT_THAT((element.*get)(), Eq(1.0 / 3.0));
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("0.3333333333333333")));
+  (element.*set)(std::numeric_limits<double>::quiet_NaN());
+  (element.*set)(-std::numeric_limits<double>::infinity());
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("0.3333333333333333")));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeColorMatrixTypeReflectsTheAttribute) {
+  ExpectKeywordsReflect<SVGFEColorMatrixElement>(
+      "type", &SVGFEColorMatrixElement::matrixType, &SVGFEColorMatrixElement::setMatrixType,
+      ColorMatrixType::Matrix,
+      {{ColorMatrixType::Matrix, "matrix"},
+       {ColorMatrixType::Saturate, "saturate"},
+       {ColorMatrixType::HueRotate, "hueRotate"},
+       {ColorMatrixType::LuminanceToAlpha, "luminanceToAlpha"}});
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeColorMatrixValuesReflectTheAttribute) {
+  const auto valuesOf = [](std::string_view attributes) {
+    SVGDocument document = DocumentWith<SVGFEColorMatrixElement>(attributes);
+    return ElementP<SVGFEColorMatrixElement>(document).values();
+  };
+  EXPECT_THAT(valuesOf(""), IsEmpty());
+  EXPECT_THAT(valuesOf("values=''"), IsEmpty());
+  EXPECT_THAT(valuesOf("values=' 1,.5\t-2e1 '"), ElementsAre(1.0, 0.5, -20.0));
+  EXPECT_THAT(valuesOf("values='1 2 x 3'"), ElementsAre(1.0, 2.0));
+  EXPECT_THAT(valuesOf("values='/**/1/* 5 */2,/**/3/* open'"), ElementsAre(1.0, 2.0, 3.0));
+
+  SVGDocument document = DocumentWith<SVGFEColorMatrixElement>("type='saturate' values='.5'");
+  SVGFEColorMatrixElement matrix = ElementP<SVGFEColorMatrixElement>(document);
+  matrix.setValues({1.0, -0.25, 1.0 / 3.0});
+  EXPECT_THAT(matrix.values(), ElementsAre(1.0, -0.25, 1.0 / 3.0));
+  EXPECT_THAT(matrix.getAttribute("values"), Optional(RcString("1 -0.25 0.3333333333333333")));
+  matrix.setValues({1.0, std::numeric_limits<double>::infinity()});
+  EXPECT_THAT(matrix.values(), ElementsAre(1.0, -0.25, 1.0 / 3.0));
+  matrix.setValues({});
+  EXPECT_THAT(matrix.values(), IsEmpty());
+  EXPECT_THAT(matrix.getAttribute("values"), Optional(RcString("")));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeDropShadowOffsetsReflectTheAttributes) {
+  ExpectNumberReflects<SVGFEDropShadowElement>("dx", &SVGFEDropShadowElement::dx,
+                                               &SVGFEDropShadowElement::setDx, 2.0);
+  ExpectNumberReflects<SVGFEDropShadowElement>("dy", &SVGFEDropShadowElement::dy,
+                                               &SVGFEDropShadowElement::setDy, 2.0);
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeDropShadowStdDeviationReflectsTheAttribute) {
+  const auto stdDeviation = [](const SVGFEDropShadowElement& shadow) {
+    return std::array{shadow.stdDeviationX(), shadow.stdDeviationY()};
+  };
+  const auto stdDeviationOf = [&](std::string_view attributes) {
+    SVGDocument document = DocumentWith<SVGFEDropShadowElement>(attributes);
+    return stdDeviation(ElementP<SVGFEDropShadowElement>(document));
+  };
+  EXPECT_THAT(stdDeviationOf(""), ElementsAre(2.0, 2.0));
+  EXPECT_THAT(stdDeviationOf("stdDeviation='x'"), ElementsAre(2.0, 2.0));
+  EXPECT_THAT(stdDeviationOf("stdDeviation='3'"), ElementsAre(3.0, 3.0));
+  EXPECT_THAT(stdDeviationOf("stdDeviation='3, 4'"), ElementsAre(3.0, 4.0));
+  EXPECT_THAT(stdDeviationOf("stdDeviation='/**/3/**/4/**/'"), ElementsAre(3.0, 4.0));
+  EXPECT_THAT(stdDeviationOf("stdDeviation='3&#9;4'"), ElementsAre(3.0, 4.0));
+
+  SVGDocument document = DocumentWith<SVGFEDropShadowElement>("");
+  SVGFEDropShadowElement shadow = ElementP<SVGFEDropShadowElement>(document);
+  shadow.setStdDeviation(0.5, 1.5);
+  EXPECT_THAT(stdDeviation(shadow), ElementsAre(0.5, 1.5));
+  EXPECT_THAT(shadow.getAttribute("stdDeviation"), Optional(RcString("0.5 1.5")));
+  shadow.setStdDeviation(3.0, 3.0);
+  EXPECT_THAT(stdDeviation(shadow), ElementsAre(3.0, 3.0));
+  EXPECT_THAT(shadow.getAttribute("stdDeviation"), Optional(RcString("3")));
+  shadow.setStdDeviation(1.0, std::numeric_limits<double>::quiet_NaN());
+  EXPECT_THAT(stdDeviation(shadow), ElementsAre(3.0, 3.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeGaussianBlurEdgeModeReflectsTheAttribute) {
+  ExpectKeywordsReflect<SVGFEGaussianBlurElement>("edgeMode", &SVGFEGaussianBlurElement::edgeMode,
+                                                  &SVGFEGaussianBlurElement::setEdgeMode,
+                                                  FilterEdgeMode::None,
+                                                  {{FilterEdgeMode::None, "none"},
+                                                   {FilterEdgeMode::Duplicate, "duplicate"},
+                                                   {FilterEdgeMode::Wrap, "wrap"}});
+}
+
+/// Checks every member of \ref SVGComponentTransferFunctionElement on \p ElementT.
+template <typename ElementT>
+void ExpectTransferFunctionReflects() {
+  SCOPED_TRACE(ElementT::Tag);
+  using Base = SVGComponentTransferFunctionElement;
+  ExpectKeywordsReflect<ElementT>("type", &Base::functionType, &Base::setFunctionType,
+                                  TransferFunctionType::Identity,
+                                  {{TransferFunctionType::Identity, "identity"},
+                                   {TransferFunctionType::Table, "table"},
+                                   {TransferFunctionType::Discrete, "discrete"},
+                                   {TransferFunctionType::Linear, "linear"},
+                                   {TransferFunctionType::Gamma, "gamma"}});
+  ExpectNumberReflects<ElementT>("slope", &Base::slope, &Base::setSlope, 1.0);
+  ExpectNumberReflects<ElementT>("intercept", &Base::intercept, &Base::setIntercept, 0.0);
+  ExpectNumberReflects<ElementT>("amplitude", &Base::amplitude, &Base::setAmplitude, 1.0);
+  ExpectNumberReflects<ElementT>("exponent", &Base::exponent, &Base::setExponent, 1.0);
+  ExpectNumberReflects<ElementT>("offset", &Base::offset, &Base::setOffset, 0.0);
+
+  SVGDocument document = DocumentWith<ElementT>("tableValues='0, .5 1'");
+  SVGElement element = *document.querySelector("#p");
+  ASSERT_THAT(element.tryCast<Base>(), testing::Ne(std::nullopt));
+  Base function = element.cast<Base>();
+  EXPECT_THAT(function.tableValues(), ElementsAre(0.0, 0.5, 1.0));
+  function.setTableValues({1.0, 0.25});
+  EXPECT_THAT(function.tableValues(), ElementsAre(1.0, 0.25));
+  EXPECT_THAT(function.getAttribute("tableValues"), Optional(RcString("1 0.25")));
+  function.setTableValues({std::numeric_limits<double>::infinity()});
+  EXPECT_THAT(function.tableValues(), ElementsAre(1.0, 0.25));
+  function.setAttribute("tableValues", "/**/0/**/1/**/");
+  EXPECT_THAT(function.tableValues(), ElementsAre(0.0, 1.0));
+  function.setAttribute("tableValues", "0 1 x");
+  EXPECT_THAT(function.tableValues(), IsEmpty());
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, TransferFunctionsReflectTheAttributes) {
+  ExpectTransferFunctionReflects<SVGFEFuncRElement>();
+  ExpectTransferFunctionReflects<SVGFEFuncGElement>();
+  ExpectTransferFunctionReflects<SVGFEFuncBElement>();
+  ExpectTransferFunctionReflects<SVGFEFuncAElement>();
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, OnlyTransferFunctionsCastToTheirBase) {
+  SVGDocument document = DocumentWith<SVGFEComponentTransferElement>("");
+  EXPECT_THAT(document.querySelector("#p")->tryCast<SVGComponentTransferFunctionElement>(),
+              Eq(std::nullopt));
 }
 
 }  // namespace

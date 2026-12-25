@@ -33,9 +33,11 @@
 #include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/SVGViewElement.h"
+#include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
@@ -178,6 +180,115 @@ TEST(RendererAnimation, AnimatedLengthsAcceptCssTokens) {
               testing::Optional(LengthIs(5.0, Lengthd::Unit::None)));
   EXPECT_THAT(ElementComponent<AnimatedSymbolComponent>(document, "symbol").refX,
               testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+}
+
+TEST(RendererAnimation, AnimatedFilterValuesAcceptCssTokens) {
+  using namespace components;
+  using testing::ElementsAre;
+  using testing::Optional;
+  for (const auto spell : {&WithComments, &WithEscape}) {
+    SCOPED_TRACE(spell("wrap"));
+    const auto set = [&](std::string_view name, std::string_view keyword) {
+      return SetTo(name, spell(keyword));
+    };
+    auto document =
+        parseAnimated("<filter><feGaussianBlur id='blur'>" + set("edgeMode", "wrap") +
+                      "</feGaussianBlur><feColorMatrix id='matrix'>" + set("type", "saturate") +
+                      "</feColorMatrix><feComposite id='composite'>" + set("operator", "xor") +
+                      "</feComposite><feBlend id='blend'>" + set("mode", "screen") +
+                      "</feBlend><feConvolveMatrix id='convolve'>" + set("preserveAlpha", "true") +
+                      "</feConvolveMatrix><feTurbulence id='turbulence'>" +
+                      set("stitchTiles", "stitch") + "</feTurbulence><feDisplacementMap id='map'>" +
+                      set("xChannelSelector", "G") + "</feDisplacementMap></filter>");
+    document.setTime(1);
+    (void)RendererTestUtils::renderToAsciiImage(document);
+
+    EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").edgeMode,
+                Optional(FilterEdgeMode::Wrap));
+    EXPECT_THAT(ElementComponent<AnimatedFEColorMatrixComponent>(document, "matrix").type,
+                Optional(ColorMatrixType::Saturate));
+    EXPECT_THAT(ElementComponent<AnimatedFECompositeComponent>(document, "composite").op,
+                Optional(CompositeOperator::Xor));
+    EXPECT_THAT(ElementComponent<AnimatedFEBlendComponent>(document, "blend").mode,
+                Optional(MixBlendMode::Screen));
+    EXPECT_THAT(
+        ElementComponent<AnimatedFEConvolveMatrixComponent>(document, "convolve").preserveAlpha,
+        Optional(true));
+    EXPECT_THAT(ElementComponent<AnimatedFETurbulenceComponent>(document, "turbulence").stitchTiles,
+                Optional(true));
+    EXPECT_THAT(
+        ElementComponent<AnimatedFEDisplacementMapComponent>(document, "map").xChannelSelector,
+        Optional(FEDisplacementMapComponent::Channel::G));
+  }
+
+  auto document = parseAnimated(
+      "<filter><feGaussianBlur id='blur'>" + SetTo("stdDeviation", "/**/1/**/2/**/") +
+      "</feGaussianBlur><feOffset id='offset'>" + SetTo("dx", "/**/3") + SetTo("dy", "4/**/5") +
+      "</feOffset><feColorMatrix id='matrix'>" + SetTo("values", "/**/6/* 1 */7/* open") +
+      "</feColorMatrix><feMorphology id='morphology'>" + SetTo("radius", "8/**/ 9") +
+      "</feMorphology><feTurbulence id='turbulence'>" + SetTo("numOctaves", "/**/3/**/") +
+      "</feTurbulence></filter>");
+  document.setTime(1);
+  (void)RendererTestUtils::renderToAsciiImage(document);
+
+  EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
+              Optional(Vector2d(1, 2)));
+  const auto offset = ElementComponent<AnimatedFEOffsetComponent>(document, "offset");
+  EXPECT_THAT(offset.dx, Optional(3.0));
+  EXPECT_THAT(offset.dy, testing::Eq(std::nullopt)) << "Two numbers are not one value";
+  EXPECT_THAT(ElementComponent<AnimatedFEColorMatrixComponent>(document, "matrix").values,
+              Optional(ElementsAre(6.0, 7.0)));
+  EXPECT_THAT(ElementComponent<AnimatedFEMorphologyComponent>(document, "morphology").radius,
+              Optional(Vector2d(8, 9)));
+  EXPECT_THAT(ElementComponent<AnimatedFETurbulenceComponent>(document, "turbulence").numOctaves,
+              Optional(3));
+}
+
+/// @test The last value of an animation is passed on as it was written, so its reader must skip the
+/// comments that the attribute accepts.
+TEST(RendererAnimation, LastAnimatedNumberAcceptsComments) {
+  using namespace components;
+  using testing::Optional;
+  for (const std::string_view last : {"/**/3", "3/**/", "3 /**/ "}) {
+    SCOPED_TRACE(last);
+    const auto animate = [&](std::string_view name) {
+      return "<animate attributeName='" + std::string(name) + "' values='0;" + std::string(last) +
+             "' dur='10s' fill='freeze'/>";
+    };
+    auto document = parseAnimated(
+        "<path id='path' pathLength='7' stroke='black' stroke-width='4' stroke-dasharray='1' "
+        "d='M1 8H15'>" +
+        animate("pathLength") + "</path><filter><feOffset id='offset' dx='7'>" + animate("dx") +
+        "</feOffset><feGaussianBlur id='blur' stdDeviation='7'>" + animate("stdDeviation") +
+        "</feGaussianBlur></filter>");
+    for (const auto& [time, expected] : {std::pair{5.0, 1.5}, std::pair{10.0, 3.0}}) {
+      SCOPED_TRACE(time);
+      document.setTime(time);
+      (void)RendererTestUtils::renderToAsciiImage(document);
+      EXPECT_THAT(ElementComponent<AnimatedPathLengthComponent>(document, "path").value,
+                  testing::Eq(expected));
+      EXPECT_THAT(ElementComponent<AnimatedFEOffsetComponent>(document, "offset").dx,
+                  Optional(expected));
+      EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
+                  Optional(Vector2d(expected, expected)));
+    }
+  }
+}
+
+/// @test The same text written in the attribute gives the same number.
+TEST(RendererAnimation, AuthoredNumberAcceptsComments) {
+  using namespace components;
+  for (const std::string_view value : {"/**/3", "3/**/", "3 /**/ "}) {
+    SCOPED_TRACE(value);
+    const std::string quoted = "='" + std::string(value) + "'";
+    auto document = parseAnimated(
+        "<path id='path' d='M1 8H15' pathLength" + quoted + "/><filter><feOffset id='offset' dx" +
+        quoted + "/><feGaussianBlur id='blur' stdDeviation" + quoted + "/></filter>");
+    EXPECT_THAT(ElementComponent<PathLengthComponent>(document, "path").value, testing::Eq(3.0));
+    EXPECT_THAT(ElementComponent<FEOffsetComponent>(document, "offset").dx, testing::Eq(3.0));
+    const auto blur = ElementComponent<FEGaussianBlurComponent>(document, "blur");
+    EXPECT_THAT((std::pair{blur.stdDeviationX, blur.stdDeviationY}), testing::Pair(3.0, 3.0));
+  }
 }
 
 TEST(RendererAnimation, MotionRetainsSmallOffsetsOnLargeCoordinates) {

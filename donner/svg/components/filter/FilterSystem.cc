@@ -404,8 +404,7 @@ bool AppendComponentTransferNode(Registry& registry, Entity current, FilterGraph
       return false;
     }
     filter_primitive::ComponentTransfer::Func value;
-    value.type = static_cast<filter_primitive::ComponentTransfer::FuncType>(
-        PresentedField(authored->type, animated, &Animated::type));
+    value.type = PresentedField(authored->type, animated, &Animated::type);
     value.tableValues = tableValues;
     value.slope = PresentedField(authored->slope, animated, &Animated::slope);
     value.intercept = PresentedField(authored->intercept, animated, &Animated::intercept);
@@ -630,7 +629,7 @@ void AppendPrimitive(const PrimitiveBuildContext& context,
       filter_primitive::GaussianBlur{
           .stdDeviationX = component.stdDeviationX,
           .stdDeviationY = component.stdDeviationY,
-          .edgeMode = static_cast<filter_primitive::GaussianBlur::EdgeMode>(component.edgeMode),
+          .edgeMode = component.edgeMode,
       },
       context.attributes, context.colorInterpolation));
 }
@@ -681,8 +680,7 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FEColorMatrixCo
   using Animated = AnimatedFEColorMatrixComponent;
   const auto* animated = context.registry.try_get<Animated>(context.entity);
   filter_primitive::ColorMatrix primitive;
-  primitive.type = static_cast<filter_primitive::ColorMatrix::Type>(
-      PresentedField(authored.type, animated, &Animated::type));
+  primitive.type = PresentedField(authored.type, animated, &Animated::type);
   const std::vector<double>& values = PresentedField(authored.values, animated, &Animated::values);
   if (values.size() <= kMaximumFilterColorMatrixValues) {
     primitive.values = values;
