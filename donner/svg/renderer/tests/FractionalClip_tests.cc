@@ -5,6 +5,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <cstdint>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -16,6 +18,21 @@
 
 namespace donner::svg {
 namespace {
+
+using testing::AllOf;
+using testing::Eq;
+using testing::Ge;
+using testing::Le;
+
+/// Alpha byte of pixel (x, y) in \p bitmap.
+uint8_t PixelAlpha(const RendererBitmap& bitmap, int x, int y) {
+  return bitmap.pixels[static_cast<size_t>(y) * bitmap.rowBytes + static_cast<size_t>(x) * 4u + 3u];
+}
+
+constexpr std::string_view kBlue2x2PngDataUri =
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR42mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQm"
+    "CC";
 
 RendererBitmap Render(std::string_view body, RendererBackend backend) {
   SVGDocument document = instantiateSubtree(body, {}, Vector2i(64, 64));
@@ -446,6 +463,276 @@ TEST_P(FractionalClip, GeodeMatchesTinySkia) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FractionalClip, testing::ValuesIn(kScenes), SceneName);
+
+// ---------------------------------------------------------------------------
+// Issue #3520: Turned and skewed overflow clips are antialiased on Geode
+// ---------------------------------------------------------------------------
+
+TEST(TurnedOverflowClipGeode, RotatedFiveDegreesFadesEdgePixels) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kClipped =
+      R"svg(<g transform="translate(10 10) rotate(5)">
+              <svg width="30" height="30">
+                <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+              </svg>
+            </g>)svg";
+  const RendererBitmap geode = Render(kClipped, RendererBackend::Geode);
+  const RendererBitmap tiny = Render(kClipped, RendererBackend::TinySkia);
+
+  // Row 11 crosses the top rotated edge across multiple pixels; verify Geode fades smoothly
+  // like TinySkia rather than emitting a 0/255 staircase.
+  for (const int x : {9, 21, 23, 25, 26, 27, 29, 31, 32}) {
+    const int tinyAlpha = PixelAlpha(tiny, x, 11);
+    const int geodeAlpha = PixelAlpha(geode, x, 11);
+    EXPECT_THAT(geodeAlpha, AllOf(Ge(tinyAlpha - 10), Le(tinyAlpha + 10)))
+        << "at pixel (" << x << ", 11)";
+  }
+}
+
+TEST(TurnedOverflowClipGeode, RotatedFortyFiveDegreesHalfPixels) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kClipped =
+      R"svg(<g transform="translate(32 4) rotate(45)">
+              <svg width="30" height="30">
+                <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+              </svg>
+            </g>)svg";
+  const RendererBitmap geode = Render(kClipped, RendererBackend::Geode);
+  const RendererBitmap tiny = Render(kClipped, RendererBackend::TinySkia);
+
+  for (const int x : {24, 39}) {
+    const int tinyAlpha = PixelAlpha(tiny, x, 11);
+    const int geodeAlpha = PixelAlpha(geode, x, 11);
+    EXPECT_THAT(geodeAlpha, AllOf(Ge(tinyAlpha - 4), Le(tinyAlpha + 4)))
+        << "at pixel (" << x << ", 11)";
+  }
+}
+
+TEST(TurnedOverflowClipGeode, SkewedOverflowClipAntialiased) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kClipped =
+      R"svg(<g transform="translate(10 10) skewX(20)">
+              <svg width="30" height="30">
+                <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+              </svg>
+            </g>)svg";
+  const RendererBitmap geode = Render(kClipped, RendererBackend::Geode);
+  const RendererBitmap tiny = Render(kClipped, RendererBackend::TinySkia);
+
+  int partialEdgePixels = 0;
+  for (int y = 10; y < 40; ++y) {
+    for (int x = 0; x < 64; ++x) {
+      const int tinyAlpha = PixelAlpha(tiny, x, y);
+      const int geodeAlpha = PixelAlpha(geode, x, y);
+      if (tinyAlpha > 16 && tinyAlpha < 240) {
+        ++partialEdgePixels;
+        EXPECT_THAT(geodeAlpha, AllOf(Ge(tinyAlpha - 10), Le(tinyAlpha + 10)))
+            << "at pixel (" << x << ", " << y << ")";
+      }
+    }
+  }
+  EXPECT_THAT(partialEdgePixels, Ge(10));
+}
+
+TEST(TurnedOverflowClipGeode, ContentEdgeOnClipEdgeCountedOnce) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  constexpr std::string_view kClipped =
+      R"svg(<g transform="translate(10 10) rotate(5)">
+              <svg width="30" height="30">
+                <rect width="30" height="30" fill="blue"/>
+              </svg>
+            </g>)svg";
+  constexpr std::string_view kUnclipped =
+      R"svg(<g transform="translate(10 10) rotate(5)">
+              <rect width="30" height="30" fill="blue"/>
+            </g>)svg";
+  const RendererBitmap geodeClipped = Render(kClipped, RendererBackend::Geode);
+  const RendererBitmap tinyUnclipped = Render(kUnclipped, RendererBackend::TinySkia);
+
+  // If the shared edge were counted twice, ~50% pixels would drop from ~128 to ~64.
+  for (const int x : {25, 26, 27}) {
+    const int expectedAlpha = PixelAlpha(tinyUnclipped, x, 11);
+    const int actualAlpha = PixelAlpha(geodeClipped, x, 11);
+    EXPECT_THAT(actualAlpha, AllOf(Ge(expectedAlpha - 10), Le(expectedAlpha + 10)))
+        << "at pixel (" << x << ", 11)";
+  }
+}
+
+TEST(TurnedOverflowClipGeode, TwoStackedTurnedClipsAntialiased) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  // Two stacked rotated clips whose intersection is a convex 4-gon (parallel-rotated inner clip)
+  // and a second case whose intersection has > 4 edges (differently rotated inner clip).
+  constexpr std::string_view kStackedParallel =
+      R"svg(<g transform="translate(10 10) rotate(5)">
+              <svg width="34" height="34">
+                <svg x="4" y="4" width="26" height="26">
+                  <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+                </svg>
+              </svg>
+            </g>)svg";
+  constexpr std::string_view kStackedCrossed =
+      R"svg(<g transform="translate(10 10) rotate(10)">
+              <svg width="34" height="34">
+                <g transform="translate(17 17) rotate(35) translate(-15 -15)">
+                  <svg width="30" height="30">
+                    <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+                  </svg>
+                </g>
+              </svg>
+            </g>)svg";
+
+  const auto expectAntialiasedEdges = [](std::string_view scene, int tolerance) {
+    const RendererBitmap geode = Render(scene, RendererBackend::Geode);
+    const RendererBitmap tiny = Render(scene, RendererBackend::TinySkia);
+    int partialEdgePixels = 0;
+    for (int y = 0; y < 64; ++y) {
+      for (int x = 0; x < 64; ++x) {
+        const int tinyAlpha = PixelAlpha(tiny, x, y);
+        const int geodeAlpha = PixelAlpha(geode, x, y);
+        if (tinyAlpha > 20 && tinyAlpha < 235) {
+          ++partialEdgePixels;
+          EXPECT_THAT(geodeAlpha, AllOf(Ge(tinyAlpha - tolerance), Le(tinyAlpha + tolerance)))
+              << "at pixel (" << x << ", " << y << ")";
+        }
+      }
+    }
+    EXPECT_THAT(partialEdgePixels, Ge(10));
+  };
+  expectAntialiasedEdges(kStackedParallel, 10);
+  // Two differently rotated clips overflow 4 edges into the Slug clip mask, which matches
+  // TinySkia's exact polygon area within Slug's dual-ray tolerance.
+  expectAntialiasedEdges(kStackedCrossed, 24);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #3522: Axis-aligned rectangle corner pixels match exact area on Geode
+// ---------------------------------------------------------------------------
+
+TEST(RectCornerCoverageGeode, AllFourCornersAndBelowHalfCornerMatchArea) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+
+  constexpr std::string_view kAllFourCorners =
+      R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg";
+  const RendererBitmap geodeFour = Render(kAllFourCorners, RendererBackend::Geode);
+  const RendererBitmap tinyFour = Render(kAllFourCorners, RendererBackend::TinySkia);
+  EXPECT_THAT(PixelAlpha(geodeFour, 10, 9), Eq(96));
+  EXPECT_THAT(PixelAlpha(geodeFour, 40, 9), Eq(96));
+  EXPECT_THAT(PixelAlpha(geodeFour, 10, 39), Eq(143));
+  EXPECT_THAT(PixelAlpha(geodeFour, 40, 39), Eq(143));
+  editor::tests::CompareBitmapToBitmap(geodeFour, tinyFour, "rect_corners_all_four",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kBelowHalfCorner =
+      R"svg(<rect x="10" y="10" width="30.5" height="30.25" fill="blue"/>)svg";
+  const RendererBitmap geodeBelowHalf = Render(kBelowHalfCorner, RendererBackend::Geode);
+  const RendererBitmap tinyBelowHalf = Render(kBelowHalfCorner, RendererBackend::TinySkia);
+  EXPECT_THAT(PixelAlpha(geodeBelowHalf, 40, 40), Eq(32));
+  editor::tests::CompareBitmapToBitmap(geodeBelowHalf, tinyBelowHalf, "rect_corner_below_half",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kRectangularClipPath =
+      R"svg(<defs>
+              <clipPath id="c">
+                <rect x="10.25" y="9.5" width="30.5" height="30.25"/>
+              </clipPath>
+            </defs>
+            <rect x="0" y="0" width="64" height="64" fill="blue" clip-path="url(#c)"/>)svg";
+  const RendererBitmap geodeClipPath = Render(kRectangularClipPath, RendererBackend::Geode);
+  const RendererBitmap tinyClipPath = Render(kRectangularClipPath, RendererBackend::TinySkia);
+  EXPECT_THAT(PixelAlpha(geodeClipPath, 10, 9), Eq(96));
+  EXPECT_THAT(PixelAlpha(geodeClipPath, 40, 9), Eq(96));
+  EXPECT_THAT(PixelAlpha(geodeClipPath, 10, 39), Eq(143));
+  EXPECT_THAT(PixelAlpha(geodeClipPath, 40, 39), Eq(143));
+  editor::tests::CompareBitmapToBitmap(geodeClipPath, tinyClipPath, "rect_clip_path_corners",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kGradientRect =
+      R"svg(<defs>
+              <linearGradient id="g">
+                <stop stop-color="blue"/>
+                <stop offset="1" stop-color="blue"/>
+              </linearGradient>
+            </defs>
+            <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="url(#g)"/>)svg";
+  editor::tests::CompareBitmapToBitmap(Render(kGradientRect, RendererBackend::Geode),
+                                       Render(kGradientRect, RendererBackend::TinySkia),
+                                       "rect_gradient_corners",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// ---------------------------------------------------------------------------
+// Issue #3524: Images cover edge pixels past pixel centers on both renderers
+// ---------------------------------------------------------------------------
+
+void ExpectFractionalImageEdgesMatchArea(RendererBackend backend, std::string_view tag) {
+  const std::string imageSvg =
+      std::string(R"svg(<image x="10.75" y="9.75" width="29.5" height="29.5" )svg") +
+      R"svg(preserveAspectRatio="none" href=")svg" + std::string(kBlue2x2PngDataUri) +
+      R"svg("/>)svg";
+  constexpr std::string_view kRectRef =
+      R"svg(<rect x="10.75" y="9.75" width="29.5" height="29.5" fill="blue"/>)svg";
+
+  const RendererBitmap actual = Render(imageSvg, backend);
+  const RendererBitmap reference = Render(kRectRef, RendererBackend::TinySkia);
+  EXPECT_THAT(PixelAlpha(actual, 10, 20), Eq(64));
+  EXPECT_THAT(PixelAlpha(actual, 20, 9), Eq(64));
+  EXPECT_THAT(PixelAlpha(actual, 40, 20), Eq(64));
+  EXPECT_THAT(PixelAlpha(actual, 20, 39), Eq(64));
+  EXPECT_THAT(PixelAlpha(actual, 10, 9), Eq(16));
+  editor::tests::CompareBitmapToBitmap(actual, reference,
+                                       std::string("image_edges_past_center_") + std::string(tag),
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Image smaller than its viewport due to preserveAspectRatio: a 2x2 square image inside a
+  // 40x29.5 viewport with xMidYMid meet occupies x=[15.25, 44.75], y=[10.75, 40.25] (width 29.5).
+  const std::string smallerThanViewportSvg =
+      std::string(R"svg(<image x="10" y="10.75" width="40" height="29.5" )svg") +
+      R"svg(preserveAspectRatio="xMidYMid meet" href=")svg" + std::string(kBlue2x2PngDataUri) +
+      R"svg("/>)svg";
+  constexpr std::string_view kSmallerRef =
+      R"svg(<rect x="15.25" y="10.75" width="29.5" height="29.5" fill="blue"/>)svg";
+  editor::tests::CompareBitmapToBitmap(
+      Render(smallerThanViewportSvg, backend), Render(kSmallerRef, RendererBackend::TinySkia),
+      std::string("image_smaller_than_viewport_") + std::string(tag),
+      editor::tests::PixelmatchIdentityParams());
+
+  // Whole-pixel images placed edge to edge must match a single solid rect with no seam.
+  const std::string adjacentWholePixelSvg =
+      std::string(
+          R"svg(<image x="10" y="10" width="20" height="20" preserveAspectRatio="none" )svg") +
+      R"svg(href=")svg" + std::string(kBlue2x2PngDataUri) + R"svg("/>)svg" +
+      R"svg(<image x="30" y="10" width="20" height="20" preserveAspectRatio="none" href=")svg" +
+      std::string(kBlue2x2PngDataUri) + R"svg("/>)svg";
+  constexpr std::string_view kAdjacentRef =
+      R"svg(<rect x="10" y="10" width="40" height="20" fill="blue"/>)svg";
+  editor::tests::CompareBitmapToBitmap(
+      Render(adjacentWholePixelSvg, backend), Render(kAdjacentRef, RendererBackend::TinySkia),
+      std::string("image_whole_pixels_no_seam_") + std::string(tag),
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(FractionalImageEdges, TinySkiaMatchesArea) {
+  ExpectFractionalImageEdgesMatchArea(RendererBackend::TinySkia, "tinyskia");
+}
+
+TEST(FractionalImageEdges, GeodeMatchesArea) {
+  if (!IsRendererBackendAvailable(RendererBackend::Geode)) {
+    GTEST_SKIP() << "Requires the Geode backend";
+  }
+  ExpectFractionalImageEdgesMatchArea(RendererBackend::Geode, "geode");
+}
 
 }  // namespace
 }  // namespace donner::svg

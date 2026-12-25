@@ -197,9 +197,7 @@ const std::map<std::string_view, std::string_view>& KnownFailures() {
 
 /// Like \ref KnownFailures, for tests that match on TinySkia but not on Geode.
 const std::map<std::string_view, std::string_view>& GeodeKnownFailures() {
-  static const std::map<std::string_view, std::string_view> kFailures = {
-      {"painting/marker-005", "Bug: turned overflow clips have hard edges (#3520)"},
-  };
+  static const std::map<std::string_view, std::string_view> kFailures = {};
   return kFailures;
 }
 

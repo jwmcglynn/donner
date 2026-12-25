@@ -1112,9 +1112,51 @@ EncodedPath EncodeBoundedPath(const Path& path, double tolerance, GeodePathEncod
 
 }  // namespace
 
+/// Returns true when \p c is a constant-X line segment spanning \p y0 and \p y1.
+bool IsVerticalSegment(const EncodedPath::Curve& c, float y0, float y1) {
+  const bool constantX = c.p0x == c.p1x && c.p1x == c.p2x;
+  const bool spansY = (c.p0y == y0 && c.p2y == y1) || (c.p0y == y1 && c.p2y == y0);
+  return constantX && spansY;
+}
+
+/// Returns true when \p c is a constant-Y line segment spanning \p x0 and \p x1.
+bool IsHorizontalSegment(const EncodedPath::Curve& c, float x0, float x1) {
+  const bool constantY = c.p0y == c.p1y && c.p1y == c.p2y;
+  const bool spansX = (c.p0x == x0 && c.p2x == x1) || (c.p0x == x1 && c.p2x == x0);
+  return constantY && spansX;
+}
+
+/// Returns true when \p encoded represents a single closed axis-aligned rectangle `[x0, x1] x
+/// [y0, y1]` with positive area, whose exact edges live in `curves[0..1]` and `vCurves[0..1]`.
+bool IsSingleAxisAlignedRect(const EncodedPath& encoded) {
+  if (encoded.curves.size() != 2u || encoded.vCurves.size() != 2u) {
+    return false;
+  }
+  const EncodedPath::Curve& h0 = encoded.curves[0];
+  const EncodedPath::Curve& h1 = encoded.curves[1];
+  const EncodedPath::Curve& v0 = encoded.vCurves[0];
+  const EncodedPath::Curve& v1 = encoded.vCurves[1];
+  if (h0.p0x == h1.p0x || v0.p0y == v1.p0y) {
+    return false;
+  }
+  const float x0 = std::min(h0.p0x, h1.p0x);
+  const float x1 = std::max(h0.p0x, h1.p0x);
+  const float y0 = std::min(v0.p0y, v1.p0y);
+  const float y1 = std::max(v0.p0y, v1.p0y);
+  if (!IsVerticalSegment(h0, y0, y1) || !IsVerticalSegment(h1, y0, y1) ||
+      !IsHorizontalSegment(v0, x0, x1) || !IsHorizontalSegment(v1, x0, x1)) {
+    return false;
+  }
+  return h0.p0y != h1.p0y && v0.p0x != v1.p0x;
+}
+
 EncodedPath GeodePathEncoder::encode(const Path& path, FillRule /*fillRule*/, double tolerance,
                                      Limits limits) {
-  return EncodeBoundedPath(path, tolerance, limits);
+  EncodedPath result = EncodeBoundedPath(path, tolerance, limits);
+  if (result.outcome == EncodedPath::Outcome::Ready) {
+    result.isAxisAlignedRect = IsSingleAxisAlignedRect(result);
+  }
+  return result;
 }
 
 }  // namespace donner::geode
