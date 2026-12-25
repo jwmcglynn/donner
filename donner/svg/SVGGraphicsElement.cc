@@ -57,8 +57,12 @@ std::optional<Transform2d> ClipUnitsTransform(
   if (!instance.clipPath) {
     return std::nullopt;
   }
+  const Transform2d clipPathSelfTransform =
+      components::LayoutSystem()
+          .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+          .worldFromEntity;
   if (instance.clipPath->units == ClipPathUnits::UserSpaceOnUse) {
-    return Transform2d();
+    return clipPathSelfTransform;
   }
   if (instance.clipPath->units != ClipPathUnits::ObjectBoundingBox ||
       !owner.isa<SVGGeometryElement>()) {
@@ -74,7 +78,8 @@ std::optional<Transform2d> ClipUnitsTransform(
   if (!FiniteBox(bounds)) {
     return std::nullopt;
   }
-  return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft);
+  return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft) *
+         clipPathSelfTransform;
 }
 
 /// Whether an attribute with a value of \p valueSize bytes can fit the document's limit for parsed
@@ -336,7 +341,7 @@ std::optional<Path> SVGGraphicsElement::resolvedSimpleClipPathOutline(std::size_
     return std::nullopt;
   }
   const Transform2d documentFromClip =
-      source->unitsTransform * source->parentFromEntity *
+      source->parentFromEntity * source->unitsTransform *
       components::LayoutSystem().getEntityFromWorldTransform(handle_);
   return TransformClipOutline(*source->path, documentFromClip, maxBytes);
 }

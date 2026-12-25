@@ -753,11 +753,11 @@ paint_servers_markers_images	feat:svg2/image-recursion	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-no-inheritance	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-cannot-reference-element	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/href-over-xlink-href-precedence	conformant	-	-	yes
-clipping_masking	el:clipPath	partial	medium	M	yes
-clipping_masking	el:mask	partial	medium	M	yes
+clipping_masking	el:clipPath	partial	low	S	yes
+clipping_masking	el:mask	conformant	-	-	yes
 clipping_masking	attr:clipPathUnits@clipPath	conformant	-	-	yes
 clipping_masking	val:clipPathUnits/userSpaceOnUse	conformant	-	-	yes
-clipping_masking	val:clipPathUnits/objectBoundingBox	divergent	medium	S	yes
+clipping_masking	val:clipPathUnits/objectBoundingBox	conformant	-	-	yes
 clipping_masking	attr:maskUnits@mask	conformant	-	-	yes
 clipping_masking	val:maskUnits/userSpaceOnUse	conformant	-	-	yes
 clipping_masking	val:maskUnits/objectBoundingBox	conformant	-	-	yes
@@ -768,11 +768,11 @@ clipping_masking	attr:x@mask	conformant	-	-	yes
 clipping_masking	attr:y@mask	conformant	-	-	yes
 clipping_masking	attr:width@mask	partial	low	S	yes
 clipping_masking	attr:height@mask	partial	low	S	yes
-clipping_masking	prop:clip-path	partial	medium	M	yes
+clipping_masking	prop:clip-path	partial	low	M	yes
 clipping_masking	val:clip-path/none	conformant	-	-	yes
 clipping_masking	val:clip-path/<clip-source> url()	conformant	-	-	yes
 clipping_masking	val:clip-path/<basic-shape> || <geometry-box>	conformant	-	-	yes
-clipping_masking	val:clip-path/<geometry-box> alone	missing	medium	S	no
+clipping_masking	val:clip-path/<geometry-box> alone	conformant	-	-	no
 clipping_masking	val:clip-path/inset()	conformant	-	-	yes
 clipping_masking	val:clip-path/xywh()	missing	low	S	no
 clipping_masking	val:clip-path/rect()	missing	low	S	no
@@ -788,7 +788,7 @@ clipping_masking	val:clip-path/border-box	conformant	-	-	yes
 clipping_masking	val:clip-path/margin-box	conformant	-	-	yes
 clipping_masking	val:clip-path/padding-box	conformant	-	-	yes
 clipping_masking	val:clip-path/content-box	conformant	-	-	yes
-clipping_masking	prop:clip-rule	divergent	medium	S	yes
+clipping_masking	prop:clip-rule	conformant	-	-	yes
 clipping_masking	val:clip-rule/nonzero	conformant	-	-	yes
 clipping_masking	val:clip-rule/evenodd	conformant	-	-	yes
 clipping_masking	prop:mask	partial	medium	L	yes
@@ -885,7 +885,7 @@ clipping_masking	feat:css-masking-1/clip-pointer-events	missing	medium	M	no
 clipping_masking	feat:css-masking-1/clip-does-not-change-geometry	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/empty-clip-path	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/invalid-clip-reference	conformant	-	-	yes
-clipping_masking	feat:css-masking-1/clip-rule-referencing-element-ignored	divergent	medium	S	no
+clipping_masking	feat:css-masking-1/clip-rule-referencing-element-ignored	conformant	-	-	no
 clipping_masking	feat:css-masking-1/clip-rule-not-for-basic-shapes	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/clip-rule-vs-fill-rule	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/clip-path-stacking-context	conformant	-	-	yes
@@ -904,7 +904,7 @@ clipping_masking	feat:css-masking-1/mask-zero-or-negative-size	partial	low	S	no
 clipping_masking	feat:css-masking-1/mask-on-mask-element	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/nested-masks	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/mask-recursion	conformant	-	-	yes
-clipping_masking	feat:css-masking-1/mask-display-opacity-filter-not-applied	divergent	medium	S	no
+clipping_masking	feat:css-masking-1/mask-display-opacity-filter-not-applied	conformant	-	-	no
 clipping_masking	feat:css-masking-1/mask-property-inheritance	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/mask-content-model	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/mask-transform-ignored	conformant	-	-	yes

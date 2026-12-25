@@ -1514,12 +1514,24 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
 
   if (const auto* clipPaths =
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
-    // Compute objectBoundingBox transform if needed.
-    if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-      if (auto maybeBounds = RenderingObjectBoundingBox(registry, instance.styleHandle(registry))) {
-        const Box2d bounds = maybeBounds.value();
-        clip.clipPathUnitsTransform =
-            Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft);
+    // Compute objectBoundingBox and clipPath-self transform if needed.
+    if (instance.clipPath && instance.clipPath->valid()) {
+      const Transform2d clipPathSelfTransform =
+          components::LayoutSystem()
+              .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+              .worldFromEntity;
+      if (instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+        if (auto maybeBounds =
+                RenderingObjectBoundingBox(registry, instance.styleHandle(registry))) {
+          const Box2d bounds = maybeBounds.value();
+          clip.clipPathUnitsTransform = Transform2d::Scale(bounds.size()) *
+                                        Transform2d::Translate(bounds.topLeft) *
+                                        clipPathSelfTransform;
+        } else {
+          clip.clipPathUnitsTransform = clipPathSelfTransform;
+        }
+      } else {
+        clip.clipPathUnitsTransform = clipPathSelfTransform;
       }
     }
 
@@ -1539,12 +1551,10 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     clipPaths->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
       ClipPathShape shape;
       shape.path = *path.path;
-      // CSS basic shapes carry their own winding rule. Only SVG clip geometry can inherit
-      // the referencing element's clip-rule property.
-      const bool usesEvenOdd =
-          path.clipRule == ClipRule::EvenOdd ||
-          (!path.hasOwnClipRule && style.properties()->clipRule.get().value() == ClipRule::EvenOdd);
-      shape.fillRule = usesEvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
+      // Per CSS Masking 1 section 6.2, `clip-rule` applies only to graphics elements inside
+      // `<clipPath>` (and CSS basic shapes carry their own rule); the referencing element's
+      // `clip-rule` never overrides the clip path's winding rule.
+      shape.fillRule = path.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
       shape.parentFromEntity = path.parentFromEntity;
       shape.layer = path.layer;
       shape.groupPathCount = path.groupPathCount;
@@ -5447,7 +5457,11 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+    const bool isMaskElement =
+        instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
+        ElementType::Mask;
+    const double opacity =
+        isMaskElement ? 1.0 : (filterHidesElement ? 0.0 : style.properties()->opacity.get().value());
     const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
     const Isolation isolation = style.properties()->isolation.get().value();
     const bool hasIsolatedLayer =
@@ -5611,7 +5625,11 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+    const bool isMaskElement =
+        instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
+        ElementType::Mask;
+    const double opacity =
+        isMaskElement ? 1.0 : (filterHidesElement ? 0.0 : style.properties()->opacity.get().value());
     const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
     const Isolation isolation = style.properties()->isolation.get().value();
     const bool hasIsolatedLayer =
@@ -7558,8 +7576,12 @@ void RendererDriver::applyExternalUseClipBounds(
     return;
   }
   if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
-    clip.clipPathUnitsTransform =
-        Transform2d::Scale(bounds->size()) * Transform2d::Translate(bounds->topLeft);
+    const Transform2d clipPathSelfTransform =
+        components::LayoutSystem()
+            .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
+            .worldFromEntity;
+    clip.clipPathUnitsTransform = Transform2d::Scale(bounds->size()) *
+                                  Transform2d::Translate(bounds->topLeft) * clipPathSelfTransform;
   }
 }
 

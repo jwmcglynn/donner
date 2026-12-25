@@ -477,7 +477,9 @@ public:
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
 
-    if (properties.display.get().value() == Display::None) {
+    const bool isMaskElement = dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask;
+    if (properties.display.get().value() == Display::None &&
+        !(isMaskElement && IsInstanceRoot(registry_, treeEntity))) {
       return std::nullopt;
     }
 
@@ -538,7 +540,7 @@ public:
       instance.visible = hiddenInstancePaintsVisibleSpans(textSpanRoot, styleEntity, dataHandle);
     }
 
-    if (hasFilterEffect) {
+    if (hasFilterEffect && !isMaskElement) {
       instance.resolvedFilter = resolveFilter(dataHandle, filterEffects);
     }
 
@@ -1086,6 +1088,7 @@ public:
     std::vector<ComputedClipPathsComponent::ClipEntry>& entries;
     ClipPathTraversalState& state;
     Transform2d rootClipFromReference;
+    Entity clipPathRoot = entt::null;
     ClipTransformBounds transformBounds;
     std::size_t flattenedCount = 0;
     int layer = 0;
@@ -1096,6 +1099,24 @@ public:
     bool hasAnyChildren = false;
     bool valid = true;
   };
+
+  Transform2d clipPathLocalTransform(EntityHandle entity, Entity clipPathRoot) const {
+    if (entity.entity() == clipPathRoot) {
+      return Transform2d();
+    }
+    Transform2d result;
+    Entity current = entity.entity();
+    LayoutSystem layout;
+    while (current != entt::null && current != clipPathRoot) {
+      result = result * layout.getEntityFromParentTransform(EntityHandle(registry_, current));
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
+      if (!tree) {
+        break;
+      }
+      current = tree->parent();
+    }
+    return result;
+  }
 
   static bool isFiniteClipTransform(const Transform2d& clipFromEntity) {
     for (double value : clipFromEntity.data) {
@@ -1171,14 +1192,16 @@ public:
 
   static std::optional<NestedReferenceMapping> resolveNestedReferenceMapping(
       ClipPathUnits units, const ComputedPathComponent* clipPathData,
-      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference) {
+      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference,
+      const Transform2d& targetClipSelfTransform) {
     const Transform2d rootClipFromEntity = referenceFromEntity * rootClipFromReference;
     if (units == ClipPathUnits::UserSpaceOnUse) {
-      if (!isFiniteClipTransform(rootClipFromEntity)) {
+      const Transform2d parentFromNested = targetClipSelfTransform * rootClipFromEntity;
+      if (!isFiniteClipTransform(rootClipFromEntity) || !isFiniteClipTransform(parentFromNested)) {
         return std::nullopt;
       }
       return NestedReferenceMapping{
-          .parentFromNested = rootClipFromEntity,
+          .parentFromNested = parentFromNested,
           .parentFromEntity = rootClipFromEntity,
           .resetsToRootSpace = false,
       };
@@ -1186,8 +1209,11 @@ public:
 
     // Container boxes are unmodeled here; retain their existing definition-space geometry.
     if (!clipPathData) {
+      if (!isFiniteClipTransform(targetClipSelfTransform)) {
+        return std::nullopt;
+      }
       return NestedReferenceMapping{
-          .parentFromNested = Transform2d(),
+          .parentFromNested = targetClipSelfTransform,
           .parentFromEntity = Transform2d(),
           .resetsToRootSpace = true,
       };
@@ -1201,7 +1227,8 @@ public:
     }
     const Transform2d entityFromNormalized =
         Transform2d::Scale(box.size()) * Transform2d::Translate(box.topLeft);
-    const Transform2d rootClipFromNormalized = entityFromNormalized * rootClipFromEntity;
+    const Transform2d rootClipFromNormalized =
+        entityFromNormalized * targetClipSelfTransform * rootClipFromEntity;
     if (!isFiniteClipTransform(rootClipFromNormalized)) {
       return std::nullopt;
     }
@@ -1224,6 +1251,9 @@ public:
     }
     if (const auto* path = std::get_if<PathClipPath>(&clip.value)) {
       return ShapeSystem().pathClipPath(entity, *path, circleClipBudget_);
+    }
+    if (const auto* geometryBox = std::get_if<GeometryBoxClipPath>(&clip.value)) {
+      return ShapeSystem().geometryBoxClipPath(entity, *geometryBox, circleClipBudget_);
     }
     return ShapeSystem().ellipseClipPath(entity, std::get<EllipseClipPath>(clip.value),
                                          circleClipBudget_);
@@ -1330,9 +1360,11 @@ public:
     if (!clip) {
       return true;
     }
+    const Transform2d referenceFromEntity =
+        clipPathLocalTransform(entity, collection.clipPathRoot);
     if (!std::holds_alternative<Reference>(clip->value)) {
       const Transform2d rootClipFromEntity =
-          absoluteTransform.worldFromEntity * collection.rootClipFromReference;
+          referenceFromEntity * collection.rootClipFromReference;
       if (!isFiniteClipTransform(rootClipFromEntity)) {
         return false;
       }
@@ -1356,9 +1388,14 @@ public:
       return false;
     }
 
-    const auto mapping = resolveNestedReferenceMapping(resolved.units, clipPathData,
-                                                       absoluteTransform.worldFromEntity,
-                                                       collection.rootClipFromReference);
+    const auto& targetClipAbsTransform =
+        LayoutSystem().getAbsoluteTransformComponent(resolved.reference.handle);
+    if (!targetClipAbsTransform.valid) {
+      return false;
+    }
+    const auto mapping = resolveNestedReferenceMapping(
+        resolved.units, clipPathData, referenceFromEntity, collection.rootClipFromReference,
+        targetClipAbsTransform.worldFromEntity);
     if (!mapping) {
       return false;
     }
@@ -1477,7 +1514,8 @@ public:
       return;
     }
     collection.hasAnyChildren = true;
-    const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
+    const Transform2d referenceFromEntity =
+        clipPathLocalTransform(entity, collection.clipPathRoot);
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
     appendClipGeometry(clipPathData, dataEntity, textEntity, entity, rootClipFromEntity,
                        style.clipRule.get().value_or(ClipRule::NonZero), collection);
@@ -1526,6 +1564,8 @@ public:
                                   ClipPathCollection& collection) {
     const std::size_t entryBegin = collection.entries.size();
     const std::size_t flattenedBegin = collection.flattenedCount;
+    const Entity savedClipPathRoot = collection.clipPathRoot;
+    collection.clipPathRoot = clipPathHandle.entity();
     collection.layer = baseLayer;
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childFlattenedBegin = collection.flattenedCount;
@@ -1535,6 +1575,7 @@ public:
     }
     donner::components::ForAllChildren(
         clipPathHandle, [&](EntityHandle child) { appendClipChildAndUse(child, collection); });
+    collection.clipPathRoot = savedClipPathRoot;
     const bool valid =
         collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren;
     if (!valid) {

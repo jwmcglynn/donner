@@ -167,6 +167,7 @@ private:
   void append(const PolygonClipPath::Vertex& value) { appendMembers<2>(value); }
   void append(const InsetClipPath& value) { appendMembers<4>(value); }
   void append(const PathClipPath& value) { appendMembers<3>(value); }
+  void append(const GeometryBoxClipPath& value) { appendMembers<1>(value); }
   void append(const Path::Command& value) { appendMembers<3>(value); }
   void append(const FileOffset& value) { appendMembers<2>(value); }
   void append(const FileOffset::LineInfo& value) { appendMembers<2>(value); }

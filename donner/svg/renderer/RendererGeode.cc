@@ -4573,7 +4573,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (size_t s = begin; s < end; ++s) {
       const ClipPathShape& shape = clip.clipPaths[s];
       const Transform2d deviceFromShape =
-          clip.clipPathUnitsTransform * shape.parentFromEntity * deviceFromLocal;
+          shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal;
       encoder->setTransform(deviceFromShape);
       fillClipShapeIntoMask(clip, s, shape.path, shape.fillRule, deviceFromShape);
     }
@@ -5073,7 +5073,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return false;
     }
     const Transform2d deviceFromShape =
-        clip.clipPathUnitsTransform * shape.parentFromEntity * deviceFromLocalTransform;
+        shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocalTransform;
     if (!fitsGpuFloat(deviceFromShape)) {
       return false;
     }

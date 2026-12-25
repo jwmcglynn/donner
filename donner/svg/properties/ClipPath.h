@@ -102,10 +102,16 @@ struct PathClipPath {
   bool operator==(const PathClipPath&) const = default;
 };
 
+/// A CSS geometry-box keyword used alone as a clipping path.
+struct GeometryBoxClipPath {
+  RadialClipPath::Box box = RadialClipPath::Box::Stroke;  ///< SVG reference geometry.
+  bool operator==(const GeometryBoxClipPath&) const = default;
+};
+
 /// A referenced SVG clip or a supported CSS basic shape; absence is represented by the property.
 struct ClipPath {
   std::variant<Reference, CircleClipPath, EllipseClipPath, PolygonClipPath, InsetClipPath,
-               PathClipPath>
+               PathClipPath, GeometryBoxClipPath>
       value;  ///< Owning parsed value.
   explicit ClipPath(Reference reference) : value(std::move(reference)) {}
   explicit ClipPath(CircleClipPath circle) : value(std::move(circle)) {}
@@ -114,6 +120,8 @@ struct ClipPath {
   explicit ClipPath(InsetClipPath inset) : value(std::move(inset)) {}
   /// Construct an SVG path shape. @param path Parsed path and reference box.
   explicit ClipPath(PathClipPath path) : value(std::move(path)) {}
+  /// Construct a geometry-box-only clip path. @param geometryBox Selected reference box.
+  explicit ClipPath(GeometryBoxClipPath geometryBox) : value(geometryBox) {}
 
   /// Return the basic shape's interior rule; references provide their own rules.
   ClipRule clipRule() const {

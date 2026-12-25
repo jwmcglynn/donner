@@ -4255,9 +4255,9 @@ void ApplyClipEdit(SVGDocument& document, const ClipEdit& edit) {
 
 /// A renderer that drew a document's clips on earlier frames draws an edit of anything a clip mask
 /// depends on exactly as a renderer that never saw the document: the clip shape's geometry and
-/// transform, its clip-rule on the shape and on the clipped element, clipPathUnits, the clipped
-/// element's bounds under an objectBoundingBox clip and its transform, the nested clip, the clip
-/// reference itself, and the device scale. The warm renderer keeps clip encodes, resident mask
+/// transform, its clip-rule on the shape and inherited from the clipPath, clipPathUnits, the
+/// clipped element's bounds under an objectBoundingBox clip and its transform, the nested clip, the
+/// clip reference itself, and the device scale. The warm renderer keeps clip encodes, resident mask
 /// fills, and clipped draws bound to retained mask views, so each edit must reach all of them.
 TEST_F(RendererGeodeTest, ClipEditsReachTheNextFrameOfAWarmRenderer) {
   ASSERT_THAT(sharedDevice(), testing::NotNull());
@@ -4267,7 +4267,7 @@ TEST_F(RendererGeodeTest, ClipEditsReachTheNextFrameOfAWarmRenderer) {
        "M 4 20 C 20 0 44 10 40 40 C 30 62 4 56 4 20 Z"},
       {"clip_shape_transform", Kind::Attribute, "#c-shape", "transform", "translate(3 2)"},
       {"clip_rule_on_shape", Kind::Attribute, "#rule-shape", "clip-rule", "evenodd"},
-      {"clip_rule_on_clipped", Kind::Attribute, "#rule-target", "clip-rule", "evenodd"},
+      {"clip_rule_on_clip_path", Kind::Attribute, "#rule", "clip-rule", "evenodd"},
       // `setAttribute` of `clipPathUnits` does not reach the rendering of a parsed document, so
       // the units change through the element's own setter.
       {"clip_path_units", Kind::UserSpaceUnits, "#obb", nullptr, nullptr},

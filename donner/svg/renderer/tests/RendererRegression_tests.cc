@@ -739,6 +739,178 @@ TEST_F(RendererRegressionTests, BackdropFilterIsUnsupportedNonGoal) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, ClipRuleOnReferencingElementIsIgnored) {
+  constexpr std::string_view kClipDef = R"svg(<defs>
+      <clipPath id="c">
+        <path d="M 0 0 H 64 V 64 H 0 Z M 16 16 H 48 V 48 H 16 Z"/>
+      </clipPath>
+    </defs>)svg";
+
+  SVGDocument expectedDoc = instantiateSubtree(
+      std::string(kClipDef) +
+          R"svg(<rect width="64" height="64" fill="#008000" clip-path="url(#c)"/>)svg",
+      {}, Vector2i(64, 64));
+  const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+  ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+
+  for (const auto& [name, content] : std::vector<std::pair<std::string, std::string>>{
+           {"direct_attr",
+            R"svg(<rect width="64" height="64" fill="#008000" clip-path="url(#c)" clip-rule="evenodd"/>)svg"},
+           {"inherited_from_group",
+            R"svg(<g clip-rule="evenodd"><rect width="64" height="64" fill="#008000" clip-path="url(#c)"/></g>)svg"},
+       }) {
+    SCOPED_TRACE(name);
+    SVGDocument actualDoc =
+        instantiateSubtree(std::string(kClipDef) + content, {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    editor::tests::CompareBitmapToBitmap(actual, expected, "clip_rule_ignored_" + name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, ClipPathObjectBoundingBoxChildTransformAppliesBeforeBBoxMapping) {
+  {
+    SCOPED_TRACE("child_translate");
+    SVGDocument actualDoc = instantiateSubtree(
+        R"svg(<defs>
+          <clipPath id="c" clipPathUnits="objectBoundingBox">
+            <rect x="0" y="0" width="0.5" height="1" transform="translate(0.5 0)"/>
+          </clipPath>
+        </defs>
+        <rect x="0" y="0" width="64" height="64" fill="#008000" clip-path="url(#c)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+
+    SVGDocument expectedDoc = instantiateSubtree(
+        R"svg(<rect x="32" y="0" width="32" height="64" fill="#008000"/>)svg", {},
+        Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "clip_obb_child_translate",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    SCOPED_TRACE("child_scale_with_nonzero_origin");
+    SVGDocument actualDoc = instantiateSubtree(
+        R"svg(<defs>
+          <clipPath id="c" clipPathUnits="objectBoundingBox">
+            <rect x="0" y="0" width="1" height="1" transform="scale(0.5)"/>
+          </clipPath>
+        </defs>
+        <rect x="20" y="20" width="40" height="40" fill="#008000" clip-path="url(#c)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 15, 15), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 30, 30), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 50, 50), testing::ElementsAre(0, 0, 0, 0));
+
+    SVGDocument expectedDoc = instantiateSubtree(
+        R"svg(<rect x="20" y="20" width="20" height="20" fill="#008000"/>)svg", {},
+        Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "clip_obb_child_scale",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    SCOPED_TRACE("clipPath_and_child_transforms");
+    SVGDocument actualDoc = instantiateSubtree(
+        R"svg(<defs>
+          <clipPath id="c" clipPathUnits="objectBoundingBox" transform="translate(8 0)">
+            <rect x="0" y="0" width="0.5" height="1" transform="translate(0.25 0)"/>
+          </clipPath>
+        </defs>
+        <rect x="0" y="0" width="64" height="64" fill="#008000" clip-path="url(#c)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    // Child x in [0.25, 0.75] -> bbox [16, 48] -> clipPath translate(+8) -> [24, 56].
+    EXPECT_THAT(PixelAt(actual, 20, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 40, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 60, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    SVGDocument expectedDoc = instantiateSubtree(
+        R"svg(<rect x="24" y="0" width="32" height="64" fill="#008000"/>)svg", {},
+        Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "clip_obb_both_transforms",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskElementIgnoresDisplayOpacityAndFilter) {
+  constexpr std::string_view kFilterDef = R"svg(<defs>
+      <filter id="blur"><feGaussianBlur stdDeviation="6"/></filter>
+    </defs>)svg";
+
+  SVGDocument expectedDoc = instantiateSubtree(
+      std::string(kFilterDef) +
+          R"svg(<mask id="m"><rect x="8" y="8" width="48" height="48" fill="white"/></mask>
+          <rect width="64" height="64" fill="#008000" mask="url(#m)"/>)svg",
+      {}, Vector2i(64, 64));
+  const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+  ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+  ASSERT_THAT(PixelAt(expected, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+
+  for (const auto& [name, maskAttrs] : std::vector<std::pair<std::string, std::string>>{
+           {"display_none", R"attr(display="none")attr"},
+           {"opacity_half", R"attr(opacity="0.25")attr"},
+           {"filter_blur", R"attr(filter="url(#blur)")attr"},
+       }) {
+    SCOPED_TRACE(name);
+    SVGDocument actualDoc = instantiateSubtree(
+        std::string(kFilterDef) + R"svg(<mask id="m" )svg" + maskAttrs +
+            R"svg(><rect x="8" y="8" width="48" height="48" fill="white"/></mask>
+            <rect width="64" height="64" fill="#008000" mask="url(#m)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "mask_ignores_" + name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, ClipPathGeometryBoxAlone) {
+  {
+    SCOPED_TRACE("fill_box");
+    SVGDocument actualDoc = instantiateSubtree(
+        R"svg(<rect x="16" y="16" width="32" height="32" fill="#008000" stroke="#ff0000"
+                    stroke-width="16" style="clip-path: fill-box"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    // Outer half of stroke [8, 16) is clipped out; inner stroke [16, 24) and fill remain.
+    EXPECT_THAT(PixelAt(actual, 12, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 20, 32), testing::ElementsAre(255, 0, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+
+    SVGDocument expectedDoc = instantiateSubtree(
+        R"svg(<rect x="16" y="16" width="32" height="32" fill="#008000" stroke="#ff0000"
+                    stroke-width="16" style="clip-path: inset(0) fill-box"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "clip_path_fill_box_alone",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  {
+    SCOPED_TRACE("view_box");
+    SVGDocument actualDoc = instantiateSubtree(
+        R"svg(<svg x="16" y="16" width="32" height="32" viewBox="0 0 32 32" overflow="visible">
+          <rect x="-8" y="-8" width="48" height="48" fill="#008000" style="clip-path: view-box"/>
+        </svg>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 12, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 52, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    SVGDocument expectedDoc = instantiateSubtree(
+        R"svg(<rect x="16" y="16" width="32" height="32" fill="#008000"/>)svg", {},
+        Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "clip_path_view_box_alone",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // The Chromium reading above covers only the default objectBoundingBox region that browsers were
 // measured on. A root filter with an explicit objectBoundingBox region, or a root mask with its
 // default objectBoundingBox region, keeps the spec model: the background is inside the root group.

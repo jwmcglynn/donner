@@ -1658,7 +1658,7 @@ std::optional<Box2d> RectangularClipInDevice(const ResolvedClip& clip,
     return std::nullopt;
   }
   const auto devicePath = ProjectAxisAlignedRect(
-      *path, clip.clipPathUnitsTransform * shape.parentFromEntity * deviceFromLocal);
+      *path, shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal);
   if (!clip.clipRect) {
     return devicePath;
   }
@@ -1767,7 +1767,7 @@ private:
     }
 
     const Transform2d clipPathTransform =
-        clipPathUnitsTransform_ * shape.parentFromEntity * deviceFromLocal_;
+        shape.parentFromEntity * clipPathUnitsTransform_ * deviceFromLocal_;
     if (verbose_) {
       const Box2d pathBounds = shape.path.bounds();
       std::cout << "\n  shape layer=" << shape.layer << " bounds=" << pathBounds

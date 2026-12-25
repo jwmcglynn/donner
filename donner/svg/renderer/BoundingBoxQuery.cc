@@ -651,6 +651,8 @@ private:
             return shapes_.insetClipPath(element, value, budget);
           } else if constexpr (std::is_same_v<T, PathClipPath>) {
             return shapes_.pathClipPath(element, value, budget);
+          } else if constexpr (std::is_same_v<T, GeometryBoxClipPath>) {
+            return shapes_.geometryBoxClipPath(element, value, budget);
           } else {
             return Path();
           }
