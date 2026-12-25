@@ -12,7 +12,6 @@
 #include "donner/base/element/ElementTraversalGenerators.h"
 #include "donner/css/ComponentValue.h"
 #include "donner/css/Specificity.h"
-#include "donner/css/WqName.h"
 #include "donner/css/details/AnbValue.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 

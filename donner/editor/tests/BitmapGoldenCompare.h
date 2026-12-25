@@ -16,7 +16,7 @@
 
 #include <string_view>
 
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererImage.h"
 
 namespace donner::editor::tests {
 

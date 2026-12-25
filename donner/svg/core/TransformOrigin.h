@@ -4,7 +4,6 @@
 #include <ostream>
 
 #include "donner/base/Length.h"
-#include "donner/base/Vector2.h"
 
 namespace donner::svg {
 

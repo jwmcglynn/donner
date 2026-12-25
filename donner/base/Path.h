@@ -10,7 +10,6 @@
 #include <span>
 #include <vector>
 
-#include "donner/base/BezierUtils.h"
 #include "donner/base/Box.h"
 #include "donner/base/FillRule.h"
 #include "donner/base/Transform.h"

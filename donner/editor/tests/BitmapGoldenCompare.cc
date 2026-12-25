@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "donner/editor/tests/BitmapCompareCommon.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/renderer/RendererImageIO.h"  // IWYU pragma: keep
-#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "gtest/gtest.h"
 #include "tools/svg_suite/ImageCompare.h"
