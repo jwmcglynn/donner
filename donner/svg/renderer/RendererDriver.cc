@@ -3674,9 +3674,45 @@ bool RendererDriver::drawUnderEntityMaskIntoCurrentFrame(Registry& registry, Ent
   return drawn;
 }
 
+namespace {
+
+bool IsDocumentRoot(Registry& registry, const components::RenderingInstanceComponent& instance) {
+  return instance.styleHandle(registry).entity() ==
+         registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+}
+
+}  // namespace
+
+bool RendererDriver::pushViewportClip(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance) {
+  if (!instance.clipRect.has_value() || IsDocumentRoot(registry, instance)) {
+    return false;
+  }
+  ResolvedClip viewportClip;
+  viewportClip.clipRect = instance.clipRect;
+  renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
+  renderer_.pushClip(viewportClip);
+  return true;
+}
+
+ResolvedClip RendererDriver::resolveElementClip(
+    const components::RenderingInstanceComponent& instance,
+    const components::ComputedStyleComponent& style, Registry& registry) {
+  ResolvedClip clip =
+      toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
+  applyExternalUseClipBounds(clip, registry, instance);
+  if (!IsDocumentRoot(registry, instance)) {
+    clip.clipRect = std::nullopt;
+  }
+  return clip;
+}
+
 void RendererDriver::popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity) {
   while (!markers.empty() && markers.back().lastEntity == entity) {
     const DeferredPop& deferred = markers.back();
+    if (deferred.hasViewportClip) {
+      renderer_.popClip();
+    }
     popFilterStages(deferred.filterLayerCount);
     if (deferred.hasEntityClip) {
       renderer_.popClip();
@@ -3686,9 +3722,6 @@ void RendererDriver::popEndedSubtrees(std::vector<DeferredPop>& markers, Entity 
     }
     if (deferred.hasIsolatedLayer) {
       renderer_.popIsolatedLayer();
-    }
-    if (deferred.hasViewportClip) {
-      renderer_.popClip();
     }
     markers.pop_back();
   }
@@ -3919,14 +3952,6 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       continue;
     }
 
-    const bool hasViewportClip = instance.clipRect.has_value();
-    if (hasViewportClip) {
-      ResolvedClip viewportClip;
-      renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-      viewportClip.clipRect = instance.clipRect;
-      renderer_.pushClip(viewportClip);
-    }
-
     // `Transform2d::operator*` is left-first: `A * B` means "apply A,
     // then B". The entity's coords need to go local → world via
     // worldFromEntityTransform, then world → tight-bitmap via
@@ -3949,10 +3974,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       maskDepth = renderRangeMask(view, registry, instance, style, entity, firstEntity, lastEntity);
     }
 
-    ResolvedClip entityClip =
-        toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
-    applyExternalUseClipBounds(entityClip, registry, instance);
-    entityClip.clipRect = std::nullopt;
+    const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     // Mask is handled separately from clip - access it directly from instance.
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
@@ -3973,6 +3995,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
                                  static_cast<std::uint32_t>(maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
+    const bool hasViewportClip = pushViewportClip(registry, instance);
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -3989,6 +4012,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       deferred.maskDepth = maskDepth;
       subtreeMarkers_.push_back(deferred);
     } else {
+      if (hasViewportClip) {
+        renderer_.popClip();
+      }
       popFilterStages(filterLayerCount);
       if (hasEntityClip) {
         renderer_.popClip();
@@ -3999,9 +4025,6 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       if (hasIsolatedLayer) {
         renderer_.popIsolatedLayer();
       }
-      if (hasViewportClip) {
-        renderer_.popClip();
-      }
     }
 
     popEndedSubtrees(subtreeMarkers_, entity);
@@ -4011,6 +4034,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   // a subtree root whose deferred pop hasn't fired yet).
   while (!subtreeMarkers_.empty()) {
     const DeferredPop& deferred = subtreeMarkers_.back();
+    if (deferred.hasViewportClip) {
+      renderer_.popClip();
+    }
     popFilterStages(deferred.filterLayerCount);
     if (deferred.hasEntityClip) {
       renderer_.popClip();
@@ -4020,9 +4046,6 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
     if (deferred.hasIsolatedLayer) {
       renderer_.popIsolatedLayer();
-    }
-    if (deferred.hasViewportClip) {
-      renderer_.popClip();
     }
     subtreeMarkers_.pop_back();
   }
@@ -5407,14 +5430,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       continue;
     }
 
-    const bool hasViewportClip = instance.clipRect.has_value();
-    if (hasViewportClip) {
-      ResolvedClip viewportClip;
-      renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-      viewportClip.clipRect = instance.clipRect;
-      renderer_.pushClip(viewportClip);
-    }
-
     // Set the absolute transform for this entity. This uses setMatrix (no save/restore),
     // so it doesn't interact with the clip/layer save stack.
     // `Transform2d::operator*` is left-first: entity-local coords must map
@@ -5451,10 +5466,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     // Per SVG spec, the rendering order is: paint → filter → clip-path → mask → opacity.
     // Push in reverse so pop order applies the effects in spec order: mask outermost,
     // then clip-path, then filter innermost.
-    ResolvedClip entityClip =
-        toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
-    applyExternalUseClipBounds(entityClip, registry, instance);
-    entityClip.clipRect = std::nullopt;  // Already handled above as viewport clip.
+    const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
       renderer_.pushClip(entityClip);
@@ -5499,6 +5511,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
                                  static_cast<std::uint32_t>(maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
+    const bool hasViewportClip = pushViewportClip(registry, instance);
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -5516,6 +5529,9 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       deferred.maskDepth = maskDepth;
       subtreeMarkers_.push_back(deferred);
     } else {
+      if (hasViewportClip) {
+        renderer_.popClip();
+      }
       popFilterStages(filterLayerCount);
       if (hasEntityClip) {
         renderer_.popClip();
@@ -5526,14 +5542,14 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       if (hasIsolatedLayer) {
         renderer_.popIsolatedLayer();
       }
-      if (hasViewportClip) {
-        renderer_.popClip();
-      }
     }
 
     // Pop deferred subtree layers when we reach their last entity.
     while (!subtreeMarkers_.empty() && subtreeMarkers_.back().lastEntity == entity) {
       const DeferredPop& deferred = subtreeMarkers_.back();
+      if (deferred.hasViewportClip) {
+        renderer_.popClip();
+      }
       popFilterStages(deferred.filterLayerCount);
       if (deferred.hasEntityClip) {
         renderer_.popClip();
@@ -5543,9 +5559,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       }
       if (deferred.hasIsolatedLayer) {
         renderer_.popIsolatedLayer();
-      }
-      if (deferred.hasViewportClip) {
-        renderer_.popClip();
       }
       subtreeMarkers_.pop_back();
     }
@@ -5613,10 +5626,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     }
 
     // Per SVG spec, apply paint → filter → clip-path → mask.
-    ResolvedClip entityClip =
-        toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
-    applyExternalUseClipBounds(entityClip, registry, instance);
-    entityClip.clipRect = std::nullopt;
+    const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
       renderer_.pushClip(entityClip);
@@ -5657,6 +5667,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
+    const bool hasViewportClip = pushViewportClip(registry, instance);
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -5664,26 +5675,14 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
       drawElementContent(view, registry, instance, entity, style, paint);
     }
 
-    if (instance.subtreeInfo) {
-      DeferredPop deferred;
-      deferred.lastEntity = instance.subtreeInfo->lastRenderedEntity;
-      deferred.hasIsolatedLayer = hasIsolatedLayer;
-      deferred.filterLayerCount = filterLayerCount;
-      deferred.hasEntityClip = hasEntityClip;
-      deferred.maskDepth = maskDepth;
-      localDeferred.push_back(deferred);
-    } else {
-      popFilterStages(filterLayerCount);
-      if (hasEntityClip) {
-        renderer_.popClip();
-      }
-      for (int mi = 0; mi < maskDepth; ++mi) {
-        renderer_.popMask();
-      }
-      if (hasIsolatedLayer) {
-        renderer_.popIsolatedLayer();
-      }
-    }
+    DeferredPop deferred;
+    deferred.lastEntity = instance.subtreeInfo ? instance.subtreeInfo->lastRenderedEntity : entity;
+    deferred.hasViewportClip = hasViewportClip;
+    deferred.hasIsolatedLayer = hasIsolatedLayer;
+    deferred.filterLayerCount = filterLayerCount;
+    deferred.hasEntityClip = hasEntityClip;
+    deferred.maskDepth = maskDepth;
+    localDeferred.push_back(deferred);
 
     popEndedSubtrees(localDeferred, entity);
   }

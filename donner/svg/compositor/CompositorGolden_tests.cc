@@ -1297,6 +1297,50 @@ TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDropsItsLayer) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// A filter reaches outside the nested viewport it is set on. The layer that holds the filtered
+// result keeps that part, also when it is reused and when the viewport moves.
+TEST_F(CompositorGoldenTest, FilteredNestedViewportLayerKeepsWhatTheFilterDrawsOutside) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs><filter id="blur" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+        <feGaussianBlur stdDeviation="2"/>
+      </filter></defs>
+      <rect width="200" height="100" fill="white"/>
+      <svg id="target" x="60" y="30" width="40" height="40" filter="url(#blur)">
+        <rect width="200" height="100" fill="black"/>
+      </svg>
+      <rect id="drag" x="150" y="40" width="30" height="30" fill="blue"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  const Entity drag = document.querySelector("#drag")->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(drag, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+  const Entity target = document.querySelector("#target")->unsafeEntityHandle().entity();
+  ASSERT_NE(compositor.findLayerForTest(target), nullptr) << "the filtered viewport has a layer";
+
+  const auto expectFrame = [&](std::string_view step, int outsideX) {
+    SCOPED_TRACE(step);
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+    EXPECT_THAT(static_cast<int>(getPixel(composited, outsideX, 50).r),
+                testing::AllOf(testing::Gt(120), testing::Lt(240)))
+        << "right of the viewport";
+    svg::Renderer referenceRenderer;
+    RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+    editor::tests::CompareBitmapToBitmap(composited, referenceRenderer.takeSnapshot(),
+                                         "filtered_nested_viewport_" + std::string(step),
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  expectFrame("first", 101);
+  document.querySelector("#drag")->cast<SVGGraphicsElement>().setTransform(
+      Transform2d::Translate(Vector2d(7, 3)));
+  expectFrame("reused", 101);
+  document.querySelector("#target")->setAttribute("x", "70");
+  expectFrame("moved", 111);
+}
+
 // The same, in a frame that also moves a dragged element: that move alone takes the transform-only
 // fast path, and the detectors must still see the restyled render tree.
 TEST_F(CompositorGoldenTest, IdEditThatHidesALayeredElementDuringADragDropsItsLayer) {
