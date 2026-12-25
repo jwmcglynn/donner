@@ -183,6 +183,13 @@ constexpr InsertedContent kContents[] = {
     {"ForeignNamespace", R"(<f:rect width="20" height="20"><rect width="9" height="9"/></f:rect>)"},
     {"Text", R"(<text x="4" y="40" font-size="20">a<tspan fill="red">b</tspan>c</text>)"},
     {"Style", R"(<style>rect { fill: green } #last { opacity: 0.5 }</style>)"},
+    {"StyleWithOtherMedia",
+     R"(<style type="text/css" media="print" title="t">rect { fill: green }</style>)"},
+    {"ConditionalProcessing",
+     R"(<rect width="20" height="20" fill="red" requiredExtensions="urn:unknown"/>)"
+     R"(<rect y="25" width="20" height="20" fill="red" requiredExtensions=""/>)"
+     R"(<rect x="25" width="20" height="20" fill="blue" systemLanguage="en, de"/>)"},
+    {"Link", R"(<a href="#last" target="_blank"><rect width="20" height="20"/></a>)"},
     {"Title", R"(<title>A title</title><desc>A description</desc>)"},
     {"Gradient",
      R"(<linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/>)"
@@ -496,6 +503,76 @@ TEST(SVGInsertedXmlElement, StyleKeepsOneStylesheetWhenItIsMoved) {
   style->remove();
   style.reset();
   EXPECT_THAT(StylesheetBytes(document), Eq(0u));
+}
+
+TEST(SVGInsertedXmlElement, AccessorsReadTheInsertedAttributes) {
+  for (const Order order : {Order::SubtreeFirst, Order::ParentFirst}) {
+    SCOPED_TRACE(order == Order::SubtreeFirst ? "subtree first" : "parent first");
+    SVGDocument document = InsertedDocument(
+        R"(<style type="text/css" media="screen" title="Theme">rect { opacity: 0.5 }</style>)"
+        R"(<a href="#last" target="_blank"><rect id="r" requiredExtensions=" urn:a  urn:b ")"
+        R"( systemLanguage="en, de"/><circle requiredExtensions=""/></a>)",
+        order);
+
+    SVGStyleElement style = document.querySelector("style")->cast<SVGStyleElement>();
+    EXPECT_THAT(style.stylesheetType(), Eq("text/css"));
+    EXPECT_THAT(style.media(), Eq("screen"));
+    EXPECT_THAT(style.title(), Eq("Theme"));
+    EXPECT_THAT(style.disabled(), testing::IsFalse());
+
+    const SVGAElement link = document.querySelector("a")->cast<SVGAElement>();
+    EXPECT_THAT(link.target(), Optional(Eq("_blank")));
+
+    const SVGElement rect = document.querySelector("#r").value();
+    EXPECT_THAT(rect.cast<SVGGraphicsElement>().requiredExtensions(),
+                Optional(ElementsAre("urn:a", "urn:b")));
+    EXPECT_THAT(rect.cast<SVGGraphicsElement>().systemLanguage(),
+                Optional(ElementsAre("en", "de")));
+    const auto circle = document.querySelector("circle")->cast<SVGGraphicsElement>();
+    EXPECT_THAT(circle.requiredExtensions(), Optional(testing::IsEmpty()));
+    EXPECT_THAT(circle.systemLanguage(), Eq(std::nullopt));
+
+    // The stylesheet applies until it is disabled or its media does not match.
+    EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(0.5));
+    style.setDisabled(true);
+    EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(1.0));
+    style.setDisabled(false);
+    EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(0.5));
+    style.setMedia("print");
+    EXPECT_THAT(style.media(), Eq("print"));
+    EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(1.0));
+  }
+}
+
+TEST(SVGInsertedXmlElement, DisabledStyleStaysDisabledUntilItsTextChanges) {
+  SVGDocument document = ParseSVG(Source(""));
+  xml::XMLNode node = CreateStyle(document, kGreenRule);
+  XmlNode(document.querySelector("#to").value()).appendChild(node);
+  SVGStyleElement style = document.querySelector("style")->cast<SVGStyleElement>();
+  ASSERT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 128, 0, 255)));
+
+  const auto expectDisabled = [&](std::string_view step) {
+    SCOPED_TRACE(step);
+    EXPECT_THAT(style.disabled(), testing::IsTrue());
+    EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 0, 0, 255)));
+  };
+  style.setDisabled(true);
+  expectDisabled("disabled");
+  XmlNode(document.svgElement()).appendChild(node);
+  expectDisabled("moved through the XML API");
+  document.svgElement().appendChild(style);
+  expectDisabled("written to the source");
+
+  const std::size_t offset = document.source().find("128");
+  ASSERT_THAT(offset, Ne(std::string_view::npos));
+  const auto edit = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + 3)},
+      .replacement = "255",
+      .sourceVersion = document.sourceVersion(),
+  });
+  ASSERT_THAT(edit.applied, testing::IsTrue());
+  EXPECT_THAT(style.disabled(), testing::IsFalse());
+  EXPECT_THAT(FillOfLast(document), IsColor(css::RGBA(0, 255, 0, 255)));
 }
 
 TEST(SVGInsertedXmlElement, TextAddedToAnInsertedStyleIsReadOnce) {
