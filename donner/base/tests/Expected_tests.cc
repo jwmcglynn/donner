@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -29,6 +30,28 @@ static_assert(TestableAsBool<Expected<int, std::string>>);
 static_assert(TestableAsBool<Expected<void, std::string>>);
 static_assert(!TestableAsBool<Expected<bool, std::string>>);
 static_assert(!TestableAsBool<Expected<std::optional<int>, std::string>>);
+static_assert(!TestableAsBool<Expected<std::optional<bool>, std::string>>);
+// Only the value type matters, and only `std::optional` itself.
+static_assert(TestableAsBool<Expected<int, std::optional<int>>>);
+static_assert(TestableAsBool<Expected<void, std::optional<int>>>);
+static_assert(TestableAsBool<Expected<std::unique_ptr<int>, std::string>>);
+static_assert(TestableAsBool<Expected<std::vector<std::optional<int>>, std::string>>);
+
+/// A type whose `std::optional` has an output operator, like the types in `donner::svg`.
+struct PrintableInOptional {
+  friend std::ostream& operator<<(std::ostream& os, const std::optional<PrintableInOptional>&) {
+    return os;
+  }
+};
+
+/// Whether `os << result` compiles.
+template <typename T>
+concept Printable = requires(std::ostream& os, const T& result) { os << result; };
+
+static_assert(Printable<Expected<int, std::string>>);
+static_assert(Printable<Expected<void, std::string>>);
+static_assert(Printable<std::optional<PrintableInOptional>>);
+static_assert(!Printable<Expected<std::optional<PrintableInOptional>, std::string>>);
 
 // Only an explicit test is allowed, so that a result cannot be stored as a `bool` by mistake.
 static_assert(!std::is_convertible_v<Expected<int, std::string>, bool>);

@@ -41,6 +41,19 @@ private:
   E error_;
 };
 
+namespace details {
+
+/// True if \a T is a `std::optional`. At namespace scope because GCC rejects a partial
+/// specialization of a variable template inside a class.
+template <typename T>
+inline constexpr bool kIsOptional = false;
+
+/// Specialization for `std::optional`.
+template <typename T>
+inline constexpr bool kIsOptional<std::optional<T>> = true;
+
+}  // namespace details
+
 /**
  * Holds either a value of type \a T or an error of type \a E, never both and never neither. It is
  * modelled on `std::expected` from C++23, which Donner cannot use since it is built as C++20.
@@ -67,11 +80,6 @@ template <typename T, typename E>
 class Expected {
   static_assert(std::is_object_v<T> && !std::is_const_v<T>);
   static_assert(std::is_object_v<E> && !std::is_const_v<E>);
-
-  template <typename U>
-  static constexpr bool kIsOptional = false;
-  template <typename U>
-  static constexpr bool kIsOptional<std::optional<U>> = true;
 
 public:
   /// Type of the value.
@@ -133,7 +141,7 @@ public:
 
   /// Returns true if this holds a value. Not available when \a T is `bool` or `std::optional`.
   explicit operator bool() const
-    requires(!std::is_same_v<T, bool> && !kIsOptional<T>)
+    requires(!std::is_same_v<T, bool> && !details::kIsOptional<T>)
   {
     return hasValue_;
   }
@@ -218,7 +226,8 @@ public:
   /// Outputs the value or the error, if both types have an output operator. Not available for
   /// `std::optional`, which has none in the standard library.
   friend std::ostream& operator<<(std::ostream& os, const Expected& self)
-    requires(!kIsOptional<T> && requires(const T& value, const E& error) { os << value << error; })
+    requires(!details::kIsOptional<T> &&
+             requires(const T& value, const E& error) { os << value << error; })
   {
     if (self.hasValue_) {
       return os << self.value_;
