@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 #include "tiny_skia/Color.h"
@@ -18,7 +19,10 @@
 
 namespace tiny_skia::pipeline::highp {
 
-struct Pipeline {
+/// State that the stages of a run share. \ref start keeps it on the stack and writes the position
+/// of each batch into it, which the first stage reads back at once. The alignment keeps these
+/// members in one cache line wherever the stack is: a write across two pages stalls every batch.
+struct alignas(64) Pipeline {
   std::array<float, kStageWidth> r{};
   std::array<float, kStageWidth> g{};
   std::array<float, kStageWidth> b{};
@@ -59,6 +63,10 @@ struct Pipeline {
     next(*this);
   }
 };
+
+static_assert(offsetof(Pipeline, functions) / 64 ==
+                  (offsetof(Pipeline, tail) + sizeof(Pipeline::tail) - 1) / 64,
+              "The members that change with every batch must share a cache line");
 
 bool fnPtrEq(StageFn a, StageFn b) { return a == b; }
 
