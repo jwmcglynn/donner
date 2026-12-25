@@ -97,7 +97,7 @@ def darwin_variants(labels):
     return (variant(label) for label in labels if not label.startswith(("//third_party:", "//third_party/")))
 
 
-def darwin_roots(rules, *, portable_cc_tests=True):
+def darwin_roots(rules, *, portable_cc_tests=True, include_threading_disabled=True):
     """The labels of the queried rules that have Darwin counterparts.
 
     `rules` are the `rule` objects of the streamed jsonproto query, with their tags and
@@ -106,12 +106,16 @@ def darwin_roots(rules, *, portable_cc_tests=True):
     `PORTABLE_CC_TEST_RULE_CLASSES`) are skipped while all non-test rules, non-C++ tests, and
     Darwin-specific/GPU/browser/Wasm C++ tests are kept. The skipped portable tests continue to run
     on ARM64 Linux in the same `unified` invocation, and full Darwin runs still execute them on
-    `main` pushes and fallback/`//...` pull requests.
+    `main` pushes and fallback/`//...` pull requests. When `include_threading_disabled` is False,
+    rules tagged `threading_disabled` (`ci_no_threads_*` variants) are skipped as well; they run
+    on `main` pushes and fallback/`//...` pull requests.
     """
     for rule in rules:
         tags_attr = _attribute_by_name(rule, "tags")
         tags = tags_attr.get("stringListValue", []) if tags_attr else []
         if LINUX_ONLY_TAG in tags:
+            continue
+        if not include_threading_disabled and "threading_disabled" in tags:
             continue
         if not portable_cc_tests and rule.get("ruleClass") in PORTABLE_CC_TEST_RULE_CLASSES:
             if not _is_darwin_required_cc_test(rule, tags):
@@ -137,7 +141,11 @@ if __name__ == "__main__":
             and os.environ.get("TARGETS_AFFECTED") != "//..."
         )
         rules = (json.loads(line)["rule"] for line in sys.stdin)
-        for label in darwin_variants(darwin_roots(rules, portable_cc_tests=not incremental_pr)):
+        for label in darwin_variants(darwin_roots(
+            rules,
+            portable_cc_tests=not incremental_pr,
+            include_threading_disabled=not incremental_pr,
+        )):
             print(label)
     else:
         sys.exit("usage: darwin_selection.py query|variants")

@@ -267,6 +267,65 @@ class DarwinSelectionTests(unittest.TestCase):
             full_expected,
         )
 
+    def test_threading_disabled_variants_omitted_on_incremental_prs_only(self):
+        rules = [
+            _make_rule("//donner/svg/renderer/tests:ci_no_threads_renderer_options_tests",
+                       "_donner_threading_disabled_test",
+                       tags=["threading_disabled"]),
+            _make_rule("//donner/editor/tests:ci_no_threads_gpu_tests",
+                       "_donner_threading_disabled_test",
+                       tags=["threading_disabled", "resources:local_gpu:1"]),
+            _make_rule("//donner/svg/renderer/tests:renderer_options_tests", "cc_test",
+                       tags=["resources:local_gpu:1"]),
+        ]
+        self.assertEqual(
+            list(darwin_roots(rules, portable_cc_tests=False, include_threading_disabled=False)),
+            ["//donner/svg/renderer/tests:renderer_options_tests"],
+        )
+        self.assertEqual(
+            list(darwin_roots(rules, portable_cc_tests=True, include_threading_disabled=False)),
+            ["//donner/svg/renderer/tests:renderer_options_tests"],
+        )
+        self.assertEqual(
+            list(darwin_roots(rules, portable_cc_tests=True, include_threading_disabled=True)),
+            [r["name"] for r in rules],
+        )
+
+        script = Path(__file__).resolve().with_name("darwin_selection.py")
+        jsonl = "\n".join(json.dumps({"rule": rule}) for rule in rules) + "\n"
+        for event, fallback, affected, expected in (
+            ("pull_request", "false", "//donner/svg/...", [
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+            ("pull_request", "true", "", [
+                "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
+                "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+            ("pull_request", "false", "//...", [
+                "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
+                "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+            ("push", "true", "", [
+                "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
+                "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+        ):
+            with self.subTest(event=event, fallback=fallback, affected=affected):
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ("GITHUB_EVENT_NAME", "TARGETS_FALLBACK", "TARGETS_AFFECTED")}
+                env.update({
+                    "GITHUB_EVENT_NAME": event,
+                    "TARGETS_FALLBACK": fallback,
+                    "TARGETS_AFFECTED": affected,
+                })
+                proc = subprocess.run([sys.executable, str(script), "variants"],
+                                      input=jsonl, text=True, capture_output=True, check=True,
+                                      env=env)
+                self.assertEqual(proc.stdout.splitlines(), expected)
+
     def test_the_tag_matches_the_darwin_finalizer(self):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
         self.assertIn('LINUX_ONLY_TAG = "%s"' % LINUX_ONLY_TAG, bzl.read_text())
