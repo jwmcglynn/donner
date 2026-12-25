@@ -1497,7 +1497,7 @@ public:
     if (shadow && shadow->mainBranch) {
       const Entity shadowRoot = shadow->mainBranch->shadowRoot();
       if (shadowRoot != entt::null) {
-        appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), false, collection);
+        appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
       }
     }
   }

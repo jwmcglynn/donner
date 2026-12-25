@@ -13155,5 +13155,80 @@ TEST_F(RendererRegressionTests, ContainerObjectBoundingBoxExcludesConditionallyH
   }
 }
 
+// A `<use>` child inside `<clipPath>` respects `display` and `visibility` on the referenced target,
+// matching CSS Masking 1 section 6.1 for direct children. `display` is not inherited, so a visible
+// target inside a `display="none"` group still clips.
+TEST_F(RendererRegressionTests, ClipPathUseRespectsTargetDisplayAndVisibility) {
+  const RendererBitmap expectedLeft = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="10" y="10" width="20" height="20" fill="green"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedRight = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="40" y="10" width="10" height="20" fill="green"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedEmpty = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
+  )svg");
+  ExpectVisibleBitmap(expectedLeft, "clip_use_expected_left_visible");
+  ExpectVisibleBitmap(expectedRight, "clip_use_expected_right_visible");
+
+  struct ClipUseCase {
+    std::string_view name;
+    std::string_view defs;
+    std::string_view clipContent;
+    const RendererBitmap* expected;
+  };
+  const std::array<ClipUseCase, 8> kCases = {{
+      {"visible_target",
+       R"svg(<rect id="r" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg",
+       &expectedLeft},
+      {"target_display_none_attr",
+       R"svg(<rect id="r" display="none" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg",
+       &expectedEmpty},
+      {"target_display_none_style",
+       R"svg(<rect id="r" style="display:none" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg",
+       &expectedEmpty},
+      {"target_visibility_hidden",
+       R"svg(<rect id="r" visibility="hidden" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg",
+       &expectedEmpty},
+      {"hidden_target_plus_visible_sibling",
+       R"svg(<rect id="r" display="none" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/><rect x="40" y="10" width="10" height="20"/>)svg",
+       &expectedRight},
+      {"use_display_none_visible_target",
+       R"svg(<rect id="r" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use display="none" href="#r"/>)svg",
+       &expectedEmpty},
+      {"direct_child_display_none",
+       "",
+       R"svg(<rect display="none" x="10" y="10" width="20" height="20"/>)svg",
+       &expectedEmpty},
+      {"visible_target_in_display_none_group",
+       R"svg(<g display="none"><rect id="r" x="10" y="10" width="20" height="20"/></g>)svg",
+       R"svg(<use href="#r"/>)svg",
+       &expectedLeft},
+  }};
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string svg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs>)svg") +
+        std::string(testCase.defs) + "</defs><clipPath id=\"c\">" +
+        std::string(testCase.clipContent) + "</clipPath>" +
+        R"svg(<rect width="64" height="64" fill="green" clip-path="url(#c)"/></svg>)svg";
+    const RendererBitmap actual = RenderFullSvgDocument64(svg);
+    editor::tests::CompareBitmapToBitmap(actual, *testCase.expected,
+                                         "clip_use_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
