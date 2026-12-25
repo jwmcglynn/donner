@@ -843,6 +843,37 @@ bool IsAttributeMutation(xml::XMLMutation::Kind kind) {
          kind == xml::XMLMutation::Kind::AttributeRemoved;
 }
 
+/// Keeps the removed nodes of a document while it exists.
+struct RetainedNodes {
+  explicit RetainedNodes(SVGDocumentHandle documentState)
+      : state(std::move(documentState)), deferral(*state) {}
+
+  SVGDocumentHandle state;
+  DetachedNodeCollectionDeferral deferral;
+};
+
+void FreeRemovedNodes(DocumentState& state) {
+  // This never waits. If another thread uses the document now, a later edit frees the nodes.
+  if (const std::optional<DocumentWriteAccess> access = state.tryWrite()) {
+    if (!state.detachedNodeState().detachedRoots.empty()) {
+      components::NodeLifetimeCollector::Collect(state.registry());
+    }
+  }
+}
+
+void InstallRemovedNodeCallbacks(donner::components::TreeMutationContext& treeMutations,
+                                 const std::weak_ptr<DocumentState>& weakState) {
+  treeMutations.retainRemovedNodes = [weakState]() -> std::shared_ptr<void> {
+    SVGDocumentHandle state = weakState.lock();
+    return state ? std::make_shared<RetainedNodes>(std::move(state)) : nullptr;
+  };
+  treeMutations.freeRemovedNodes = [weakState]() {
+    if (const SVGDocumentHandle state = weakState.lock()) {
+      FreeRemovedNodes(*state);
+    }
+  };
+}
+
 }  // namespace
 
 SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
@@ -884,6 +915,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.removeChild = components::TreeMutation::RemoveChild;
   treeMutations.remove = components::TreeMutation::Remove;
   treeMutations.setValue = components::TreeMutation::SetValue;
+  InstallRemovedNodeCallbacks(treeMutations, documentState_);
 
   auto& ctx = registry.ctx().emplace<components::SVGDocumentContext>(
       components::SVGDocumentContext::InternalCtorTag{}, documentState_);

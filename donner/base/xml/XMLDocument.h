@@ -78,8 +78,11 @@ struct XMLMutation {
     UTILS_UNREACHABLE();
   }
 
-  Kind kind;                                    ///< Mutation kind.
-  XMLNode node;                                 ///< Mutated node.
+  Kind kind;  ///< Mutation kind.
+  /// Mutated node. A removed node can already be freed when the function that reports it returns,
+  /// except for a direct \ref XMLDocument::applySourceEdit, which keeps it at most until the next
+  /// edit. Hold a handle of the document model that owns the node to use it later.
+  XMLNode node;
   XMLQualifiedName attributeName;               ///< Attribute name for attribute mutations.
   std::optional<RcString> value;                ///< New value when relevant.
   std::optional<ParseDiagnostic> diagnostic;    ///< Source diagnostic for diagnostic mutations.
@@ -246,6 +249,11 @@ public:
    * translation require Document-scope recovery: draft bytes change, but decoded live values stay
    * untouched. A caller must reparse with the original XMLParser::SourceOptions policy, or keep the
    * diagnostic and last valid tree rather than reinterpret it with broader defaults.
+   *
+   * An \ref XMLNode does not keep its node alive. Nodes that this or an earlier edit removed,
+   * including the ones in its result, stay valid at most until the next edit starts. Every edit,
+   * also one of an attribute, can free such nodes, so references to components and registry views
+   * do not survive an edit.
    *
    * @param intent Source edit request.
    */
