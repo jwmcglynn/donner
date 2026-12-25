@@ -500,7 +500,7 @@ private:
    * Entries are keyed by entity and evicted three ways: a tree change drops the moved subtree, a
    * declaration change drops everything, and destroying an entity's AttributesComponent drops
    * that entity. The last one does not cover an ancestor that never had an AttributesComponent
-   * (it is only added on first attribute access), so such an entry can outlive its entity. That
+   * (it is only added when an attribute is set), so such an entry can outlive its entity. That
    * is safe rather than merely unlikely: removing a node from the tree already drops its
    * subtree, and entt bumps an entity's version when the id is released, so a recycled id is a
    * different key and can never hit a stale entry. It holds one entry per element, so lookups

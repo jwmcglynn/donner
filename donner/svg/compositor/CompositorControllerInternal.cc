@@ -98,7 +98,7 @@ bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
   Entity cursor = tree->parent();
   while (cursor != entt::null && registry.valid(cursor)) {
     // Raw-attribute check. The parser attaches `AttributesComponent` to every
-    // XML element; `<g filter="..." mask="..." clip-path="...">` shows up here
+    // XML element that has attributes; `<g filter="..." mask="..." clip-path="...">` shows up here
     // before any resolver has run.
     if (const auto* attrs = registry.try_get<donner::components::AttributesComponent>(cursor)) {
       if (attrs->hasAttribute(xml::XMLQualifiedNameRef("filter")) ||

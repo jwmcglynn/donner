@@ -715,11 +715,13 @@ void XMLNode::setValue(const RcStringOrRef& value) {
 }
 
 bool XMLNode::hasAttribute(const XMLQualifiedNameRef& name) const {
-  return handle_.get_or_emplace<AttributesComponent>().hasAttribute(name);
+  const auto* attributes = handle_.try_get<AttributesComponent>();
+  return attributes != nullptr && attributes->hasAttribute(name);
 }
 
 std::optional<RcString> XMLNode::getAttribute(const XMLQualifiedNameRef& name) const {
-  return handle_.get_or_emplace<AttributesComponent>().getAttribute(name);
+  const auto* attributes = handle_.try_get<AttributesComponent>();
+  return attributes != nullptr ? attributes->getAttribute(name) : std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::getNodeLocation() const {
@@ -1316,7 +1318,8 @@ void XMLNode::clearAttributeSourceLocation(const XMLQualifiedNameRef& name) {
 }
 
 SmallVector<XMLQualifiedNameRef, 10> XMLNode::attributes() const {
-  return handle_.get_or_emplace<AttributesComponent>().attributes();
+  const auto* attributes = handle_.try_get<AttributesComponent>();
+  return attributes != nullptr ? attributes->attributes() : SmallVector<XMLQualifiedNameRef, 10>();
 }
 
 std::optional<RcString> XMLNode::getNamespaceUri(const RcString& prefix) const {
