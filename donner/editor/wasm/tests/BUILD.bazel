@@ -35,6 +35,7 @@ playwright_bin.playwright_test(
     copy_data_to_bin = False,
     data = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "package.json",
         "playwright.scheduler-perf.bazel.config.js",
         "prepare-browser-archives.js",
@@ -78,6 +79,7 @@ playwright_bin.playwright_test(
     copy_data_to_bin = False,
     data = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "package.json",
         "playwright.scheduler-perf.bazel.config.js",
         "prepare-browser-archives.js",
@@ -121,6 +123,7 @@ playwright_bin.playwright_test(
     copy_data_to_bin = False,
     data = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "package.json",
         "playwright.scheduler-perf.bazel.config.js",
         "prepare-browser-archives.js",
@@ -226,6 +229,7 @@ playwright_bin.playwright_test(
         "browser-resource-quiescence.mjs",
         "browser-responsiveness.perf.ts",
         "browser-runtime-diagnostics.ts",
+        "browser-stall-diagnostics.mjs",
         "browser-watchdog-setup.js",
         "canvas-color-stats.ts",
         "canvas-pointer.ts",
@@ -480,6 +484,7 @@ filegroup(
     name = "editor_browser_config_sources",
     srcs = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "chromium-launch-env.cjs",
         "editor-browser-coverage.cjs",
         "editor-browser-setup.cjs",
@@ -887,6 +892,7 @@ js_test(
     copy_data_to_bin = False,
     data = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "prepare-browser-archives.js",
         "test-timing.cjs",
     ],
@@ -900,6 +906,7 @@ js_test(
     copy_data_to_bin = False,
     data = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "chromium-launch-env.cjs",
         "playwright.bazel.config.js",
         "playwright.composited-chromium.bazel.config.js",
@@ -1196,6 +1203,7 @@ playwright_bin.playwright_test(
     data = [
         "browser-bitmap-comparator.ts",
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "chromium-launch-env.cjs",
         "optical-pill-browser-reference.spec.ts",
         "playwright.optical-pill-reference.config.js",
@@ -1574,6 +1582,7 @@ playwright_bin.playwright_test(
     copy_data_to_bin = False,
     data = [
         "browser-launch-probe.js",
+        "browser-stall-diagnostics.mjs",
         "chromium-launch-env.cjs",
         "docs-selector.spec.ts",
         "playwright.docs.config.js",

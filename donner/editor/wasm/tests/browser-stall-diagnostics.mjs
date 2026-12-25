@@ -6,10 +6,15 @@ import path from "node:path";
 /** Prefix of every log line the collector prints; CI selects follow-up probes on it. */
 export const kStallMarker = "browser-stall-diagnostics";
 /**
- * Test environment switch that enables the recorder. Only the ephemeral hosted macOS CI job sets
- * it: load, memory and call graphs describe the host, so a persistent host never publishes them.
+ * Test environment switch that enables the recorder. Only ephemeral hosted macOS CI jobs set it:
+ * load, memory and call graphs describe the host, so a persistent host never publishes them.
  */
 export const kEnableVariable = "DONNER_BROWSER_STALL_DIAGNOSTICS";
+/** The switch's value that records only a launch probe whose browser does not close. */
+export const kLaunchProbeOnly = "launch-probe";
+/** The command line switches Playwright passes to every browser it launches, one per browser. */
+const kPlaywrightPipeSwitch =
+  /\s(?:--remote-debugging-pipe|-juggler-pipe|--inspector-pipe)(?:\s|$)/;
 /** Most processes sampled per timeout: the browser, the GPU process and every renderer. */
 export const kMaxSampledProcesses = 6;
 /** Deadline for the whole collection, whatever state its child processes are left in. */
@@ -74,9 +79,10 @@ export function parseElapsedSeconds(elapsed) {
  * collector; command lines carry profile paths and are never written out.
  * @param {string} args
  * @param {boolean} directChild whether the process is a direct child of the test worker
+ * @param {RegExp} [browserSwitch] a switch that marks a browser, instead of being a direct child
  * @returns {string}
  */
-export function classifyBrowserProcess(args, directChild) {
+export function classifyBrowserProcess(args, directChild, browserSwitch) {
   const type = /(?:^|\s)--type=([A-Za-z0-9_.-]+)/.exec(args)?.[1];
   if (type === "utility") {
     const subType = /(?:^|\s)--utility-sub-type=([A-Za-z0-9_.]+)/.exec(args)?.[1];
@@ -85,7 +91,7 @@ export function classifyBrowserProcess(args, directChild) {
   if (type) {
     return type;
   }
-  return directChild ? "browser" : "other";
+  return (browserSwitch ? browserSwitch.test(args) : directChild) ? "browser" : "other";
 }
 
 /**
@@ -93,8 +99,9 @@ export function classifyBrowserProcess(args, directChild) {
  * @param {ReturnType<typeof parseProcessTable>} rows
  * @param {number} rootPid
  * @param {Set<number>} excludedPids processes the collector itself started
+ * @param {RegExp} [browserSwitch] see `classifyBrowserProcess`
  */
-export function browserProcessesUnder(rows, rootPid, excludedPids = new Set()) {
+export function browserProcessesUnder(rows, rootPid, excludedPids = new Set(), browserSwitch) {
   const descendants = new Set([rootPid]);
   let grew = true;
   while (grew) {
@@ -109,7 +116,7 @@ export function browserProcessesUnder(rows, rootPid, excludedPids = new Set()) {
   return rows
     .filter((row) => row.pid !== rootPid && descendants.has(row.pid) && !excludedPids.has(row.pid))
     .map(({ pid, ppid, stat, elapsed, cpuTime, rssKiB, args }) => ({
-      kind: classifyBrowserProcess(args, ppid === rootPid),
+      kind: classifyBrowserProcess(args, ppid === rootPid, browserSwitch),
       pid,
       ppid,
       stat,
@@ -248,14 +255,17 @@ async function writeOutput(signal, file, text) {
   return true;
 }
 
-async function sampleProcess(target, outputDirectory, scratchDirectory, run, signal) {
+async function sampleProcess(
+  target,
+  { outputDirectory, scratchDirectory, run, signal, sampleTimeoutMs },
+) {
   const name = `sample-${target.kind.replaceAll(/[^A-Za-z0-9_.-]/g, "_")}-${target.pid}.txt`;
   // The full report names host paths and hardware, so it stays out of the outputs.
   const rawPath = path.join(scratchDirectory, `${name}.raw`);
   const result = await run(
     "/usr/bin/sample",
     [String(target.pid), String(kSampleSeconds), "-mayDie", "-file", rawPath],
-    kSampleTimeoutMs,
+    sampleTimeoutMs,
   ).done;
   const report = await readFile(rawPath, "utf8").catch(() => "");
   await rm(rawPath, { force: true });
@@ -295,7 +305,7 @@ async function sampleProcess(target, outputDirectory, scratchDirectory, run, sig
  * @param {{rootPid: number, outputDirectory: string, scratchDirectory: string,
  *   test: {title: string, status: string, durationMs: number},
  *   run?: typeof runBounded, now?: () => number, signal?: AbortSignal,
- *   budgetMs?: number}} options
+ *   budgetMs?: number, sampleTimeoutMs?: number, browserSwitch?: RegExp}} options
  */
 export async function collectBrowserStallDiagnostics({
   rootPid,
@@ -306,6 +316,8 @@ export async function collectBrowserStallDiagnostics({
   now = Date.now,
   signal,
   budgetMs = kCollectionBudgetMs,
+  sampleTimeoutMs = kSampleTimeoutMs,
+  browserSwitch,
 }) {
   const collectedAtMs = now();
   const windowPath = path.join(outputDirectory, kWindowFile);
@@ -334,6 +346,7 @@ export async function collectBrowserStallDiagnostics({
     parseProcessTable(table.stdout),
     rootPid,
     new Set(ps.pid === undefined ? [] : [ps.pid]),
+    browserSwitch,
   );
   const browserElapsed = processes.find((entry) => entry.kind === "browser")?.elapsed;
   const browserElapsedSeconds = browserElapsed === undefined
@@ -361,7 +374,7 @@ export async function collectBrowserStallDiagnostics({
   ).done;
   const samples = await Promise.all(
     selectSampledProcesses(processes).map((target) =>
-      sampleProcess(target, outputDirectory, scratchDirectory, run, signal)
+      sampleProcess(target, { outputDirectory, scratchDirectory, run, signal, sampleTimeoutMs })
     ),
   );
   const loadResult = await load;
@@ -531,15 +544,36 @@ export async function recordBrowserStall(testInfo, {
     status: testInfo.status ?? "unknown",
     durationMs: testInfo.duration,
   };
-  const lines = [formatStallMarker(test)];
-  log(lines[0]);
+  return recordProcesses(formatStallMarker(test), {
+    env,
+    rootPid,
+    log,
+    collect,
+    budgetMs,
+    test,
+    outputDirectory: testInfo.outputPath("browser-stall"),
+  });
+}
+
+/** Print `marker`, collect within `budgetMs`, print the summary lines, and never throw. */
+async function recordProcesses(marker, {
+  env,
+  rootPid,
+  log,
+  collect,
+  budgetMs,
+  test,
+  outputDirectory,
+}) {
+  const lines = [marker];
+  log(marker);
   let rest;
   try {
     const summary = await withCollectionBudget(
       (signal) =>
         collect({
           rootPid,
-          outputDirectory: testInfo.outputPath("browser-stall"),
+          outputDirectory,
           scratchDirectory: path.join(env.TEST_TMPDIR ?? tmpdir(), "browser-stall-raw"),
           test,
           signal,
@@ -556,4 +590,53 @@ export async function recordBrowserStall(testInfo, {
     lines.push(line);
   }
   return lines;
+}
+
+/**
+ * Record the browser processes of a launch probe whose `browser.close()` is still pending, while
+ * they are still alive, and never throw. The printed marker differs from a test's, because CI
+ * selects GPU comparison reruns on that one.
+ * @param {{browserName: string, pendingMs: number, budgetMs: number}} stall
+ * @param {{platform?: string, env?: Record<string, string | undefined>, rootPid?: number,
+ *   log?: (line: string) => void, collect?: typeof collectBrowserStallDiagnostics}} options
+ * @returns {Promise<string[]>} the printed lines
+ */
+export async function recordCloseStall({ browserName, pendingMs, budgetMs }, {
+  platform = process.platform,
+  env = process.env,
+  rootPid = process.pid,
+  log = (line) => console.log(line),
+  collect = collectBrowserStallDiagnostics,
+} = {}) {
+  if (platform !== "darwin" || !["1", kLaunchProbeOnly].includes(env[kEnableVariable])) {
+    return [];
+  }
+  return recordProcesses(
+    `${kStallMarker} launch probe: ${browserName} close pending for ${pendingMs} ms`,
+    {
+      env,
+      rootPid,
+      log,
+      collect: (options) =>
+        collect({
+          ...options,
+          // Global setup's own children include the test web server, and WebKit starts through a
+          // script, so a process counts as a browser by the switch Playwright launched it with.
+          browserSwitch: kPlaywrightPipeSwitch,
+          // The first sample on a host loads the browser's symbols, which can take over 9 s, so
+          // the samples get what the process table and the final writes leave of the budget.
+          sampleTimeoutMs: budgetMs - kQuickCommandTimeoutMs - 1_000,
+        }),
+      budgetMs,
+      test: {
+        title: `${browserName} launch probe`,
+        status: "close pending",
+        durationMs: pendingMs,
+      },
+      outputDirectory: path.join(
+        env.TEST_UNDECLARED_OUTPUTS_DIR ?? env.TEST_TMPDIR ?? tmpdir(),
+        `browser-close-stall-${browserName}`,
+      ),
+    },
+  );
 }

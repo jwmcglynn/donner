@@ -666,7 +666,8 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
 
     def test_browser_stall_recorder_is_enabled_only_in_the_hosted_job(self):
         # The recorder publishes host load, memory and call graphs, so only the ephemeral
-        # hosted job may enable it; every other lane and local runs leave it inert.
+        # hosted job may enable it; every other lane and local runs leave it inert. The hosted
+        # Editor WASM job enables only the launch probe's record, which has its own test below.
         switch = '--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=1'
         hosted = self._job_body("macos")
         self.assertEqual(lanes.BROWSER_STALL, (switch,))
@@ -696,6 +697,23 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertNotIn("BROWSER_STALL", self.bazelrc)
         for rule_file in ("build_defs/rules.bzl", "build_defs/ci_darwin.bzl"):
             self.assertNotIn("DONNER_BROWSER_STALL_DIAGNOSTICS", _repository_text(rule_file))
+
+    def test_editor_wasm_records_only_an_unclosed_probe_browser_on_an_ephemeral_runner(self):
+        # The record describes the host, so the lane that the hosted job of the Editor WASM workflow
+        # runs asks for it only on a GitHub-hosted runner, and only for the launch probe.
+        lane = self.editor_wasm_lane
+        self.assertIn(
+            '\nif [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then\n'
+            "  stall_args=(--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=launch-probe)\nfi\n", lane)
+        self.assertEqual(1, lane.count("DONNER_BROWSER_STALL_DIAGNOSTICS"))
+        self.assertEqual(1, len(re.findall(r"stall_args=\([^)]", lane)))
+        recorder = _repository_text("donner/editor/wasm/tests/browser-stall-diagnostics.mjs")
+        self.assertIn('kLaunchProbeOnly = "launch-probe"', recorder)
+        # No other workflow runs this lane.
+        workflows = Path(runfiles.Create().Rlocation("donner/.github/workflows/main.yml")).parent
+        users = [path.name for path in sorted(workflows.glob("*.y*ml"))
+                 if "editor_wasm_lane.sh build" in path.read_text(encoding="utf-8")]
+        self.assertEqual(users, ["editor_wasm.yml"])
 
     def test_no_quarantine_report_lane_remains_in_editor_wasm_workflow(self):
         resolver = runfiles.Create()
@@ -2135,10 +2153,12 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         size_check = self._step_body(workflow, SIZE_CHECK_STEP.removeprefix("- name: "))
         self.assertNotIn("continue-on-error", size_check)
         build = self._size_check_phase()
-        self.assertIn("graph_test ", build)
-        self.assertEqual(1, self._lane_function("graph_test").count("bazelisk test"))
+        self.assertEqual(1, self._lane_function("graph_phase").count('bazelisk "$command"'))
         self.assertNotIn("bazelisk fetch", build)
-        self.assertRegex(build, r' "\$\{graph_roots\[@\]\}"$')
+        # Everything is built before the first browser test starts, from the same roots.
+        self.assertRegex(build, r'(?m)^  \(graph_phase "[^"]+" build "\$\{graph_roots\[@\]\}"\) ')
+        self.assertRegex(build, r'(?m)^  graph_phase "[^"]+" test .*"\$\{graph_roots\[@\]\}"$')
+        self.assertLess(build.index('" build '), build.index('" test '))
         # The complete graph includes the budget suite; only a proved browser subset replaces it,
         # as //tools/ci:editor_wasm_lane_tests pins.
         self.assertIn('\ngraph_roots+=("$budget_suite")\n', self.editor_wasm_lane)
@@ -2152,7 +2172,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             self.assertIn("//tools/ci:" + target, check)
         for target in ("browser_bridge_link_probe", "browser_bridge_pthreads_link_probe"):
             self.assertIn("//donner/gpu/browser/link_probe:" + target, _rule_text(self.ci_target_definitions, "browser_bridge_link_probes"))
-        self.assertIn("--noskip_incompatible_explicit_targets", self._lane_function("graph_test"))
+        self.assertIn("--noskip_incompatible_explicit_targets", self._lane_function("graph_phase"))
 
     def _size_check_phase(self):
         """The lane commands the size-check step runs: its one call's `build` function."""
