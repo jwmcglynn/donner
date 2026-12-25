@@ -1019,10 +1019,10 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
   ConfigureValueKinds(registry, target, traits, result);
   ConfigureNumericContext(registry, target, attribute, traits, result);
   const EntityHandle handle(registry, target);
-  // Percentages on a pattern, gradient or marker resolve against the viewport around its
+  // Percentages on a pattern, gradient, marker or mask resolve against the viewport around its
   // definition (not its own `viewBox` or any enclosing `<symbol>` definition).
   const bool usesDefinitionViewport =
-      registry.any_of<PatternComponent, GradientComponent, MarkerComponent>(target);
+      registry.any_of<PatternComponent, GradientComponent, MarkerComponent, MaskComponent>(target);
   result.viewBox = usesDefinitionViewport ? LayoutSystem().getViewBoxAround(handle)
                                           : LayoutSystem().getViewBox(handle);
   if (ResourceUsesBoundingBoxUnits(registry, target, budget)) {

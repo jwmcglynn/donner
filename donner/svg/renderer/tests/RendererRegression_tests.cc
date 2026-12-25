@@ -13522,5 +13522,94 @@ TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPattern
   }
 }
 
+// Percentages in x, y, width and height of a userSpaceOnUse <mask> resolve against the viewport
+// around the mask's definition, ignoring any enclosing <symbol> definition.
+TEST_F(RendererRegressionTests, MaskRegionPercentagesUseDefinitionViewport) {
+  const auto render128 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(128, 128);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    std::string_view actual;
+    std::string_view expected;
+  };
+
+  const Case kCases[] = {
+      {"size_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="50%" height="50%">
+             <rect width="999" height="999" fill="white"/>
+           </mask>
+         </svg>
+         <rect width="128" height="128" fill="blue" mask="url(#m)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect width="16" height="16" fill="blue"/>
+       </svg>)svg"},
+      {"size_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="50%" height="50%">
+           <rect width="999" height="999" fill="white"/>
+         </mask>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="blue" mask="url(#m)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect width="128" height="128" fill="blue"/>
+       </svg>)svg"},
+      {"position_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <mask id="m" maskUnits="userSpaceOnUse" x="25%" y="25%" width="100" height="100">
+             <rect width="999" height="999" fill="white"/>
+           </mask>
+         </svg>
+         <rect width="128" height="128" fill="blue" mask="url(#m)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect x="8" y="8" width="100" height="100" fill="blue"/>
+       </svg>)svg"},
+      {"position_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <mask id="m" maskUnits="userSpaceOnUse" x="12.5%" y="12.5%" width="100" height="100">
+           <rect width="999" height="999" fill="white"/>
+         </mask>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="blue" mask="url(#m)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect x="64" y="64" width="64" height="64" fill="blue"/>
+       </svg>)svg"},
+      {"size_symbol_to_same_symbol",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="12.5%" height="12.5%">
+             <rect width="999" height="999" fill="white"/>
+           </mask>
+           <rect width="32" height="32" fill="blue" mask="url(#m)"/>
+         </symbol>
+         <use href="#s" width="128" height="128"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect width="64" height="64" fill="blue"/>
+       </svg>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap expected = render128(testCase.expected);
+    ExpectVisibleBitmap(expected, std::string("mask_region_expected_") + testCase.name);
+    editor::tests::CompareBitmapToBitmap(render128(testCase.actual), expected,
+                                         std::string("mask_region_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

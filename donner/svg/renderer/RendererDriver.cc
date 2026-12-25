@@ -4325,7 +4325,8 @@ std::optional<Box2d> FinalizeRangeBounds(std::optional<Box2d> accumulated,
   return Box2d(topLeft, bottomRight);
 }
 
-std::optional<Box2d> MaskRegionBounds(EntityHandle target, const components::MaskComponent& mask,
+std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
+                                      const components::MaskComponent& mask,
                                       const Box2d& shapeLocalBounds);
 
 bool HasPositiveBoxExtent(const Box2d& box) {
@@ -4613,7 +4614,7 @@ private:
       return {};
     }
     const std::optional<Box2d> localMaskRegion =
-        MaskRegionBounds(instance.dataHandle(registry_), *maskComponent, shapeLocalBounds);
+        MaskRegionBounds(instance.mask->reference.handle, *maskComponent, shapeLocalBounds);
     const std::optional<Box2d> surfaceMaskRegion =
         localMaskRegion ? TransformPositiveBox(surfaceFromEntity, *localMaskRegion) : std::nullopt;
     return {.bounds = IntersectRangeBoxes(surfaceMaskRegion, maskContent.bounds), .unknown = false};
@@ -5795,12 +5796,15 @@ void RendererDriver::applyDrawTimeContextRemaps(
 
 namespace {
 
-/// Resolve a mask region using the target's bounds and the authored mask units.
-std::optional<Box2d> MaskRegionBounds(EntityHandle target, const components::MaskComponent& mask,
+/// Resolve a mask region using the mask's definition viewport (for `userSpaceOnUse`) or the
+/// masked element's bounds (for `objectBoundingBox`).
+std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
+                                      const components::MaskComponent& mask,
                                       const Box2d& shapeLocalBounds) {
   const bool objectBoundingBox = mask.maskUnits == MaskUnits::ObjectBoundingBox;
-  const Box2d maskUnitsBounds =
-      objectBoundingBox ? shapeLocalBounds : components::LayoutSystem().getViewBox(target);
+  const Box2d maskUnitsBounds = objectBoundingBox
+                                    ? shapeLocalBounds
+                                    : components::LayoutSystem().getViewBoxAround(maskHandle);
 
   const Lengthd x = mask.x.value_or(Lengthd(-10.0, Lengthd::Unit::Percent));
   const Lengthd y = mask.y.value_or(Lengthd(-10.0, Lengthd::Unit::Percent));
@@ -6141,7 +6145,7 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
   if (shapeBounds.isEmpty()) {
     return false;
   }
-  const auto region = MaskRegionBounds(instance.dataHandle(registry), *maskStyle, shapeBounds);
+  const auto region = MaskRegionBounds(mask.reference.handle, *maskStyle, shapeBounds);
   const Transform2d surfaceFromHost =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   const auto target =
@@ -6224,7 +6228,7 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
     }
 
     const std::optional<Box2d> maskBounds =
-        MaskRegionBounds(instance.dataHandle(registry), *mc, shapeLocalBounds);
+        MaskRegionBounds(m->reference.handle, *mc, shapeLocalBounds);
     const auto [maskType, colorInterpolation] = MaskPaintOptions(m->reference.handle);
 
     if (verbose_) {
