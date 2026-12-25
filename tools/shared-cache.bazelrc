@@ -1,0 +1,38 @@
+# Makes `--config=ci-local` the default on a Linux ARM64 machine that has the pull request lane's
+# executor, so a plain `bazel test` shares cache entries with the lane. Nothing in this repository
+# loads the file. Such a machine imports it on the LAST line of its own rc file, because a later
+# line there wins, for example one that picks a platform or a strategy:
+#
+#   try-import %workspace%/tools/shared-cache.bazelrc
+#
+# See "Sharing cache entries by default" in docs/building.md. //tools:ci_lane_parity_tests checks
+# each line.
+
+# `re` sets this variable for macOS actions only, and ci-local unsets it. Typing `--config=re` as
+# well, as scripts do, would set it again and change every key.
+build:re --action_env==DEVELOPER_DIR --host_action_env==DEVELOPER_DIR
+
+build --config=ci-local
+# A strategy for one kind of action beats --spawn_strategy, wherever it is set. A compile that ran
+# on this machine would not find the worker's compiler.
+build --strategy=CppCompile=remote --strategy=CppArchive=remote --strategy=CppLink=remote
+
+# The way out, for a service that is down or a result that must come from this machine.
+build:this-machine --remote_executor= --remote_cache=
+build:this-machine --platforms= --extra_execution_platforms=
+build:this-machine --spawn_strategy=sandboxed,local --strategy=TestRunner=sandboxed,local
+build:this-machine --strategy=CppCompile=sandboxed,local --strategy=CppArchive=sandboxed,local
+build:this-machine --strategy=CppLink=sandboxed,local
+
+# These two configs compile on this machine and without a sandbox.
+build:this-machine-standalone --config=this-machine --spawn_strategy=standalone
+build:this-machine-standalone --strategy=CppCompile=standalone --strategy=CppArchive=standalone
+build:this-machine-standalone --strategy=CppLink=standalone
+build:debug --config=this-machine-standalone
+build:time-trace --config=this-machine-standalone
+
+# An editor that is started here needs its real commit: its font preview cache on disk depends on
+# it. The action that reads the commit from Git has to run on this machine. A `run` after a `build`
+# or `test`, and the other way round, discards the analysis cache because this setting differs.
+run --//build_defs:release_source_commit=
+run --strategy=DonnerEditorBuildInfo=local

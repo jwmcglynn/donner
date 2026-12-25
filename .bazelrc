@@ -920,17 +920,23 @@ build:ci-platforms --action_env==NIX_CFLAGS_COMPILE_aarch64_unknown_linux_gnu
 build:ci-platforms --host_action_env==NIX_CFLAGS_COMPILE_aarch64_unknown_linux_gnu
 
 # Linux ARM64 remote builds that share the compiles, archives, links and tool runs of the pull
-# request lane. Linux test runs are not shared: their environment still depends on the host's own rc
-# file. macOS test variants run on the remote macOS workers for both sides and can be shared. `re`
+# request lane. Linux test runs are shared only if the host's own rc file gives them the same
+# graphics settings. macOS test variants run on the remote macOS workers for both sides. `re`
 # supplies the endpoint from the developer's rc file; everything after it is what the lane sets and
 # Bazel hashes. //tools:ci_lane_parity_tests compares the two. See docs/building.md.
 build:ci-local --config=re
 build:ci-local --config=ci-test-lane
 build:ci-local --config=interface-shared-libs
 build:ci-local --config=ci-platforms
-# Keeps results of actions that ran on a developer's machine out of the lane's cache. This prevents
-# accidents only: a later option can undo it, and the cache service decides who may write.
-build:ci-local --noremote_upload_local_results
+# As in the lane, a test whose tags forbid remote execution runs on this machine; there the lane
+# admits only the two display tests (tools/ci/linux_test_venue.bzl). Every other test runs remotely
+# while an executor is set, and fails when that cannot be reached. With no executor set, Bazel would
+# run it here, but its compiles fail first unless they are cached or it has none.
+build:ci-local --strategy=TestRunner=remote,local
+# A build here stores its results for the lane: the service keeps what the workers ran. A test that
+# ran on this machine, as under `asan`, can depend on what is installed here, which its key does not
+# hold, so its result is not stored.
+build:ci-local --modify_execution_info=TestRunner=+no-remote-cache-upload
 # Only macOS actions read this, and the Darwin transition sets it for them.
 build:ci-local --action_env==DEVELOPER_DIR --host_action_env==DEVELOPER_DIR
 # `ci-platforms` clears the default filters because the lane selects its tests beforehand.

@@ -553,34 +553,37 @@ Renovate pull requests alone.
 ### Sharing cache entries with pull requests {#SharedLinuxCacheKeys}
 
 On Linux ARM64, `--config=ci-local` builds with the options that the trusted pull request lane uses,
-so both compute the same action keys for compiles, archives, links and tool runs. A build then
-reuses what the lane, or another build of the same sources, has already done.
+so both compute the same action keys for compiles, archives, links and tool runs. Each then reuses
+what the other, or another build of the same sources, has already done: a pull request does not
+build again what you built before you pushed.
 
 ```sh
 bazel test --config=ci-local //donner/svg/tests:svg_tests
 bazel test --config=ci-local --nocache_test_results --test_filter='SVGPath*' //donner/svg/tests:svg_tests
 ```
 
-Linux test runs are not shared. A test's key also holds its environment, which includes the graphics
-driver settings of the host that runs Bazel, so each side runs those tests for itself. macOS test
-variants run on the remote macOS workers for both sides and can be shared.
+Linux test runs are shared only if your rc file sets the same graphics driver variables for tests
+under `build:re` as the lane's host does, because a test's key also holds its environment. Without
+them each side runs those tests for itself. macOS test variants run on the remote macOS workers for
+both sides and are shared.
 
 The config includes `--config=re`, so the executor and cache endpoints and their credentials come
-from an untracked rc file, and the executor must be the lane's. It does not upload the results of
-actions that ran on your machine. Pass it on the command line and do not turn uploads back on: as a
-default in an rc file, a later `--remote_upload_local_results` there overrides it. Put your own
-options after it:
+from an untracked rc file, and the executor must be the lane's. What the workers build and test for
+you is stored for the lane. The result of a test that ran on your machine is not, because it can
+depend on what is installed there. Put your own options after it:
 
 - `--config=ci-local --config=asan`: a sanitizer config must come after `ci-local`. Sanitizer
   builds, and builds with options such as `--copt` or `-c dbg`, have their own cache entries. Under
   `asan` the tests run on your machine, without the library variables that `ci-platforms` unsets.
   If your machine's loader needs them, set them again with `--test_env` after both configs.
-- The two Vulkan display tests in `//donner/editor/tests` need the local machine's Xvfb. `ci-local`
-  alone runs every test remotely, so run them without it.
+- Tests whose tags forbid remote execution run on your machine. In the lane these are the two Vulkan
+  display tests in `//donner/editor/tests`, which need the local machine's Xvfb. Every other test
+  runs remotely, and fails when the service cannot be reached. If no executor is set at all, a test
+  without compiles, such as a Python test, runs on your machine.
 - Cases that need an OpenGL context, such as most of `//donner/editor/tests:gl_rnr_replay_tests`,
-  are skipped, as with `--config=re`: only the lane sets the graphics driver variables they need.
-  Their targets still report `PASSED`, so a green local run does not cover them. Pull request CI
-  does.
+  are skipped, as with `--config=re`, unless your rc file sets those graphics driver variables.
+  Their targets still report `PASSED`, so a green local run without the variables does not cover
+  them. Pull request CI does.
 - An editor built with `ci-local` carries a placeholder commit, as in the lane. Its font preview
   cache on disk tells builds apart only by version and commit, so it can show old previews after a
   code change. Build without `ci-local` for work on the previews; there too, an uncommitted change
@@ -592,6 +595,38 @@ therefore unsets the library variables that a host's own rc file may set for eve
 lane's invocation policy resets that file's link options. `//tools:ci_lane_parity_tests` fails when
 the repository's options for `ci-local` and the lane differ in a way that reaches a key. It cannot
 see a host's rc file: a new variable or link option there needs the same treatment here.
+
+A pull request is tested as a merge with `main`. When `main` has moved since your build, the lane
+builds and tests again everything that depends on the files that changed there.
+
+#### Sharing cache entries by default
+
+A Linux ARM64 machine that has the lane's executor can use `ci-local` without the flag, in every
+checkout. The executor and cache endpoints stay under `build:re` in the machine's own rc file, and
+this becomes its **last** line:
+
+```
+try-import %workspace%/tools/shared-cache.bazelrc
+```
+
+Bazel ignores the line in a workspace without that file. It must be the last one because a later
+line wins, for example one that picks a platform. In `.bazelrc.user` it does not work, because Bazel
+reads the machine's rc file after the workspace's. The account that runs CI jobs must not have the
+line.
+
+What changes for you on such a machine:
+
+- Compiles and tests run on the workers. `bazel run` builds there and starts the program here. A
+  benchmark under `bazel test` measures a worker.
+- `--config=this-machine` runs everything here and uses neither the executor nor the remote cache,
+  for example when the service is down (`Failed to query remote execution capabilities`).
+  `--config=debug` and `--config=time-trace` include it. Always use it for that, never a strategy
+  option such as `--spawn_strategy=local` alone: that keeps the workers' platform and the cache.
+- Each switch between the default and `this-machine`, and between `bazel run` and `bazel build` or
+  `bazel test`, discards the checkout's analysis cache. So does the first build after the line is
+  added.
+- `bazel run` gives the editor its real commit, which `bazel build` and `bazel test` do not. Start
+  an editor for work on the font previews with `bazel run`.
 
 ## Remote macOS execution {#RemoteMacosExecution}
 

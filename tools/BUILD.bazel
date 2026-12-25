@@ -1177,6 +1177,7 @@ py_test(
         "bcr_preflight.py",
         "release_candidate.py",
         "run-browser-ci.sh",
+        "shared-cache.bazelrc",
         "//:.bazelrc",
         "//:github_action_definitions",
         "//tools/ci:coverage_contract.json",

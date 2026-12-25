@@ -2797,10 +2797,71 @@ class CiLaneParityTest(unittest.TestCase):
         for flag in ("linkopt", "host_linkopt"):
             self.assertNotIn(flag, lane)
 
-    def test_local_builds_do_not_write_their_own_results_to_the_lane_cache(self):
-        options = bazelrc_configs.expand("test", ["--config=ci-local"], _repository_configs())
-        self.assertEqual(["--noremote_upload_local_results"],
-                         [option for option in options if "remote_upload_local_results" in option])
+    def test_local_builds_store_their_results_except_tests_that_ran_locally(self):
+        configs = _repository_configs()
+        for words in (["--config=ci-local"], ["--config=ci-local", "--config=asan"]):
+            with self.subTest(words=words):
+                options = bazelrc_configs.expand("test", words, configs)
+                self.assertIn(LOCAL_TESTS_NOT_STORED, options)
+                self.assertFalse([word for word in options if "upload_local_results" in word])
+        # That option reaches no key. Any other change of an action's requirements can.
+        self.assertEqual({}, key_options([LOCAL_TESTS_NOT_STORED]))
+        self.assertTrue(key_options(["--modify_execution_info=CppCompile=+no-cache"]))
+
+    def test_shared_cache_rc_file_makes_the_lane_options_the_default(self):
+        # A machine imports the file after everything else, so its lines follow the repository's.
+        def options(command, *words):
+            return shared_cache_options(command, words, _read(".bazelrc"), _read(SHARED_CACHE_RC))
+
+        lane = mixed_lane_options(_read(".github/workflows/main.yml"), _repository_configs())
+        # Typing a config that the default already applies changes no key.
+        for words in ((), ("--config=re",), ("--config=ci-local",)):
+            with self.subTest(words=words):
+                # A config that applies twice repeats its values, which selects nothing new.
+                keys = {name: list(dict.fromkeys(value)) if isinstance(value, list) else value
+                        for name, value in key_options(options("test", *words)).items()}
+                self.assertEqual({}, option_differences(lane, keys))
+                self.assertIn(LOCAL_TESTS_NOT_STORED, options("test", *words))
+                self.assertFalse([option for option in options("test", *words)
+                                  if "upload_local_results" in option])
+        self.assertEqual({"": "remote", "TestRunner": "remote,local", "CppCompile": "remote",
+                          "CppArchive": "remote", "CppLink": "remote"},
+                         strategies(options("test")))
+        asan = options("test", "--config=asan")
+        self.assertEqual("local", strategies(asan)["TestRunner"])
+        self.assertIn(LOCAL_TESTS_NOT_STORED, asan)
+        # An editor started on the machine has its real commit. Nothing else differs from a build.
+        self.assertEqual(
+            {"//build_defs:release_source_commit": ("0" * 40, "")},
+            option_differences(key_options(options("build")), key_options(options("run"))))
+        self.assertEqual("local", strategies(options("run"))["DonnerEditorBuildInfo"])
+
+    def test_shared_cache_rc_file_has_a_way_out(self):
+        def options(config):
+            return shared_cache_options("test", ("--config=" + config,), _read(".bazelrc"),
+                                        _read(SHARED_CACHE_RC))
+
+        for config, strategy in (("this-machine", "sandboxed,local"), ("debug", "standalone"),
+                                 ("time-trace", "standalone")):
+            with self.subTest(config=config):
+                for option in ("remote_executor", "remote_cache", "platforms",
+                               "extra_execution_platforms"):
+                    self.assertEqual("", bazelrc_configs.last_value(options(config), option))
+                self.assertEqual({"": strategy, "TestRunner": "sandboxed,local",
+                                  "CppCompile": strategy, "CppArchive": strategy,
+                                  "CppLink": strategy}, strategies(options(config)))
+
+    def test_shared_cache_rc_file_is_opt_in_and_names_no_endpoint(self):
+        # Contributors and CI must not load it, and the endpoints belong to the machine.
+        self.assertNotIn("shared-cache", _read(".bazelrc"))
+        for path in _workflow_paths():
+            self.assertNotIn("shared-cache.bazelrc", path.read_text(encoding="utf-8"))
+        lines = [line for line in _read(SHARED_CACHE_RC).splitlines()
+                 if line and not line.startswith("#")]
+        self.assertEqual([], [line for line in lines if "://" in line])
+        self.assertEqual({"build", "run"}, {line.split()[0].split(":")[0] for line in lines})
+        # An action that cannot reach a worker must fail, not run on the machine.
+        self.assertEqual([], [line for line in lines if "local_fallback" in line])
 
     @staticmethod
     def _coverage_manifest():
@@ -3010,6 +3071,11 @@ KEY_NEUTRAL_OPTIONS = {
 }
 
 
+# Keeps the result of a test that ran on the developer's machine there. It says who may store a
+# result, not how the test runs, so remote execution does not hash it.
+LOCAL_TESTS_NOT_STORED = "--modify_execution_info=TestRunner=+no-remote-cache-upload"
+
+
 def _reaches_key(name):
     """Whether an option, or the option that its `no` form turns off, can change an action key."""
     return not {name, name.removeprefix("no")} & set(KEY_NEUTRAL_OPTIONS)
@@ -3036,7 +3102,7 @@ def key_options(words):
         if word == "-c":
             word = "--compilation_mode=" + next(words, "")
         name, _, value = word.removeprefix("--").partition("=")
-        if not _reaches_key(name):
+        if word == LOCAL_TESTS_NOT_STORED or not _reaches_key(name):
             continue
         if name in ("action_env", "host_action_env", "test_env"):
             variable, setting = _environment_entry(name, value)
@@ -3055,6 +3121,33 @@ def option_differences(lane, local):
                    for side in (lane, local))
     return {name: (lane.get(name), local.get(name)) for name in {**lane, **local}
             if lane.get(name) != local.get(name)}
+
+
+SHARED_CACHE_RC = "tools/shared-cache.bazelrc"
+
+
+def shared_cache_options(command, words, repository, shared):
+    """The options of `command` on a machine that imports SHARED_CACHE_RC, without the options that
+    .bazelrc sets on every machine: the file's default lines, then `words`, with configs expanded."""
+    configs = bazelrc_configs.parse(repository + "\n" + shared)
+    defaults = [line.split() for line in shared.splitlines() if re.match(r"[a-z]+\s", line)]
+    return bazelrc_configs.expand(
+        command, [flag for section in bazelrc_configs.sections(command)
+                  for kind, *flags in defaults if kind == section for flag in flags]
+        + list(words), configs)
+
+
+def strategies(options):
+    """{mnemonic: strategy}, with "" for --spawn_strategy. The last option for each one wins."""
+    chosen = {}
+    for option in options:
+        name, _, value = option.partition("=")
+        if name == "--spawn_strategy":
+            chosen[""] = value
+        elif name == "--strategy":
+            mnemonic, _, strategy = value.partition("=")
+            chosen[mnemonic] = strategy
+    return chosen
 
 
 def mixed_lane_step(workflow):
