@@ -120,7 +120,9 @@ std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapsho
  * export cannot embed or safely reference them; vector-first, no rasterizing), when the source
  * has not been reparsed into the tree, or when the prolog declares a DOCTYPE internal subset
  * (the parser drops the declarations, so the exported body could carry undeclared entity
- * references). CSS `url()` references are not inspected.
+ * references). CSS `url()` references are not inspected. The export is also refused when there is
+ * nothing to show: the viewport does not overlap the document, or the root `viewBox` has a zero
+ * width or height, which disables rendering.
  *
  * When \p options.includeSelectionOverlay is true and \p overlaySnapshot is
  * non-null, the overlay group is populated with the serialized snapshot (see

@@ -243,6 +243,22 @@ TEST(ViewportSvgExportTest, ViewportOutsideDocumentHasNoExportableRegion) {
   EXPECT_THAT(result.error, HasSubstr("does not overlap"));
 }
 
+// The canvas shows nothing for these documents, so the export must not draw their content.
+TEST(ViewportSvgExportTest, RootViewBoxWithZeroSizeIsRefused) {
+  for (const std::string_view viewBox : {"0 0 0 0", "0 0 0 100", "0 0 100 0"}) {
+    SCOPED_TRACE(viewBox);
+    const SVGDocument doc = ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" "
+        "viewBox=\"" +
+        std::string(viewBox) + "\"><rect width=\"100\" height=\"100\"/></svg>");
+    const Result<std::string, std::string> result =
+        ExportViewportAsSvg(doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 100)),
+                            ViewportExportOptions{});
+    ASSERT_FALSE(result.ok()) << result.value;
+    EXPECT_THAT(result.error, HasSubstr("viewBox is zero"));
+  }
+}
+
 TEST(ViewportSvgExportTest, RootIdWithDoubleHyphenSanitizedInComment) {
   // Regression: an untrusted root id containing "--" must not appear verbatim in
   // the provenance XML comment body, which XML forbids and which makes the
