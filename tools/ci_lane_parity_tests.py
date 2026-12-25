@@ -2797,10 +2797,16 @@ class CiLaneParityTest(unittest.TestCase):
         for flag in ("linkopt", "host_linkopt"):
             self.assertNotIn(flag, lane)
 
-    def test_local_builds_do_not_write_their_own_results_to_the_lane_cache(self):
-        options = bazelrc_configs.expand("test", ["--config=ci-local"], _repository_configs())
-        self.assertEqual(["--noremote_upload_local_results"],
-                         [option for option in options if "remote_upload_local_results" in option])
+    def test_local_builds_store_their_results_except_tests_that_ran_locally(self):
+        configs = _repository_configs()
+        for words in (["--config=ci-local"], ["--config=ci-local", "--config=asan"]):
+            with self.subTest(words=words):
+                options = bazelrc_configs.expand("test", words, configs)
+                self.assertIn(LOCAL_TESTS_NOT_STORED, options)
+                self.assertFalse([word for word in options if "upload_local_results" in word])
+        # That option reaches no key. Any other change of an action's requirements can.
+        self.assertEqual({}, key_options([LOCAL_TESTS_NOT_STORED]))
+        self.assertTrue(key_options(["--modify_execution_info=CppCompile=+no-cache"]))
 
     def test_shared_cache_rc_file_makes_the_lane_options_the_default(self):
         # A machine imports the file after everything else, so its lines follow the repository's.
@@ -2815,13 +2821,15 @@ class CiLaneParityTest(unittest.TestCase):
                 keys = {name: list(dict.fromkeys(value)) if isinstance(value, list) else value
                         for name, value in key_options(options("test", *words)).items()}
                 self.assertEqual({}, option_differences(lane, keys))
-                uploads = [option for option in options("test", *words)
-                           if "remote_upload_local_results" in option]
-                self.assertEqual({"--noremote_upload_local_results"}, set(uploads))
+                self.assertIn(LOCAL_TESTS_NOT_STORED, options("test", *words))
+                self.assertFalse([option for option in options("test", *words)
+                                  if "upload_local_results" in option])
         self.assertEqual({"": "remote", "TestRunner": "remote,local", "CppCompile": "remote",
                           "CppArchive": "remote", "CppLink": "remote"},
                          strategies(options("test")))
-        self.assertEqual("local", strategies(options("test", "--config=asan"))["TestRunner"])
+        asan = options("test", "--config=asan")
+        self.assertEqual("local", strategies(asan)["TestRunner"])
+        self.assertIn(LOCAL_TESTS_NOT_STORED, asan)
         # An editor started on the machine has its real commit. Nothing else differs from a build.
         self.assertEqual(
             {"//build_defs:release_source_commit": ("0" * 40, "")},
@@ -2852,6 +2860,8 @@ class CiLaneParityTest(unittest.TestCase):
                  if line and not line.startswith("#")]
         self.assertEqual([], [line for line in lines if "://" in line])
         self.assertEqual({"build", "run"}, {line.split()[0].split(":")[0] for line in lines})
+        # An action that cannot reach a worker must fail, not run on the machine.
+        self.assertEqual([], [line for line in lines if "local_fallback" in line])
 
     @staticmethod
     def _coverage_manifest():
@@ -3061,6 +3071,11 @@ KEY_NEUTRAL_OPTIONS = {
 }
 
 
+# Keeps the result of a test that ran on the developer's machine there. It says who may store a
+# result, not how the test runs, so remote execution does not hash it.
+LOCAL_TESTS_NOT_STORED = "--modify_execution_info=TestRunner=+no-remote-cache-upload"
+
+
 def _reaches_key(name):
     """Whether an option, or the option that its `no` form turns off, can change an action key."""
     return not {name, name.removeprefix("no")} & set(KEY_NEUTRAL_OPTIONS)
@@ -3087,7 +3102,7 @@ def key_options(words):
         if word == "-c":
             word = "--compilation_mode=" + next(words, "")
         name, _, value = word.removeprefix("--").partition("=")
-        if not _reaches_key(name):
+        if word == LOCAL_TESTS_NOT_STORED or not _reaches_key(name):
             continue
         if name in ("action_env", "host_action_env", "test_env"):
             variable, setting = _environment_entry(name, value)

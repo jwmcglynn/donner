@@ -1,7 +1,7 @@
 # Makes `--config=ci-local` the default on a Linux ARM64 machine that has the pull request lane's
 # executor, so a plain `bazel test` shares cache entries with the lane. Nothing in this repository
 # loads the file. Such a machine imports it on the LAST line of its own rc file, because a later
-# line there wins, for example one that turns uploads on:
+# line there wins, for example one that picks a platform or a strategy:
 #
 #   try-import %workspace%/tools/shared-cache.bazelrc
 #
@@ -32,6 +32,7 @@ build:debug --config=this-machine-standalone
 build:time-trace --config=this-machine-standalone
 
 # An editor that is started here needs its real commit: its font preview cache on disk depends on
-# it. The action that reads the commit from Git has to run on this machine.
+# it. The action that reads the commit from Git has to run on this machine. A `run` after a `build`
+# or `test`, and the other way round, discards the analysis cache because this setting differs.
 run --//build_defs:release_source_commit=
 run --strategy=DonnerEditorBuildInfo=local
