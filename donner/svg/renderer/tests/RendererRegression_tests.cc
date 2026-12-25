@@ -13812,5 +13812,60 @@ TEST_F(RendererRegressionTests, ChainedExternalUseTransformPercentagesResolveAga
   }
 }
 
+// Percentages in a visible <feImage> target resolve against the viewport of the filtered element
+// rather than the target's own enclosing viewport.
+TEST_F(RendererRegressionTests, VisibleFeImageTargetPercentagesUseFilteredElementViewport) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+
+  const auto render128 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(128, 128);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  const RendererBitmap expected = render128(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+      <rect width="32" height="16" fill="white"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "visible_feimage_expected");
+
+  struct Case {
+    const char* name;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg"},
+      {"svg",
+       R"svg(<svg width="50%" height="25%"><rect width="100%" height="100%" fill="white"/></svg>)svg"},
+      {"use", R"svg(<use width="50%" height="25%" href="#s"/>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    std::string svg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+        <defs>
+          <symbol id="s"><rect width="100%" height="100%" fill="white"/></symbol>
+        </defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <feImage href="#c"/>
+        </filter>
+        <svg width="32" height="32" overflow="visible">
+          <g id="c">)svg";
+    svg += testCase.content;
+    svg += R"svg(</g>
+        </svg>
+        <rect width="64" height="64" filter="url(#f)"/>
+      </svg>
+    )svg";
+    editor::tests::CompareBitmapToBitmap(render128(svg), expected,
+                                         std::string("visible_feimage_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

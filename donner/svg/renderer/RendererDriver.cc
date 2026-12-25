@@ -7886,12 +7886,23 @@ std::vector<Entity> CollectRenderingSlice(Registry& registry, Entity firstEntity
   return subEntities;
 }
 
+// A visible `<feImage>` target can be drawn directly only when it was laid out in the same
+// viewport as the filtered element; otherwise it needs an offscreen shadow copy at the host's
+// place so percentages resolve against the filtered element's viewport.
+bool CanReuseVisibleFeImageTarget(Registry& registry, Entity hostEntity, Entity targetEntity) {
+  if (!registry.all_of<components::RenderingInstanceComponent>(targetEntity)) {
+    return false;
+  }
+  components::LayoutSystem layout;
+  return layout.getViewBoxAround(EntityHandle(registry, targetEntity)) ==
+         layout.getViewBoxAround(EntityHandle(registry, hostEntity));
+}
+
 // A cached raster replaces drawing, not the construction of the fragment's style and
 // instance tree. A full rebuild can discard the offscreen branch without changing the
 // document revision. Let the ordinary preparation path rebuild it on the next draw.
-std::optional<std::uint64_t> PreparedFragmentRoot(const Registry& registry, Entity host,
-                                                  Entity target) {
-  if (registry.all_of<components::RenderingInstanceComponent>(target)) {
+std::optional<std::uint64_t> PreparedFragmentRoot(Registry& registry, Entity host, Entity target) {
+  if (CanReuseVisibleFeImageTarget(registry, host, target)) {
     return entt::to_integral(target);
   }
   if (const auto* shadow = registry.try_get<components::ComputedShadowTreeComponent>(host)) {
@@ -7909,11 +7920,10 @@ std::optional<std::uint64_t> PreparedFragmentRoot(const Registry& registry, Enti
 std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
     const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
-  if (const auto* targetInstance =
-          registry.try_get<components::RenderingInstanceComponent>(targetEntity)) {
-    const Entity lastEntity = targetInstance->subtreeInfo
-                                  ? targetInstance->subtreeInfo->lastRenderedEntity
-                                  : targetEntity;
+  if (CanReuseVisibleFeImageTarget(registry, hostEntity, targetEntity)) {
+    const auto& targetInstance = registry.get<components::RenderingInstanceComponent>(targetEntity);
+    const Entity lastEntity =
+        targetInstance.subtreeInfo ? targetInstance.subtreeInfo->lastRenderedEntity : targetEntity;
     return std::make_pair(targetEntity, lastEntity);
   }
   if (!reserveShadowTree(registry, targetEntity)) {
