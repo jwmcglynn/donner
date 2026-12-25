@@ -11918,8 +11918,8 @@ RendererBitmap RenderSquareWithPaint(const std::string& defs, const std::string&
 }
 
 // SVG 2 section 14.3: the initial value of `width` and `height` of a pattern is 0, and a pattern
-// with a size of 0 applies no paint. As for an explicit 0, a fallback color is used, which the
-// specification leaves open and Chromium does.
+// with a size of 0 applies no paint. As for an explicit 0, a fallback color is still used, as in
+// Chromium, although the specification applies no paint.
 TEST_F(RendererRegressionTests, PatternWithoutASizeAppliesNoPaint) {
   /// All views refer to string literals.
   struct Case {
