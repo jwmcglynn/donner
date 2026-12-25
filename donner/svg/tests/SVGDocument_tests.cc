@@ -4630,6 +4630,22 @@ TEST(SVGDocument, DeletedStylesheetNoLongerApplies) {
   EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
 }
 
+TEST(SVGDocument, ContentAddedWithTheEndOfTheTagReachesTheDocument) {
+  const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><g";
+  auto document = ParseSVG(start + "/></svg>");
+  const SVGElement group = document.querySelector("g").value();
+
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start.size()), FileOffset::Offset(start.size() + 2)},
+      .replacement = " id='a'><rect/></g>",
+      .sourceVersion = document.sourceVersion()});
+
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("#a"), Optional(group));
+  ASSERT_THAT(document.querySelector("rect"), testing::Ne(std::nullopt));
+  EXPECT_THAT(document.querySelector("rect")->parentElement(), Optional(group));
+}
+
 TEST(SVGDocument, SpanTypedIntoTextReachesTheDocument) {
   const std::string start = "<svg xmlns='http://www.w3.org/2000/svg'><text>a";
   auto document = ParseSVG(start + "b</text></svg>");

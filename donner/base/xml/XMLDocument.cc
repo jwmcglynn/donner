@@ -49,6 +49,9 @@ struct OpeningTagEdit {
   XMLNode node;
   std::size_t tagStart = 0;
   std::size_t tagEnd = 0;
+  /// End of the element after the edit. Only set if the edit also changes the content.
+  std::optional<std::size_t> elementEnd;
+  bool elementParses = false;  //!< `elementEnd` is set, and the whole element is well formed.
 };
 
 enum class TextNodeEditKind : uint8_t {
@@ -67,9 +70,12 @@ using UntouchedNodeRanges = std::unordered_map<Entity, SourceEditRange>;
 
 struct ElementSubtreeEdit {
   XMLNode node;
-  UntouchedNodeRanges untouched;  //!< Descendants of `node` that the edit leaves untouched.
+  UntouchedNodeRanges untouched;    //!< Descendants of `node` that the edit leaves untouched.
+  bool includesOpeningTag = false;  //!< Whether the edit also changes the opening tag of `node`.
 };
 
+/// At most one kind of edit, except that an opening tag edit that also changes the content of the
+/// element has `elementSubtree` too.
 struct SourceEditClassification {
   std::optional<AttributeValueEdit> attribute;
   std::optional<OpeningTagEdit> openingTag;
@@ -325,6 +331,8 @@ std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
       .node = *node,
       .tagStart = tagStart,
       .tagEnd = *tagEnd,
+      .elementEnd = std::nullopt,
+      .elementParses = false,
   };
 }
 
@@ -474,7 +482,7 @@ std::optional<ElementSubtreeEdit> GetElementSubtreeEdit(const XMLDocument& docum
             FindClosingTagStart(document.source(), *nodeLocation->end.offset);
         if (tagEnd.has_value() && closingTagStart.has_value() && range.start >= *tagEnd &&
             range.end <= *closingTagStart) {
-          return ElementSubtreeEdit{.node = *node, .untouched = {}};
+          return ElementSubtreeEdit{.node = *node, .untouched = {}, .includesOpeningTag = false};
         }
       }
     }
@@ -766,6 +774,10 @@ ClassificationTarget ClassifiedEditTarget(const XMLDocument& document,
     }
     return {intentRange, edit.node};
   }
+  if (classification.elementSubtree.has_value()) {
+    const XMLNode& node = classification.elementSubtree->node;
+    return {NodeSpanInCurrentCoords(node).value_or(intentRange), node};
+  }
   if (classification.openingTag.has_value()) {
     const OpeningTagEdit& edit = *classification.openingTag;
     if (edit.tagStart <= edit.tagEnd) {
@@ -775,10 +787,6 @@ ClassificationTarget ClassifiedEditTarget(const XMLDocument& document,
   }
   if (classification.textNode.has_value()) {
     const XMLNode& node = classification.textNode->node;
-    return {NodeSpanInCurrentCoords(node).value_or(intentRange), node};
-  }
-  if (classification.elementSubtree.has_value()) {
-    const XMLNode& node = classification.elementSubtree->node;
     return {NodeSpanInCurrentCoords(node).value_or(intentRange), node};
   }
   return {intentRange, document.root()};
@@ -1984,6 +1992,8 @@ bool FitsTotalAttributeLimit(XMLDocument& document, const ElementSubtreeEdit& ed
                              const XMLNode& parsedTarget, std::size_t sourceOffsetBase) {
   std::optional<std::uint64_t> attributes = CountLiveXmlAttributes(document);
   return attributes.has_value() &&
+         (!edit.includesOpeningTag || ReplaceAttributeCount(*attributes, AttributeCount(edit.node),
+                                                            AttributeCount(parsedTarget))) &&
          ApplyReplacedChildrenAttributeCount(*attributes, edit.node, parsedTarget, sourceOffsetBase,
                                              edit.untouched) &&
          *attributes <=
@@ -2623,6 +2633,9 @@ std::optional<ParseDiagnostic> PreflightOpeningTagEdit(XMLDocument& document, XM
   if (!prospective.has_value()) {
     return std::nullopt;
   }
+  if (const std::optional<std::size_t> tagEnd = FindOpeningTagEnd(*prospective, 0)) {
+    prospective->resize(*tagEnd);
+  }
 
   ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseOpeningTag(
       *prospective, IncrementalReparseOptions(document, prospective->size()));
@@ -2633,6 +2646,9 @@ std::optional<ParseDiagnostic> PreflightOpeningTagEdit(XMLDocument& document, XM
   std::optional<XMLNode> parsedNode = SingleMatchingElement(parsed.result(), edit.node.tagName());
   if (!parsedNode.has_value()) {
     return PreflightOpeningTagRename(document, store, edit, range, intent);
+  }
+  if (edit.elementParses) {
+    return std::nullopt;  // The limits are checked for the whole element.
   }
   return ValidateOpeningTagAttributeLimit(document, edit.node, *parsedNode, intent.range);
 }
@@ -2680,12 +2696,113 @@ std::optional<ParseDiagnostic> PreflightElementSubtreeEdit(XMLDocument& document
   return ValidateIncrementalTreeLimits(document, edit, *parsedNode, offsets->first, intent.range);
 }
 
+/// True if the source at \p span is exactly one element once \p range in it is replaced.
+bool ParsesAsElement(XMLDocument& document, const XMLSourceStore& store, SourceEditRange span,
+                     SourceEditRange range, std::string_view replacement) {
+  const std::optional<std::string> fragment =
+      BuildProspectiveFragment(document.source(), range, span.start, span.end, replacement,
+                               store.resourceLimits().maximumSourceSize);
+  if (!fragment.has_value()) {
+    return false;
+  }
+  ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseElement(
+      *fragment, IncrementalReparseOptions(document, fragment->size()));
+  if (parsed.hasError()) {
+    return false;
+  }
+  const std::optional<XMLNode> node = parsed.result().root().firstChild();
+  if (!node.has_value() || node->type() != XMLNode::Type::Element ||
+      node->nextSibling().has_value()) {
+    return false;
+  }
+  // The parser skips whitespace behind the element.
+  const std::optional<SourceRange> location = node->getNodeLocation();
+  return location.has_value() && location->end.offset == fragment->size();
+}
+
+/// True if a failed reparse is still pending in \p element that reaches behind \p tagEnd.
+bool HasPendingFailureInContent(const XMLDocument& document, SourceEditRange element,
+                                std::size_t tagEnd) {
+  const auto& spans = document.sharedRegistry()->ctx().get<XMLDocumentContext>().unreparsedSpans;
+  return std::any_of(spans.begin(), spans.end(), [&](const auto& span) {
+    return span.end > tagEnd && SpanCoveredBy(span, element.start, element.end);
+  });
+}
+
+/// The parent element of \p node if its source is well formed once \p range in it is replaced.
+std::optional<XMLNode> ParentThatParses(XMLDocument& document, const XMLSourceStore& store,
+                                        const XMLNode& node, SourceEditRange range,
+                                        std::string_view replacement) {
+  const std::optional<XMLNode> parent = RenameParent(node);
+  if (!parent.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(*parent);
+  if (!span.has_value() || !ParsesAsElement(document, store, *span, range, replacement)) {
+    return std::nullopt;
+  }
+  return parent;
+}
+
+/**
+ * Make an opening tag edit include the content if the tag ends elsewhere after the edit, so that
+ * source moves between the tag and the content, or if it repairs an element that had such an edit.
+ *
+ * The edit then parses the whole element again. If the replacement goes on behind a self-closing
+ * tag, so that the element is no longer all of it, the parent is parsed again instead.
+ */
+void IncludeContentInOpeningTagEdit(XMLDocument& document, const XMLSourceStore& store,
+                                    SourceEditClassification& classification, SourceEditRange range,
+                                    std::string_view replacement) {
+  OpeningTagEdit& edit = *classification.openingTag;
+  const std::optional<SourceEditRange> element = NodeSpanInCurrentCoords(edit.node);
+  if (!element.has_value() || element->end < edit.tagEnd) {
+    return;
+  }
+  const std::optional<std::string> tag =
+      BuildProspectiveFragment(document.source(), range, edit.tagStart, edit.tagEnd, replacement,
+                               store.resourceLimits().maximumSourceSize);
+  if (!tag.has_value()) {
+    return;
+  }
+  const std::optional<std::size_t> newTagEnd = FindOpeningTagEnd(*tag, 0);
+  if (newTagEnd == tag->size() && !HasPendingFailureInContent(document, *element, edit.tagEnd)) {
+    return;
+  }
+
+  edit.elementParses = ParsesAsElement(document, store, *element, range, replacement);
+  if (!edit.elementParses) {
+    if (!newTagEnd.has_value() || newTagEnd == tag->size()) {
+      return;
+    }
+    if (const std::optional<XMLNode> parent =
+            ParentThatParses(document, store, edit.node, range, replacement)) {
+      classification = SourceEditClassification{
+          .elementSubtree =
+              ElementSubtreeEdit{.node = *parent, .untouched = {}, .includesOpeningTag = false},
+          .scope = ReparseScope::ElementSubtree};
+      return;
+    }
+  }
+  edit.elementEnd = element->end - (range.end - range.start) + replacement.size();
+  classification.elementSubtree =
+      ElementSubtreeEdit{.node = edit.node, .untouched = {}, .includesOpeningTag = true};
+  classification.scope = ReparseScope::ElementSubtree;
+}
+
 std::optional<ParseDiagnostic> PreflightSourceEdit(XMLDocument& document, XMLSourceStore& store,
                                                    SourceEditClassification& classification,
                                                    SourceEditRange range,
                                                    const XMLEditIntent& intent) {
   if (classification.openingTag.has_value()) {
-    return PreflightOpeningTagEdit(document, store, *classification.openingTag, range, intent);
+    IncludeContentInOpeningTagEdit(document, store, classification, range, intent.replacement);
+  }
+  if (classification.openingTag.has_value()) {
+    std::optional<ParseDiagnostic> diagnostic =
+        PreflightOpeningTagEdit(document, store, *classification.openingTag, range, intent);
+    if (diagnostic.has_value()) {
+      return diagnostic;
+    }
   }
   if (classification.elementSubtree.has_value()) {
     std::optional<ParseDiagnostic> diagnostic =
@@ -2941,15 +3058,16 @@ void ClearSpansReconciledByRename(XMLDocument& document, const ApplySourceEditRe
   }
 }
 
-/// Record where a node's opening tag is after an edit to that tag.
-void SetOpeningTagPosition(XMLNode node, SourceEditRange tag) {
+/// Record where a node's opening tag is after an edit to that tag. The node ends at \p nodeEnd or
+/// behind it.
+void SetOpeningTagPosition(XMLNode node, SourceEditRange tag, std::size_t nodeEnd) {
   const std::optional<SourceRange> nodeLocation = node.getNodeLocation();
   if (!nodeLocation.has_value() || nodeLocation->start.offset != tag.start) {
     node.setSourceStartOffset(FileOffset::Offset(tag.start));
   }
   // Replacing the end of a self-closing tag leaves the end of the node inside the tag.
-  if (nodeLocation.has_value() && nodeLocation->end.offset < tag.end) {
-    node.setSourceEndOffset(FileOffset::Offset(tag.end));
+  if (nodeLocation.has_value() && nodeLocation->end.offset < nodeEnd) {
+    node.setSourceEndOffset(FileOffset::Offset(nodeEnd));
   }
   node.setOpeningTagLocation(ToSourceRange(tag));
 }
@@ -2981,12 +3099,14 @@ ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XML
   // the end past the recorded one, which is correct up to where the content starts.
   const XMLSourceDelta& delta = result.sourceDeltas.back();
   const std::size_t expectedEnd = edit.tagEnd - delta.removedLength + delta.insertedLength;
-  if (*tagEnd > std::max(expectedEnd, FindContentStart(edit.node))) {
+  if (!edit.elementEnd.has_value() &&
+      *tagEnd > std::max(expectedEnd, FindContentStart(edit.node))) {
     result.diagnostic = MakeEditDiagnostic("Opening tag edit runs into the source after the tag",
                                            ToSourceRange({.start = tagStart, .end = *tagEnd}));
     return result;
   }
-  SetOpeningTagPosition(edit.node, SourceEditRange{.start = tagStart, .end = *tagEnd});
+  SetOpeningTagPosition(edit.node, SourceEditRange{.start = tagStart, .end = *tagEnd},
+                        edit.elementEnd.value_or(*tagEnd));
 
   const std::string_view fragment = document.source().substr(tagStart, *tagEnd - tagStart);
   ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseOpeningTag(
@@ -3173,10 +3293,7 @@ ApplySourceEditResult ApplyElementSubtreeSourceEdit(XMLDocument& document,
   std::vector<XMLMutation> subtreeMutations;
   ReplaceChildrenFromParsedNode(document, target, *parsedNode, nodeStart, &subtreeMutations,
                                 ReparseScope::ElementSubtree, edit.untouched);
-  if (const std::optional<SourceRange> openingTag = parsedNode->getOpeningTagLocation()) {
-    target.setOpeningTagLocation(OffsetRange(*openingTag, nodeStart));
-  }
-  SetValueLocationFromParsed(target, *parsedNode, nodeStart);
+  SetSourceOffsetsFromParsed(target, *parsedNode, nodeStart);
   result.mutations.push_back(XMLMutation{
       .kind = XMLMutation::Kind::SubtreeReplaced,
       .node = target,
@@ -3272,6 +3389,23 @@ ApplySourceEditResult ApplyAttributeValueSourceEdit(XMLDocument& document,
   return result;
 }
 
+/// Apply an opening tag edit, and then the edit of the element's content that comes with it, if
+/// any.
+ApplySourceEditResult ApplyOpeningTagAndContentEdit(XMLDocument& document,
+                                                    const XMLEditIntent& intent,
+                                                    const SourceEditClassification& classification,
+                                                    ApplySourceEditResult result) {
+  const OpeningTagEdit& edit = *classification.openingTag;
+  result = ApplyOpeningTagSourceEdit(document, intent, edit, std::move(result));
+  // A renamed element was replaced as a whole, together with its content.
+  const bool renamed = !edit.node.parentElement().has_value();
+  if (!classification.elementSubtree.has_value() || result.diagnostic.has_value() || renamed) {
+    return result;
+  }
+  return ApplyElementSubtreeSourceEdit(document, intent, *classification.elementSubtree,
+                                       std::move(result));
+}
+
 ApplySourceEditResult ApplyClassifiedSourceEdit(XMLDocument& document, const XMLEditIntent& intent,
                                                 const SourceEditClassification& classification,
                                                 ApplySourceEditResult result) {
@@ -3280,8 +3414,7 @@ ApplySourceEditResult ApplyClassifiedSourceEdit(XMLDocument& document, const XML
                                          std::move(result));
   }
   if (classification.openingTag.has_value()) {
-    return ApplyOpeningTagSourceEdit(document, intent, *classification.openingTag,
-                                     std::move(result));
+    return ApplyOpeningTagAndContentEdit(document, intent, classification, std::move(result));
   }
   if (classification.textNode.has_value()) {
     return ApplyTextSourceEdit(document, intent, *classification.textNode, std::move(result));
