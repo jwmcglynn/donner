@@ -1,5 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
-load("//build_defs:rules.bzl", "ci_darwin_targets", "donner_cc_binary", "donner_cc_test", "donner_multi_transitioned_test")
+load("//build_defs:rules.bzl", "ci_darwin_targets", "donner_multi_transitioned_test")
 load(":native_delivery_fixture.bzl", "native_delivery_fixture")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//build_defs:embed_resources.bzl", "embed_resources")
@@ -36,29 +36,6 @@ exports_files(
         "treemap.test.js",
     ],
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
-)
-
-cc_library(
-    name = "asset_to_cpp_lib",
-    srcs = ["AssetToCpp.cc"],
-    hdrs = ["AssetToCpp.h"],
-    visibility = ["//visibility:private"],
-)
-
-donner_cc_binary(
-    name = "asset_to_cpp",
-    srcs = ["AssetToCppMain.cc"],
-    visibility = ["//visibility:public"],
-    deps = [":asset_to_cpp_lib"],
-)
-
-donner_cc_test(
-    name = "asset_to_cpp_tests",
-    srcs = ["AssetToCpp_tests.cc"],
-    deps = [
-        ":asset_to_cpp_lib",
-        "@com_google_gtest//:gtest_main",
-    ],
 )
 
 py_binary(
@@ -123,7 +100,10 @@ embed_resources(
 py_test(
     name = "embed_resources_tests",
     size = "small",
-    srcs = ["embed_resources_tests.py"],
+    srcs = [
+        "embed_resources.py",
+        "embed_resources_tests.py",
+    ],
     args = [
         "--generated_header_name",
         "public_sans_embedded.h",
@@ -141,6 +121,7 @@ py_test(
         ":embedded_resource_test_golden.h",
         ":generate_embedded_test_resources",
     ],
+    main = "embed_resources_tests.py",
     deps = ["@rules_python//python/runfiles"],
 )
 
