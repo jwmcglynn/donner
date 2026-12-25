@@ -10274,6 +10274,14 @@ TEST_F(RendererRegressionTests, LargePatternTileCoversStrokesInAFilteredGroup) {
       {"span",
        "<text x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' stroke='PAINT'>"
        "<tspan stroke-width='20' stroke-linejoin='round'>l</tspan></text>"},
+      {"stroke_of_a_copy",
+       "<defs><text id='t' x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
+       "stroke='PAINT'>l</text></defs>"
+       "<use href='#t' stroke-width='20' stroke-linejoin='round'/>"},
+      {"span_of_a_copy",
+       "<defs><text id='t' x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
+       "stroke='PAINT'><tspan stroke-width='20' stroke-linejoin='round'>l</tspan></text></defs>"
+       "<use href='#t'/>"},
   };
   const auto draw = [](std::string shape, std::string_view paint, RendererBackend backend) {
     const std::string content =

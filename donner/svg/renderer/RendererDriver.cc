@@ -1159,11 +1159,13 @@ Box2d ClampedIntersection(const Box2d& box, const Box2d& bounds) {
                         std::max(topLeft.y, std::min(box.bottomRight.y, bounds.bottomRight.y))));
 }
 
-/// Furthest reach of the strokes of \p text and its spans, in the units of the text. A span can
-/// have a wider stroke than its text element.
-double TextStrokeReach(EntityHandle text, NonScalingStrokeMode strokeMode,
-                       const Transform2d& worldFromEntity) {
+/// Furthest reach of the strokes of the text that \p instance draws and of its spans, in the units
+/// of the text. A span can have a wider stroke than its text element, and a copy made by `<use>`
+/// has its own styles.
+double TextStrokeReach(Registry& registry, const components::RenderingInstanceComponent& instance,
+                       NonScalingStrokeMode strokeMode) {
   double reach = 0.0;
+  const EntityHandle text = instance.styleHandle(registry);
   donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
     const auto* style = element.try_get<components::ComputedStyleComponent>();
     if (style == nullptr || !style->properties()) {
@@ -1171,12 +1173,12 @@ double TextStrokeReach(EntityHandle text, NonScalingStrokeMode strokeMode,
     }
     const PropertyRegistry& properties = *style->properties();
     const double width = components::LayoutSystem::resolveStrokeWidth(
-        element, element, properties.strokeWidth.get().value());
-    reach = std::max(reach,
-                     StrokeCullHalfExtent(EffectiveStrokeWidth(width, strokeMode, worldFromEntity),
-                                          properties.strokeLinecap.get().value(),
-                                          properties.strokeLinejoin.get().value(),
-                                          properties.strokeMiterlimit.get().value()));
+        instance.dataHandle(registry), element, properties.strokeWidth.get().value());
+    reach = std::max(
+        reach, StrokeCullHalfExtent(
+                   EffectiveStrokeWidth(width, strokeMode, instance.worldFromEntityTransform),
+                   properties.strokeLinecap.get().value(), properties.strokeLinejoin.get().value(),
+                   properties.strokeMiterlimit.get().value()));
   });
   return reach;
 }
@@ -1200,8 +1202,7 @@ std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
   const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
   // Glyphs can reach outside the object bounding box.
   const double reach =
-      std::min(box.width(), box.height()) +
-      TextStrokeReach(instance.dataHandle(registry), strokeMode, instance.worldFromEntityTransform);
+      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
   if (!std::isfinite(reach)) {
     return std::nullopt;
   }
