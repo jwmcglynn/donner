@@ -247,7 +247,7 @@ properties, rendering hints, clipping, masking, image sampling, and affine non-s
 also intentionally omits features SVG 2 removed or deprecated. The general rule for an unsupported
 feature is that it is ignored quietly: the document still parses, and the affected element either
 renders without that feature or does not render at all. You rarely get a hard error. See the
-[README feature matrix](https://github.com/jwmcglynn/donner#presentation-attributes-and-css-properties) for the current
+[README feature matrix](https://github.com/jwmcglynn/donner-svg#presentation-attributes-and-css-properties) for the current
 support summary.
 
 Removed or deprecated in SVG 2, and intentionally not implemented:

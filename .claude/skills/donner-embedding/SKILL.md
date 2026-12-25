@@ -125,7 +125,7 @@ Until that version is on the registry, override it to the matching release tag, 
 ```py
 git_override(
     module_name = "donner",
-    remote = "https://github.com/jwmcglynn/donner",
+    remote = "https://github.com/jwmcglynn/donner-svg",
     tag = "v<released version>",
 )
 ```

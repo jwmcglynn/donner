@@ -155,7 +155,7 @@ including lines that appear in `DA` records locally but are not counted in the p
 
 ```sh
 curl -fsSL -o /tmp/codecov-main.json \
-  https://api.codecov.io/api/v2/github/jwmcglynn/repos/donner/commits/<sha>/
+  https://api.codecov.io/api/v2/github/jwmcglynn/repos/donner-svg/commits/<sha>/
 tools/lcov_metrics.py coverage-report/filtered_report.dat \
   --codecov-reference-json /tmp/codecov-main.json \
   --coverage-target 90
@@ -190,7 +190,7 @@ for the external-consumer setup.
 | `DONNER_FILTERS`          | `ON`          | Enable SVG filter effects                                         |
 
 The CMake build does not build the Geode GPU backend or the native GPU runtime yet
-([#1721](https://github.com/jwmcglynn/donner/issues/1721)); use Bazel for Geode.
+([#1721](https://github.com/jwmcglynn/donner-svg/issues/1721)); use Bazel for Geode.
 
 ### Bazel configuration options
 
@@ -420,7 +420,7 @@ bazel test --config=lld //...
 
 This is a local dev-box workaround, not the default, so it doesn't force an `lld`
 dependency onto CI images that already link fine. See
-[#665](https://github.com/jwmcglynn/donner/issues/665).
+[#665](https://github.com/jwmcglynn/donner-svg/issues/665).
 
 ### `-c opt` link fails with `unrecognized option '--icf=safe'`
 

@@ -30,7 +30,7 @@ rollback values, or a rollback dispatch that names a record, fails before anythi
 2. For the previous healthy docs build, the rollback asset, copy the source commit, run ID,
    attempt, Pages artifact ID and `artifact.tar` SHA-256 from that build's run summary. Read its
    artifact metadata digest with
-   `gh api repos/jwmcglynn/donner/actions/artifacts/ARTIFACT_ID --jq .digest` and record the full
+   `gh api repos/jwmcglynn/donner-svg/actions/artifacts/ARTIFACT_ID --jq .digest` and record the full
    `sha256:...` value. Write these six values in the release tracking issue before any
    promotion. Confirm the artifact is not expired and the run is a successful main push.
 3. Both builds must contain a matching `docs-build.json` marker. The previous artifact must still

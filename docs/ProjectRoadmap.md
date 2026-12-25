@@ -172,7 +172,7 @@ embeddable runtime, and ecosystem integration.
 The declarative timeline, interpolation, motion paths and interactive editor Preview are merged to
 main and ship in v0.8. Presentation coverage and qualification remain in progress; see the
 [animation design and support matrix](design_docs/animation.md) and
-[#1239](https://github.com/jwmcglynn/donner/issues/1239).
+[#1239](https://github.com/jwmcglynn/donner-svg/issues/1239).
 
 - Phases 1-9: timing model, interpolation engine, sandwich composition, attribute targeting,
   `<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`, event-based timing.
@@ -308,7 +308,7 @@ diagram editing semantics. This section does not gate the v1.0 release criteria.
       the `vector<ParseError>` pattern and the `ParseError` type are gone. See
       [parser_diagnostics](parser_diagnostics.md).
 - [x] **Source location audit**: Shipped in #459
-      ([#442](https://github.com/jwmcglynn/donner/issues/442)). Every parser entry point takes an
+      ([#442](https://github.com/jwmcglynn/donner-svg/issues/442)). Every parser entry point takes an
       explicit warning sink, subparser ranges are remapped into parent coordinates by
       `ParseWarningSink::mergeFromSubparser`, and range correctness is covered by per-parser tests
       plus `DiagnosticRenderer` caret/tilde output.
@@ -323,7 +323,7 @@ diagram editing semantics. This section does not gate the v1.0 release criteria.
       measurement); incremental CSS updates are not implemented.
 - [x] **XML parser conformance**: Shipped in #462. `Name` tokens are validated against the XML
       1.0 `NameStartChar`/`NameChar` productions in `XMLParser.cc`
-      ([#304](https://github.com/jwmcglynn/donner/issues/304)).
+      ([#304](https://github.com/jwmcglynn/donner-svg/issues/304)).
 - [ ] **CSS3 gap closure**: Audit CSS3 property and selector support against the properties
       used by SVG2. Close gaps in selectors, cascading, specificity, shorthand expansion, and
       value parsing for properties referenced by the SVG2 spec.
@@ -372,14 +372,14 @@ diagram editing semantics. This section does not gate the v1.0 release criteria.
 - [x] **`<symbol>` refX/refY units**: Shipped in #638. `SymbolComponent` stores refX/refY as
       `Lengthd`, and the left/center/right and top/center/bottom keywords map to 0%/50%/100%
       resolved against the symbol's viewBox
-      ([#318](https://github.com/jwmcglynn/donner/issues/318)).
+      ([#318](https://github.com/jwmcglynn/donner-svg/issues/318)).
 - [x] **`<marker>` attribute units**: Shipped in #636. `MarkerComponent` stores
       refX/refY/markerWidth/markerHeight as unresolved `Lengthd` so percentages and keywords
       resolve against the referencing viewport at render time
-      ([#316](https://github.com/jwmcglynn/donner/issues/316)).
+      ([#316](https://github.com/jwmcglynn/donner-svg/issues/316)).
 - [x] **`<clipPath>` `<use>` support**: Shipped in v0.5. `<use>` children referencing path/shape
       elements inside `<clipPath>` now resolve correctly per CSS Masking spec
-      ([#238](https://github.com/jwmcglynn/donner/issues/238)).
+      ([#238](https://github.com/jwmcglynn/donner-svg/issues/238)).
 
 ### Security
 

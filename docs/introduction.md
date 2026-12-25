@@ -55,7 +55,7 @@ Detailed docs: \ref svg_tree_interaction.cc
 
 ## Status
 
-- [Project Status](https://github.com/jwmcglynn/donner/issues/149) (GitHub)
+- [Project Status](https://github.com/jwmcglynn/donner-svg/issues/149) (GitHub)
 - \ref DonnerBuildReport
 
 ## Building

@@ -188,7 +188,7 @@ python3 -B -m tools.release_candidate verify \
 The evidence `jobs` list can be read with:
 
 ```sh
-gh api "repos/jwmcglynn/donner/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+gh api "repos/jwmcglynn/donner-svg/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
   --jq '[.jobs[] | {name, conclusion}]'
 ```
 

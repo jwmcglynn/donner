@@ -118,6 +118,16 @@ v0.8.0 has the same lock code, and earlier releases do not have the lock.
 
 Fixes are made only for v0.8, so users of older versions should move to v0.8.1.
 
+### Changed
+
+- **The GitHub repository is now called `donner-svg`.** It moved from `jwmcglynn/donner` to
+  `jwmcglynn/donner-svg`. Links to the old name on github.com redirect to the new one, and so do Git
+  remotes. The documentation moved to <https://jwmcglynn.github.io/donner-svg/>. Its old address,
+  `https://jwmcglynn.github.io/donner/`, no longer works and does not redirect, so please update
+  your bookmarks and links. The Bazel module is still called `donner`. If your build downloads the
+  source archive that GitHub makes for a tag, use the attached `donner-0.8.1.tar.gz` instead: the
+  folder name inside GitHub's archive follows the repository name, so its checksum changes too.
+
 ### Upgrading
 
 There are no breaking API changes. New public names include `Path::kMaximumStrokeOutputPoints`, the
@@ -181,7 +191,7 @@ if (!renderer.save("output.png")) {
 The complete program is `examples/svg_quickstart.cc`; run it with
 `bazel run //examples:svg_quickstart`.
 
-**Full Changelog:** [v0.8.0...v0.8.1](https://github.com/jwmcglynn/donner/compare/v0.8.0...v0.8.1)
+**Full Changelog:** [v0.8.0...v0.8.1](https://github.com/jwmcglynn/donner-svg/compare/v0.8.0...v0.8.1)
 
 ## v0.8: Donner SVG Editor & Engine
 

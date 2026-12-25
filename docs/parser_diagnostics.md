@@ -5,7 +5,7 @@ Every diagnostic carries a severity level, a human-readable message, and a preci
 indicating where in the input the problem occurred. A console renderer can display
 diagnostics with source context and caret/tilde indicators, similar to clang or rustc output.
 
-**Issue:** https://github.com/jwmcglynn/donner/issues/442
+**Issue:** https://github.com/jwmcglynn/donner-svg/issues/442
 
 ## Overview
 

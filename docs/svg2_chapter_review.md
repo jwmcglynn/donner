@@ -15,7 +15,7 @@ build. The older svgwg.org response is historical evidence only; its changed req
 reconciled below. See [baseline details](svg2_audit.md#source-identity).
 
 Implementation observations refer to Donner
-[24d05194](https://github.com/jwmcglynn/donner/tree/24d05194583d7d1753e23c344692b22d01d05da3).
+[24d05194](https://github.com/jwmcglynn/donner-svg/tree/24d05194583d7d1753e23c344692b22d01d05da3).
 A source candidate identifies missing or conflicting code behavior and needs a controlled native
 regression before an engine fix. A test pointer identifies inspected assertions, not a passing run.
 Historical executed cases and proposed changes are identified separately.
@@ -83,9 +83,9 @@ conformance. Pixel thresholds measure comparison policy, not whether an SVG2 req
 
 The CSS geometry x extension is a historical strict passing assertion with an independently reviewed
 integer-aligned reference. It does not close geometry. Published proposals
-[1866](https://github.com/jwmcglynn/donner/pull/1866) (suite),
-[1867](https://github.com/jwmcglynn/donner/pull/1867) (automatic radii), and
-[1869](https://github.com/jwmcglynn/donner/pull/1869) (secure data images) are separate from the inspected main baseline.
+[1866](https://github.com/jwmcglynn/donner-svg/pull/1866) (suite),
+[1867](https://github.com/jwmcglynn/donner-svg/pull/1867) (automatic radii), and
+[1869](https://github.com/jwmcglynn/donner-svg/pull/1869) (secure data images) are separate from the inspected main baseline.
 Check their actual revision, execution evidence and merge state before claiming that a
 candidate gap is closed. Animation feature work likewise needs its own source-bound native scenarios.
 

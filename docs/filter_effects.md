@@ -15,7 +15,7 @@ lowering path.
 - CSS shorthand filter functions map to the same filter graph as SVG `<filter>` elements.
 - The resvg test suite passes on both backends, excluding documented skips for unimplemented features and known bugs (see the skip list in `donner/svg/renderer/tests/resvg_test_suite.cc`).
 
-**Tracking:** [#151](https://github.com/jwmcglynn/donner/issues/151)
+**Tracking:** [#151](https://github.com/jwmcglynn/donner-svg/issues/151)
 
 ## Architecture Snapshot
 

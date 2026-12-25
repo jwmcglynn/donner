@@ -3,7 +3,7 @@
 This document describes the security boundaries for Donner v0.8. It is for application developers
 embedding Donner, contributors changing parsers or renderers, and operators packaging the editor.
 Donner v0.8 is the only supported release line; see
-[`SECURITY.md`](https://github.com/jwmcglynn/donner/blob/main/SECURITY.md).
+[`SECURITY.md`](https://github.com/jwmcglynn/donner-svg/blob/main/SECURITY.md).
 
 ## Security goals {#ThreatModelGoals}
 
@@ -156,7 +156,7 @@ bytes, frames, items, strings, dimensions, duration, and pixel work. Playback se
 frames, pixel-frames, semantic actions, selection changes, input mutations, and source-rewrite work.
 Retained diagnostics also require an aggregate byte and item budget. At the v0.8 source-review
 checkpoint, the replay collector had not yet enforced its declared diagnostics budget;
-[issue #1422](https://github.com/jwmcglynn/donner/issues/1422) tracks validation and disposition
+[issue #1422](https://github.com/jwmcglynn/donner-svg/issues/1422) tracks validation and disposition
 before release qualification.
 
 Replay-relative SVG paths stay below the replay directory through descriptor-relative, no-follow
@@ -229,7 +229,7 @@ equivalent privacy check. They must exclude credentials, private paths, local co
 developer worktrees, internal handoffs, undeclared corpora, and unrelated test output. The v0.8
 source-review checkpoint found private local paths and internal handoff material in its candidate
 source archive. The affected members are intentionally omitted here to avoid redisclosure;
-[issue #1422](https://github.com/jwmcglynn/donner/issues/1422) requires a clean intended-file
+[issue #1422](https://github.com/jwmcglynn/donner-svg/issues/1422) requires a clean intended-file
 inventory before publication. Archive readers reject absolute paths, traversal, duplicates,
 links, special files, excessive members, and excessive expanded bytes.
 

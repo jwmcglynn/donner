@@ -65,7 +65,7 @@ Consumes information from the CSS parser and implements the SVG style model. Thi
 
   - This also holds state necessary for CSS cascading and default values, as this information is property-specific.
 
-- \ref donner::svg::PropertyRegistry, which contains all known properties used by Donner. This corresponds to the full set of SVG presentation attributes ([supported list from github](https://github.com/jwmcglynn/donner/issues/149), [full list from SVG2 spec](https://www.w3.org/TR/2018/CR-SVG2-20181004/styling.html#PresentationAttributes))
+- \ref donner::svg::PropertyRegistry, which contains all known properties used by Donner. This corresponds to the full set of SVG presentation attributes ([supported list from github](https://github.com/jwmcglynn/donner-svg/issues/149), [full list from SVG2 spec](https://www.w3.org/TR/2018/CR-SVG2-20181004/styling.html#PresentationAttributes))
 
 \ref donner::svg::components::StyleSystem "StyleSystem" is the top-level component that manages the styling of the document tree.
 
@@ -139,7 +139,7 @@ Donner has a multi-level testing strategy and aims to make the library productio
 
 ### Unit Tests
 
-All components should be unit-tested, and test coverage is measured using [Codecov](https://app.codecov.io/gh/jwmcglynn/donner).
+All components should be unit-tested, and test coverage is measured using [Codecov](https://app.codecov.io/gh/jwmcglynn/donner-svg).
 
 ### Image Comparison Tests
 

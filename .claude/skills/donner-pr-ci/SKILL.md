@@ -82,8 +82,8 @@ Treat wake data as a prompt to confirm the real state through GitHub. Each pass:
 
 ```sh
 gh pr checks <N>                                      # CI status
-gh api repos/jwmcglynn/donner/pulls/<N>/comments      # inline (diff) review comments
-gh api repos/jwmcglynn/donner/pulls/<N>/reviews       # review state + top-level review bodies
+gh api repos/jwmcglynn/donner-svg/pulls/<N>/comments      # inline (diff) review comments
+gh api repos/jwmcglynn/donner-svg/pulls/<N>/reviews       # review state + top-level review bodies
 ```
 
 - `gh pr checks` exits non-zero whenever ANY check is non-passing — including still-pending

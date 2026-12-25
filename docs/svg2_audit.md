@@ -231,7 +231,7 @@ ten input-acceptance assertions were satisfied**, despite nine passing static im
 A matching PNG cannot prove that malformed XML was rejected.
 
 The diagnostic used an earlier renderer build. Its inspected XML parser and native render-entry
-source files match the public [merged suite baseline](https://github.com/jwmcglynn/donner/commit/ddcf539107d6644bebb2fbe281d555a0819615f4).
+source files match the public [merged suite baseline](https://github.com/jwmcglynn/donner-svg/commit/ddcf539107d6644bebb2fbe281d555a0819615f4).
 This establishes correspondence of those source files, not a fresh build or execution of that merge. The raw-text scanner can consume metadata without a complete UTF-8/XML-character check;
 validation of names and numeric references does not establish validation of raw character data.
 
@@ -252,7 +252,7 @@ closure and conformance remain incomplete.** Core attributes, global event attri
 SVGElement members stay with their defining chapters; listing them in the style-element summary
 does not establish their implementation.
 
-The inspected styling files match the public [merged suite baseline](https://github.com/jwmcglynn/donner/commit/ddcf539107d6644bebb2fbe281d555a0819615f4).
+The inspected styling files match the public [merged suite baseline](https://github.com/jwmcglynn/donner-svg/commit/ddcf539107d6644bebb2fbe281d555a0819615f4).
 Named native-test evidence comes from an earlier completed invocation with those same styling files;
 it is not a fresh execution of the merge. Existing tests are narrow assertions, not proof that every
 property, stylesheet route or host behavior works.
@@ -292,10 +292,10 @@ inheritance, and equal specificity within one style element. They do not establi
 multiple style elements, preservation of selector specificity within important declarations, or
 valid deferred-property selection.
 
-A diagnostic campaign associated with [CSS-length PR #1871](https://github.com/jwmcglynn/donner/pull/1871) executed 25 analytic cascade probes:
+A diagnostic campaign associated with [CSS-length PR #1871](https://github.com/jwmcglynn/donner-svg/pull/1871) executed 25 analytic cascade probes:
 13 pass and 12 fail, no skips. These reproduce deferred x validity/ordering/priority failures and a
 parsed-fill cross-stylesheet-order failure. The inspected cascade and length-grammar source files
-match the public [CSS-length merge](https://github.com/jwmcglynn/donner/commit/c366058d43d0d681cc438ef8da45e12953ff8edc).
+match the public [CSS-length merge](https://github.com/jwmcglynn/donner-svg/commit/c366058d43d0d681cc438ef8da45e12953ff8edc).
 These are historical diagnostic results, not a fresh execution of that merge or proof of every path.
 
 The importance/origin repair is a separate implementation unit: preserve selector specificity,
@@ -362,8 +362,8 @@ bytes): all eight subsections, seven property-definition tables, the negative-va
 sizing table. Chapter 7 defines no IDL interfaces; geometry reflection and live objects remain with
 chapters 4, 8 and 10. **The chapter is not implementation- or conformance-complete.**
 
-Initial geometry source observations match the public [pre-grammar-fix baseline](https://github.com/jwmcglynn/donner/commit/6f1970424e7234561d2ec573446e9c195559b399).
-The subsequently merged CSS-length repair [#1871](https://github.com/jwmcglynn/donner/pull/1871) is identified below. Source presence,
+Initial geometry source observations match the public [pre-grammar-fix baseline](https://github.com/jwmcglynn/donner-svg/commit/6f1970424e7234561d2ec573446e9c195559b399).
+The subsequently merged CSS-length repair [#1871](https://github.com/jwmcglynn/donner-svg/pull/1871) is identified below. Source presence,
 loop iterations and wrapper-test counts are not interchangeable with executed native cases.
 
 ### Current requirements and bounded evidence
@@ -382,7 +382,7 @@ in 7.8.
 | [7.3 r](https://w3c.github.io/svgwg/svg2-draft/geometry.html#R) | Circle radius; initial 0; percentages use the normalized viewport diagonal; nonpositive used radius produces no circle. | `Length::toPixels` uses mixed extent and `ShapeSystem` suppresses nonpositive radius. A negative-only blank fixture cannot distinguish initial substitution from invalid-declaration fallback. Add computed-radius/bounds and positive-then-negative cascade controls. |
 | [7.4 rx](https://w3c.github.io/svgwg/svg2-draft/geometry.html#RX) | Ellipse/rect radius; initial auto. Auto copies the other radius's resolved absolute length; both auto use 0. Rect rx is capped at half used width. | Automatic-radius repair is merged and present. Seven named analytic pairs pass in the completed foundation extension run; typed tests also cover fallback-axis resolution. This closes the reproduced explicit-auto crash, not all radius semantics. Rect percentage basis remains disputed below. |
 | [7.5 ry](https://w3c.github.io/svgwg/svg2-draft/geometry.html#RY) | Symmetric auto rules; rect ry is capped at half used height. Its percentage table names viewport height. | Same shared helper and independent clamp. Retain one-auto/one-length and both-auto controls; add unequal radii above their two different clamps. Negative-to-auto computed state remains distinct from a coincidentally matching rendered shape. |
-| [7.6 x](https://w3c.github.io/svgwg/svg2-draft/geometry.html#X) | Initial 0; width-relative percentages; applies to svg/rect/image/foreignObject. | Existing strict CSS-x precedence pair passes. Merged [#1871](https://github.com/jwmcglynn/donner/pull/1871) rejects nonzero unitless CSS for rect geometry; it does not close general cascade or other element types. ForeignObject remains a host/element gap. |
+| [7.6 x](https://w3c.github.io/svgwg/svg2-draft/geometry.html#X) | Initial 0; width-relative percentages; applies to svg/rect/image/foreignObject. | Existing strict CSS-x precedence pair passes. Merged [#1871](https://github.com/jwmcglynn/donner-svg/pull/1871) rejects nonzero unitless CSS for rect geometry; it does not close general cascade or other element types. ForeignObject remains a host/element gap. |
 | [7.7 y](https://w3c.github.io/svgwg/svg2-draft/geometry.html#Y) | Initial 0; height-relative percentages; same element applicability. | Rect and sized-element paths use Y extent. The separate rect component tests cover y grammar, but no equivalent narrow end-to-end y result is claimed here. Add negative y, stylesheet precedence and non-square percentage controls. |
 | [7.8 width/height](https://w3c.github.io/svgwg/svg2-draft/geometry.html#Sizing), applicability | CSS sizing applies to rect, image, foreignObject and outermost svg. This section excludes nested svg/use/symbol CSS sizing. | The shared sized-element property path does not establish that exclusion. Chapter 5 contains conflicting applicability language; hold that boundary open instead of silently selecting one chapter. Attributes and CSS must be distinguished in the eventual regression. |
 | 7.8, auto used values | SVG uses 100%; image uses intrinsic sizing; other applicable elements use 0. ForeignObject does not shrink-wrap. | Rect/layout width and height parsers accept lengths/percentages, not explicit auto. Omission is not sufficient evidence: test a positive authored size overridden by auto. Audit nullable `isSpecified()`/value accesses before admitting auto into those paths. Outer-svg viewport controls belong with chapter 8. |
@@ -397,19 +397,19 @@ Primary source locations are [shape components](../donner/svg/components/shape/R
 
 ### Executed evidence and integration boundaries
 
-- **Merged automatic radii:** [repair merge](https://github.com/jwmcglynn/donner/commit/5e8f3e69e1bbf35c8d40a38464e820f8a783e585) is included in the merged suite baseline.
+- **Merged automatic radii:** [repair merge](https://github.com/jwmcglynn/donner-svg/commit/5e8f3e69e1bbf35c8d40a38464e820f8a783e585) is included in the merged suite baseline.
   A historical completed affected run contains 17 extension cases, including all seven
   `geometry/automatic-radii` pairs, with no failures or skips. These independently specified
   references exercise explicit rx/ry/both-auto and CSS rectangle auto; ellipse cases have a visible
   red control and add no blue geometry. This is the completed affected run, not a subsequently
   interrupted full invocation. It does not resolve rectangle percentage-radius interpretation.
-- **Merged CSS-length PR [1871](https://github.com/jwmcglynn/donner/pull/1871):**
+- **Merged CSS-length PR [1871](https://github.com/jwmcglynn/donner-svg/pull/1871):**
   rect component assertions reject nonzero unitless CSS across all six rect geometry properties
   while preserving unitless zero and explicit units. End-to-end assertions are narrower: inline and
   stylesheet rect x, percentages, six zero spellings, attribute units and a valid unitless
   stroke-width control. Earlier source-bound results are 577 C++ tests, four Geode tests and three
   strict analytic pairs; the implementation/assets are preserved in its public
-  [merge](https://github.com/jwmcglynn/donner/commit/c366058d43d0d681cc438ef8da45e12953ff8edc). Its final compatibility registration
+  [merge](https://github.com/jwmcglynn/donner-svg/commit/c366058d43d0d681cc438ef8da45e12953ff8edc). Its final compatibility registration
   changed only three JSON metadata files. Its owning gates have 11 and 18 metadata unittests plus **one**
   unittest asserting all 19 manifest render cases. These are not 19 JUnit records, a fresh rerun of
   the 577 tests, foundation coverage, or a completed full-qualification claim.
@@ -469,7 +469,7 @@ unconditional requirements. The two interface declarations and the image URI-ref
 with Appendix A. **Implementation, test coverage and host applicability remain open.** This does not
 supersede the ledger's incomplete-audit warning.
 
-The inspected production files match the public [merged suite baseline](https://github.com/jwmcglynn/donner/commit/ddcf539107d6644bebb2fbe281d555a0819615f4).
+The inspected production files match the public [merged suite baseline](https://github.com/jwmcglynn/donner-svg/commit/ddcf539107d6644bebb2fbe281d555a0819615f4).
 Existing unit-test pointers describe assertions read in source, not newly executed passes. A resvg category or its historical reference image is not a
 normative oracle. The main source locations are [image API](../donner/svg/SVGImageElement.cc),
 [layout](../donner/svg/components/layout/LayoutSystem.cc),

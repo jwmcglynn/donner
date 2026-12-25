@@ -145,8 +145,8 @@ attempt. Do not create another release tag to retry a registry-only error. Usefu
 
 ```sh
 gh pr list --repo bazelbuild/bazel-central-registry --search "donner in:title" --state all
-gh run list --repo jwmcglynn/donner --workflow=publish_bcr.yml
-gh run view <run-id> --repo jwmcglynn/donner --log-failed
+gh run list --repo jwmcglynn/donner-svg --workflow=publish_bcr.yml
+gh run view <run-id> --repo jwmcglynn/donner-svg --log-failed
 ```
 
 ### How the pipeline works
@@ -197,8 +197,8 @@ as a `bazel_dep`. Any target reaching one of those hidden repos must be gated wi
 4. **Presubmit allowlist current**: `.bcr/presubmit.yml` `build_targets` must cover every new
    top-level public library added under `//donner` since the last release — new libraries are not
    picked up automatically.
-5. **Tarball layout**: `.bcr/source.template.json` `strip_prefix` is `donner-{VERSION}` (GitHub
-   archive convention: repo name + version).
+5. **Tarball layout**: `.bcr/source.template.json` `strip_prefix` is `donner-{VERSION}`, the
+   folder name that `tools/bcr_source.py` gives the archive (module name + version).
 
 Failure signature → fix table: 0018 §"Common failures & fixes". A missing protected fork token
 stops preparation; an existing branch causes the create-only push to fail for manual inspection.

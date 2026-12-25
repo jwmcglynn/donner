@@ -7,7 +7,7 @@
 Donner's root `@donner` library uses the tiny-skia renderer by default. A separate Bazel module
 can use a version from the Bazel Central Registry once that version is published, or build
 against a checked-out source tree. The checked-in
-[consumer example](https://github.com/jwmcglynn/donner/blob/main/examples/bazel_consumer/README.md)
+[consumer example](https://github.com/jwmcglynn/donner-svg/blob/main/examples/bazel_consumer/README.md)
 exercises the latter path and is also
 used by BCR preflight against the release candidate.
 
@@ -312,7 +312,7 @@ at runtime through Bazel runfiles.
 ### Keeping the attribution in sync
 
 The variant lists live in
-[`third_party/licenses/BUILD.bazel`](https://github.com/jwmcglynn/donner/blob/main/third_party/licenses/BUILD.bazel)
+[`third_party/licenses/BUILD.bazel`](https://github.com/jwmcglynn/donner-svg/blob/main/third_party/licenses/BUILD.bazel)
 and are kept in sync with Donner's `//examples:svg_to_png` dependency graph. When you change
 build configuration (for example, enabling `--config=text-full`), update your consumer BUILD
 files to reference the matching `notice_*` target. The

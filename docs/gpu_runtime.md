@@ -7,7 +7,7 @@ This reference is for Donner developers working on Geode, the editor, or the GPU
 what the runtime does when the GPU fails. The [native embedding guide](guides/embedding_geode.md)
 walks through the same contracts from a windowed host.
 [Design 0053](design_docs/0053-native_gpu_hal.md) summarizes the cutover that produced the runtime,
-and its [original text](https://github.com/jwmcglynn/donner/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md) records how the runtime got here.
+and its [original text](https://github.com/jwmcglynn/donner-svg/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md) records how the runtime got here.
 
 The runtime is internal to Donner. For v0.8 the maintainer decided that there is no native
 embedding surface beyond internal callers: the editor, the in-tree
@@ -127,7 +127,7 @@ cannot be exported on Metal or Vulkan, because the surface can recycle it at pre
 of released textures that a token or registration still holds are reported by
 `Device::sharedTextureTailBytes()`. Geode's consumers register through
 `geode::RegisterOrderedTexture()`. The full contract is in the original design's
-[cross-device texture registration](https://github.com/jwmcglynn/donner/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md#cross-device-texture-registration)
+[cross-device texture registration](https://github.com/jwmcglynn/donner-svg/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md#cross-device-texture-registration)
 section.
 
 ### Snapshots {#GpuRuntimeSnapshots}
@@ -214,7 +214,7 @@ readback delta with that explicit lane and requires zero document-stage readback
   registration `registerExternalSurface()` returned. If teardown cannot be proved, the surface,
   window and root are retained until process exit and every later Vulkan device creation fails;
   restart the process to use Vulkan again. See the original design's
-  [Linux Vulkan external-surface retirement gate](https://github.com/jwmcglynn/donner/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md#linux-vulkan-external-surface-retirement-gate).
+  [Linux Vulkan external-surface retirement gate](https://github.com/jwmcglynn/donner-svg/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md#linux-vulkan-external-surface-retirement-gate).
 
 ### Retirement order {#GpuRuntimeRetirement}
 
@@ -345,7 +345,7 @@ The maintainer decided the GPU matrix:
 Browser presentation is qualified separately, on Chromium, WebKit and real Safari, under the
 [cutover acceptance](design_docs/0053-native_gpu_hal.md#cutover-acceptance) gates. Physical iOS is
 outside the cutover's GPU qualification matrix; physical-iPhone checks are v0.8 release
-preparation in [#1420](https://github.com/jwmcglynn/donner/issues/1420).
+preparation in [#1420](https://github.com/jwmcglynn/donner-svg/issues/1420).
 [Design 0064](design_docs/0064-gpu_release_matrix.md) records which CI lanes exercise each
 combination.
 
@@ -468,7 +468,7 @@ completion is unknown.
 `//donner/gpu/vulkan/tests:vulkan_queue_progress_tests` and
 `EditorWindowPolicyTest.AnOverdueFrameBehindADeviceStillMakingProgressIsNotTimedOut` cover the
 rest. The rationale and measurements are in the original design's
-[bounded GPU waits](https://github.com/jwmcglynn/donner/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md#bounded-gpu-waits) section.
+[bounded GPU waits](https://github.com/jwmcglynn/donner-svg/blob/e1016864514efc5bf3eb7c8a74d1f7572bb3f4c6/docs/design_docs/0053-native_gpu_hal.md#bounded-gpu-waits) section.
 
 ### Surface loss and recovery {#GpuRuntimeSurfaceLoss}
 

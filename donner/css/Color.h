@@ -108,7 +108,7 @@ struct HSLA {
  * Colors are parsed using \ref donner::css::parser::ColorParser.
  *
  * Note that non-RGB colors, such as HSL are not yet supported, see bug
- * https://github.com/jwmcglynn/donner/issues/6.
+ * https://github.com/jwmcglynn/donner-svg/issues/6.
  */
 struct Color {
   /// Represents the `currentColor` keyword.
