@@ -732,6 +732,73 @@ TEST(FontSelection, NewContentsReplaceTheFontFace) {
   EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
 }
 
+TEST(FontSelection, RemovingOnlyFontFaceInvalidatesRenderedAndMeasuredText) {
+  SameFamilyDocument plain("");
+  const double fallbackLength =
+      plain.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  const SelectedFace fallbackFace = plain.selected();
+
+  SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
+  TrustDocumentFontFacesForTesting(document.document());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(document.document().registry())
+      .instantiateRenderTree(false, warnings);
+  const auto label = document.document().querySelector("#label").value().cast<SVGTextElement>();
+  const double monoLength = label.getComputedTextLength();
+  ASSERT_THAT(document.selected(), FaceFrom(kMonoFile));
+  ASSERT_THAT(monoLength, testing::Not(testing::DoubleNear(fallbackLength, 1e-3)));
+
+  // Remove the <style> element, then draw BEFORE measuring text length.
+  document.document().querySelector("#only").value().remove();
+  components::RenderingContext(document.document().registry())
+      .instantiateRenderTree(false, warnings);
+  EXPECT_THAT(label.getComputedTextLength(), testing::DoubleNear(fallbackLength, 1e-3));
+  EXPECT_THAT(document.selected().familyName, testing::Eq(fallbackFace.familyName));
+}
+
+TEST(FontSelection, ClearingOrRenamingFontFaceRuleInvalidatesRenderedText) {
+  SameFamilyDocument plain("");
+  const double fallbackLength =
+      plain.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+
+  // Case 1: clear the rule via setContents("").
+  {
+    SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
+    TrustDocumentFontFacesForTesting(document.document());
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    ASSERT_THAT(document.selected(), FaceFrom(kMonoFile));
+
+    auto style = document.document().querySelector("#only").value().cast<SVGStyleElement>();
+    style.setContents("");
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    EXPECT_THAT(
+        document.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength(),
+        testing::DoubleNear(fallbackLength, 1e-3));
+  }
+
+  // Case 2: rename font-family in the rule via setContents().
+  {
+    SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
+    TrustDocumentFontFacesForTesting(document.document());
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    ASSERT_THAT(document.selected(), FaceFrom(kMonoFile));
+
+    auto style = document.document().querySelector("#only").value().cast<SVGStyleElement>();
+    style.setContents("@font-face { font-family: Other; src: url('" + std::string(kMonoFile) +
+                      "'); }");
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    EXPECT_THAT(
+        document.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength(),
+        testing::DoubleNear(fallbackLength, 1e-3));
+  }
+}
+
 /// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.
 class FontRuleLoader final : public ResourceLoaderInterface {
 public:

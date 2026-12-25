@@ -4423,6 +4423,21 @@ std::function<FontSourceVerdict(const css::FontFaceSource&)> TextEngine::fontSou
   };
 }
 
+namespace {
+
+void InvalidateComputedTextRoots(Registry& registry) {
+  const auto roots = registry.view<const components::ComputedTextComponent>();
+  const std::vector<Entity> invalidated(roots.begin(), roots.end());
+  for (const Entity root : invalidated) {
+    const Entity owner = components::InvalidateTextLayout(EntityHandle(registry, root));
+    if (owner != entt::null) {
+      registry.remove<components::ComputedTextComponent>(owner);
+    }
+  }
+}
+
+}  // namespace
+
 void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
   if (!resourceManager) {
@@ -4442,7 +4457,9 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
                      : registry.ctx().emplace<TextEngine>(fontManager, registry);
   installFontMetricsProvider(registry, engine);
   if (const auto& order = resourceManager->layeredFontFaceOrder()) {
-    fontManager.synchronizeLayeredResourceFaces(resourceManager->fontFaces(), *order);
+    if (fontManager.synchronizeLayeredResourceFaces(resourceManager->fontFaces(), *order)) {
+      InvalidateComputedTextRoots(registry);
+    }
   } else {
     for (const auto& face : resourceManager->fontFaces()) {
       fontManager.addFontFace(face);
