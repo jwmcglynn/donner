@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -356,6 +357,99 @@ TEST_F(TextInspectorPanelEditTest, ChangeElsewhereDoesNotReplaceTextBeingTyped) 
   focusField(Field::Content);
   app_.flushFrame();
   EXPECT_EQ(source(), TextSource(" font-size=\"156\"", "abc!?"));
+}
+
+TEST_F(TextInspectorPanelEditTest, EscapeKeepsAnAttributeChangeMadeElsewhere) {
+  load(TextSource(" font-family=\"1\" font-size=\"1\" stroke-width=\"1\"", "Text"));
+  for (const auto& [field, name] :
+       {std::pair(Field::FontFamily, "font-family"), std::pair(Field::FontSize, "font-size"),
+        std::pair(Field::StrokeWidth, "stroke-width")}) {
+    focusField(field);
+    press(ImGuiKey_End);
+    type("5");
+    app_.applyMutation(EditorCommand::SetAttributeCommand(textElement(), name, "20"));
+    app_.flushFrame();
+    frame();
+    press(ImGuiKey_Escape);
+    app_.flushFrame();
+  }
+  EXPECT_EQ(source(),
+            TextSource(" font-family=\"20\" font-size=\"20\" stroke-width=\"20\"", "Text"));
+}
+
+TEST_F(TextInspectorPanelEditTest, EscapeDropsTheTypedAttributeWhileTheRendererIsBusy) {
+  load(TextSource(" font-size=\"1\"", "Text"));
+  focusField(Field::FontSize);
+  press(ImGuiKey_End);
+  type("5");
+  rendererBusy_ = true;
+  press(ImGuiKey_Escape);
+  rendererBusy_ = false;
+  frame();
+  frame();
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource(" font-size=\"1\"", "Text"));
+}
+
+TEST_F(TextInspectorPanelEditTest, EscapeAfterABusyFrameDropsTheTypedAttribute) {
+  load(TextSource(" font-family=\"1\" font-size=\"1\" stroke-width=\"1\"", "Text"));
+  for (const Field field : {Field::FontFamily, Field::FontSize, Field::StrokeWidth}) {
+    focusField(field);
+    press(ImGuiKey_End);
+    type("5");
+    rendererBusy_ = true;
+    frame();
+    rendererBusy_ = false;
+    press(ImGuiKey_Escape);
+    app_.flushFrame();
+  }
+  EXPECT_EQ(source(), TextSource(" font-family=\"1\" font-size=\"1\" stroke-width=\"1\"", "Text"));
+}
+
+TEST_F(TextInspectorPanelEditTest, EscapeDropsTheTypedAttribute) {
+  load(TextSource(" font-size=\"1\"", "Text"));
+  focusField(Field::FontSize);
+  press(ImGuiKey_End);
+  type("5");
+  press(ImGuiKey_Escape);
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource(" font-size=\"1\"", "Text"));
+  EXPECT_FALSE(app_.canUndo());
+
+  // The field shows the value of the element again, and the next edit is written.
+  focusField(Field::FontSize);
+  press(ImGuiKey_End);
+  type("6");
+  press(ImGuiKey_Enter);
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource(" font-size=\"16\"", "Text"));
+}
+
+TEST_F(TextInspectorPanelEditTest, UndoKeepsTheTextSelectedAfterAContentEdit) {
+  load(TextSource("", "abc"));
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  commitContent();
+  ASSERT_EQ(elementText(), "abc!");
+  app_.undo();
+  app_.flushFrame();
+  EXPECT_EQ(elementText(), "abc");
+  EXPECT_THAT(app_.selectedElements(), testing::ElementsAre(textElement()));
+}
+
+TEST_F(TextInspectorPanelEditTest, UndoKeepsTheTextSelectedAfterAnAttributeEdit) {
+  load(TextSource(" font-size=\"1\"", "abc"));
+  focusField(Field::FontSize);
+  press(ImGuiKey_End);
+  type("5");
+  press(ImGuiKey_Enter);
+  app_.flushFrame();
+  ASSERT_EQ(source(), TextSource(" font-size=\"15\"", "abc"));
+  app_.undo();
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource(" font-size=\"1\"", "abc"));
+  EXPECT_THAT(app_.selectedElements(), testing::ElementsAre(textElement()));
 }
 
 TEST_F(TextInspectorPanelEditTest, LongAttributesKeepTheirValueWhenEdited) {
