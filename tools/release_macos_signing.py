@@ -18,6 +18,7 @@ import sys
 from typing import NamedTuple
 import zipfile
 
+from tools import release_branches
 from tools import release_candidate
 from tools import release_macos_editor as native
 from tools import repository_identity
@@ -33,7 +34,7 @@ class Release(NamedTuple):
 
 
 # The releases that may be signed before publication. A later release needs its own reviewed entry.
-RELEASES = {"v0.8.1": Release("refs/heads/release/v0.8.1", external_resources=False)}
+RELEASES = {"v0.8.1": Release(release_branches.source_ref("0.8.1"), external_resources=False)}
 SECRET_NAMES = ("MACOS_CERTIFICATE_BASE64", "MACOS_CERTIFICATE_PASSWORD", "APPLE_ID",
                 "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID")
 

@@ -582,19 +582,93 @@ class DocsPublishTest(unittest.TestCase):
             publish._previous(api, "a" * 40, "c" * 64, self.root)
 
     def test_retained_release_proof_authenticates_the_release_candidate_workflow(self):
-        record = {"source": {"version": "0.8.0", "commit": "a" * 40},
-                  "artifacts": {"docs": {"run_id": 123, "attempt": 1,
-                                          "files": {"artifact.tar": "b" * 64}}}}
-        api = mock.Mock()
-        api.file.return_value = b'{}'
-        entry = {"identity": publish.release_identity(record, "0.8.0"), "archive": {"sha256": "b" * 64}}
-        responses = [{"tag_name": "v0.8.0", "draft": False, "prerelease": False},
-                     {"object": {"type": "commit", "sha": "a" * 40}}]
-        with mock.patch.object(publish.candidate, "load_record", return_value=record), \
-             mock.patch.object(publish, "_offline_attestation") as verify, \
-             mock.patch.object(publish, "github_json", side_effect=responses):
-            publish._verify_retained_release(api, "c" * 40, "0.8.0", entry, self.root)
-        self.assertEqual(verify.call_args.kwargs["workflow"], ".github/workflows/release_candidate.yml")
+        for version, ref in (("0.8.0", "refs/heads/main"), ("0.8.1", "refs/heads/release/v0.8.1"),
+                             ("0.8.2", "refs/heads/main")):
+            record = {"source": {"version": version, "commit": "a" * 40},
+                      "artifacts": {"docs": {"run_id": 123, "attempt": 1,
+                                              "files": {"artifact.tar": "b" * 64}}}}
+            api = mock.Mock()
+            api.file.return_value = site.canonical([{"attestation": {"bundle": {}}}])
+            entry = {"identity": publish.release_identity(record, version),
+                     "archive": {"sha256": "b" * 64}}
+            responses = [{"tag_name": "v" + version, "draft": False, "prerelease": False},
+                         {"object": {"type": "commit", "sha": "a" * 40}}]
+            with self.subTest(version=version), \
+                 mock.patch.object(publish.candidate, "load_record", return_value=record), \
+                 mock.patch.object(publish.repository_identity, "verify_attestation") as verify, \
+                 mock.patch.object(publish, "github_json", side_effect=responses):
+                publish._verify_retained_release(api, "c" * 40, version, entry, self.root)
+            self.assertEqual(verify.call_args.kwargs["workflow"],
+                             ".github/workflows/release_candidate.yml")
+            self.assertEqual(verify.call_args.kwargs["ref"], ref)
+
+    def release_source(self, name, *, version="0.8.1", record_commit="a" * 40, tag="a" * 40,
+                       draft=False, prerelease=False, refused=None):
+        """Run release_source on a record whose own checks passed; return its attested ref."""
+        work = self.root / name
+        work.mkdir()
+        (work / "candidate.json").write_bytes(b"{}")
+        ref = publish.release_branches.source_ref(version)
+        record = {"source": {"version": version, "commit": record_commit},
+                  "artifacts": {"docs": {"run_id": 102, "attempt": 1}}}
+        answers = {f"{publish.store.REPO}/releases/tags/v{version}": {
+                       "tag_name": "v" + version, "draft": draft, "prerelease": prerelease},
+                   f"{publish.store.REPO}/git/ref/tags/v{version}": {
+                       "object": {"type": "commit", "sha": tag}}}
+
+        def fetch(record, role, root, archive, output, *, branch):
+            self.assertEqual((role, "refs/heads/" + branch), ("docs", ref))
+            output.mkdir()
+            (output / "artifact.tar").write_bytes(b"docs")
+
+        def verify(path, *, workflow, commit, ref, execute):
+            self.assertEqual((workflow, commit),
+                             (".github/workflows/release_candidate.yml", record_commit))
+            if refused == ref:
+                raise ValueError("no matching attestation")
+            return b"[]"
+
+        with mock.patch.object(publish.candidate, "docs_record", return_value={
+                 "record_path": str(work / "candidate.json"), "record_commit": record_commit,
+                 "record_ref": ref}), \
+             mock.patch.object(publish.candidate, "load_record", return_value=record), \
+             mock.patch.object(publish.candidate, "docs_selection"), \
+             mock.patch.object(publish.candidate, "fetch_role", side_effect=fetch), \
+             mock.patch.object(publish.repository_identity, "verify_attestation",
+                               side_effect=verify) as attested, \
+             mock.patch.object(publish, "github_json", side_effect=answers.__getitem__), \
+             mock.patch.object(publish, "source_file",
+                               return_value=f'module(name="donner-svg", version="{version}")'):
+            _, identity = publish.release_source("400/1", "e" * 64, work)
+        self.assertEqual(identity["source_commit"], record_commit)
+        return attested.call_args.kwargs["ref"]
+
+    def test_a_release_branch_serves_only_the_commit_that_its_tag_names(self):
+        self.assertEqual(self.release_source("main", version="0.8.2"), "refs/heads/main")
+        branch = self.release_source("branch")
+        self.assertEqual(branch, "refs/heads/release/v0.8.1")
+        # A later push to the branch can bring its own successful docs build and record, but not
+        # the published tag, the published release or an attestation for another commit.
+        for name, changes, refusal in (
+                ("later-push", {"record_commit": "d" * 40}, "tag differs from candidate source"),
+                ("moved-tag", {"tag": "d" * 40}, "tag differs from candidate source"),
+                ("draft", {"draft": True}, "published stable release"),
+                ("prerelease", {"prerelease": True}, "published stable release"),
+                ("unattested", {"refused": branch}, "no matching attestation")):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, refusal):
+                self.release_source(name, **changes)
+
+    def test_development_docs_never_come_from_a_release_branch(self):
+        run = {"id": 123, "run_attempt": 1, "head_sha": "a" * 40, "head_branch": "release/v0.8.1",
+               "repository": {"id": 161747980}, "head_repository": {"id": 161747980},
+               "event": "push", "status": "completed", "conclusion": "success",
+               "path": ".github/workflows/build_docs.yaml"}
+        source = {"source_commit": "a" * 40, "run_id": 123, "attempt": 1}
+        with mock.patch.object(publish, "github_json", return_value=run):
+            for call in (lambda: publish.main_source("123/1", self.root),
+                         lambda: publish._verify_retained_auto_source(source)):
+                with self.assertRaisesRegex(ValueError, "successful main docs build"):
+                    call()
 
     def recovery_fixture(self):
         from tools import docs_fixture

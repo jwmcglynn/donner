@@ -358,7 +358,8 @@ workflows run only from `main` and only by hand.
 
 `sign_macos_release.yml` takes the release tag, the full source commit, the BCR Preflight run and
 attempt, and the SHA-256 of the unsigned ZIP. It needs neither the tag nor a candidate record. The
-allowlist entry, not an input, fixes the release branch and the bundle layout.
+allowlist entry, not an input, fixes the bundle layout, and `tools/release_branches.py` fixes the
+release branch.
 
 1. A job without secrets downloads the retained preflight package by run and attempt. It checks the
    run, the ZIP digest, the checksum file and the BCR Preflight attestation for that commit and

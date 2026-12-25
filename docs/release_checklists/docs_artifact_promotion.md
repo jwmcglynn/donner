@@ -215,6 +215,13 @@ The composer verifies the record attestation, docs provenance, source artifact d
 module version and generated header. Existing release versions come from the pinned data branch;
 a different archive cannot overwrite an already-retained release version.
 
+A release is taken from `main`. The closed table in `tools/release_branches.py` names the only
+exceptions, currently 0.8.1 from `release/v0.8.1`. The docs build, the candidate record and its
+attestation of a listed release must all come from that branch, and no other release may. The tag
+must name the record's commit and the release must be published, so a later push to the branch
+cannot replace the documentation. Publishing the release and its registry entry does not use the
+table.
+
 Dispatch `deploy_docs.yaml` on `main`, `selection: compose`, with:
 
 ```json
