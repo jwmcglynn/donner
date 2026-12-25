@@ -97,6 +97,7 @@ def _sanitizer_policy(bzl_text):
 _HANDLED = (
     "--config=latest_llvm",  # The variant inherits the invocation's toolchain instead.
     "--//build_defs:sanitizer=",  # The transition sets it to the variant's own sanitizer.
+    "--//build_defs:enable_tracy=",  # Mirrored by the variant's `disable_tracy`.
     "--features=",
     "--copt=",
     "--linkopt=",
@@ -169,6 +170,20 @@ def _declared_tests(variants, source_rules, sanitizers=None, test_names=None, sh
     return declared
 
 
+def _transition(variants, sanitizer, enable_tracy):
+    """The settings the variant's transition returns for a caller with `enable_tracy`."""
+    path = _runfile("build_defs/rules.bzl")
+    tree = ast.parse(path.read_text(), filename=str(path))
+    implementation = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                          and node.name == "_sanitizer_transition_impl")
+    scope = {"SANITIZER_VARIANTS": variants}
+    module = ast.Module(body=[implementation], type_ignores=[])
+    exec(compile(module, str(path), "exec"), scope)  # noqa: S102
+    settings = {"//command_line_option:%s" % name: [] for name in ("copt", "features", "linkopt")}
+    settings["//build_defs:enable_tracy"] = enable_tracy
+    return scope["_sanitizer_transition_impl"](settings, types.SimpleNamespace(sanitizer=sanitizer))
+
+
 class SanitizerVariantsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -203,6 +218,18 @@ class SanitizerVariantsTest(unittest.TestCase):
                 self.assertIn("--strip=never", flags, "the transition sets strip=never too")
                 self.assertIn("--config=latest_llvm", flags,
                               "the variant inherits the invocation's toolchain instead")
+
+    def test_thread_sanitizer_config_builds_without_tracy(self):
+        self.assertEqual(["false"], _values(self.flags["tsan"], "//build_defs:enable_tracy"))
+
+    def test_variants_turn_tracy_off_where_their_configs_do(self):
+        for name, variant in self.variants.items():
+            config_disables = "false" in _values(self.flags[name], "//build_defs:enable_tracy")
+            for caller in (True, False):
+                with self.subTest(sanitizer=name, caller=caller):
+                    result = _transition(self.variants, name, caller)
+                    self.assertEqual(result.get("//build_defs:enable_tracy", caller),
+                                     caller and not config_disables)
 
     def test_variant_environments_differ_from_their_configs_only_as_listed(self):
         for name, variant in self.variants.items():

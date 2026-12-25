@@ -554,10 +554,12 @@ def _sanitizer_transition_impl(settings, attr):
     copt = "//command_line_option:copt"
     features = "//command_line_option:features"
     linkopt = "//command_line_option:linkopt"
+    tracy = "//build_defs:enable_tracy"
     return {
         copt: settings[copt] + variant.copts,
         features: settings[features] + variant.features,
         linkopt: settings[linkopt] + variant.linkopts,
+        tracy: settings[tracy] and not variant.disable_tracy,
         "//command_line_option:strip": "never",
         "//build_defs:sanitizer": attr.sanitizer,
     }
@@ -567,11 +569,13 @@ def _sanitizer_transition_impl(settings, attr):
 _sanitizer_transition = transition(
     implementation = _sanitizer_transition_impl,
     inputs = [
+        "//build_defs:enable_tracy",
         "//command_line_option:copt",
         "//command_line_option:features",
         "//command_line_option:linkopt",
     ],
     outputs = [
+        "//build_defs:enable_tracy",
         "//build_defs:sanitizer",
         "//command_line_option:copt",
         "//command_line_option:features",

@@ -33,6 +33,7 @@ SANITIZER_VARIANTS = {
             "ASAN_OPTIONS": "detect_leaks=0",
             "ASAN_SYMBOLIZER_PATH": "_donner_sanitizer/llvm-symbolizer",
         },
+        disable_tracy = False,
     ),
     "tsan": struct(
         features = [],
@@ -48,6 +49,9 @@ SANITIZER_VARIANTS = {
         test_env = {
             "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:external_symbolizer_path=_donner_sanitizer/llvm-symbolizer",
         },
+        # Tracy starts threads before main() that race its own allocator. Reporting that race
+        # deadlocks with the dynamic loader.
+        disable_tracy = True,
     ),
 }
 
