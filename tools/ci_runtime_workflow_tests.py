@@ -553,9 +553,16 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertIn("--test_keep_going", self._mixed_step())
         original = _rule_text(self.ci_target_definitions, "editor_geode")
         mixed = _rule_text(self.ci_target_definitions, "unified_editor_geode")
-        expected = {label.replace(":", ":ci_darwin_geode_") for label in re.findall(r'"(//[^"]+)"', original)}
+        # A `_geode` variant selects Geode itself. Its ordinary Darwin variant runs the same program
+        # with the same inputs, so another one with the geode profile would only repeat it. Any other
+        # test needs that profile.
+        expected = {
+            label.replace(":", ":ci_darwin_" if label.endswith("_geode") else ":ci_darwin_geode_")
+            for label in re.findall(r'"(//[^"]+)"', original)}
         self.assertEqual(set(re.findall(r'"(//[^"]+)"', mixed)), expected)
         self.assertEqual(len(expected), 6)
+        profiles = re.findall(r'"geode": \[(.*?)\]', _repository_text("build_defs/ci_darwin.bzl"), re.DOTALL)
+        self.assertEqual(re.findall(r'"([^"]+)"', "".join(profiles)), ["compositor_geode_splash_tests"])
 
     def test_every_test_that_launches_a_browser_is_tagged(self):
         # The hosted browser phase selects by tag, so an untagged browser test would

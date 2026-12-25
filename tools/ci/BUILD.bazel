@@ -1205,11 +1205,11 @@ test_suite(
     name = "unified_editor_geode",
     tags = ["manual"],
     tests = [
-        "//donner/editor/tests:ci_darwin_geode_render_worker_tests_geode",
-        "//donner/editor/tests:ci_darwin_geode_editor_window_tests_geode",
-        "//donner/editor/tests:ci_darwin_geode_gl_rnr_replay_tests_geode",
-        "//donner/editor/tests:ci_darwin_geode_layer_thumbnail_golden_tests_geode",
-        "//donner/editor/tests:ci_darwin_geode_rnr_replay_tests_geode",
+        "//donner/editor/tests:ci_darwin_render_worker_tests_geode",
+        "//donner/editor/tests:ci_darwin_editor_window_tests_geode",
+        "//donner/editor/tests:ci_darwin_gl_rnr_replay_tests_geode",
+        "//donner/editor/tests:ci_darwin_layer_thumbnail_golden_tests_geode",
+        "//donner/editor/tests:ci_darwin_rnr_replay_tests_geode",
         "//donner/svg/compositor:ci_darwin_geode_compositor_geode_splash_tests",
     ],
 )
