@@ -164,7 +164,7 @@ Expected<Vector2d, DomError> SVGGeometryElement::getPointAtLength(double distanc
   return result.point;
 }
 
-void SVGGeometryElement::invalidate() {
+void SVGGeometryElement::invalidate() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedPathComponent>(access);
   handle_.get_or_emplace<components::DirtyFlagsComponent>(access).mark(

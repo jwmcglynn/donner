@@ -4,7 +4,6 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
-#include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/LineComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
@@ -93,8 +92,7 @@ Lengthd SVGLineElement::computedY2() const {
 }
 
 void SVGLineElement::invalidate() const {
-  DocumentWriteAccess access = handle_.writeAccess();
-  handle_.remove<components::ComputedPathComponent>(access);
+  SVGGeometryElement::invalidate();
 }
 
 }  // namespace donner::svg

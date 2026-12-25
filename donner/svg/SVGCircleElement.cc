@@ -72,7 +72,7 @@ Lengthd SVGCircleElement::computedR() const {
 void SVGCircleElement::invalidate() const {
   DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedCircleComponent>(access);
-  handle_.remove<components::ComputedPathComponent>(access);
+  SVGGeometryElement::invalidate();
 }
 
 void SVGCircleElement::compute() const {
