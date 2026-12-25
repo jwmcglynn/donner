@@ -559,6 +559,7 @@ _RENDERER_GEODE_IMPLEMENTATION_DEPS = [
     ":text_enabled": [
         ":open_type_svg_glyph_renderer",
         ":placed_text_geometry",
+        "//donner/svg/text:colr_glyph",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_layout_params",
     ],
@@ -706,6 +707,7 @@ donner_perf_sensitive_cc_library(
         ":text_enabled": [
             ":open_type_svg_glyph_renderer",
             ":placed_text_geometry",
+            "//donner/svg/text:colr_glyph",
             "//donner/svg/text:text_engine",
             "//donner/svg/text:text_layout_params",
         ],

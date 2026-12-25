@@ -2139,10 +2139,10 @@ text_font_properties	feat:font-format/variable-fonts	partial	medium	M	yes
 text_font_properties	feat:font-format/woff1	partial	low	S	yes
 text_font_properties	feat:font-format/woff2	partial	medium	S	yes
 text_font_properties	feat:font-format/collections	missing	low	M	no
-text_font_properties	feat:font-format/colr-v0	missing	medium	L	no
-text_font_properties	feat:font-format/colr-v1	missing	medium	XL	no
+text_font_properties	feat:font-format/colr-v0	conformant	medium	-	yes
+text_font_properties	feat:font-format/colr-v1	partial	medium	L	yes
 text_font_properties	feat:font-format/svg-table	partial	low	M	yes
-text_font_properties	feat:font-format/cbdt	partial	medium	M	yes
+text_font_properties	feat:font-format/cbdt	partial	medium	S	yes
 text_font_properties	feat:font-format/sbix	partial	low	S	no
 text_font_properties	feat:font-format/kern-gpos-gsub	partial	medium	L	yes
 text_font_properties	feat:font-format/vertical-metrics	partial	low	M	yes
