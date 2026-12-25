@@ -151,6 +151,186 @@ constexpr ClipScene kScenes[] = {
              <rect x="-20" y="-20" width="90" height="90" fill="blue"/></marker>
              <path d="M10.25 9.5 L60 9.5" fill="none" marker-start="url(#m)"/>)svg",
      R"svg(<rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/>)svg"},
+    {"ViewportInPattern",
+     R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/></svg></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg",
+     R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+    {"ViewportInScaledPattern",
+     R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
+             width="20" height="20" patternTransform="scale(1.3)">
+             <svg x="3" y="5" width="11" height="9">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/></svg></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg",
+     R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
+             width="20" height="20" patternTransform="scale(1.3)">
+             <rect x="3" y="5" width="11" height="9" fill="blue"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+    {"ViewportInMarker",
+     R"svg(<marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/></svg></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg",
+     R"svg(<marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg"},
+    {"ViewportSharesMarkerEdges",
+     R"svg(<marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="30.5" markerHeight="30.25">
+             <svg width="30.5" height="20.75">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/></svg></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg",
+     R"svg(<rect width="30.5" height="20.75" fill="blue"/>)svg"},
+    {"ViewportInMask",
+     R"svg(<mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></svg></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg",
+     R"svg(<mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="white"/></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg"},
+    {"ViewportWithOwnOpacityInPattern",
+     R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             opacity="0.5">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg",
+     R"svg(<pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+    {"ViewportWithOwnOpacityInMarker",
+     R"svg(<marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             opacity="0.5">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg",
+     R"svg(<marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg"},
+    {"ViewportWithOwnOpacityInMask",
+     R"svg(<mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             opacity="0.5">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="white"/></svg></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg",
+     R"svg(<mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <g opacity="0.5">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="white"/></g></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg"},
+    {"ViewportWithOwnMaskInPattern",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             mask="url(#n)">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <g mask="url(#n)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+    {"ViewportWithOwnMaskInMarker",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             mask="url(#n)">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <g mask="url(#n)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg"},
+    {"ViewportWithOwnMaskInMask",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             mask="url(#n)">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="white"/></svg></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg",
+     R"svg(<mask id="n" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+             <mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <g mask="url(#n)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="white"/></g></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg"},
+    {"ViewportWithOwnFilterInPattern",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <feOffset/></filter>
+             <pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             filter="url(#f)">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <feOffset/></filter>
+             <pattern id="p" patternUnits="userSpaceOnUse"
+             width="64" height="64">
+             <g filter="url(#f)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+    {"ViewportWithOwnFilterInMarker",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <feOffset/></filter>
+             <marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             filter="url(#f)">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="blue"/></svg></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <feOffset/></filter>
+             <marker id="m" markerUnits="userSpaceOnUse"
+             markerWidth="64" markerHeight="64">
+             <g filter="url(#f)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="blue"/></g></marker>
+             <path d="M0 0H1" fill="none" marker-start="url(#m)"/>)svg"},
+    {"ViewportWithOwnFilterInMask",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <feOffset/></filter>
+             <mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <svg x="10.25" y="9.5" width="30.5" height="30.25"
+             filter="url(#f)">
+             <rect x="-20" y="-20" width="90" height="90" fill="white"/>
+             <rect x="-20" y="-20" width="1" height="1" fill="white"/></svg></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg",
+     R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <feOffset/></filter>
+             <mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <g filter="url(#f)">
+             <rect x="10.25" y="9.5" width="30.5" height="30.25" fill="white"/></g></mask>
+             <rect width="64" height="64" fill="blue" mask="url(#k)"/>)svg"},
     {"ViewportWithOwnOpacity",
      R"svg(<svg x="10.25" y="9.5" width="30.5" height="30.25"
              opacity="0.5">
