@@ -7,6 +7,8 @@ import argparse
 from pathlib import Path
 from typing import Dict
 
+from xxd import format_c_include
+
 
 def _sanitize_filename(name: str) -> str:
     return "".join(ch if ch.isalnum() else "_" for ch in name)
@@ -21,25 +23,7 @@ def _write_cpp(out: Path, variable: str, data: bytes) -> None:
         variable (str): The variable name to use in the generated C++ code
         data (bytes): The binary data to embed in the C++ file
     """
-
-    with out.open("w") as f:
-        f.write(f"unsigned char __donner_embedded_{variable}[] = {{\n")
-        for i, b in enumerate(data):
-            if i % 12 == 0:
-                f.write("  ")
-            
-            if i < len(data) - 1:
-                f.write(f"0x{b:02x},")
-                if i % 12 == 11:
-                    f.write("\n")
-                else:
-                    f.write(" ")
-            else:
-                f.write(f"0x{b:02x}")
-        if len(data) % 12 != 0:
-            f.write("\n")
-        f.write("};\n")
-        f.write(f"unsigned int __donner_embedded_{variable}_len = {len(data)};\n")
+    out.write_text(format_c_include(data, f"__donner_embedded_{variable}"), encoding="utf-8")
 
 
 def _write_header(out: Path, variables: Dict[str, Path]) -> None:

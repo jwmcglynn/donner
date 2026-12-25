@@ -312,6 +312,19 @@ class PackagedResourceCmakeTest(unittest.TestCase):
                 label, "fonts", "fonts", "packaged_resources",
                 {**attrs, "srcs": ["//fonts:other.ttf"]}, True), "text_full")
 
+    def test_emit_embed_resources_depends_on_embed_resources_and_xxd(self):
+        info = g.EmbedInfo(
+            package="donner/editor",
+            name="notice",
+            header_output="donner/editor/Notice.h",
+            resources={"kEditorNoticeText": "notice_editor.txt"},
+        )
+        out = io.StringIO()
+        g._emit_embed_resources(out, "donner/editor", info)
+        generated = out.getvalue()
+        self.assertIn("${PROJECT_SOURCE_DIR}/tools/embed_resources.py", generated)
+        self.assertIn("${PROJECT_SOURCE_DIR}/tools/xxd.py", generated)
+
 
 class CqueryExpressionTest(unittest.TestCase):
     def test_query_uses_positive_leaf_dependency_closure(self):

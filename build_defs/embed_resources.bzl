@@ -14,7 +14,7 @@ def _sanitize_filename(filename):
     )
 
 def _asset_to_cpp_impl(ctx):
-    """Run `xxd -i` to convert the input file to a C array, used to embed files in the binary.
+    """Run `//tools:xxd` (`xxd -i`) to convert the input file to a C array, used to embed files in the binary.
 
     For the given filename, an array will be defined using the provided variable_name parameter,
     with all non-alphanumeric characters replaced with underscore.
@@ -55,7 +55,7 @@ asset_to_cpp = rule(
         "variable_name": attr.string(mandatory = True, doc = "The name of the variable to define in the output file."),
         "_xxd": attr.label(
             executable = True,
-            default = "//third_party/xxd",
+            default = "//tools:xxd",
             cfg = "exec",
         ),
     },

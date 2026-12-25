@@ -38,10 +38,47 @@ exports_files(
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
 )
 
+py_library(
+    name = "xxd_lib",
+    srcs = ["xxd.py"],
+    imports = ["."],
+)
+
+py_binary(
+    name = "xxd",
+    srcs = ["xxd.py"],
+    main = "xxd.py",
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "embed_resources_lib",
+    srcs = ["embed_resources.py"],
+    imports = ["."],
+    deps = [":xxd_lib"],
+)
+
 py_binary(
     name = "embed_resources",
     srcs = ["embed_resources.py"],
+    imports = ["."],
+    main = "embed_resources.py",
     visibility = ["//visibility:public"],
+    deps = [":xxd_lib"],
+)
+
+py_test(
+    name = "xxd_tests",
+    size = "small",
+    srcs = ["xxd_tests.py"],
+    data = [":xxd"],
+    imports = ["."],
+    deps = [
+        ":embed_resources_lib",
+        ":test_timing",
+        ":xxd_lib",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 py_binary(
