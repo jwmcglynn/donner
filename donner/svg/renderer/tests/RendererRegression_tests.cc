@@ -13399,5 +13399,105 @@ TEST_F(RendererRegressionTests, StrokeOfThinEllipseDoesNotDependOnTheJoin) {
   }
 }
 
+TEST_F(RendererRegressionTests, TightEndBendCubicStrokeDrawsRoundBend) {
+  SVGDocument doc = ParseSvg(R"svg(
+    <svg viewBox="0 0 200 200" width="200" height="200" xmlns="http://www.w3.org/2000/svg">
+      <path d="M 175 15 C 175 30 175.1 175 175 175 H 15"
+            fill="none" stroke="green" stroke-width="20" stroke-linejoin="bevel"/>
+    </svg>
+  )svg");
+  doc.setCanvasSize(200, 200);
+  const RendererBitmap bitmap = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 181, 181), testing::ElementsAre(0, 128, 0, 255));
+}
+
+TEST_F(RendererRegressionTests, SquareCapPreservesCurveOutlineWhenPathEndsWithLine) {
+  SVGDocument buttDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+      <path d="M22 70 Q22 30 50 30 L72 45" fill="none" stroke="black"
+            stroke-width="10" stroke-linecap="butt" stroke-linejoin="round"/>
+    </svg>
+  )svg");
+  SVGDocument squareDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+      <path d="M22 70 Q22 30 50 30 L72 45" fill="none" stroke="black"
+            stroke-width="10" stroke-linecap="square" stroke-linejoin="round"/>
+    </svg>
+  )svg");
+  buttDoc.setCanvasSize(96, 96);
+  squareDoc.setCanvasSize(96, 96);
+  const RendererBitmap buttBitmap = RenderDocumentWithBackend(buttDoc, ActiveRendererBackend());
+  const RendererBitmap squareBitmap = RenderDocumentWithBackend(squareDoc, ActiveRendererBackend());
+
+  int maxAlphaDiff = 0;
+  Vector2i worstCoord(0, 0);
+  for (int y = 20; y <= 62; ++y) {
+    for (int x = 15; x <= 50; ++x) {
+      const int diff = std::abs(static_cast<int>(PixelAt(squareBitmap, x, y)[3]) -
+                                static_cast<int>(PixelAt(buttBitmap, x, y)[3]));
+      if (diff > maxAlphaDiff) {
+        maxAlphaDiff = diff;
+        worstCoord = Vector2i(x, y);
+      }
+    }
+  }
+  EXPECT_LE(maxAlphaDiff, 8) << "worst alpha mismatch at (" << worstCoord.x << ", " << worstCoord.y
+                             << ")";
+  for (const Vector2i& probe : {Vector2i(25, 42), Vector2i(33, 35), Vector2i(42, 30)}) {
+    EXPECT_NEAR(PixelAt(squareBitmap, probe.x, probe.y)[3],
+                PixelAt(buttBitmap, probe.x, probe.y)[3], 8)
+        << "curve probe at (" << probe.x << ", " << probe.y << ")";
+  }
+}
+
+TEST_F(RendererRegressionTests, DashedZeroLengthSubpathRendersCapWhenDashCoversPoint) {
+  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
+    GTEST_SKIP() << "Dashed zero-length subpath cap parity for TinySkia (#3507)";
+  }
+
+  const auto renderAlpha = [](std::string_view d, std::string_view dasharray,
+                              std::string_view dashoffset) {
+    SVGDocument doc = ParseSvg(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <path d=")svg") + std::string(d) +
+                               R"svg(" fill="none" stroke="black" stroke-width="20"
+              stroke-linecap="round" stroke-dasharray=")svg" +
+                               std::string(dasharray) + R"svg(" stroke-dashoffset=")svg" +
+                               std::string(dashoffset) + R"svg("/>
+      </svg>
+    )svg");
+    doc.setCanvasSize(200, 200);
+    const RendererBitmap bitmap = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    return PixelAt(bitmap, 100, 100)[3];
+  };
+
+  EXPECT_EQ(renderAlpha("M100 100L100 100", "1 1", "0"), 255);
+  EXPECT_EQ(renderAlpha("M100 100L100 100", "1 1", "1.5"), 0);
+  EXPECT_EQ(renderAlpha("M100 100L100 100", "0 5", "0"), 255);
+  EXPECT_EQ(renderAlpha("M100 100Z", "1 1", "0"), 255);
+  EXPECT_EQ(renderAlpha("M100 100Z", "1 1", "1.5"), 0);
+}
+
+TEST_F(RendererRegressionTests, ZeroLengthSubpathSquareCapFollowsPathDirectionality) {
+  const auto render = [](std::string_view d) {
+    SVGDocument doc = ParseSvg(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <path d=")svg") + std::string(d) +
+                               R"svg(" fill="none" stroke="black" stroke-width="20"
+              stroke-linecap="square"/>
+      </svg>
+    )svg");
+    doc.setCanvasSize(200, 200);
+    return RenderDocumentWithBackend(doc, ActiveRendererBackend());
+  };
+
+  for (const std::string_view d :
+       {"M20 20L40 40M100 100Z", "M20 20L40 40M100 100L100 100", "M100 100ZM20 20L40 40"}) {
+    const RendererBitmap bitmap = render(d);
+    EXPECT_THAT(PixelAt(bitmap, 112, 100), testing::ElementsAre(0, 0, 0, 255)) << "path: " << d;
+    EXPECT_THAT(PixelAt(bitmap, 109, 109), testing::ElementsAre(0, 0, 0, 0)) << "path: " << d;
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

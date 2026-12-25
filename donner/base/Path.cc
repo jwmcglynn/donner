@@ -2593,8 +2593,11 @@ public:
   bool lineTo(const Vector2d& point, bool isInsideCurve) { return addPoint(point, isInsideCurve); }
 
   bool closePath() {
-    // Add the closing line back to the moveTo if needed.
-    if (!current_.points.empty() && current_.points.back().distanceSquared(moveToPoint_) > 1e-20 &&
+    // Add the closing line back to the moveTo if needed (including zero-length `M x y Z`
+    // subpaths, which need two points to emit round/square caps).
+    if (!current_.points.empty() &&
+        (current_.points.size() == 1 ||
+         current_.points.back().distanceSquared(moveToPoint_) > 1e-20) &&
         !addPoint(moveToPoint_, /*isInsideCurve=*/false)) {
       return false;
     }
@@ -3508,10 +3511,71 @@ bool StrokePreparedSubpath(const FlatSubpath& subpath, const StrokeStyle& style,
   return !builder.exceededMaximumPoints();
 }
 
+/// Returns the first non-zero segment tangent of \p subpath, or zero if the subpath has no length.
+Vector2d SubpathStartTangent(const FlatSubpath& subpath) {
+  constexpr double kDegenerateSquared = 1e-20;
+  for (std::size_t i = 0; i + 1 < subpath.points.size(); ++i) {
+    const Vector2d delta = subpath.points[i + 1] - subpath.points[i];
+    if (delta.lengthSquared() > kDegenerateSquared) {
+      return delta;
+    }
+  }
+  return Vector2d::Zero();
+}
+
+/// Returns the last non-zero segment tangent of \p subpath, or zero if the subpath has no length.
+Vector2d SubpathEndTangent(const FlatSubpath& subpath) {
+  constexpr double kDegenerateSquared = 1e-20;
+  for (std::size_t i = subpath.points.size(); i >= 2; --i) {
+    const Vector2d delta = subpath.points[i - 1] - subpath.points[i - 2];
+    if (delta.lengthSquared() > kDegenerateSquared) {
+      return delta;
+    }
+  }
+  return Vector2d::Zero();
+}
+
+/// Populates zero-length subpath tangents per SVG 2 section 9.4 (Path Directionality):
+/// use the end direction of the closest preceding non-zero subpath, or if none precedes it,
+/// the start direction of the closest following non-zero subpath.
+void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
+  std::vector<Vector2d> startTangents(subpaths.size());
+  std::vector<Vector2d> endTangents(subpaths.size());
+  for (std::size_t i = 0; i < subpaths.size(); ++i) {
+    startTangents[i] = SubpathStartTangent(subpaths[i]);
+    endTangents[i] = SubpathEndTangent(subpaths[i]);
+  }
+
+  // Forward pass: inherit the end direction of the closest preceding non-zero subpath.
+  Vector2d lastEndTangent = Vector2d::Zero();
+  for (std::size_t i = 0; i < subpaths.size(); ++i) {
+    if (startTangents[i].lengthSquared() > 0.0) {
+      lastEndTangent = endTangents[i];
+    } else if (subpaths[i].points.size() >= 2 && lastEndTangent.lengthSquared() > 0.0) {
+      subpaths[i].zeroLengthTangent = lastEndTangent;
+    }
+  }
+
+  // Backward pass: for leading zero-length subpaths, inherit the start direction of the closest
+  // following non-zero subpath.
+  Vector2d nextStartTangent = Vector2d::Zero();
+  for (std::size_t i = subpaths.size(); i > 0; --i) {
+    const std::size_t idx = i - 1;
+    if (startTangents[idx].lengthSquared() > 0.0) {
+      nextStartTangent = startTangents[idx];
+    } else if (subpaths[idx].points.size() >= 2 &&
+               subpaths[idx].zeroLengthTangent.lengthSquared() == 0.0 &&
+               nextStartTangent.lengthSquared() > 0.0) {
+      subpaths[idx].zeroLengthTangent = nextStartTangent;
+    }
+  }
+}
+
 Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subpaths,
                         std::size_t maximumOutputPoints, const StrokeStyle& style,
                         double flattenTolerance) {
   computeCurveBoundaryOverrides(originalPath, subpaths);
+  PopulateZeroLengthSubpathTangents(subpaths);
 
   PathBuilder builder(maximumOutputPoints);
   const bool hasDashes = !style.dashArray.empty();
