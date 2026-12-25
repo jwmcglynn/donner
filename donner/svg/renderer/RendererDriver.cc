@@ -1173,7 +1173,7 @@ double TextStrokeReach(Registry& registry, const components::RenderingInstanceCo
     }
     const PropertyRegistry& properties = *style->properties();
     const double width = components::LayoutSystem::resolveStrokeWidth(
-        instance.dataHandle(registry), element, properties.strokeWidth.get().value());
+        text, element, properties.strokeWidth.get().value());
     reach = std::max(
         reach, StrokeCullHalfExtent(
                    EffectiveStrokeWidth(width, strokeMode, instance.worldFromEntityTransform),

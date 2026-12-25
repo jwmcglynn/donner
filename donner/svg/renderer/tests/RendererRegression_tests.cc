@@ -10278,6 +10278,10 @@ TEST_F(RendererRegressionTests, LargePatternTileCoversStrokesInAFilteredGroup) {
        "<defs><text id='t' x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
        "stroke='PAINT'>l</text></defs>"
        "<use href='#t' stroke-width='20' stroke-linejoin='round'/>"},
+      {"copy_in_a_larger_viewport",
+       "<defs><svg viewBox='0 0 15 15'><text id='t' x='28' y='36' font-family='Noto Sans' "
+       "font-size='16' fill='none' stroke='PAINT' stroke-width='35%' stroke-linejoin='round'>l"
+       "</text></svg></defs><use href='#t'/>"},
       {"span_of_a_copy",
        "<defs><text id='t' x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
        "stroke='PAINT'><tspan stroke-width='20' stroke-linejoin='round'>l</tspan></text></defs>"
