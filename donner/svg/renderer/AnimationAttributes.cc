@@ -1123,9 +1123,10 @@ bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view na
     return false;
   }
   const auto number = Number(value);
-  if (number && *number >= 0) {
-    // ApplyAnimationAttributes invalidates the text on these paths once, after all overrides.
-    (void)EmplaceSeparatedField(registry, entity, &AnimatedPathLengthComponent::value, *number);
+  if (number) {
+    // Clamp after animation composition so a higher additive layer adds before clamping.
+    (void)EmplaceSeparatedField(registry, entity, &AnimatedPathLengthComponent::value,
+                                std::max(0.0, *number));
   }
   return true;
 }
