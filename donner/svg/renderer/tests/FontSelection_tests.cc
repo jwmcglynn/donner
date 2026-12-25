@@ -734,8 +734,11 @@ TEST(FontSelection, NewContentsReplaceTheFontFace) {
 
 TEST(FontSelection, RemovingOnlyFontFaceInvalidatesRenderedAndMeasuredText) {
   SameFamilyDocument plain("");
-  const double fallbackLength =
-      plain.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  const double fallbackLength = plain.document()
+                                    .querySelector("#label")
+                                    .value()
+                                    .cast<SVGTextElement>()
+                                    .getComputedTextLength();
   const SelectedFace fallbackFace = plain.selected();
 
   SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
@@ -758,8 +761,11 @@ TEST(FontSelection, RemovingOnlyFontFaceInvalidatesRenderedAndMeasuredText) {
 
 TEST(FontSelection, ClearingOrRenamingFontFaceRuleInvalidatesRenderedText) {
   SameFamilyDocument plain("");
-  const double fallbackLength =
-      plain.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  const double fallbackLength = plain.document()
+                                    .querySelector("#label")
+                                    .value()
+                                    .cast<SVGTextElement>()
+                                    .getComputedTextLength();
 
   // Case 1: clear the rule via setContents("").
   {
@@ -774,9 +780,12 @@ TEST(FontSelection, ClearingOrRenamingFontFaceRuleInvalidatesRenderedText) {
     style.setContents("");
     components::RenderingContext(document.document().registry())
         .instantiateRenderTree(false, warnings);
-    EXPECT_THAT(
-        document.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength(),
-        testing::DoubleNear(fallbackLength, 1e-3));
+    EXPECT_THAT(document.document()
+                    .querySelector("#label")
+                    .value()
+                    .cast<SVGTextElement>()
+                    .getComputedTextLength(),
+                testing::DoubleNear(fallbackLength, 1e-3));
   }
 
   // Case 2: rename font-family in the rule via setContents().
@@ -793,10 +802,79 @@ TEST(FontSelection, ClearingOrRenamingFontFaceRuleInvalidatesRenderedText) {
                       "'); }");
     components::RenderingContext(document.document().registry())
         .instantiateRenderTree(false, warnings);
-    EXPECT_THAT(
-        document.document().querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength(),
-        testing::DoubleNear(fallbackLength, 1e-3));
+    EXPECT_THAT(document.document()
+                    .querySelector("#label")
+                    .value()
+                    .cast<SVGTextElement>()
+                    .getComputedTextLength(),
+                testing::DoubleNear(fallbackLength, 1e-3));
   }
+}
+
+TEST(FontSelection, UnicodeRangeFormsCompositeFontAndRestrictsCodepoints) {
+  const auto measureWith = [](std::string_view styles, std::string_view text) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>" + std::string(styles) +
+            "<text id='label' x='10' y='45' font-family='Comp, FallbackFam' font-size='30'>" +
+            std::string(text) + "</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument document = std::move(parsed.result());
+    document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+    TrustDocumentFontFacesForTesting(document);
+    return document.querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  };
+
+  const std::string monoAll = "<style>@font-face { font-family: Comp; src: url('" +
+                              std::string(kMonoFile) + "'); }</style>";
+  const std::string serifAll = "<style>@font-face { font-family: Comp; src: url('" +
+                               std::string(kSerifFile) + "'); }</style>";
+  const double monoI = measureWith(monoAll, "i");
+  const double serifI = measureWith(serifAll, "i");
+  const double monoW = measureWith(monoAll, "W");
+  const double serifW = measureWith(serifAll, "W");
+  ASSERT_THAT(monoI, testing::Not(testing::DoubleNear(serifI, 1e-3)));
+
+  // Composite font: uppercase 'W' (U+0057) uses Mono, lowercase 'i' (U+0069) uses Serif.
+  const std::string compositeStyles =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0041-005A; font-display: swap; }"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kSerifFile) +
+      "'); unicode-range: U+0061-007A; font-display: fallback; }"
+      "</style>";
+  EXPECT_THAT(measureWith(compositeStyles, "W"), testing::DoubleNear(monoW, 1e-3));
+  EXPECT_THAT(measureWith(compositeStyles, "i"), testing::DoubleNear(serifI, 1e-3));
+  EXPECT_THAT(measureWith(compositeStyles, "Wi"), testing::DoubleNear(monoW + serifI, 1.0));
+
+  // Overlapping unicode-range: later declaration wins for the overlapped code point ('i').
+  const std::string overlappingStyles =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kSerifFile) +
+      "'); unicode-range: U+0000-00FF; }"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0069; }"
+      "</style>";
+  EXPECT_THAT(measureWith(overlappingStyles, "i"), testing::DoubleNear(monoI, 1e-3));
+  EXPECT_THAT(measureWith(overlappingStyles, "W"), testing::DoubleNear(serifW, 1e-3));
+
+  // Restricted unicode-range excluding 'i' falls through to the next family in font-family.
+  const std::string fallbackStyles =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0030-0039; }"
+      "@font-face { font-family: FallbackFam; src: url('" +
+      std::string(kSerifFile) +
+      "'); }"
+      "</style>";
+  EXPECT_THAT(measureWith(fallbackStyles, "i"), testing::DoubleNear(serifI, 1e-3));
 }
 
 /// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.

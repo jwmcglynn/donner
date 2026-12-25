@@ -513,6 +513,31 @@ public:
   /// Returns whether @p handle was loaded from an explicitly trusted source.
   bool isTrustedFont(FontHandle handle) const;
 
+  /// Returns true if @p handle's `@font-face` `unicode-range` includes @p codepoint (or if no
+  /// `unicode-range` restriction applies to @p handle).
+  bool unicodeRangeIncludes(FontHandle handle, uint32_t codepoint) const;
+
+  /// Returns true if @p handle is backed by an `@font-face` with a non-empty `unicode-range`.
+  bool hasRestrictedUnicodeRange(FontHandle handle) const;
+
+  /// Returns true if any family in @p families has multiple `@font-face` rules (a composite font).
+  bool hasCompositeFamily(std::span<const RcString> families) const;
+
+  /**
+   * Resolve all loaded `@font-face` rules matching @p family with the best style/width/weight
+   * score, ordered by descending declaration order (last declared first, per CSS Fonts 4
+   * composite fonts). Falls back to \ref findFont when no `@font-face` matches @p family.
+   */
+  std::vector<FontHandle> findFonts(std::string_view family, int weight = 400, int style = 0,
+                                    int stretch = 5);
+
+  /**
+   * Resolve the highest-priority loaded face for @p family whose `unicode-range` includes
+   * @p codepoint, or an invalid handle when none matches.
+   */
+  FontHandle findFontForCodepoint(std::string_view family, uint32_t codepoint, int weight = 400,
+                                  int style = 0, int stretch = 5);
+
   /// Return a lifetime-safe O(1) pre-decode bound for a validated glyph.
   std::optional<GlyphOutlineComplexity> glyphOutlineComplexity(FontHandle handle,
                                                                int glyphIndex) const;

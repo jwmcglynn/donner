@@ -2087,7 +2087,7 @@ text_font_properties	feat:css-fonts-4/font-face-src-local()	partial	low	M	yes
 text_font_properties	feat:css-fonts-4/font-face-font-style	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-weight	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-width	partial	low	S	yes
-text_font_properties	feat:css-fonts-4/font-face-unicode-range	missing	medium	L	no
+text_font_properties	feat:css-fonts-4/font-face-unicode-range	conformant	medium	-	yes
 text_font_properties	feat:css-fonts-4/font-face-font-feature-settings	missing	low	S	no
 text_font_properties	feat:css-fonts-4/font-face-font-variation-settings	missing	low	S	no
 text_font_properties	feat:css-fonts-4/font-face-font-named-instance	missing	low	S	no
@@ -2122,7 +2122,7 @@ text_font_properties	feat:css-fonts-4/matching-last-declared-wins	conformant	low
 text_font_properties	feat:css-fonts-4/matching-installed-fonts	partial	medium	S	yes
 text_font_properties	feat:css-fonts-4/cluster-matching	partial	medium	M	yes
 text_font_properties	feat:css-fonts-4/cluster-matching-variation-selectors	missing	low	M	no
-text_font_properties	feat:css-fonts-4/first-available-font	partial	low	S	yes
+text_font_properties	feat:css-fonts-4/first-available-font	conformant	low	-	yes
 text_font_properties	feat:css-fonts-4/last-resort-fallback	conformant	medium	-	yes
 text_font_properties	feat:css-fonts-4/synthetic-bold	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/synthetic-oblique	partial	low	S	yes

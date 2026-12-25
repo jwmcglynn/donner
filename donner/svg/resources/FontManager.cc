@@ -1086,6 +1086,134 @@ bool FontManager::hasFamily(std::string_view family) const {
   return provider_ != nullptr && provider_->hasFamily(resolved);
 }
 
+bool FontManager::unicodeRangeIncludes(FontHandle handle, uint32_t codepoint) const {
+  if (!isValidHandle(handle)) {
+    return true;
+  }
+  if (const auto* component = registry_.try_get<FontFaceComponent>(handle.entity())) {
+    return component->face.coversCodepoint(codepoint);
+  }
+  if (const auto* host = registry_.try_get<HostFontFaceComponent>(handle.entity())) {
+    return host->face.coversCodepoint(codepoint);
+  }
+  return true;
+}
+
+bool FontManager::hasRestrictedUnicodeRange(FontHandle handle) const {
+  if (!isValidHandle(handle)) {
+    return false;
+  }
+  if (const auto* component = registry_.try_get<FontFaceComponent>(handle.entity())) {
+    return !component->face.unicodeRange.empty();
+  }
+  if (const auto* host = registry_.try_get<HostFontFaceComponent>(handle.entity())) {
+    return !host->face.unicodeRange.empty();
+  }
+  return false;
+}
+
+bool FontManager::hasCompositeFamily(std::span<const RcString> families) const {
+  auto view = registry_.view<FontFaceComponent>();
+  const LentSet* set = activeLentSet();
+  for (const RcString& rawFamily : families) {
+    const std::string_view family = resolveGenericFamily(rawFamily);
+    std::size_t count = 0;
+    for (const Entity entity : view) {
+      if (StringUtils::Equals<StringComparison::IgnoreCase>(
+              view.get<FontFaceComponent>(entity).face.familyName, family)) {
+        if (++count > 1) {
+          return true;
+        }
+      }
+    }
+    if (count == 0 && set != nullptr) {
+      for (const auto& [entity, position] : set->faces) {
+        (void)position;
+        if (StringUtils::Equals<StringComparison::IgnoreCase>(
+                registry_.get<HostFontFaceComponent>(entity).face.familyName, family)) {
+          if (++count > 1) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+namespace {
+
+struct RankedFaceMatch {
+  Entity entity = entt::null;
+  bool lent = false;
+  uint64_t sequence = 0;
+};
+
+void ConsiderRankedFaceMatch(std::vector<RankedFaceMatch>& matches,
+                             std::optional<FontMatchScore>& bestScore, std::string_view family,
+                             int weight, int style, int stretch, Entity entity,
+                             const css::FontFace& face, uint64_t sequence, bool lent) {
+  if (!StringUtils::Equals<StringComparison::IgnoreCase>(face.familyName, family)) {
+    return;
+  }
+  const FontMatchScore score = RankFontFace(face, weight, style, stretch);
+  if (!bestScore || score < *bestScore) {
+    bestScore = score;
+    matches.clear();
+  }
+  if (score == *bestScore) {
+    matches.push_back(RankedFaceMatch{entity, lent, sequence});
+  }
+}
+
+}  // namespace
+
+std::vector<FontHandle> FontManager::findFonts(std::string_view family, int weight, int style,
+                                               int stretch) {
+  weight = std::clamp(weight, 1, 1000);
+  stretch = std::clamp(stretch, 1, 9);
+  family = resolveGenericFamily(family);
+
+  std::vector<RankedFaceMatch> matches;
+  std::optional<FontMatchScore> bestScore;
+  for (const auto& [entity, component] : registry_.view<FontFaceComponent>().each()) {
+    ConsiderRankedFaceMatch(matches, bestScore, family, weight, style, stretch, entity,
+                            component.face, component.sequence, false);
+  }
+  if (const LentSet* set = matches.empty() ? activeLentSet() : nullptr) {
+    for (const auto& [entity, position] : set->faces) {
+      ConsiderRankedFaceMatch(matches, bestScore, family, weight, style, stretch, entity,
+                              registry_.get<HostFontFaceComponent>(entity).face, position, true);
+    }
+  }
+  if (matches.empty()) {
+    const FontHandle single = findFont(family, weight, style, stretch);
+    return single ? std::vector<FontHandle>{single} : std::vector<FontHandle>{};
+  }
+  std::stable_sort(
+      matches.begin(), matches.end(),
+      [](const RankedFaceMatch& a, const RankedFaceMatch& b) { return a.sequence > b.sequence; });
+  std::vector<FontHandle> result;
+  for (const RankedFaceMatch& entry : matches) {
+    const FaceMatch match{entry.entity, entry.lent};
+    if (registry_.all_of<LoadedFontComponent>(entry.entity) ||
+        loadFaceData(entry.entity, matchedFace(match), entry.lent)) {
+      result.push_back(FontHandle(entry.entity));
+    }
+  }
+  return result;
+}
+
+FontHandle FontManager::findFontForCodepoint(std::string_view family, uint32_t codepoint,
+                                             int weight, int style, int stretch) {
+  for (const FontHandle candidate : findFonts(family, weight, style, stretch)) {
+    if (unicodeRangeIncludes(candidate, codepoint)) {
+      return candidate;
+    }
+  }
+  return {};
+}
+
 FontHandle FontManager::findFont(std::string_view family) {
   return findFont(family, 400);
 }

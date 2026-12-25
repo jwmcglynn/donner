@@ -242,6 +242,17 @@ bool fontSupportsCodepoint(const TextBackend& backend, FontHandle font, float fo
  */
 FontHandle FindFirstAvailableFont(FontManager& fontManager, std::span<const RcString> families,
                                   int weight = 400, int style = 0, int stretch = 5) {
+  // Per CSS Fonts 4 #first-available-font, prefer the first available face whose unicode-range
+  // includes U+0020 (space).
+  for (const RcString& family : families) {
+    if (!fontManager.hasFamily(family)) {
+      continue;
+    }
+    if (const FontHandle candidate =
+            fontManager.findFontForCodepoint(family, 0x20, weight, style, stretch)) {
+      return candidate;
+    }
+  }
   for (const RcString& family : families) {
     if (!fontManager.hasFamily(family)) {
       continue;
@@ -5920,7 +5931,10 @@ public:
     }
     TextBackend::ShapedRun primary = shapeWith(run_.font, chunk, context, orientation);
     PrimaryClusters clusters = primaryClusters(primary, chunk);
-    if (!clusters.anyNotdef) {
+    const bool needsUnicodeRangeSplit =
+        fallback_.fontManager.hasRestrictedUnicodeRange(run_.font) ||
+        fallback_.fontManager.hasCompositeFamily(fallback_.families);
+    if (!clusters.anyNotdef && !needsUnicodeRangeSplit) {
       return primary;
     }
     std::vector<Item> items = itemize(chunk, clusters);
@@ -5972,6 +5986,8 @@ private:
 
   /// Splits \p chunk into runs of clusters that share a face, in logical order.
   std::vector<Item> itemize(const ChunkRange& chunk, const PrimaryClusters& clusters) const {
+    const bool composite = fallback_.fontManager.hasCompositeFamily(fallback_.families);
+    const bool restrictedPrimary = fallback_.fontManager.hasRestrictedUnicodeRange(run_.font);
     std::vector<Item> items;
     for (size_t start = chunk.byteStart; start < chunk.byteEnd;) {
       size_t end = ClusterEnd(text_, start, chunk.byteEnd);
@@ -5982,8 +5998,9 @@ private:
           clusters.notdef.begin() + static_cast<std::ptrdiff_t>(start - chunk.byteStart);
       const auto last =
           clusters.notdef.begin() + static_cast<std::ptrdiff_t>(end - chunk.byteStart);
-      const FontHandle face =
-          std::find(first, last, true) != last ? clusterFace(start, end) : run_.font;
+      const bool needsFallback = composite || std::find(first, last, true) != last ||
+                                 (restrictedPrimary && !coversUnicodeRange(run_.font, start, end));
+      const FontHandle face = needsFallback ? clusterFace(start, end) : run_.font;
       if (!items.empty() && items.back().face == face) {
         items.back().range.byteEnd = end;
       } else {
@@ -6070,23 +6087,46 @@ private:
                      orientation, variant, false, {run_.fontVariationSettings, &variationWork_});
   }
 
-  /// The face for a cluster whose primary glyphs include `.notdef`. Repeated clusters reuse the
-  /// first answer, bounding the coverage queries per span by its distinct missing clusters.
+  /// The face for a cluster whose primary glyphs include `.notdef` or whose `unicode-range`
+  /// requires per-cluster composite matching. Repeated clusters reuse the first answer, bounding
+  /// the coverage queries per span by its distinct missing clusters.
   FontHandle clusterFace(size_t start, size_t end) const {
     const auto [entry, inserted] = clusterFaces_.try_emplace(text_.substr(start, end - start));
     if (inserted) {
+      const bool composite = fallback_.fontManager.hasCompositeFamily(fallback_.families);
       // A backend may report `.notdef` for a joiner the face need not map. Resolving the
       // candidates first applies the element's minimum grant before the exhaustion check.
-      entry->second =
-          covers(run_.font, start, end) || candidates().empty() || fallback_.coverage.exhausted()
-              ? run_.font
-              : findFace(start, end);
+      if (composite) {
+        entry->second = candidates().empty() || fallback_.coverage.exhausted()
+                            ? run_.font
+                            : findFace(start, end);
+      } else {
+        entry->second =
+            covers(run_.font, start, end) || candidates().empty() || fallback_.coverage.exhausted()
+                ? run_.font
+                : findFace(start, end);
+      }
     }
     return entry->second;
   }
 
+  /// Whether \p font's `unicode-range` includes every non-joiner codepoint of [start, end).
+  bool coversUnicodeRange(FontHandle font, size_t start, size_t end) const {
+    for (size_t position = start; position < end;) {
+      const uint32_t codepoint = decodeUtf8(text_, position);
+      if (!IsClusterJoiner(codepoint) &&
+          !fallback_.fontManager.unicodeRangeIncludes(font, codepoint)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Whether \p font maps every codepoint of the cluster at [start, end) except joiners.
   bool covers(FontHandle font, size_t start, size_t end) const {
+    if (!coversUnicodeRange(font, start, end)) {
+      return false;
+    }
     for (size_t position = start; position < end;) {
       const uint32_t codepoint = decodeUtf8(text_, position);
       if (!IsClusterJoiner(codepoint) &&
@@ -6115,24 +6155,29 @@ private:
     }
     candidatesResolved_ = true;
     FontManager& fontManager = fallback_.fontManager;
-    const auto add = [&](std::string_view family) {
-      const FontHandle face =
-          fontManager.findFont(family, fallback_.weight, fallback_.style, fallback_.stretch);
-      if (face && face != run_.font &&
+    const bool composite = fontManager.hasCompositeFamily(fallback_.families);
+    const auto addFace = [&](FontHandle face) {
+      if (face && (composite || face != run_.font) &&
           std::find(candidates_.begin(), candidates_.end(), face) == candidates_.end()) {
         candidates_.push_back(face);
       }
     };
+    const auto addFamily = [&](std::string_view family) {
+      for (const FontHandle face :
+           fontManager.findFonts(family, fallback_.weight, fallback_.style, fallback_.stretch)) {
+        addFace(face);
+      }
+    };
     for (const RcString& family : fallback_.families) {
       if (fontManager.hasFamily(family)) {
-        add(family);
+        addFamily(family);
       }
     }
     if (fontManager.hasDefaultFamily()) {
-      add(fontManager.defaultFamily());
+      addFamily(fontManager.defaultFamily());
     }
     for (const RcString& family : fallback_.declaredFamilies.get()) {
-      add(family);
+      addFamily(family);
     }
     // The primary face's check plus one query per candidate.
     fallback_.coverage.ensureGrantAtLeast(candidates_.size() + 1);
