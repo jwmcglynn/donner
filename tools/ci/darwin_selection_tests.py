@@ -89,6 +89,10 @@ class DarwinSelectionTests(unittest.TestCase):
                        "_donner_multi_transitioned_test"),
             _make_rule("//donner/editor/tests:native_repl_resource_delivery_tests",
                        "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer:renderer_geode_shader_projection_audit_test",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer:renderer_geode_no_wgpu_archive_audit_test",
+                       "_donner_multi_transitioned_test"),
             _make_rule("//donner/svg/renderer/tests:renderer_tests_geode",
                        "_donner_multi_transitioned_test",
                        tags=["resources:local_gpu:1"]),
@@ -156,6 +160,8 @@ class DarwinSelectionTests(unittest.TestCase):
             "//donner/svg/renderer/geode:geode_shader_projection_tests",
             "//donner/svg/renderer/geode/benchmarks:draw_cpu_benchmark_correctness",
             "//donner/editor/tests:native_repl_resource_delivery_tests",
+            "//donner/svg/renderer:renderer_geode_shader_projection_audit_test",
+            "//donner/svg/renderer:renderer_geode_no_wgpu_archive_audit_test",
             "//donner/svg/renderer/tests:renderer_tests_geode",
             "//donner/editor/wasm/tests:wasm_transitioned_browser_test",
             "//donner/svg/text:coretext_transitioned_tests",
@@ -307,7 +313,7 @@ class DarwinSelectionTests(unittest.TestCase):
                 "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
                 "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
             ]),
-            ("push", "true", "", [
+            ("push", "false", "//donner/svg/...", [
                 "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
                 "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
                 "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",

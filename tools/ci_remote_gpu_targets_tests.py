@@ -69,7 +69,7 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
              "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
             ("pull_request", "false", "//...",
              "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
-            ("push", "true", "",
+            ("push", "false", "//pkg:worker_tests",
              "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
         ):
             with self.subTest(event=event, fallback=fallback, affected=affected):

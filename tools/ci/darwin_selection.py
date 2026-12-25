@@ -49,7 +49,14 @@ DARWIN_REQUIRED_CC_TEST_PREFIXES = (
     "//tools/ci:",
 )
 
-DARWIN_REQUIRED_CC_TEST_NAME_SUBSTRINGS = ("macos", "darwin", "coretext", "resource_delivery")
+DARWIN_REQUIRED_CC_TEST_NAME_SUBSTRINGS = (
+    "macos",
+    "darwin",
+    "coretext",
+    "resource_delivery",
+    "shader_projection",
+    "no_wgpu_archive",
+)
 
 PORTABLE_CC_TEST_RULE_CLASSES = frozenset({
     "cc_test",
