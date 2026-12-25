@@ -216,3 +216,5 @@ private:
 };
 
 }  // namespace donner::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::components::AttributesComponent)

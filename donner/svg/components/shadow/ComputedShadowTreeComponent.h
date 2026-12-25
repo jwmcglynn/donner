@@ -98,3 +98,5 @@ struct ComputedShadowTreeComponent {
 };
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::ComputedShadowTreeComponent)

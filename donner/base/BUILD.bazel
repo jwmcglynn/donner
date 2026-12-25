@@ -67,6 +67,7 @@ donner_cc_library(
     srcs = [
         "BezierUtils.cc",
         "CssMathExpr.cc",
+        "EcsRegistry.cc",
         "FileUtils.cc",
         "FormatNumber.cc",
         "ParseDiagnostic.cc",

@@ -15,16 +15,18 @@
 #include <vector>
 
 #include "donner/base/Box.h"
+#include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/Path.h"
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererInterfaceFwd.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextTypes.h"
 
 namespace donner::svg {
 
+class RendererTextMaterializationBudget;
 struct TextParams;
 
 /// Immutable layout slice and full-element bounds prepared once for a text effect owner.

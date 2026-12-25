@@ -67,4 +67,31 @@ inline std::ostream& operator<<(std::ostream& os, const entity& e) {
   return os << "#" << static_cast<std::uint32_t>(e);
 }
 
+// Explicit template instantiations live in EcsRegistry.cc so every translation unit that uses
+// Registry or EntityHandle does not re-instantiate EnTT's core sparse-set and registry machinery.
+extern template class basic_sparse_set<entity>;
+extern template class basic_storage<entity, entity>;
+extern template class basic_sigh_mixin<basic_storage<entity, entity>, basic_registry<entity>>;
+extern template class basic_registry<entity>;
+extern template class basic_handle<basic_registry<entity>>;
+
 }  // namespace entt
+
+/**
+ * Declare explicit template instantiation for a hot ECS component's EnTT storage pool. Place at
+ * global scope in the component's header, and pair with \ref DONNER_INSTANTIATE_ECS_STORAGE in a
+ * `.cc` file belonging to the exact same library target.
+ */
+#define DONNER_DECLARE_ECS_STORAGE_EXTERN(ComponentType)      \
+  namespace entt {                                            \
+  extern template class basic_storage<ComponentType, entity>; \
+  }
+
+/**
+ * Define explicit template instantiation for a hot ECS component's EnTT storage pool. Pair with
+ * \ref DONNER_DECLARE_ECS_STORAGE_EXTERN in the component header.
+ */
+#define DONNER_INSTANTIATE_ECS_STORAGE(ComponentType)  \
+  namespace entt {                                     \
+  template class basic_storage<ComponentType, entity>; \
+  }
