@@ -378,6 +378,65 @@ TEST_F(StyleSystemTest, RepeatedAnimatedOpacityReservesWorkBeforeParsing) {
   EXPECT_THAT(opacities, testing::UnorderedElementsAre(0.5, 0.5, 0.5, 1.0));
 }
 
+TEST_F(StyleSystemTest, AnimatedFontSizeAcceptsNegativeDeltasWithCssEscapesCommentsAndCalc) {
+  struct Case {
+    const char* name;
+    const char* animationAttributes;
+    double atStart;
+    double atMid;
+    double atEnd;
+  };
+  const std::array<Case, 13> cases = {{
+      {"negative px", R"(by="-2px" dur="10s" fill="freeze")", 10.0, 9.0, 8.0},
+      {"positive escaped unit", R"(by="2\px" dur="10s" fill="freeze")", 10.0, 11.0, 12.0},
+      {"negative escaped unit", R"(by="-2\px" dur="10s" fill="freeze")", 10.0, 9.0, 8.0},
+      {"negative hex escaped unit", R"(by="-2\000070 x" dur="10s" fill="freeze")", 10.0, 9.0, 8.0},
+      {"negative trailing comment", R"(by="-2/**/" dur="10s" fill="freeze")", 10.0, 9.0, 8.0},
+      {"negative leading comment", R"(by="/**/-2px" dur="10s" fill="freeze")", 10.0, 9.0, 8.0},
+      {"from-to escaped additive",
+       R"(from="-2\px" to="0px" additive="sum" dur="10s" fill="freeze")", 8.0, 9.0, 10.0},
+      {"values escaped additive", R"(values="-2\px;-2\px" additive="sum" dur="10s" fill="freeze")",
+       8.0, 8.0, 8.0},
+      {"calc negative px", R"svg(by="calc(-2px)" dur="10s" fill="freeze")svg", 10.0, 9.0, 8.0},
+      {"calc negative relative em", R"svg(by="calc(-0.2em)" dur="10s" fill="freeze")svg", 10.0, 8.8,
+       7.6},
+      {"calc negative percentage", R"svg(by="calc(-20%)" dur="10s" fill="freeze")svg", 10.0, 8.8,
+       7.6},
+      {"non-delta calc clamps to zero", R"svg(to="calc(-2px)" dur="10s" fill="freeze")svg", 10.0,
+       5.0, 0.0},
+      {"invalid comment splitting number and unit",
+       R"(by="/*a*/-2/*b*/px" dur="10s" fill="freeze")", 10.0, 10.0, 10.0},
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string svg =
+        std::string(R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t" font-size="10">a)"
+                    R"(<animate attributeName="font-size" )") +
+        testCase.animationAttributes + R"(/></text></svg>)";
+    auto document = ParseSVG(svg);
+    auto& registry = document.registry();
+    const auto target = document.querySelector("#t")->entityHandle();
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+
+    auto sampleAt = [&](double time) {
+      AnimationSystem().advance(registry, time, nullptr);
+      if (auto* styleContext = registry.ctx().find<AnimationStyleContext>()) {
+        styleContext->enabled = true;
+      } else {
+        registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+      }
+      styleSystem.invalidateComputed(target);
+      const auto& properties = *styleSystem.computeStyle(target, warnings).properties();
+      return properties.fontSize.get().value().value;
+    };
+
+    EXPECT_THAT(sampleAt(0.0), testing::DoubleNear(testCase.atStart, 1e-6));
+    EXPECT_THAT(sampleAt(5.0), testing::DoubleNear(testCase.atMid, 1e-6));
+    EXPECT_THAT(sampleAt(10.0), testing::DoubleNear(testCase.atEnd, 1e-6));
+  }
+}
+
 TEST_F(StyleSystemTest, ComputeAllStylesCreatesComponents) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
