@@ -18,6 +18,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/css/CSS.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
@@ -31,6 +32,10 @@
 
 namespace donner::svg::components {
 namespace {
+
+FontSourceVerdict AcceptAnyFont(const css::FontFaceSource& /*source*/) {
+  return FontSourceVerdict::Font;
+}
 
 SVGDocument MakeDocumentWithCanvas(int size) {
   SVGDocument document;
@@ -157,7 +162,7 @@ SVGDocument ParseSecureDataDocument(std::string_view source) {
 
 SVGDocumentHandle LoadOnlySvgImage(SVGDocument& document, ParseWarningSink& warnings) {
   const DocumentWriteAccess access = document.writeAccess();
-  document.registry().ctx().get<ResourceManagerContext>().loadResources(warnings);
+  document.registry().ctx().get<ResourceManagerContext>().loadResources(warnings, AcceptAnyFont);
   const auto image = document.querySelector("image");
   if (!image) {
     ADD_FAILURE() << "The fixture must retain its image element";
@@ -698,7 +703,7 @@ TEST_F(ResourceManagerContextTest, FailedExternalSvgProbeDoesNotSuppressRasterIm
   ParseWarningSink warnings;
   EXPECT_FALSE(resourceManager_->loadExternalSVG("shared.png", warnings).has_value());
   const Entity image = addImage("shared.png");
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(parseCount, 1);
   ASSERT_TRUE(registry_.all_of<LoadedImageComponent>(image));
@@ -771,7 +776,7 @@ TEST(ResourceManagerContextAggregateBudgetTest, IncludesDecodedImageBytes) {
   registry.emplace<ImageComponent>(imageEntity, ImageComponent{RcString(kTinyPngDataUrl)});
 
   ParseWarningSink warnings;
-  resourceManager.loadResources(warnings);
+  resourceManager.loadResources(warnings, AcceptAnyFont);
 
   const auto* image = registry.try_get<LoadedImageComponent>(imageEntity);
   ASSERT_NE(image, nullptr);
@@ -802,14 +807,14 @@ TEST(ResourceManagerContextAggregateBudgetTest,
   const Entity firstImage = registry.create();
   registry.emplace<ImageComponent>(firstImage, ImageComponent{RcString("image.svgz")});
   ParseWarningSink warnings;
-  resourceManager.loadResources(warnings);
+  resourceManager.loadResources(warnings, AcceptAnyFont);
 
   ASSERT_TRUE(registry.all_of<LoadedSVGImageComponent>(firstImage));
   EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
 
   const Entity cachedImage = registry.create();
   registry.emplace<ImageComponent>(cachedImage, ImageComponent{RcString("image.svgz")});
-  resourceManager.loadResources(warnings);
+  resourceManager.loadResources(warnings, AcceptAnyFont);
 
   ASSERT_TRUE(registry.all_of<LoadedSVGImageComponent>(cachedImage));
   EXPECT_EQ(registry.get<LoadedSVGImageComponent>(cachedImage).subDocument,
@@ -950,7 +955,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
   registry.emplace<ImageComponent>(image, ImageComponent{RcString("nested-image.svgz")});
 
   ParseWarningSink warnings;
-  resourceManager.loadResources(warnings);
+  resourceManager.loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(parseCount, 0);
   EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
@@ -1166,7 +1171,7 @@ TEST_F(ResourceManagerContextTest, SecureModesLoadDataImagesWithoutExternalReque
       denied.push_back(addImage(href));
     }
     ParseWarningSink warnings;
-    resourceManager_->loadResources(warnings);
+    resourceManager_->loadResources(warnings, AcceptAnyFont);
     const auto* loaded = registry_.try_get<LoadedImageComponent>(dataImage);
     ASSERT_NE(loaded, nullptr);
     EXPECT_TRUE(loaded->image.has_value());
@@ -1193,7 +1198,7 @@ TEST_F(ResourceManagerContextTest, SecureDataImageSupportsUrlEncodedPayload) {
   setProcessingMode(ProcessingMode::SecureAnimated);
   const Entity image = addImage(href);
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
   ASSERT_TRUE(registry_.all_of<LoadedImageComponent>(image));
   EXPECT_TRUE(registry_.get<LoadedImageComponent>(image).image.has_value());
   EXPECT_FALSE(warnings.hasWarnings());
@@ -1204,7 +1209,7 @@ TEST_F(ResourceManagerContextTest, SecureDataImagesStillConsumeAggregateBudget) 
   resourceManager_->remainingResourceBytes_ = 1;
   const Entity image = addImage(kTinyPngDataUrl);
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
   const auto* loaded = registry_.try_get<LoadedImageComponent>(image);
   ASSERT_NE(loaded, nullptr);
   EXPECT_FALSE(loaded->image.has_value());
@@ -1224,7 +1229,7 @@ TEST_F(ResourceManagerContextTest, SecureDataImageLoadingCannotReuseCachedExtern
   setProcessingMode(ProcessingMode::SecureStatic);
   const Entity external = addImage("external.svg");
   const Entity dataImage = addImage(kTinyPngDataUrl);
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
   EXPECT_FALSE(registry_.all_of<LoadedSVGImageComponent>(external));
   ASSERT_TRUE(registry_.all_of<LoadedImageComponent>(dataImage));
   EXPECT_TRUE(registry_.get<LoadedImageComponent>(dataImage).image.has_value());
@@ -1239,7 +1244,7 @@ Entity LoadDataImageInFamily(Registry& registry,
   const Entity entity = registry.create();
   registry.emplace<ImageComponent>(entity, ImageComponent{RcString(kTinyPngDataUrl)});
   ParseWarningSink disabled = ParseWarningSink::Disabled();
-  manager.loadResources(disabled);
+  manager.loadResources(disabled, AcceptAnyFont);
   return entity;
 }
 
@@ -1259,7 +1264,7 @@ TEST(ResourceManagerContextFamilyBudgetTest, SecureDataImagesShareDecodedLimitAc
   first.remove<LoadedImageComponent>(firstImage);
   EXPECT_EQ(family->totalRetainedBytes(), 0u);
   ParseWarningSink retryWarnings = ParseWarningSink::Disabled();
-  second.ctx().get<ResourceManagerContext>().loadResources(retryWarnings);
+  second.ctx().get<ResourceManagerContext>().loadResources(retryWarnings, AcceptAnyFont);
   ASSERT_TRUE(second.get<LoadedImageComponent>(secondImage).image.has_value());
   EXPECT_EQ(second.get<LoadedImageComponent>(secondImage).image->data.size(), 16u);
   EXPECT_EQ(family->totalRetainedBytes(), 16u);
@@ -1331,7 +1336,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesWithoutLoaderWarnsForExternalIma
   const Entity imageEntity = addImage("missing.png");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_TRUE(registry_.all_of<LoadedImageComponent>(imageEntity));
   EXPECT_TRUE(warnings.hasWarnings());
@@ -1344,11 +1349,201 @@ TEST_F(ResourceManagerContextTest, CachesFailedExternalImageFetches) {
   addImage("same-missing.png");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(fetchCount, 1);
   EXPECT_EQ(resourceManager_->fetchSecurityStats().attempts, 1u);
   EXPECT_EQ(resourceManager_->fetchSecurityStats().cacheHits, 1u);
+}
+
+/// Loads the font faces of a style sheet and records each request. The bytes of a font start
+/// with 'F'.
+class FontSourceLoadingTest : public testing::Test {
+protected:
+  /// Records the requested URLs. A URL without a file is not found.
+  class RecordingLoader : public ResourceLoaderInterface {
+  public:
+    explicit RecordingLoader(std::vector<std::string>& requests) : requests_(requests) {}
+
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      requests_.emplace_back(url);
+      if (url.starts_with("font")) {
+        return std::vector<uint8_t>{'F'};
+      }
+      if (url.starts_with("text")) {
+        return std::vector<uint8_t>{'T'};
+      }
+      return ResourceLoaderError::NotFound;
+    }
+
+  private:
+    std::vector<std::string>& requests_;
+  };
+
+  /// Load one font face for each `src` list.
+  void load(const std::vector<std::string>& lists, bool withLoader = true) {
+    if (withLoader) {
+      resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+    }
+    std::string css;
+    for (const std::string& list : lists) {
+      css += "@font-face { font-family: A; src: " + list + " }";
+    }
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const css::Stylesheet sheet = css::CSS::ParseStylesheet(css, disabled);
+    declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+    reload();
+  }
+
+  /// Announce the same font faces again, as each style pass does, and load them.
+  void reload() {
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    resourceManager_.addFontFaces(declared_);
+    resourceManager_.loadResources(disabled, [this](const css::FontFaceSource& source) {
+      ++checks_;
+      return budgetFull_            ? FontSourceVerdict::Unknown
+             : bytes(source) == "F" ? FontSourceVerdict::Font
+                                    : FontSourceVerdict::NotAFont;
+    });
+  }
+
+  static std::string bytes(const css::FontFaceSource& source) {
+    const auto* data = std::get_if<std::shared_ptr<const std::vector<uint8_t>>>(&source.payload);
+    return data ? std::string((*data)->begin(), (*data)->end()) : std::string();
+  }
+
+  /// The bytes of the first entry of a face that has any.
+  std::string loadedBytes(std::size_t face = 0) const {
+    for (const css::FontFaceSource& source : resourceManager_.fontFaces().at(face).sources) {
+      if (source.kind == css::FontFaceSource::Kind::Data) {
+        return bytes(source);
+      }
+    }
+    return "";
+  }
+
+  Registry registry_;
+  ResourceManagerContext& resourceManager_ =
+      registry_.ctx().emplace<ResourceManagerContext>(registry_);
+  std::vector<css::FontFace> declared_;
+  std::vector<std::string> requests_;
+  int checks_ = 0;
+  bool budgetFull_ = false;
+};
+
+TEST_F(FontSourceLoadingTest, FirstFontMakesTheOnlyRequest) {
+  load({"url(font1), url(font2), url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, ListWithoutSpacesMakesOneRequest) {
+  load({"url(font1),url(font2),url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, FailedFetchMovesOn) {
+  load({"url(missing), url(font2), url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("missing", "font2"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, DataThatIsNoFontMovesOn) {
+  load({"url(text1), url(font2), url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("text1", "font2"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, UnknownHintWithoutAFontMovesOn) {
+  load({"url(text1) format(\"unknown\"), url(text2) tech(unknown), url(font3), url(font4)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("text1", "text2", "font3"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, LocalFontMovesOn) {
+  load({"local(Missing), url(font2), url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font2"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, FacesOfOneFamilyAreIndependent) {
+  load({"url(missing), url(text1)", "url(text2), url(font1)", "url(font2), url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("missing", "text1", "text2", "font1", "font2"));
+  EXPECT_EQ(loadedBytes(1), "F");
+  EXPECT_EQ(loadedBytes(2), "F");
+}
+
+TEST_F(FontSourceLoadingTest, OnlyEntriesBeforeAnotherRequestAreChecked) {
+  load({"url(font1)", "url(data:,F)", "url(missing), url(text1)"});
+  EXPECT_EQ(checks_, 0);
+  EXPECT_EQ(loadedBytes(2), "T");
+
+  load({"url(data:,F), url(font2)"});
+  EXPECT_EQ(checks_, 1);
+}
+
+TEST_F(FontSourceLoadingTest, LoadingAgainDoesNotCheckOrRequestAgain) {
+  load({"url(missing), url(text1), url(font2), url(font3)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("missing", "text1", "font2"));
+  EXPECT_EQ(checks_, 2);
+  reload();
+  EXPECT_THAT(requests_, testing::ElementsAre("missing", "text1", "font2"));
+  EXPECT_EQ(checks_, 2);
+}
+
+TEST_F(FontSourceLoadingTest, FullFontBudgetStopsAndKeepsTheBytes) {
+  budgetFull_ = true;
+  load({"url(font1), url(font2)"});
+  EXPECT_THAT(requests_, testing::ElementsAre("font1"));
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+TEST_F(FontSourceLoadingTest, ExternalEntriesNeedALoader) {
+  load({"url(font1), url(data:,F), url(font2)"}, /*withLoader=*/false);
+  EXPECT_THAT(requests_, testing::IsEmpty());
+  EXPECT_EQ(checks_, 0);
+  EXPECT_EQ(loadedBytes(), "F");
+}
+
+/// A large last entry of a `src` list must not use up the budget for the resources after it.
+TEST(ResourceManagerContextFetchBudgetTest, LargeLastFontSourceIsNotLoaded) {
+  constexpr size_t kBudget = 1024;
+  for (const std::string_view list : {"url(a.woff2), url(b.woff), url(large.ttf)",
+                                      "url(a.woff2),url(b.woff),url(large.ttf)", "url(a.woff2)"}) {
+    SCOPED_TRACE(list);
+    Registry registry;
+    auto& resourceManager = registry.ctx().emplace<ResourceManagerContext>(registry, kBudget);
+    int fetchCount = 0;
+    auto loader = std::make_unique<TestResourceLoader>([&fetchCount]() { ++fetchCount; });
+    loader->addFile("a.woff2", std::vector<uint8_t>(5, 1));
+    loader->addFile("b.woff", std::vector<uint8_t>(5, 2));
+    loader->addFile("large.ttf", std::vector<uint8_t>(kBudget + 1, 3));
+    loader->addFile("next.woff2", std::vector<uint8_t>(5, 4));
+    resourceManager.setResourceLoader(std::move(loader));
+
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const css::Stylesheet sheet =
+        css::CSS::ParseStylesheet("@font-face { font-family: A; src: " + std::string(list) +
+                                      " } @font-face { font-family: B; src: url(next.woff2) }",
+                                  disabled);
+    resourceManager.addFontFaces(sheet.fontFaces());
+    ParseWarningSink warnings;
+    resourceManager.loadResources(warnings, AcceptAnyFont);
+
+    const Entity laterImage = registry.create();
+    registry.emplace<ImageComponent>(laterImage, ImageComponent{RcString(kTinyPngDataUrl)});
+    resourceManager.loadResources(warnings, AcceptAnyFont);
+
+    ASSERT_EQ(resourceManager.fontFaces().size(), 2u);
+    EXPECT_EQ(resourceManager.fontFaces()[1].sources[0].kind, css::FontFaceSource::Kind::Data);
+    const auto* image = registry.try_get<LoadedImageComponent>(laterImage);
+    ASSERT_NE(image, nullptr);
+    EXPECT_THAT(image->image, testing::Optional(testing::_));
+    EXPECT_EQ(fetchCount, 2);
+    EXPECT_FALSE(warnings.hasWarnings());
+  }
 }
 
 TEST(ResourceManagerContextFetchBudgetTest, CapsUniqueExternalFetchAttempts) {
@@ -1363,7 +1558,7 @@ TEST(ResourceManagerContextFetchBudgetTest, CapsUniqueExternalFetchAttempts) {
   }
 
   ParseWarningSink warnings;
-  resourceManager.loadResources(warnings);
+  resourceManager.loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(fetchCount, 2);
   EXPECT_EQ(resourceManager.fetchSecurityStats().attempts, 2u);
@@ -1374,7 +1569,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesSkipsEmptyImageHref) {
   const Entity imageEntity = addImage("");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_FALSE(registry_.all_of<LoadedImageComponent>(imageEntity));
   EXPECT_FALSE(warnings.hasWarnings());
@@ -1385,7 +1580,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesSkipsAlreadyLoadedImages) {
   registry_.emplace<LoadedImageComponent>(imageEntity);
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   // The image was already loaded, so it's skipped and no warning fires
   // for the missing resource loader - the `LoadedImageComponent` is
@@ -1400,7 +1595,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesLoadsRasterImage) {
   const Entity imageEntity = addImage(kTinyPngDataUrl);
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   ASSERT_TRUE(registry_.all_of<LoadedImageComponent>(imageEntity));
   auto size = resourceManager_->getImageSize(imageEntity);
@@ -1427,7 +1622,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesLoadsSvgSubDocument) {
   const Entity imageEntity = addImage("image.svg");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_TRUE(registry_.all_of<LoadedSVGImageComponent>(imageEntity));
   EXPECT_FALSE(registry_.all_of<LoadedImageComponent>(imageEntity));
@@ -1450,7 +1645,7 @@ TEST_F(ResourceManagerContextTest, ImageViewsShareOneFetch) {
       addImage("sprites.svg#%760"), addImage("sprites.svg#missing"),
   };
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
   EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 
   std::vector<SVGDocumentHandle> documents;
@@ -1491,7 +1686,7 @@ TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstSubDocumentLimits) {
 
   const std::size_t bytesBefore = resourceManager_->remainingResourceBytes_;
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   const auto& cache = registry_.ctx().get<SubDocumentCache>();
   EXPECT_EQ(cache.size(), kMaximumDocuments);
@@ -1507,7 +1702,7 @@ TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstSubDocumentLimits) {
   const RcString loadedHref = registry_.get<ImageComponent>(firstLoaded).href;
   const Entity plain = addImage("sprites.svg");
   const Entity loadedView = addImage(loadedHref);
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
   EXPECT_EQ(registry_.view<LoadedSVGImageComponent>().size(), kMaximumDocuments + 1);
   EXPECT_THAT(registry_.try_get<LoadedSVGImageComponent>(plain), testing::NotNull());
   EXPECT_THAT(registry_.try_get<LoadedSVGImageComponent>(loadedView), testing::NotNull());
@@ -1530,7 +1725,7 @@ TEST(ResourceManagerContextAggregateBudgetTest, ImageViewPastBudgetKeepsLoadedDo
     const Entity image = registry.create();
     registry.emplace<ImageComponent>(image, ImageComponent{RcString(href)});
     ParseWarningSink warnings;
-    resourceManager.loadResources(warnings);
+    resourceManager.loadResources(warnings, AcceptAnyFont);
     if (registry.all_of<LoadedSVGImageComponent>(image)) {
       loadedHrefs.push_back(href);
     }
@@ -1555,7 +1750,7 @@ TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstEntityLimit) {
   }
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
   const auto& stats = registry_.ctx().get<SubDocumentCache>().securityStats();
   EXPECT_TRUE(stats.rejected);
   EXPECT_LE(stats.entities, 350u);
@@ -1570,7 +1765,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesSvgWithoutParseCallbackWarns) {
   const Entity imageEntity = addImage("image.svg");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_TRUE(registry_.all_of<LoadedImageComponent>(imageEntity));
   EXPECT_FALSE(registry_.all_of<LoadedSVGImageComponent>(imageEntity));
@@ -1592,7 +1787,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesSvgParseFailureCreatesEmptyLoade
   const Entity imageEntity = addImage("image.svg");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_TRUE(registry_.all_of<LoadedImageComponent>(imageEntity));
   EXPECT_FALSE(registry_.all_of<LoadedSVGImageComponent>(imageEntity));
@@ -1614,7 +1809,7 @@ TEST_F(ResourceManagerContextTest, RepeatedSvgParseFailureFetchesAndParsesOnce) 
   const Entity second = addImage("broken.svg");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(fetchCount, 1);
   EXPECT_EQ(parseCount, 1);
@@ -1631,7 +1826,7 @@ TEST_F(ResourceManagerContextTest, ExternalFetchAttemptCapLatchesBeforeCapPlusOn
   }
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(fetchCount, ResourceManagerContext::kMaximumResourceFetchAttempts);
   EXPECT_EQ(resourceManager_->remainingResourceFetchAttempts_, 0u);
@@ -1650,7 +1845,7 @@ TEST_F(ResourceManagerContextTest, SvgzExpansionFailureLatchesBeforeAnotherDisti
   addImage("second-broken.svgz");
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(fetchCount, 1);
   EXPECT_EQ(parseCount, 0);
@@ -1682,7 +1877,7 @@ TEST_F(ResourceManagerContextTest, AddFontFacesHydratesUrlFontSources) {
   resourceManager_->addFontFaces(fontFaces);
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   const auto& faces = resourceManager_->fontFaces();
   ASSERT_EQ(faces.size(), 2u);
@@ -1748,7 +1943,7 @@ TEST_F(ResourceManagerContextTest, LoadResourcesWarnsForUnsupportedAndMissingFon
   resourceManager_->addFontFaces(fontFaces);
 
   ParseWarningSink warnings;
-  resourceManager_->loadResources(warnings);
+  resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_TRUE(warnings.hasWarnings());
   ASSERT_EQ(warnings.warnings().size(), 2u);

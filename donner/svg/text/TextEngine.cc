@@ -4410,6 +4410,16 @@ std::vector<Entity> TextEngine::refreshFontResources() {
   return changedRoots;
 }
 
+std::function<FontSourceVerdict(const css::FontFaceSource&)> TextEngine::fontSourceCheck(
+    Registry& registry) {
+  return [&registry](const css::FontFaceSource& source) {
+    auto& fontManager = registry.ctx().contains<FontManager>()
+                            ? registry.ctx().get<FontManager>()
+                            : registry.ctx().emplace<FontManager>(registry);
+    return fontManager.checkSource(source);
+  };
+}
+
 void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
   if (!resourceManager) {
@@ -4417,7 +4427,7 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
-  if (!resourceManager->loadResourcesForFontQuery(disabledSink)) {
+  if (!resourceManager->loadResourcesForFontQuery(disabledSink, fontSourceCheck(registry))) {
     return;
   }
 
@@ -4457,7 +4467,7 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
   }
 
   components::StyleSystem::synchronizeDocumentFontFaces(registry_);
-  resourceManager->loadResources(outWarnings);
+  resourceManager->loadResources(outWarnings, fontSourceCheck(registry_));
 
   auto& fontManager = registry_.ctx().contains<FontManager>()
                           ? registry_.ctx().get<FontManager>()

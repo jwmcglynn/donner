@@ -1430,6 +1430,17 @@ std::vector<uint8_t> AhemBytes() {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+/// Mark the sources of all font faces as trusted. The simple text backend uses no others.
+void TrustFontSources(SVGDocument& document) {
+  document.registry().view<components::StylesheetComponent>().each([](auto& sheet) {
+    sheet.stylesheet.editFontFaces([](css::FontFace& face) {
+      for (css::FontFaceSource& source : face.sources) {
+        source.trusted = true;
+      }
+    });
+  });
+}
+
 /// All views refer to string literals.
 struct FontQueryCase {
   std::string_view name;
@@ -1493,14 +1504,7 @@ TEST_P(SVGConcurrentFontQueryTest, PendingFontIsUsedAfterALaterLoad) {
       "<style>@font-face { font-family: Pending; src: url(pending.ttf) } "
       "svg { font-family: Pending }</style>",
       std::move(ownedLoader));
-  // The simple text backend uses only fonts that are marked as trusted.
-  document.registry().view<components::StylesheetComponent>().each([](auto& sheet) {
-    sheet.stylesheet.editFontFaces([](css::FontFace& face) {
-      for (css::FontFaceSource& source : face.sources) {
-        source.trusted = true;
-      }
-    });
-  });
+  TrustFontSources(document);
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithoutFont, 1e-6));
   EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithoutFont, 1e-6));
@@ -1520,14 +1524,7 @@ TEST_P(SVGConcurrentFontQueryTest, InlineFontIgnoresWhiteSpaceBeforeItsUrl) {
     SVGDocument document = Parse("<style>@font-face { font-family: Inline; src: url(\"" + url +
                                      "\") } svg { font-family: Inline }</style>",
                                  std::make_unique<testing::StrictMock<MockResourceLoader>>());
-    // The simple text backend uses only fonts that are marked as trusted.
-    document.registry().view<components::StylesheetComponent>().each([](auto& sheet) {
-      sheet.stylesheet.editFontFaces([](css::FontFace& face) {
-        for (css::FontFaceSource& source : face.sources) {
-          source.trusted = true;
-        }
-      });
-    });
+    TrustFontSources(document);
     document.setThreadingMode(mode);
     return Width(document);
   };
@@ -1545,6 +1542,65 @@ TEST_P(SVGConcurrentFontQueryTest, InlineFontIgnoresWhiteSpaceBeforeItsUrl) {
                   testing::DoubleNear(widthWith(shortUrl, mode), 1e-6));
     }
   }
+}
+
+TEST_P(SVGConcurrentFontQueryTest, FontAfterAMissingLocalFontIsUsed) {
+  const std::string url = "url(\"data:font/ttf;base64," + EncodeBase64Data(AhemBytes()) + "\")";
+  for (const std::string_view separator : {",", ", ", ",\n  "}) {
+    SCOPED_TRACE(testing::Message() << "separator '" << separator << "'");
+    SVGDocument document =
+        Parse("<style>@font-face { font-family: Inline; src: local(Missing)" +
+              std::string(separator) + url + " } svg { font-family: Inline }</style>");
+    TrustFontSources(document);
+    EXPECT_THAT(Width(document), testing::DoubleNear(80, 1e-6));
+  }
+}
+
+/// A document that uses one font face with the `src` list \p list.
+SVGDocument ParseWithFontList(SVGDocument (*parse)(const std::string&,
+                                                   std::unique_ptr<ResourceLoaderInterface>),
+                              const std::string& list,
+                              std::unique_ptr<ResourceLoaderInterface> loader) {
+  SVGDocument document = parse("<style>@font-face { font-family: Listed; src: " + list +
+                                   " } svg { font-family: Listed }</style>",
+                               std::move(loader));
+  TrustFontSources(document);
+  return document;
+}
+
+TEST_P(SVGConcurrentFontQueryTest, InlineFontBeforeAnExternalOneIsUsedAtOnce) {
+  const std::string ahem = "url(\"data:font/ttf;base64," + EncodeBase64Data(AhemBytes()) + "\")";
+  for (const ThreadingMode mode : {ThreadingMode::ConcurrentDom, ThreadingMode::SingleThreaded}) {
+    for (const std::string_view separator : {",", ", "}) {
+      SCOPED_TRACE(testing::Message() << "separator '" << separator << "'");
+      // The strict mock fails on every request.
+      SVGDocument document =
+          ParseWithFontList(&Parse, ahem + std::string(separator) + "url(later.ttf)",
+                            std::make_unique<testing::StrictMock<MockResourceLoader>>());
+      document.setThreadingMode(mode);
+      EXPECT_THAT(Width(document), testing::DoubleNear(80, 1e-6));
+      EXPECT_THAT(Width(document), testing::DoubleNear(80, 1e-6));
+    }
+  }
+}
+
+TEST_P(SVGConcurrentFontQueryTest, ExternalFontAfterUnusableDataWaitsForALaterLoad) {
+  auto ownedLoader = std::make_unique<testing::StrictMock<MockResourceLoader>>();
+  MockResourceLoader& loader = *ownedLoader;
+  SVGDocument document = ParseWithFontList(
+      &Parse, "url(\"data:font/ttf;base64,dGVzdA==\"), url(next.ttf), url(last.ttf)",
+      std::move(ownedLoader));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(Width(document), testing::DoubleNear(50, 1e-6));
+  EXPECT_THAT(Width(document), testing::DoubleNear(50, 1e-6));
+
+  EXPECT_CALL(loader, fetchExternalResource(testing::Eq("next.ttf")))
+      .WillOnce(testing::Return(AhemBytes()));
+  document.setThreadingMode(ThreadingMode::SingleThreaded);
+  EXPECT_THAT(Width(document), testing::DoubleNear(80, 1e-6));
+
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  EXPECT_THAT(Width(document), testing::DoubleNear(80, 1e-6));
 }
 
 TEST_P(SVGConcurrentFontQueryTest, FirstQueriesOfTwoThreadsAgree) {

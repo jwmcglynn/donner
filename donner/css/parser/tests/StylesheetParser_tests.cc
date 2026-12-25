@@ -1166,7 +1166,10 @@ TEST(StylesheetParser, FontFaceSrcUrlTokenAndSkippedInvalidSources) {
                                              disabled);
 
   EXPECT_THAT(sheet.fontFaces(),
-              ElementsAre(FontFaceIs("TokenFont", ElementsAre(UrlFontSourceIs("font.svg")))));
+              ElementsAre(FontFaceIs(
+                  "TokenFont", ElementsAre(UrlFontSourceIs("font.svg"),
+                                           UrlFontSourceIs("http://example.test/font.woff", "woff",
+                                                           IsEmpty())))));
 }
 
 TEST(StylesheetParser, FontFaceSrcSkipsEmptyEntries) {
@@ -1246,6 +1249,49 @@ TEST(StylesheetParser, FontFaceUrlOfOnlyWhiteSpaceIsNoSource) {
       R"(@font-face { font-family: blank; src: local(Fallback),url(" \9 "); })", disabled);
   EXPECT_THAT(sheet.fontFaces(),
               ElementsAre(FontFaceIs("blank", ElementsAre(LocalFontSourceIs("Fallback")))));
+}
+
+/// The sources of the only font face in a rule with the `src` descriptor \p src.
+std::vector<FontFaceSource> ParseFontSources(std::string_view src) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(
+      "@font-face { font-family: list; src: " + std::string(src) + "; }", disabled);
+  EXPECT_THAT(sheet.fontFaces(), testing::SizeIs(1));
+  return sheet.fontFaces().empty() ? std::vector<FontFaceSource>() : sheet.fontFaces()[0].sources;
+}
+
+TEST(StylesheetParser, FontFaceSrcAllowsWhiteSpaceAroundEntries) {
+  for (const std::string_view src :
+       {"local(A),url(b.woff)", "local(A), url(b.woff)", "local(A) , url(b.woff)",
+        "local(A),\n    url(b.woff)", "local(A),/* next */url(b.woff)",
+        "local(A), /* next */ url(b.woff)", "local(A), url(\"b.woff\")"}) {
+    SCOPED_TRACE(src);
+    EXPECT_THAT(ParseFontSources(src),
+                ElementsAre(LocalFontSourceIs("A"), UrlFontSourceIs("b.woff")));
+  }
+}
+
+TEST(StylesheetParser, FontFaceSrcAllowsWhiteSpaceInsideFunctions) {
+  for (const std::string_view src : {"local( A ),url(b.woff)", "local( \"A\" ),url(b.woff)",
+                                     "local(A),url( b.woff )", "local(A),url( \"b.woff\" )"}) {
+    SCOPED_TRACE(src);
+    EXPECT_THAT(ParseFontSources(src),
+                ElementsAre(LocalFontSourceIs("A"), UrlFontSourceIs("b.woff")));
+  }
+}
+
+TEST(StylesheetParser, FontFaceSrcKeepsEntriesWithHints) {
+  const auto urlIs = [](std::string_view url) {
+    return Field("payload", &FontFaceSource::payload, VariantWith<RcString>(Eq(RcString(url))));
+  };
+  EXPECT_THAT(ParseFontSources("url(a.woff2) format(\"woff2\") tech(variations), "
+                               "url(b.woff) format( \"woff\" ), url(c.ttf) format(truetype)"),
+              ElementsAre(urlIs("a.woff2"), urlIs("b.woff"), urlIs("c.ttf")));
+}
+
+TEST(StylesheetParser, FontFaceSrcDropsOnlyInvalidEntries) {
+  EXPECT_THAT(ParseFontSources("url(a.woff), local(), bogus, url(), url(b.woff)"),
+              ElementsAre(UrlFontSourceIs("a.woff"), UrlFontSourceIs("b.woff")));
 }
 
 TEST(StylesheetParser, FontFaceSrcKeepsStringUrlAndIdentFormat) {

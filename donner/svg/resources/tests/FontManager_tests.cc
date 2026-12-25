@@ -1926,6 +1926,167 @@ TEST(FontManagerTest, LoadWoff2Data) {
   EXPECT_FALSE(mgr.fontData(handle).empty());
 }
 
+/// A face with one source that holds \p data.
+css::FontFace MakeDataFace(std::string_view familyName, std::vector<uint8_t> data) {
+  css::FontFace face;
+  face.familyName = RcString(familyName);
+  css::FontFaceSource& source = face.sources.emplace_back();
+  source.kind = css::FontFaceSource::Kind::Data;
+  source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+  return face;
+}
+
+TEST(FontManagerTest, CheckedFontIsParsedAndChargedOnce) {
+  Registry registry;
+  FontManager manager(registry);
+  const css::FontFace face =
+      MakeDataFace("Checked", readFile("donner/base/fonts/testdata/valid-001.woff"));
+  EXPECT_EQ(manager.checkSource(face.sources[0]), FontSourceVerdict::Font);
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 1u);
+  EXPECT_EQ(manager.numLoadedFonts(), 1u);
+  const size_t loadedBytes = manager.loadedFontBytes();
+
+  manager.addFontFace(face);
+  const FontHandle font = manager.findFont("Checked");
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_FALSE(manager.fontData(font).empty());
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 1u);
+  EXPECT_EQ(manager.numLoadedFonts(), 1u);
+  EXPECT_EQ(manager.loadedFontBytes(), loadedBytes);
+}
+
+TEST(FontManagerTest, CheckingASourceAgainKeepsOneFont) {
+  Registry registry;
+  FontManager manager(registry);
+  css::FontFace face =
+      MakeDataFace("Checked", readFile("donner/base/fonts/testdata/valid-001.woff"));
+  EXPECT_EQ(manager.checkSource(face.sources[0]), FontSourceVerdict::Font);
+  EXPECT_EQ(manager.checkSource(face.sources[0]), FontSourceVerdict::Font);
+  EXPECT_EQ(manager.numLoadedFonts(), 1u);
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 1u);
+
+  // Trusted bytes are validated differently, so the font for untrusted ones does not stand in.
+  face.sources[0].trusted = true;
+  EXPECT_EQ(manager.checkSource(face.sources[0]), FontSourceVerdict::Font);
+  EXPECT_EQ(manager.numLoadedFonts(), 1u);
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 2u);
+}
+
+TEST(FontManagerTest, CheckRejectsDataThatIsNoFont) {
+  Registry registry;
+  FontManager manager(registry);
+  for (const std::vector<uint8_t>& data :
+       {std::vector<uint8_t>{}, std::vector<uint8_t>{'t', 'e', 'x', 't', '!'},
+        std::vector<uint8_t>{0x77, 0x4F, 0x46, 0x46, 0x00, 0x01, 0x00, 0x00},
+        std::vector<uint8_t>{0x00, 0x01, 0x00, 0x00, 0xFF, 0xFF}}) {
+    EXPECT_EQ(manager.checkSource(MakeDataFace("Bad", data).sources[0]),
+              FontSourceVerdict::NotAFont);
+  }
+  css::FontFaceSource local;
+  local.kind = css::FontFaceSource::Kind::Local;
+  local.payload = RcString("Local");
+  EXPECT_EQ(manager.checkSource(local), FontSourceVerdict::NotAFont);
+  EXPECT_EQ(manager.numLoadedFonts(), 0u);
+}
+
+TEST(FontManagerTest, CheckAcceptsWoff2OnlyIfBuiltIn) {
+  Registry registry;
+  FontManager manager(registry);
+  const css::FontFace face =
+      MakeDataFace("Woff2", readFile("donner/base/fonts/testdata/valid-001.woff2"));
+  EXPECT_EQ(manager.checkSource(face.sources[0]),
+            IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);
+}
+
+TEST(FontManagerTest, CheckedFontsYieldTheBudgetToUsedFaces) {
+  Registry registry;
+  FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes, 2);
+  const css::FontFace unusedA = MakeEmbeddedFace("UnusedA");
+  const css::FontFace unusedB = MakeEmbeddedFace("UnusedB");
+  EXPECT_EQ(manager.checkSource(unusedA.sources[0]), FontSourceVerdict::Font);
+  EXPECT_EQ(manager.checkSource(unusedB.sources[0]), FontSourceVerdict::Font);
+  manager.addFontFace(unusedA);
+  manager.addFontFace(unusedB);
+  manager.addFontFace(MakeEmbeddedFace("Used"));
+  const FontHandle used = manager.findFont("Used");
+  ASSERT_TRUE(static_cast<bool>(used));
+  EXPECT_FALSE(manager.fontData(used).empty());
+  EXPECT_EQ(manager.numLoadedFonts(), 1u);
+
+  // The released font is parsed again when text uses it.
+  const FontHandle released = manager.findFont("UnusedA");
+  ASSERT_TRUE(static_cast<bool>(released));
+  EXPECT_NE(released, used);
+  EXPECT_EQ(manager.numLoadedFonts(), 2u);
+}
+
+TEST(FontManagerTest, CheckedFontsYieldTheBudgetToLentFaces) {
+  Registry registry;
+  FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes, 1);
+  EXPECT_EQ(manager.checkSource(MakeEmbeddedFace("Unused").sources[0]), FontSourceVerdict::Font);
+  const css::FontFace faces[] = {MakeEmbeddedFace("Lent")};
+  manager.setHostFontOverlay(FontManager::HostFontOverlay::Make(faces, nullptr));
+  const FontHandle lent = manager.findFont("Lent");
+  ASSERT_TRUE(static_cast<bool>(lent));
+  EXPECT_FALSE(manager.fontData(lent).empty());
+}
+
+TEST(FontManagerTest, CheckIsUnknownIfUsedFontsFillTheBudget) {
+  Registry registry;
+  FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes, 1);
+  manager.addFontFace(MakeEmbeddedFace("Used"));
+  const FontHandle used = manager.findFont("Used");
+  ASSERT_TRUE(static_cast<bool>(used));
+  EXPECT_EQ(manager.checkSource(MakeEmbeddedFace("Next").sources[0]), FontSourceVerdict::Unknown);
+  EXPECT_FALSE(manager.fontData(used).empty());
+}
+
+TEST(FontManagerTest, ChecksDoNotSpendTheValidationWorkOfUsedFaces) {
+  const std::vector<uint8_t> cff(embedded::kPublicSansMediumOtf.begin(),
+                                 embedded::kPublicSansMediumOtf.end());
+  size_t fontWork = 0;
+  {
+    Registry registry;
+    FontManager manager(registry);
+    ASSERT_TRUE(static_cast<bool>(manager.loadFontData(cff)));
+    fontWork = manager.fontValidationWork();
+    ASSERT_GT(fontWork, 0u);
+  }
+
+  Registry registry;
+  FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes,
+                      FontManager::kDefaultMaximumLoadedFonts, fontWork);
+  const css::FontFace unused = MakeDataFace("Unused", cff);
+  const css::FontFace used = MakeDataFace("Used", cff);
+  EXPECT_EQ(manager.checkSource(unused.sources[0]), FontSourceVerdict::Font);
+  EXPECT_EQ(manager.fontValidationWork(), 0u);
+  EXPECT_EQ(manager.checkSource(used.sources[0]), FontSourceVerdict::Unknown)
+      << "the limit for checks is used up";
+
+  manager.addFontFace(used);
+  const FontHandle font = manager.findFont("Used");
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(manager.fontData(font).size(), cff.size());
+  EXPECT_EQ(manager.fontValidationWork(), fontWork);
+}
+
+TEST(FontManagerTest, CheckOrderDoesNotDecideBetweenEqualFaces) {
+  Registry registry;
+  FontManager manager(registry);
+  std::vector<uint8_t> bytes(embedded::kPublicSansMediumOtf.begin(),
+                             embedded::kPublicSansMediumOtf.end());
+  const css::FontFace early = MakeDataFace("Equal", bytes);
+  // Padding after the last table keeps the font valid and tells the two apart.
+  bytes.resize(bytes.size() + 17, 0);
+  const css::FontFace late = MakeDataFace("Equal", bytes);
+  for (const css::FontFace* face : {&late, &early}) {
+    EXPECT_EQ(manager.checkSource(face->sources[0]), FontSourceVerdict::Font);
+  }
+  manager.addFontFace(early);
+  manager.addFontFace(late);
+  EXPECT_EQ(manager.fontData(manager.findFont("Equal")).size(), bytes.size());
+}
+
 TEST(FontManagerTest, RegisteredFamilyAvailabilityNeverConsultsTheProvider) {
   Registry registry;
   FontManager manager(registry);

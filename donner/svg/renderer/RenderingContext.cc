@@ -63,7 +63,6 @@
 #include "donner/svg/graph/Reference.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/resources/FontManager.h"
-#include "donner/svg/text/TextEngine.h"
 #endif
 #include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
@@ -89,6 +88,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg::components {
 
@@ -3954,7 +3954,8 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler,
                                                  const std::function<bool()>& shouldCancel) {
   // After styles are computed, we can load fonts and other embedded resources.
-  registry_.ctx().get<components::ResourceManagerContext>().loadResources(warningSink);
+  registry_.ctx().get<components::ResourceManagerContext>().loadResources(
+      warningSink, TextEngine::fontSourceCheck(registry_));
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }

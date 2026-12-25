@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -77,6 +78,12 @@ public:
 
   /// Prepare text dependencies for the text root containing \p handle.
   void prepareForElement(EntityHandle handle, ParseWarningSink& warningSink);
+
+  /// The font check for \ref components::ResourceManagerContext::loadResources. It parses with the
+  /// `FontManager` of \p registry, which keeps the parsed font for text, and installs one if there
+  /// is none. The result must not outlive \p registry.
+  static std::function<FontSourceVerdict(const css::FontFaceSource&)> fontSourceCheck(
+      Registry& registry);
 
   /// Synchronize document `@font-face` declarations, load font resources, and ensure `FontManager`
   /// and `TextEngine` (with `FontMetricsProvider`) are installed on \p registry.

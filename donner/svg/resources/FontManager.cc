@@ -287,6 +287,9 @@ struct FontManager::FontBudgetState {
   size_t usedBytes = 0;
   size_t usedFonts = 0;
   size_t usedValidationWork = 0;
+  /// Validation work of \ref FontManager::checkSource. No check starts once this reaches
+  /// \ref maximumValidationWork.
+  size_t usedCheckWork = 0;
   size_t compressedFontDecompressionAttempts = 0;
   std::unordered_map<const std::vector<uint8_t>*, std::weak_ptr<const std::vector<uint8_t>>>
       validationRejectedSources;
@@ -912,11 +915,11 @@ FontManager::ResolutionCache& FontManager::resolutionCache() {
 }
 
 template <typename Admit>
-bool FontManager::admitReleasingIdleLentSets(Admit&& admit, bool* retainedBudgetExceeded) {
+bool FontManager::admitReleasingIdleFonts(Admit&& admit, bool* retainedBudgetExceeded) {
   bool refused = false;
   bool admitted = admit(&refused);
-  // Only a retained-budget refusal can be cured by releasing lent bytes.
-  if (!admitted && refused && releaseLentSets(0) != 0) {
+  // Only a retained-budget refusal can be cured by releasing idle fonts.
+  if (!admitted && refused && releaseLentSets(0) + releaseCheckedFonts() != 0) {
     refused = false;
     admitted = admit(&refused);
   }
@@ -943,9 +946,72 @@ bool FontManager::loadFaceData(Entity entity, const css::FontFace& face, bool le
   };
   if (lent) {
     bool budgetRefused = false;
-    return loadSources(&budgetRefused);
+    return loadSources(&budgetRefused) ||
+           (budgetRefused && releaseCheckedFonts() != 0 && loadSources(&budgetRefused));
   }
-  return admitReleasingIdleLentSets(loadSources);
+  return admitReleasingIdleFonts(loadSources);
+}
+
+FontSourceVerdict FontManager::checkSource(const css::FontFaceSource& source) {
+  if (source.kind != css::FontFaceSource::Kind::Data) {
+    return FontSourceVerdict::NotAFont;
+  }
+  const auto& data = std::get<std::shared_ptr<const std::vector<uint8_t>>>(source.payload);
+  if (!data) {
+    return FontSourceVerdict::NotAFont;
+  }
+  const FontDataTrust trust = source.trusted ? FontDataTrust::Trusted : FontDataTrust::Untrusted;
+  const std::shared_ptr<FontBudgetState> budgetState = budgetStateForWrite();
+  if (trust == FontDataTrust::Untrusted &&
+      budgetState->usedCheckWork >= budgetState->maximumValidationWork &&
+      IsCompressedOrCffFont(*data)) {
+    return FontSourceVerdict::Unknown;
+  }
+
+  // Validation work is never given back, so a font that no text uses must not spend the work of the
+  // fonts in use. A check that starts can use the whole limit, so a font that exceeds it is not
+  // usable at all.
+  const size_t usedValidationWork = std::exchange(budgetState->usedValidationWork, 0);
+  const Entity entity = registry_.create();
+  bool budgetRefused = false;
+  const bool loaded = admitReleasingIdleFonts(
+      [&](bool* refused) { return loadFontDataSharedIntoEntity(entity, data, trust, refused); },
+      &budgetRefused);
+  budgetState->usedCheckWork += std::exchange(budgetState->usedValidationWork, usedValidationWork);
+  if (!loaded) {
+    registry_.destroy(entity);
+    return budgetRefused ? FontSourceVerdict::Unknown : FontSourceVerdict::NotAFont;
+  }
+  checkedFonts_.insert_or_assign(data.get(), CheckedFont{data, entity});
+  return FontSourceVerdict::Font;
+}
+
+bool FontManager::takeCheckedFont(Entity entity,
+                                  const std::shared_ptr<const std::vector<uint8_t>>& data,
+                                  FontDataTrust trust) {
+  const auto found = checkedFonts_.find(data.get());
+  if (found == checkedFonts_.end()) {
+    return false;
+  }
+  const CheckedFont checked = found->second;
+  checkedFonts_.erase(found);
+  // The budget charge moves along with the font.
+  LoadedFontComponent font = std::move(registry_.get<LoadedFontComponent>(checked.entity));
+  registry_.destroy(checked.entity);
+  if (checked.data.lock() != data || font.trust != trust) {
+    return false;
+  }
+  registry_.emplace_or_replace<LoadedFontComponent>(entity, std::move(font));
+  return true;
+}
+
+size_t FontManager::releaseCheckedFonts() {
+  const size_t released = checkedFonts_.size();
+  for (const auto& [data, checked] : checkedFonts_) {
+    registry_.destroy(checked.entity);
+  }
+  checkedFonts_.clear();
+  return released;
 }
 
 std::string_view FontManager::resolveGenericFamily(std::string_view family) const {
@@ -1193,7 +1259,7 @@ bool FontManager::catalogFaceFitsConsumer(const ProviderLookup& lookup) {
         current->usedFonts >= current->maximumFonts;
     return !*retainedBudgetExceeded;
   };
-  if (!admitReleasingIdleLentSets(fits)) {
+  if (!admitReleasingIdleFonts(fits)) {
     rememberProviderDependency(lookup, FontFaceLoadState::WaitingForAdmission,
                                FontFaceWaitReason::RetainedBudget);
     return false;
@@ -1229,7 +1295,7 @@ FontHandle FontManager::loadProviderFont(const ProviderLookup& lookup,
   bool retainedBudgetExceeded = false;
   const Entity entity = registry_.create();
   if (providerBytesMatch(lookup, data) &&
-      admitReleasingIdleLentSets(
+      admitReleasingIdleFonts(
           [&](bool* refused) {
             return loadFontDataIntoEntity(entity, data, FontDataTrust::Trusted,
                                           lookup.isCatalog() ? &lookup.availability : nullptr,
@@ -1327,7 +1393,7 @@ FontHandle FontManager::loadFontData(std::span<const uint8_t> data, FontDataTrus
 FontHandle FontManager::loadFontData(std::span<const uint8_t> data, FontDataTrust trust,
                                      const FontDataRenderingOptions& rendering) {
   const Entity entity = registry_.create();
-  if (!admitReleasingIdleLentSets([&](bool* retainedBudgetExceeded) {
+  if (!admitReleasingIdleFonts([&](bool* retainedBudgetExceeded) {
         return loadFontDataIntoEntity(entity, data, trust, nullptr, retainedBudgetExceeded);
       })) {
     registry_.destroy(entity);
@@ -1354,6 +1420,9 @@ bool FontManager::loadFontDataSharedIntoEntity(
     bool* retainedBudgetExceeded) {
   if (!data || data->size() < 4) {
     return false;
+  }
+  if (takeCheckedFont(entity, data, trust)) {
+    return true;
   }
 
   const uint32_t magic = readBE32(data->data());
@@ -1652,7 +1721,7 @@ FontHandle FontManager::fallbackFont() {
   }
 
   const Entity entity = registry_.create();
-  if (!admitReleasingIdleLentSets([&](bool* retainedBudgetExceeded) {
+  if (!admitReleasingIdleFonts([&](bool* retainedBudgetExceeded) {
         return setRawFontData(
             entity, std::vector<uint8_t>(fallback.bytes().begin(), fallback.bytes().end()),
             FontDataTrust::Trusted, nullptr, retainedBudgetExceeded);

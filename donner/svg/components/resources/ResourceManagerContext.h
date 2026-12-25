@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -20,10 +21,15 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/core/ProcessingMode.h"
+#include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
 
 namespace donner::svg::components {
+
+/// Decides whether a `src` entry that holds bytes is a font. The caller of the resource manager
+/// supplies it, so that loading resources does not depend on the text code.
+using FontSourceCheck = std::function<FontSourceVerdict(const css::FontFaceSource&)>;
 
 /**
  * Resource manager, which handles loading resources from URLs and caching results.
@@ -59,22 +65,27 @@ public:
    * Load resources such as images. Note that this doesn't issue network calls directly, but relies
    * on the user's application to handle callbacks for loading URLs and returning their contents.
    *
+   * The `src` entries of an `@font-face` rule are loaded in order, up to the first one that is a
+   * font.
+   *
    * @param warningSink Sink to collect warnings.
+   * @param checkFont Decides whether a loaded `src` entry is a font.
    */
-  void loadResources(ParseWarningSink& warningSink);
+  void loadResources(ParseWarningSink& warningSink, const FontSourceCheck& checkFont);
 
   /**
    * Load what a query that depends on fonts needs, without calling the application while this
    * thread holds write access to a document in \ref ThreadingMode::ConcurrentDom.
    *
    * Without that access this is \ref loadResources. With it, only fonts are loaded. Images stay
-   * pending until the document is prepared for rendering, also images in data URLs. If the
-   * application would have to fetch a font, nothing is loaded.
+   * pending until the document is prepared for rendering, also images in data URLs. Loading stops
+   * at the first font that the application would have to fetch.
    *
    * @param warningSink Sink to collect warnings.
+   * @param checkFont Decides whether a loaded `src` entry is a font.
    * @return False if a font stays pending because the application would have to fetch it.
    */
-  bool loadResourcesForFontQuery(ParseWarningSink& warningSink);
+  bool loadResourcesForFontQuery(ParseWarningSink& warningSink, const FontSourceCheck& checkFont);
 
   /**
    * Set the user-supplied \ref ResourceLoaderInterface which handles loading URLs and returning
@@ -294,8 +305,18 @@ private:
   std::vector<bool> fontFaceQueued_;
 
   void queueFontFace(std::size_t index);
-  /// Load the queued font faces through \p loader and empty the queue.
-  void loadPendingFontFaces(ResourceLoaderInterface& loader, ParseWarningSink& warningSink);
+  /**
+   * Load the queued font faces and empty the queue.
+   *
+   * @param loader Loader for external fonts.
+   * @param onlyFetched If true, stop at the first external font that is not in
+   *   \ref externalFetchCache_ and keep the queue.
+   * @param checkFont Decides whether a loaded `src` entry is a font.
+   * @param warningSink Sink to collect warnings.
+   * @return False if it stopped at an external font.
+   */
+  bool loadPendingFontFaces(ResourceLoaderInterface& loader, bool onlyFetched,
+                            const FontSourceCheck& checkFont, ParseWarningSink& warningSink);
 
   struct StylesheetFontFaceRegistration {
     const css::FontFace* data = nullptr;

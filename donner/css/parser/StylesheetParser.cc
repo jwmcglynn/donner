@@ -262,11 +262,20 @@ bool ChargeDeclarations(Stylesheet::SecurityStats& stylesheetStats,
   return true;
 }
 
+/// Remove the white space in front of the first component that is not white space.
+std::span<const ComponentValue> SkipLeadingSpace(std::span<const ComponentValue> values) {
+  while (!values.empty() && values.front().isToken<Token::Whitespace>()) {
+    values = values.subspan(1);
+  }
+  return values;
+}
+
 std::optional<RcString> FirstFunctionString(const Function& function) {
-  if (function.values.empty()) {
+  const std::span<const ComponentValue> values = SkipLeadingSpace(function.values);
+  if (values.empty()) {
     return std::nullopt;
   }
-  const Token* token = std::get_if<Token>(&function.values.front().value);
+  const Token* token = std::get_if<Token>(&values.front().value);
   if (!token) {
     return std::nullopt;
   }
@@ -341,7 +350,8 @@ void AppendFontFaceSources(std::span<const ComponentValue> values, FontFace& fon
     if (!atEnd && (!token || !token->is<Token::Comma>())) {
       continue;
     }
-    if (auto source = ParseFontFaceSourceItem(values.subspan(itemStart, i - itemStart))) {
+    if (auto source =
+            ParseFontFaceSourceItem(SkipLeadingSpace(values.subspan(itemStart, i - itemStart)))) {
       fontFace.sources.push_back(std::move(*source));
     }
     itemStart = i + 1;
