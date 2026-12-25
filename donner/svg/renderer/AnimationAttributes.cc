@@ -474,10 +474,10 @@ UTILS_NOINLINE bool ApplyFilterList(Registry& registry, Entity entity, std::stri
   return true;
 }
 
-/// Parse an animated attribute of one or two numbers, which must not be negative.
+/// Parse an animated attribute of one or two finite numbers.
 std::optional<Vector2d> AnimationNumberPair(std::string_view value) {
   const std::optional<Vector2d> pair = ParseFilterNumberPair(value);
-  if (!pair || !std::isfinite(pair->x) || !std::isfinite(pair->y) || pair->x < 0 || pair->y < 0) {
+  if (!pair || !std::isfinite(pair->x) || !std::isfinite(pair->y)) {
     return std::nullopt;
   }
   return pair;

@@ -516,5 +516,45 @@ TEST(RendererAnimationFilter, CommaSeparatedNumberPairLastValueAndSetMatchAuthor
   }
 }
 
+TEST(RendererAnimationFilter, NegativeFilterNumberPairsMatchAuthored) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  struct Case {
+    const char* name;
+    const char* base;
+    const char* attribute;
+    const char* targetValue;
+    const char* expected;
+  };
+  for (const auto& item : {
+           Case{"blur_neg", "<feGaussianBlur id='p' stdDeviation='2'/>", "stdDeviation", "-1",
+                "<feGaussianBlur stdDeviation='-1'/>"},
+           Case{"blur_mixed_neg", "<feGaussianBlur id='p' stdDeviation='2'/>", "stdDeviation",
+                "1 -1", "<feGaussianBlur stdDeviation='1 -1'/>"},
+           Case{"shadow_mixed_neg", "<feDropShadow id='p' dx='1' dy='1' stdDeviation='2'/>",
+                "stdDeviation", "1 -1", "<feDropShadow dx='1' dy='1' stdDeviation='1 -1'/>"},
+           Case{"morph_neg", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius", "-1",
+                "<feMorphology operator='dilate' radius='-1'/>"},
+           Case{"morph_mixed_neg", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius",
+                "1 -1", "<feMorphology operator='dilate' radius='1 -1'/>"},
+           Case{"turb_neg", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency", "-.1",
+                "<feTurbulence baseFrequency='-.1'/>"},
+           Case{"turb_mixed_neg", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency",
+                ".05 -.1", "<feTurbulence baseFrequency='.05 -.1'/>"},
+       }) {
+    SCOPED_TRACE(item.name);
+    auto expectedDoc = FilterDocument(item.expected);
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(expectedDoc);
+
+    auto setDoc =
+        FilterDocument(item.base, std::string("<set href='#p' attributeName='") + item.attribute +
+                                      "' to='" + item.targetValue + "'/>");
+    setDoc.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(setDoc), expected,
+                                         item.name, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
