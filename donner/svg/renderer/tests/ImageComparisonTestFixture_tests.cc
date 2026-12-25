@@ -675,7 +675,7 @@ TEST(ImageComparisonTestFixtureFilenameTest,
   const std::string overByOne = std::string(237, 'a') + ".png";
   const std::string truncated = EscapeArtifactFilename(overByOne);
   EXPECT_EQ(truncated.size(), 240u);
-  EXPECT_TRUE(truncated.ends_with(".png"));
+  EXPECT_THAT(truncated, testing::EndsWith(".png"));
   EXPECT_EQ(truncated, EscapeArtifactFilename(overByOne));
 
   const std::string sharedTail = std::string(250, 'x') + ".png";
@@ -683,8 +683,8 @@ TEST(ImageComparisonTestFixtureFilenameTest,
   const std::string second = EscapeArtifactFilename("b" + sharedTail);
   EXPECT_EQ(first.size(), 240u);
   EXPECT_EQ(second.size(), 240u);
-  EXPECT_TRUE(first.ends_with(".png"));
-  EXPECT_TRUE(second.ends_with(".png"));
+  EXPECT_THAT(first, testing::EndsWith(".png"));
+  EXPECT_THAT(second, testing::EndsWith(".png"));
   EXPECT_NE(first, second);
 
   const std::string firstDisallowed = EscapeArtifactFilename(":" + sharedTail);

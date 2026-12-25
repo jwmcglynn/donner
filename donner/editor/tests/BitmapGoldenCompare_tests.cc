@@ -3,6 +3,7 @@
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
@@ -90,7 +91,7 @@ TEST(BitmapGoldenCompareTest, FlattenSanitizesDisallowedArtifactCharactersAndCap
   const std::string overByOne = std::string(125, 'a') + ".png";
   const std::string truncated = detail::Flatten(overByOne);
   EXPECT_EQ(truncated.size(), 128u);
-  EXPECT_TRUE(truncated.ends_with(".png"));
+  EXPECT_THAT(truncated, testing::EndsWith(".png"));
   EXPECT_EQ(truncated, detail::Flatten(overByOne));
 
   const std::string sharedTail = std::string(140, 'x') + ".png";
@@ -98,8 +99,8 @@ TEST(BitmapGoldenCompareTest, FlattenSanitizesDisallowedArtifactCharactersAndCap
   const std::string second = detail::Flatten("b" + sharedTail);
   EXPECT_EQ(first.size(), 128u);
   EXPECT_EQ(second.size(), 128u);
-  EXPECT_TRUE(first.ends_with(".png"));
-  EXPECT_TRUE(second.ends_with(".png"));
+  EXPECT_THAT(first, testing::EndsWith(".png"));
+  EXPECT_THAT(second, testing::EndsWith(".png"));
   EXPECT_NE(first, second);
 }
 
