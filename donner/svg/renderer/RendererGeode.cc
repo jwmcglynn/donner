@@ -519,17 +519,18 @@ inline Lengthd coerceGradientLength(Lengthd value, bool numbersArePercent) {
 
 /// Resolve a `(x, y)` pair of gradient coordinates against the reference
 /// bounds (unit box for objectBoundingBox, viewBox for userSpaceOnUse).
-Vector2d resolveGradientCoords(Lengthd x, Lengthd y, const Box2d& bounds, bool numbersArePercent) {
-  return Vector2d(coerceGradientLength(x, numbersArePercent)
-                      .toPixels(bounds, FontMetrics(), Lengthd::Extent::X),
-                  coerceGradientLength(y, numbersArePercent)
-                      .toPixels(bounds, FontMetrics(), Lengthd::Extent::Y));
+Vector2d resolveGradientCoords(Lengthd x, Lengthd y, const Box2d& bounds, bool numbersArePercent,
+                               const FontMetrics& fontMetrics) {
+  return Vector2d(
+      coerceGradientLength(x, numbersArePercent).toPixels(bounds, fontMetrics, Lengthd::Extent::X),
+      coerceGradientLength(y, numbersArePercent).toPixels(bounds, fontMetrics, Lengthd::Extent::Y));
 }
 
 /// Resolve a single gradient coordinate (used for the radial `r` and `fr`
 /// attributes, which are isotropic and don't carry an X/Y axis hint).
-inline double resolveGradientCoord(Lengthd value, const Box2d& bounds, bool numbersArePercent) {
-  return coerceGradientLength(value, numbersArePercent).toPixels(bounds, FontMetrics());
+inline double resolveGradientCoord(Lengthd value, const Box2d& bounds, bool numbersArePercent,
+                                   const FontMetrics& fontMetrics) {
+  return coerceGradientLength(value, numbersArePercent).toPixels(bounds, fontMetrics);
 }
 
 /// Whether a radial gradient's start and end circles count as identical, the one case in which a
@@ -564,13 +565,13 @@ bool IsFiniteGradientTransform(const Transform2d& destFromSource) {
 /// Mirrors the logic in the software renderer.
 std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
-    const Box2d& viewBox) {
+    const Box2d& viewBox, const FontMetrics& fontMetrics) {
   if (maybeTransformComponent == nullptr) {
     return Transform2d();
   }
   const Vector2d origin = maybeTransformComponent->transformOrigin;
   const std::optional<Transform2d> maybeParentFromEntity =
-      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, FontMetrics());
+      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, fontMetrics);
   if (!maybeParentFromEntity.has_value()) {
     return std::nullopt;
   }
@@ -597,10 +598,11 @@ struct ResolvedGradientFrame {
 
 std::optional<Transform2d> resolveGradientPathTransform(
     const EntityHandle handle, bool objectBoundingBox, const Box2d& referenceBounds,
-    const Box2d& viewBox, const std::optional<components::PaintContextRemap>& contextRemap) {
+    const Box2d& viewBox, const std::optional<components::PaintContextRemap>& contextRemap,
+    const FontMetrics& fontMetrics) {
   const Box2d gradientBounds = objectBoundingBox ? kUnitPathBounds : viewBox;
   const std::optional<Transform2d> maybeGradientFrameFromGradient = resolveGradientTransform(
-      handle.try_get<components::ComputedLocalTransformComponent>(), gradientBounds);
+      handle.try_get<components::ComputedLocalTransformComponent>(), gradientBounds, fontMetrics);
   if (!maybeGradientFrameFromGradient.has_value()) {
     return std::nullopt;
   }
@@ -661,8 +663,9 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   //                    = Scale(size) · Translate(topLeft) · gradientTransform
   // (post-multiply because the gradientTransform is applied first in the
   // gradient's own local frame.)
-  const std::optional<Transform2d> maybePathFromGradient = resolveGradientPathTransform(
-      handle, objectBoundingBox, referenceBounds, viewBox, contextRemap);
+  const std::optional<Transform2d> maybePathFromGradient =
+      resolveGradientPathTransform(handle, objectBoundingBox, referenceBounds, viewBox,
+                                   contextRemap, computedGradient.fontMetrics);
   if (!maybePathFromGradient.has_value()) {
     return std::nullopt;
   }
@@ -830,9 +833,11 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   }
 
   const Vector2d startGrad =
-      resolveGradientCoords(linear->x1, linear->y1, frame->coordBounds, frame->numbersArePercent);
+      resolveGradientCoords(linear->x1, linear->y1, frame->coordBounds, frame->numbersArePercent,
+                            computedGradient->fontMetrics);
   const Vector2d endGrad =
-      resolveGradientCoords(linear->x2, linear->y2, frame->coordBounds, frame->numbersArePercent);
+      resolveGradientCoords(linear->x2, linear->y2, frame->coordBounds, frame->numbersArePercent,
+                            computedGradient->fontMetrics);
 
   if (computedGradient->stops.empty() || !charge.admit(computedGradient->stops.size())) {
     return std::nullopt;
@@ -953,10 +958,10 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
     return ResolvedRadialGradient{};
   }
 
-  const double radius =
-      resolveGradientCoord(radial->r, frame->coordBounds, frame->numbersArePercent);
-  const double focalRadius =
-      resolveGradientCoord(radial->fr, frame->coordBounds, frame->numbersArePercent);
+  const double radius = resolveGradientCoord(
+      radial->r, frame->coordBounds, frame->numbersArePercent, computedGradient->fontMetrics);
+  const double focalRadius = resolveGradientCoord(
+      radial->fr, frame->coordBounds, frame->numbersArePercent, computedGradient->fontMetrics);
   if (!AdmitRadialGradient(radius, focalRadius, computedGradient->stops.size(), charge)) {
     return ResolvedRadialGradient{};
   }
@@ -969,13 +974,14 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   }
 
   const Vector2d center =
-      resolveGradientCoords(radial->cx, radial->cy, frame->coordBounds, frame->numbersArePercent);
+      resolveGradientCoords(radial->cx, radial->cy, frame->coordBounds, frame->numbersArePercent,
+                            computedGradient->fontMetrics);
   // SVG 2: if `fx` / `fy` aren't specified, they coincide with `cx` / `cy`.
   // Resolved on the spot - keeps the geometry resolution local to the
   // shader's coordinate system.
-  const Vector2d focalCenter =
-      resolveGradientCoords(radial->fx.value_or(radial->cx), radial->fy.value_or(radial->cy),
-                            frame->coordBounds, frame->numbersArePercent);
+  const Vector2d focalCenter = resolveGradientCoords(
+      radial->fx.value_or(radial->cx), radial->fy.value_or(radial->cy), frame->coordBounds,
+      frame->numbersArePercent, computedGradient->fontMetrics);
 
   // A start circle that contains the end circle still paints the whole plane: the circles are
   // nested, so the radial `t` solve in the gradient shaders finds exactly one root with a

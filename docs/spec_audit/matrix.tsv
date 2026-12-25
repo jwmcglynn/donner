@@ -2926,8 +2926,8 @@ css_syntax_values	feat:css-values-4/unit-in	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-pt	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-pc	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-px	conformant	-	-	yes
-css_syntax_values	feat:css-values-4/unit-em	partial	medium	M	yes
-css_syntax_values	feat:css-values-4/unit-rem	partial	medium	M	yes
+css_syntax_values	feat:css-values-4/unit-em	conformant	-	-	yes
+css_syntax_values	feat:css-values-4/unit-rem	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-ex	partial	low	S	yes
 css_syntax_values	feat:css-values-4/unit-ch	partial	low	S	yes
 css_syntax_values	feat:css-values-4/unit-rex	partial	low	S	yes

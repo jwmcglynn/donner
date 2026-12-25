@@ -207,7 +207,8 @@ struct FilterConversionContext {
     return deviceFromFilter.transformVector(userOffset);
   }
 
-  double resolvePrimitivePosition(const Lengthd& length, Lengthd::Extent extent) const {
+  double resolvePrimitivePosition(const Lengthd& length, Lengthd::Extent extent,
+                                  const FontMetrics& fontMetrics) const {
     const double boundingBoxOrigin = extent == Lengthd::Extent::X ? boundingBoxX : boundingBoxY;
     const double boundingBoxDimension =
         extent == Lengthd::Extent::X ? boundingBoxWidth : boundingBoxHeight;
@@ -222,10 +223,11 @@ struct FilterConversionContext {
                                                                 : primitiveUnitsBounds.height());
       return referenceOrigin + referenceSize * length.value / 100.0;
     }
-    return length.toPixels(primitiveUnitsBounds, FontMetrics(), extent);
+    return length.toPixels(primitiveUnitsBounds, fontMetrics, extent);
   }
 
-  double resolvePrimitiveSize(const Lengthd& length, Lengthd::Extent extent) const {
+  double resolvePrimitiveSize(const Lengthd& length, Lengthd::Extent extent,
+                              const FontMetrics& fontMetrics) const {
     const double boundingBoxDimension =
         extent == Lengthd::Extent::X ? boundingBoxWidth : boundingBoxHeight;
     if (usesObjectBoundingBox && length.unit == Lengthd::Unit::None) {
@@ -238,7 +240,7 @@ struct FilterConversionContext {
                                                                 : primitiveUnitsBounds.height());
       return referenceSize * length.value / 100.0;
     }
-    return length.toPixels(primitiveUnitsBounds, FontMetrics(), extent);
+    return length.toPixels(primitiveUnitsBounds, fontMetrics, extent);
   }
 
   tiny_skia::filter::LightSourceParams convertLightSource(const fp::LightSource& light) const {
@@ -801,18 +803,20 @@ void PopulateSubregion(const components::FilterNode& node, const FilterConversio
   }
 
   const Box2d defaultSubregionUser = context.filterRegion.value_or(context.primitiveUnitsBounds);
-  const double userX = node.x.has_value()
-                           ? context.resolvePrimitivePosition(*node.x, Lengthd::Extent::X)
-                           : defaultSubregionUser.topLeft.x;
-  const double userY = node.y.has_value()
-                           ? context.resolvePrimitivePosition(*node.y, Lengthd::Extent::Y)
-                           : defaultSubregionUser.topLeft.y;
-  const double userWidth = node.width.has_value()
-                               ? context.resolvePrimitiveSize(*node.width, Lengthd::Extent::X)
-                               : defaultSubregionUser.width();
-  const double userHeight = node.height.has_value()
-                                ? context.resolvePrimitiveSize(*node.height, Lengthd::Extent::Y)
-                                : defaultSubregionUser.height();
+  const double userX = node.x.has_value() ? context.resolvePrimitivePosition(
+                                                *node.x, Lengthd::Extent::X, node.fontMetrics)
+                                          : defaultSubregionUser.topLeft.x;
+  const double userY = node.y.has_value() ? context.resolvePrimitivePosition(
+                                                *node.y, Lengthd::Extent::Y, node.fontMetrics)
+                                          : defaultSubregionUser.topLeft.y;
+  const double userWidth =
+      node.width.has_value()
+          ? context.resolvePrimitiveSize(*node.width, Lengthd::Extent::X, node.fontMetrics)
+          : defaultSubregionUser.width();
+  const double userHeight =
+      node.height.has_value()
+          ? context.resolvePrimitiveSize(*node.height, Lengthd::Extent::Y, node.fontMetrics)
+          : defaultSubregionUser.height();
 
   const Box2d pixelRegion =
       context.deviceFromFilter.transformBox(Box2d::FromXYWH(userX, userY, userWidth, userHeight));

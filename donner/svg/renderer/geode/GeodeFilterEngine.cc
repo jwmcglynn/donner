@@ -2861,20 +2861,20 @@ FilterTexture FilterNodeExecution::apply(const fp::Image& primitive) {
   const bool isOBB = coordinates.isObjectBoundingBox;
   const double bboxW = coordinates.boundingBoxWidth;
   const double bboxH = coordinates.boundingBoxHeight;
-  const double x =
-      node.x ? coordinates.resolvePrimitivePosition(*node.x, Lengthd::Extent::X,
-                                                    isOBB ? coordinates.boundingBoxX : 0.0, bboxW)
-             : coordinates.filterRegion.topLeft.x;
-  const double y =
-      node.y ? coordinates.resolvePrimitivePosition(*node.y, Lengthd::Extent::Y,
-                                                    isOBB ? coordinates.boundingBoxY : 0.0, bboxH)
-             : coordinates.filterRegion.topLeft.y;
-  const double width =
-      node.width ? coordinates.resolvePrimitiveSize(*node.width, Lengthd::Extent::X, bboxW)
-                 : coordinates.filterRegion.width();
-  const double height =
-      node.height ? coordinates.resolvePrimitiveSize(*node.height, Lengthd::Extent::Y, bboxH)
-                  : coordinates.filterRegion.height();
+  const double x = node.x ? coordinates.resolvePrimitivePosition(
+                                *node.x, Lengthd::Extent::X, isOBB ? coordinates.boundingBoxX : 0.0,
+                                bboxW, node.fontMetrics)
+                          : coordinates.filterRegion.topLeft.x;
+  const double y = node.y ? coordinates.resolvePrimitivePosition(
+                                *node.y, Lengthd::Extent::Y, isOBB ? coordinates.boundingBoxY : 0.0,
+                                bboxH, node.fontMetrics)
+                          : coordinates.filterRegion.topLeft.y;
+  const double width = node.width ? coordinates.resolvePrimitiveSize(
+                                        *node.width, Lengthd::Extent::X, bboxW, node.fontMetrics)
+                                  : coordinates.filterRegion.width();
+  const double height = node.height ? coordinates.resolvePrimitiveSize(
+                                          *node.height, Lengthd::Extent::Y, bboxH, node.fontMetrics)
+                                    : coordinates.filterRegion.height();
   outputLinear = false;
   return engine.applyImage(arena, primitive, input.width(), input.height(), execution.graph, node,
                            coordinates.deviceFromFilter, Box2d::FromXYWH(x, y, width, height),

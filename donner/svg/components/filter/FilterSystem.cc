@@ -994,6 +994,9 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
       RejectFilterOverLimit(handle, *limitExceeded, warningSink);
       return;
     }
+    for (std::size_t i = previousNodeCount; i < filterGraph.nodes.size(); ++i) {
+      filterGraph.nodes[i].primitiveEntity = cur;
+    }
     AttachAnimatedRegion(registry, cur, filterGraph, previousNodeCount);
   }
 
