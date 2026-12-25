@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -57,6 +58,9 @@ public:
     std::vector<Entity> cacheInvalidatedElements;
     /// Newly pasted elements to select after a DOM-first `PasteShapes` command.
     std::vector<svg::SVGElement> pastedElements;
+    /// Why a `PasteShapes` command was refused; empty when none was. Set even when the flush
+    /// applied nothing.
+    std::string pasteError;
     std::vector<xml::XMLSourceDelta> sourceDeltas;
   };
 

@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "donner/css/Token.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGAnimationQuery.h"
@@ -664,6 +666,21 @@ std::string rewriteAnimationTimingReferences(std::string_view value,
   return applyCssTextReplacements(value, replacements);
 }
 
+std::string rewriteAnimatedHrefReferences(const xml::XMLQualifiedNameRef& attrName,
+                                          std::string_view value,
+                                          const VectorMap<std::string, std::string>& renames) {
+  std::vector<CssTextReplacement> replacements;
+  VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
+    if (const auto rename = renames.find(reference.id); rename != renames.end()) {
+      replacements.push_back({.start = reference.start,
+                              .end = reference.end,
+                              .bytes = AnimatedHrefForId(attrName, rename->second)});
+    }
+    return true;
+  });
+  return applyCssTextReplacements(value, replacements);
+}
+
 bool isHrefAttribute(const xml::XMLQualifiedNameRef& attrName) {
   return attrName.name == "href" &&
          (attrName.namespacePrefix.empty() || attrName.namespacePrefix == "xlink");
@@ -685,6 +702,11 @@ void collectAttributeReferences(const xml::XMLNode& node, const xml::XMLQualifie
     for (const std::string& id : svg::AnimationTimingSourceIds(value)) {
       referencedIds.insert(id);
     }
+  } else if (IsAnimatedHrefAttribute(node, attrName)) {
+    VisitAnimatedHrefReferences(attrName, value, [&](const AnimatedHrefReference& reference) {
+      referencedIds.insert(std::string(reference.id));
+      return true;
+    });
   } else {
     scanCssUrlReferences(value, referencedIds);
   }
@@ -725,7 +747,8 @@ void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
       if (!sv.empty()) {
         definedIds.emplace_back(sv);
       }
-    } else {
+    } else if (!IsAnimatedHrefAttribute(node, attrName)) {
+      // An animation may name a missing element; its other values still apply.
       collectAttributeReferences(node, attrName, sv, referencedIds);
     }
   }
@@ -748,6 +771,25 @@ void collectFragmentIdsAndRefs(const xml::XMLNode& node, std::vector<std::string
     } else if (child->type() == xml::XMLNode::Type::Element) {
       collectFragmentIdsAndRefs(*child, definedIds, referencedIds);
     }
+  }
+}
+
+/// Add the ids that animations of `href` in the subtree of \p node name to \p ids.
+void collectAnimatedHrefIds(const xml::XMLNode& node, std::unordered_set<std::string>& ids) {
+  if (node.type() != xml::XMLNode::Type::Element) {
+    return;
+  }
+  for (const xml::XMLQualifiedNameRef& attrName : node.attributes()) {
+    const std::optional<RcString> value = node.getAttribute(attrName);
+    if (value.has_value() && IsAnimatedHrefAttribute(node, attrName)) {
+      VisitAnimatedHrefTargets(attrName, *value, [&ids](const AnimatedHrefReference& reference) {
+        ids.insert(std::string(reference.id));
+        return true;
+      });
+    }
+  }
+  for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
+    collectAnimatedHrefIds(*child, ids);
   }
 }
 
@@ -781,6 +823,8 @@ void copyElementAttributesWithRenames(const xml::XMLNode& srcNode, xml::XMLNode&
     if (const std::optional<RcString> value = srcNode.getAttribute(attrName)) {
       if (isAnimationTimingAttribute(attrName) && isAnimationElement(srcNode)) {
         cloned.setAttribute(attrName, rewriteAnimationTimingReferences(*value, renames));
+      } else if (IsAnimatedHrefAttribute(srcNode, attrName)) {
+        cloned.setAttribute(attrName, rewriteAnimatedHrefReferences(attrName, *value, renames));
       } else {
         copySingleAttributeWithRenames(cloned, attrName, *value, renames);
       }
@@ -1570,6 +1614,23 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
   return payload;
 }
 
+namespace {
+
+/// \p id for a message: at most about 100 bytes, cut between UTF-8 characters.
+std::string ShortenedId(std::string_view id) {
+  constexpr std::size_t kMaxBytes = 100;
+  if (id.size() <= kMaxBytes) {
+    return std::string(id);
+  }
+  std::size_t end = kMaxBytes;
+  while (end > 0 && (static_cast<unsigned char>(id[end]) & 0xC0) == 0x80) {
+    --end;
+  }
+  return std::string(id.substr(0, end)) + "...";
+}
+
+}  // namespace
+
 PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPayload& payload,
                               PastePlacement placement,
                               const std::optional<svg::SVGElement>& selectedGroup) {
@@ -1609,14 +1670,17 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   // Reject unrepairable dangling references without mutating the destination document.
   if (const std::optional<std::string> missingRef =
           findMissingReference(referencedIds, fragmentIdSet, existingIds)) {
-    result.error = "Paste failed: clipboard references missing element '#" + *missingRef + "'.";
+    result.error =
+        "Paste failed: clipboard references missing element '#" + ShortenedId(*missingRef) + "'.";
     return result;
   }
 
   // Rename colliding fragment ids deterministically, skipping ids that a reference or selector
   // already names so a pasted element never captures a dangling reference. A scan that stops at
   // its limits only reserves what it saw; Paste keeps working on very large documents.
-  const ReferencedIds reserved = CollectReferencedIds(document);
+  ReferencedIds reserved = CollectReferencedIds(document);
+  // An animation in the fragment may name a missing element, which no pasted element may become.
+  collectAnimatedHrefIds(fragment->rootNode, reserved.ids);
   IdSet taken = existingIds;
   const VectorMap<std::string, std::string> renames =
       buildPasteIdRenames(fragmentIds, existingIds, taken, kPastedIdSuffix, &reserved);

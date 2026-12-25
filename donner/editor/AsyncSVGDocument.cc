@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <iostream>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
@@ -394,7 +393,9 @@ bool AsyncSVGDocument::flushFrame() {
   }
 
   if (!lastFlushResult_.appliedCommands) {
+    std::string pasteError = std::move(lastFlushResult_.pasteError);
     lastFlushResult_ = {};
+    lastFlushResult_.pasteError = std::move(pasteError);
     return false;
   }
   if (!lastFlushResult_.onlyTransformCommands) {
@@ -711,7 +712,7 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
   PasteShapesResult pasteResult =
       pasteShapes(*document_, command.pastePayload, placement, command.parentElement);
   if (!pasteResult.ok) {
-    std::cerr << pasteResult.error << '\n';
+    lastFlushResult_.pasteError = std::move(pasteResult.error);
     return;
   }
   recordAppliedCommand(command);

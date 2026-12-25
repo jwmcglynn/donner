@@ -1966,6 +1966,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     includeWake(0.0f);
   }
   includeWake(nextSessionRecordingWake());
+  includeWake(nextPasteErrorWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
   includeWake(nextAnimationPreviewWakeSeconds());
@@ -3535,6 +3536,45 @@ void EditorShell::renderSessionRecordingNotice() {
     }
     ImGui::EndPopup();
   }
+}
+
+std::optional<float> EditorShell::nextPasteErrorWake() const {
+  if (app_.pasteError().empty()) {
+    return std::nullopt;
+  }
+  // The message waits while another popup is open, and is drawn from its second frame on.
+  const bool canOpen = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+  return canOpen || pasteErrorAppearing_ ? std::optional(0.0f) : std::nullopt;
+}
+
+void EditorShell::renderPasteError() {
+  constexpr const char* kPasteErrorPopup = "Paste Failed";
+  constexpr float kPasteErrorTextWidth = 360.0f;
+  // Opening a popup closes the one that is open, so wait for other dialogs.
+  if (!app_.pasteError().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    ImGui::OpenPopup(kPasteErrorPopup);
+  }
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImGui::GetMainViewport()->WorkSize);
+  pasteErrorAppearing_ = false;
+  if (!ImGui::BeginPopupModal(kPasteErrorPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    return;
+  }
+  pasteErrorAppearing_ = ImGui::IsWindowAppearing();
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kPasteErrorTextWidth);
+  ImGui::TextUnformatted(app_.pasteError().c_str());
+  if (app_.canUndo()) {
+    ImGui::TextUnformatted(
+        "If you cut these shapes from this document, Undo can bring them back, after any later "
+        "edits.");
+  }
+  ImGui::PopTextWrapPos();
+  const bool confirmed = ImGui::Button("OK");
+  ImGui::SetItemDefaultFocus();
+  if (confirmed || app_.pasteError().empty()) {
+    app_.clearPasteError();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
 }
 
 void EditorShell::queueNativeSaveSelection(std::string path) {
@@ -11914,6 +11954,7 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
       [this](std::string_view path, std::string* error) { return tryOpenPath(path, error); },
       [this](std::string_view path, std::string* error) { return trySaveDialogPath(path, error); });
   renderSessionRecordingNotice();
+  renderPasteError();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {

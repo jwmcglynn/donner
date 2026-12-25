@@ -562,6 +562,10 @@ private:
   [[nodiscard]] bool sessionUiCaptureDue() const;
   void captureCanvasControls(unsigned firstIndex);
   void renderSessionRecordingNotice();
+  /// Shows why a paste was refused until the user confirms the message. Waits for other popups.
+  void renderPasteError();
+  /// Asks for a frame at once when the message for a refused paste can be shown but is not yet.
+  [[nodiscard]] std::optional<float> nextPasteErrorWake() const;
   void renderSessionRecordingToolbar(float menuBottom);
   void renderSessionRecordingControls();
   void advanceSessionCountdown();
@@ -1603,6 +1607,8 @@ private:
   std::optional<SessionSvgRecording::Pointer> installedSessionCursor();
   std::string sessionRecordingPath_;
   std::string sessionRecordingNotice_;
+  /// True in the first frame of the paste message, which ImGui uses only to measure it.
+  bool pasteErrorAppearing_ = false;
   /// Chosen native save path awaiting a render/font readiness retry.
   std::optional<std::string> pendingNativeSavePath_;
   /// The document selected in the native panel; a later document must not inherit its path.

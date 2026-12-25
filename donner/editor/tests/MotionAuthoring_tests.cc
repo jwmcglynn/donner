@@ -3,20 +3,22 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <map>
 #include <optional>
 #include <string_view>
 #include <vector>
 
 #include "donner/editor/EditorApp.h"
-#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/graph/Reference.h"
 
 namespace donner::editor {
 namespace {
 
 using testing::ElementsAre;
+using testing::Eq;
 using testing::IsTrue;
 using testing::Ne;
+using testing::Optional;
 using testing::SizeIs;
 
 TEST(MotionAuthoringTest, DrawingChoicesNameTheIdsOfTheirElements) {
@@ -62,6 +64,35 @@ TEST(MotionAuthoringTest, DrawingKeysMayHaveSpacesAround) {
   };
   EXPECT_THAT(SnapshotMotionLayer(*target).keys,
               testing::Optional(ElementsAre(refIs("#cel"), refIs("#other"))));
+}
+
+TEST(MotionAuthoringTest, DrawingWithASemicolonInItsIdKeepsTheTrackReadable) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <defs><g id="cel"/><g id="a;b"/></defs>
+      <use href="#cel"><animate data-donner-motion="drawing" attributeName="href"
+        calcMode="discrete" dur="2s" fill="freeze" values="#cel;#cel" keyTimes="0;0.5"/></use>
+      </svg>)svg";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kSource), IsTrue());
+  svg::SVGDocument& document = app.document().document();
+  const auto readLayer = [&document] {
+    return CollectMotionLayers(document, document.querySelector("use")).at(0);
+  };
+  const MotionLayer layer = readLayer();
+  ASSERT_THAT(layer.keys, Optional(SizeIs(2)));
+  ASSERT_THAT(layer.availableDrawings, ElementsAre("#cel", "#a;b"));
+
+  std::map<int, MotionPose> keys = *layer.keys;
+  keys.begin()->second.ref = layer.availableDrawings[1];
+  WriteMotionTrackKeys(app, layer, keys);
+  ASSERT_THAT(app.flushFrame(), IsTrue());
+
+  EXPECT_THAT(document.querySelector("animate")->getAttribute("values"),
+              Optional(Eq(RcString("#a%3Bb;#cel"))));
+  const MotionLayer written = readLayer();
+  ASSERT_THAT(written.keys, Optional(SizeIs(2)));
+  EXPECT_EQ(svg::Reference(RcString(written.keys->begin()->second.ref)).sameDocumentId(), "a;b");
+  EXPECT_EQ(written.keys->rbegin()->second.ref, "#cel");
 }
 
 }  // namespace

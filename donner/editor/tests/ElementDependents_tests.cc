@@ -72,6 +72,25 @@ TEST(ElementDependentsTest, PropertiesThatNameAnotherFileDoNotCount) {
   EXPECT_THAT(DependentsOf(kSvg, {"linearGradient"}), testing::Eq(Complete(0u)));
 }
 
+TEST(ElementDependentsTest, AnimatedHrefValuesCount) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="b"/>
+      <use>
+        <animate attributeName="href" values="#a; #b "/>
+        <animate attributeName="href" values="#b;#a;#b"/>
+        <animate attributeName="xlink:href" from="#b"/>
+        <animate attributeName="href" to="#%62"/>
+        <animate attributeName="href" by="#b"/>
+        <set attributeName="href" to="#b"/>
+        <animate attributeName="fill" values="#b;#c" from="#b" to="#b" by="#b"/>
+        <set attributeName="fill" to="#b"/>
+        <animate attributeName="href" values="#a;other.svg#b"/>
+      </use>
+    </svg>)svg";
+  EXPECT_THAT(DependentsOf(kSvg, {"#b"}), testing::Eq(Complete(6u)));
+}
+
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">

@@ -50,6 +50,7 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
  * References are read from the parsed DOM and the computed style, never by searching raw text:
  * - `href` and `xlink:href` fragments, which covers `<use>` targets, gradient and pattern
  *   templates, `<feImage>` and `<textPath>` sources, and animation targets.
+ * - The references in `values`, `from`, `to` and `by` of an animation of `href`.
  * - Syncbase and event-base ids in animation `begin` and `end` lists (`other.end`,
  *   `other.click`), read with the engine's timing-list parser.
  * - CSS `url(#id)` values in presentation attributes and the `style` attribute, parsed with the
@@ -58,9 +59,9 @@ std::ostream& operator<<(std::ostream& os, const ElementDependents& dependents);
  *   adds references that come from stylesheet rules. An inherited value counts once, on the
  *   element where it differs from its parent.
  *
- * Each dependent element counts once, however many references it holds. Animation values
- * (`values`, `from`, `to`, `by`) that hold `url(#id)`, or a plain `#id` for an animated `href`, are
- * not read: the engine keeps them as unparsed text, and this scan does not search raw text.
+ * Each dependent element counts once, however many references it holds. A `url(#id)` in an
+ * animation value is not read: the engine keeps it as unparsed text, and this scan does not search
+ * raw text.
  *
  * @param document Document that owns every element in @p removed.
  * @param removed Roots of the subtrees that would be removed.

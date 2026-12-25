@@ -7,6 +7,8 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -3409,6 +3411,27 @@ TEST(EditorAppReorderTest, SendToBackKeepsChildInGroupReferencedByEscapedUrl) {
   EXPECT_THAT(ParentIdOf(app, "b1"), ::testing::Optional(std::string("gB")));
 }
 
+TEST(EditorAppReorderTest, ArrangeKeepsChildInGroupThatAnAnimationNames) {
+  for (const auto& [id, order] : {std::pair("b1", EditorApp::ZOrder::SendToBack),
+                                  std::pair("a1", EditorApp::ZOrder::BringToFront)}) {
+    SCOPED_TRACE(id);
+    EditorApp app;
+    ASSERT_THAT(app.loadFromString(
+                    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <g id="gA"><rect id="a0" width="10" height="10"/><rect id="a1" width="10" height="10"/></g>
+         <g id="gB"><rect id="b1" width="10" height="10"/><rect id="b2" width="10" height="10"/></g>
+         <defs><use><animate attributeName="href" values="#gA;#gB"/></use></defs>
+       </svg>)svg"),
+                ::testing::IsTrue());
+    const std::optional<std::string> parent = ParentIdOf(app, id);
+    ASSERT_THAT(parent, ::testing::Ne(std::nullopt));
+    SelectById(app, id);
+    app.reorderSelectedElement(order);
+    app.flushFrame();
+    EXPECT_THAT(ParentIdOf(app, id), ::testing::Eq(parent));
+  }
+}
+
 TEST(EditorAppReorderTest, SendToBackLiftsChildWhenGroupIdAppearsOnlyInInlineStyleText) {
   // `#gB` inside an inline-style string or comment is not a reference, so b1 may leave gB.
   EditorApp app;
@@ -4256,6 +4279,50 @@ TEST(EditorAppRenameTest, RenameRewritesSmilTimingIdrefListsAndWhitespaceHref) {
   app.redo();
   ASSERT_TRUE(app.flushFrame());
   EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+}
+
+TEST(EditorAppRenameTest, RenameRepointsAnimatedHrefValues) {
+  constexpr std::string_view kBefore = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="b"/>
+  <use href="#c">
+    <animate attributeName="href" values="#c; #b ;#%62;other.svg#b"/>
+    <animate attributeName="xlink:href" from="#b" to=" #b " by="#b"/>
+    <set attributeName="href" to="#b"/>
+    <animate attributeName="fill" values="#b;#c" from="#b" to="#b" by="#b"/>
+    <set attributeName="fill" to="#b"/>
+    <animate xmlns="urn:test" attributeName="href" values="#b"/>
+  </use>
+</svg>)svg";
+  constexpr std::string_view kExpected = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="d;e"/>
+  <use href="#c">
+    <animate attributeName="href" values="#c; #d%3Be ;#d%3Be;other.svg#b"/>
+    <animate attributeName="xlink:href" from="#d;e" to=" #d;e " by="#d;e"/>
+    <set attributeName="href" to="#d;e"/>
+    <animate attributeName="fill" values="#b;#c" from="#b" to="#b" by="#b"/>
+    <set attributeName="fill" to="#b"/>
+    <animate xmlns="urn:test" attributeName="href" values="#b"/>
+  </use>
+</svg>)svg";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(std::string(kBefore)), ::testing::IsTrue());
+  SelectById(app, "b");
+  ASSERT_THAT(app.renameSelectedElement("d;e"), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(kExpected));
+
+  // Every reference still names the element, so another rename finds all of them.
+  ASSERT_THAT(app.renameSelectedElement("b"), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  EXPECT_THAT(std::string(app.document().document().source()),
+              ::testing::HasSubstr("values=\"#c; #b ;#b;other.svg#b\""));
+
+  for (const std::string_view source : {kExpected, kBefore}) {
+    ASSERT_THAT(app.canUndo(), ::testing::IsTrue());
+    app.undo();
+    ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+    EXPECT_THAT(std::string(app.document().document().source()), ::testing::Eq(source));
+  }
 }
 
 TEST(EditorAppRenameTest, RenameRewritesCssNestingScopeDeclsSupportsSelectorAttrAndCdo) {
@@ -5424,6 +5491,33 @@ TEST(EditorAppTest, InsertionTargetRefusesAnIsolatedGroupUnderAnUndisplayedAnces
   ASSERT_TRUE(app.enterGroupEdit(*shown));
   EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), InsertsInto("shown"))
       << "a visible group under a hidden one paints its children";
+}
+
+TEST(EditorAppTest, PasteErrorLastsUntilAPasteOrALoadSucceeds) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const auto paste = [&app](std::string_view fill) {
+    ShapeClipboardPayload payload;
+    payload.svgFragment = "<rect id=\"copy\" fill=\"" + std::string(fill) + "\" width=\"9\"/>";
+    payload.sourceElementIds = {"copy"};
+    app.applyMutation(EditorCommand::PasteShapesCommand(std::move(payload)));
+    std::ignore = app.flushFrame();
+  };
+
+  paste("url(#first)");
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#first'"));
+  paste("url(#second)");
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#second'"));
+  std::ignore = app.flushFrame();
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#second'"));
+  paste("red");
+  EXPECT_THAT(app.pasteError(), testing::IsEmpty());
+
+  paste("url(#third)");
+  EXPECT_FALSE(app.loadFromString("<svg"));
+  EXPECT_THAT(app.pasteError(), testing::HasSubstr("'#third'"));
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  EXPECT_THAT(app.pasteError(), testing::IsEmpty());
 }
 
 TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {

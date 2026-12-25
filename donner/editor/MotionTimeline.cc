@@ -611,7 +611,8 @@ std::optional<MotionPose> RenderDrawingCelCombo(const MotionLayer& layer, int mo
   if (ImGui::BeginCombo("##drawing_cel", current.ref.c_str())) {
     const RcString currentId = svg::Reference(RcString(current.ref)).sameDocumentId();
     for (const std::string& candidate : layer.availableDrawings) {
-      const bool selected = svg::Reference(RcString(candidate)).sameDocumentId() == currentId;
+      const bool selected =
+          !currentId.empty() && svg::Reference(RcString(candidate)).sameDocumentId() == currentId;
       if (ImGui::Selectable(candidate.c_str(), selected)) {
         Pose nextPose = current;
         nextPose.ref = candidate;

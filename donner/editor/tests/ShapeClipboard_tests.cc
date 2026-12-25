@@ -653,6 +653,109 @@ TEST(ShapeClipboardCommands, PasteRepairsInternalAnimationTimingReferences) {
   EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r&amp;x_pasted")"));
 }
 
+TEST(ShapeClipboardCommands, PasteRepairsAnimatedHrefValues) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="outside"/>
+  <g id="art">
+    <g id="b"/>
+    <use href="#b">
+      <animate id="list" attributeName="href" values="#outside; #b ;#%62"/>
+      <animate id="ends" attributeName="xlink:href" from="#b" to="#b" by="#b"/>
+      <set id="set" attributeName="href" to="#b"/>
+      <animate id="color" attributeName="fill" values="#b;#c" to="#b"/>
+    </use>
+  </g>
+</svg>)svg");
+  const std::optional<ShapeClipboardPayload> payload =
+      copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_THAT(payload.has_value(), ::testing::IsTrue());
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+
+  const auto pasted = [&document](std::string_view id, std::string_view name) {
+    const auto element = document.querySelector("#" + std::string(id) + "_pasted");
+    return element ? element->getAttribute(name) : std::nullopt;
+  };
+  EXPECT_THAT(pasted("list", "values"), Optional(RcString("#outside; #b_pasted ;#b_pasted")));
+  for (const std::string_view name : {"from", "to", "by"}) {
+    EXPECT_THAT(pasted("ends", name), Optional(RcString("#b_pasted"))) << name;
+  }
+  EXPECT_THAT(pasted("set", "to"), Optional(RcString("#b_pasted")));
+  EXPECT_THAT(pasted("color", "values"), Optional(RcString("#b;#c")));
+  EXPECT_THAT(pasted("color", "to"), Optional(RcString("#b")));
+}
+
+TEST(ShapeClipboardCommands, PasteKeepsAnAnimatedHrefToAMissingElement) {
+  svg::SVGDocument document =
+      Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<g id="a"/>
+    <use id="u" href="#a"><animate id="list" attributeName="href" values="#a;#b"/></use>)svg";
+  payload.sourceElementIds = {"u"};
+
+  ASSERT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto animation = document.querySelector("#list");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted;#b")));
+}
+
+TEST(ShapeClipboardCommands, RefusalShortensALongIdBetweenCharacters) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"/>)svg");
+  // The two-byte character covers bytes 99 and 100, so the cut goes before it.
+  const std::string start(99, 'a');
+  ShapeClipboardPayload payload;
+  payload.svgFragment = "<use href=\"#" + start + "\xC3\xA9" + "tail\"/>";
+
+  const PasteShapesResult result = pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+  EXPECT_FALSE(result.ok);
+  EXPECT_THAT(result.error, HasSubstr("'#" + start + "...'"));
+}
+
+TEST(ShapeClipboardCommands, PastedIdsDoNotCaptureAMissingAnimatedHref) {
+  svg::SVGDocument document =
+      Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<g id="a"/><use id="u" href="#a">
+    <animate id="list" attributeName="href" values="#a;#a_pasted"/></use>)svg";
+  payload.sourceElementIds = {"a", "u"};
+
+  ASSERT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto animation = document.querySelector("#list");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted2;#a_pasted")));
+}
+
+TEST(ShapeClipboardCommands, PasteAcceptsAnimatedHrefTargetsInTheFragment) {
+  svg::SVGDocument document =
+      Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<g id="a"/><g id="b"/>
+    <use id="u" href="#a"><animate id="list" attributeName="href" values="#a;#b"/></use>)svg";
+  payload.sourceElementIds = {"u"};
+
+  ASSERT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto animation = document.querySelector("#list");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted;#b")));
+}
+
+TEST(ShapeClipboardCommands, PasteAcceptsAnimatedLinksToOtherDocuments) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"/>)svg");
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<a id="link" href="https://example.com/">
+    <animate id="list" attributeName="href" values="https://example.com/#b;other.svg#c;other.svg"/>
+    <set id="set" attributeName="href" to="https://example.com/#b"/></a>)svg";
+  payload.sourceElementIds = {"link"};
+
+  ASSERT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto list = document.querySelector("#list");
+  const auto set = document.querySelector("#set");
+  ASSERT_THAT(list, Not(std::nullopt));
+  ASSERT_THAT(set, Not(std::nullopt));
+  EXPECT_THAT(list->getAttribute("values"),
+              Optional(RcString("https://example.com/#b;other.svg#c;other.svg")));
+  EXPECT_THAT(set->getAttribute("to"), Optional(RcString("https://example.com/#b")));
+}
+
 TEST(ShapeClipboardCommands, PasteChecksExternalTimingSourcesBeforeInsertingAnything) {
   ShapeClipboardPayload payload;
   payload.svgFragment = R"svg(<g id="art" xmlns:s="http://www.w3.org/2000/svg" xmlns:x="urn:test">

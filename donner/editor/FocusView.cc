@@ -18,6 +18,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/ValueParser.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/CssSourceReference.h"
 #include "donner/editor/ReferenceFanout.h"
 #include "donner/svg/ElementType.h"
@@ -391,17 +392,13 @@ bool CanInspectCssAttribute(const xml::XMLQualifiedNameRef& attr, std::string_vi
   return (!budget || budget->consume(value.size())) && value.find('(') != std::string_view::npos;
 }
 
-void AppendAttributeCssReferences(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& attr,
-                                  std::string_view value, const svg::SVGElement& element,
-                                  const VariableLinkSink& variables,
-                                  std::vector<FragmentReference>* out,
-                                  FocusTraversalBudget* budget) {
-  if (!CanInspectCssAttribute(attr, value, budget)) {
-    return;
-  }
-  std::optional<xml::XMLDecodedTextSourceMap> mapping;
-  bool builtMapping = false;
-  const auto project = [&](const SourceRange& local) -> std::optional<SourceRange> {
+/// Maps ranges of a decoded attribute value to the source. Indexes the attribute on first use and
+/// charges that work to \p budget. The arguments must outlive the result.
+CssRangeMap AttributeRangeMap(const xml::XMLNode& node UTILS_LIFETIME_BOUND,
+                              const xml::XMLQualifiedNameRef& attr UTILS_LIFETIME_BOUND,
+                              FocusTraversalBudget* budget UTILS_LIFETIME_BOUND) {
+  return [&node, &attr, budget, mapping = std::optional<xml::XMLDecodedTextSourceMap>(),
+          builtMapping = false](const SourceRange& local) mutable -> std::optional<SourceRange> {
     if (!builtMapping) {
       builtMapping = true;
       const auto sourceWork = node.decodedAttributeSourceWork(attr);
@@ -411,6 +408,17 @@ void AppendAttributeCssReferences(const xml::XMLNode& node, const xml::XMLQualif
     }
     return mapping ? mapping->mapRange(local) : std::nullopt;
   };
+}
+
+void AppendAttributeCssReferences(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& attr,
+                                  std::string_view value, const svg::SVGElement& element,
+                                  const VariableLinkSink& variables,
+                                  std::vector<FragmentReference>* out,
+                                  FocusTraversalBudget* budget) {
+  if (!CanInspectCssAttribute(attr, value, budget)) {
+    return;
+  }
+  const CssRangeMap project = AttributeRangeMap(node, attr, budget);
   if (attr.name == "style") {
     for (const auto& declaration :
          css::parser::DeclarationListParser::ParseOnlyDeclarations(value)) {
@@ -429,6 +437,27 @@ void AppendHrefFragmentReference(const RcString& value, std::optional<std::size_
     *valueOffset += std::string_view(value).find('#');
   }
   AppendFragmentReference(references, id, valueOffset);
+}
+
+void AppendAnimatedHrefReferences(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& attr,
+                                  std::string_view value,
+                                  std::vector<FragmentReference>* references,
+                                  FocusTraversalBudget* budget) {
+  if (value.find('#') == std::string_view::npos || !IsAnimatedHrefAttribute(node, attr) ||
+      (budget && !budget->consume(value.size()))) {
+    return;
+  }
+  const CssRangeMap project = AttributeRangeMap(node, attr, budget);
+  VisitAnimatedHrefTargets(attr, value, [&](const AnimatedHrefReference& reference) {
+    if (references->size() >= kMaximumFocusReferenceLinks) {
+      return false;
+    }
+    const auto location =
+        project({FileOffset::Offset(reference.start), FileOffset::Offset(reference.end)});
+    AppendFragmentReference(references, reference.id,
+                            location ? location->start.offset : std::nullopt);
+    return !budget || !budget->rejected();
+  });
 }
 
 std::vector<FragmentReference> ReferencedFragments(std::string_view source,
@@ -463,6 +492,7 @@ std::vector<FragmentReference> ReferencedFragments(std::string_view source,
     if (attrName.name == "href" && (!budget || budget->consume(value.size()))) {
       AppendHrefFragmentReference(*attrValue, valueOffset, &result);
     }
+    AppendAnimatedHrefReferences(*xmlNode, attrName, value, &result, budget);
   }
 
   return result;

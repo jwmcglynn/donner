@@ -57,9 +57,11 @@
 #include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
+#include "donner/editor/tests/ImGuiPopupTestUtils.h"
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
@@ -1414,6 +1416,18 @@ public:
   }
 
   static bool ShowSamplePicker(const EditorShell& shell) { return shell.showSamplePicker_; }
+
+  static void RequestNewDocument(EditorShell& shell) { shell.requestNewDocument(); }
+
+  static void SetSessionRecordingNotice(EditorShell& shell, std::string notice) {
+    shell.sessionRecordingNotice_ = std::move(notice);
+  }
+
+  static void RenderPasteError(EditorShell& shell) { shell.renderPasteError(); }
+
+  static std::optional<float> NextPasteErrorWake(const EditorShell& shell) {
+    return shell.nextPasteErrorWake();
+  }
 
   static std::size_t SampleThumbnailCursor(const EditorShell& shell) {
     return shell.sampleThumbnailGenerationCursor_;
@@ -13101,6 +13115,150 @@ TEST(EditorShellTest, CompactUndoRedoButtonsDriveDocumentHistory) {
   EXPECT_FALSE(EditorShellTestAccess::App(shell).canRedo());
 }
 
+/// A drawing whose only shape cannot be pasted again, because its fill names a missing element.
+constexpr std::string_view kUnpastableSvg = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80">
+  <rect id="target" fill="url(#gone) red" width="40" height="24"/>
+</svg>
+)svg";
+
+/// Cut the shape of \ref kUnpastableSvg and paste it, which is refused.
+void CutAndPasteUnpastableShape(gui::EditorWindow& window, EditorShell& shell) {
+  EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  EditorShellTestAccess::CutSelectedShapesToClipboard(shell);
+  ASSERT_TRUE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+  EditorShellTestAccess::PasteShapesFromClipboard(shell, /*inFront=*/false);
+  ASSERT_FALSE(EditorShellTestAccess::FlushQueuedMutationAndRefreshOverlay(shell));
+}
+
+bool IsDialogShown(const char* name) {
+  const ImGuiWindow* dialog = ImGui::FindWindowByName(name);
+  return dialog != nullptr && dialog->Active && !dialog->Hidden;
+}
+
+/// Run frames until the dialog \p name is drawn.
+bool RunFramesUntilDialogShown(gui::EditorWindow& window, EditorShell& shell, const char* name) {
+  for (const tests::HangGuard guard; guard.active();) {
+    RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+    if (IsDialogShown(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Click the button at the bottom left of the dialog \p name.
+void ClickFirstDialogButton(gui::EditorWindow& window, EditorShell& shell, const char* name) {
+  const ImGuiWindow* dialog = ImGui::FindWindowByName(name);
+  ASSERT_THAT(dialog, testing::NotNull());
+  ClickAt(window, shell,
+          ImVec2(dialog->Pos.x + dialog->WindowPadding.x + 8.0f,
+                 dialog->Pos.y + dialog->Size.y - dialog->WindowPadding.y - 8.0f));
+}
+
+/// Draw only the paste message in one frame and return its text. ImGui hands a logged window to the
+/// clipboard function when the window ends; this one keeps the system clipboard out of it.
+std::string PasteErrorText(gui::EditorWindow& window, EditorShell& shell) {
+  static std::string text;
+  text.clear();
+  window.beginFrame();
+  ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+  const auto setClipboardText = std::exchange(
+      platform.Platform_SetClipboardTextFn, [](ImGuiContext*, const char* value) { text = value; });
+  ImGui::LogToClipboard();
+  EditorShellTestAccess::RenderPasteError(shell);
+  ImGui::LogFinish();
+  platform.Platform_SetClipboardTextFn = setClipboardText;
+  window.endFrame();
+  return text;
+}
+
+TEST(EditorShellTest, RefusedPasteAfterCutShowsTheReason) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kUnpastableSvg, "missing.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(CutAndPasteUnpastableShape(window, shell));
+  EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(0.0f));
+
+  // The first frame only measures the message, so it has to ask for the second one.
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_THAT(EditorShellTestAccess::NextPasteErrorWake(shell), testing::Optional(0.0f));
+  EXPECT_THAT(PasteErrorText(window, shell),
+              testing::AllOf(testing::HasSubstr("missing element '#gone'"),
+                             testing::HasSubstr("If you cut these shapes from this document, Undo "
+                                                "can bring them back, after any later edits.")));
+  EXPECT_TRUE(IsDialogShown("Paste Failed"));
+  EXPECT_THAT(EditorShellTestAccess::NextPasteErrorWake(shell), testing::Eq(std::nullopt));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, "Paste Failed"));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(IsDialogShown("Paste Failed"));
+
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.undo();
+  std::ignore = app.flushFrame();
+  EXPECT_THAT(app.document().document().querySelector("#target"), testing::Ne(std::nullopt));
+}
+
+struct OtherDialogCase {
+  std::string_view testName;
+  const char* dialog;
+  void (*open)(EditorShell& shell);
+
+  friend std::ostream& operator<<(std::ostream& os, const OtherDialogCase& test) {
+    return os << test.testName;
+  }
+};
+
+class RefusedPasteWaitsTest : public testing::TestWithParam<OtherDialogCase> {};
+
+TEST_P(RefusedPasteWaitsTest, ForTheOtherDialog) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kUnpastableSvg, "missing.svg"));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(CutAndPasteUnpastableShape(window, shell));
+  GetParam().open(shell);
+
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, GetParam().dialog));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_TRUE(IsDialogShown(GetParam().dialog));
+  EXPECT_FALSE(IsDialogShown("Paste Failed"));
+  EXPECT_THAT(EditorShellTestAccess::NextPasteErrorWake(shell), testing::Eq(std::nullopt));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, GetParam().dialog));
+  ASSERT_TRUE(RunFramesUntilDialogShown(window, shell, "Paste Failed"));
+  EXPECT_FALSE(IsDialogShown(GetParam().dialog));
+
+  ASSERT_NO_FATAL_FAILURE(ClickFirstDialogButton(window, shell, "Paste Failed"));
+  RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_FALSE(IsDialogShown("Paste Failed"));
+  EXPECT_FALSE(IsDialogShown(GetParam().dialog));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Dialogs, RefusedPasteWaitsTest,
+    testing::Values(OtherDialogCase{"RecordingNotice", "Session Recording",
+                                    [](EditorShell& shell) {
+                                      EditorShellTestAccess::SetSessionRecordingNotice(
+                                          shell, "The recording reached its limit.");
+                                    }},
+                    OtherDialogCase{"DiscardChanges", "Discard changes?",
+                                    [](EditorShell& shell) {
+                                      EditorShellTestAccess::RequestNewDocument(shell);
+                                    }}),
+    [](const auto& info) { return std::string(info.param.testName); });
+
 TEST(EditorShellTest, DeferredHistoryPreservesRepeatedCommands) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -16880,33 +17038,20 @@ TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens)
   EXPECT_THAT(reopenedElbowHandle->tip.y, testing::DoubleNear(44.0, 3.0));
 }
 
-/// Rows of the open popup that are drawn as selected, counted from its last row. The rows from the
-/// selected one on must be single lines of text.
-std::vector<int> SelectedPopupRowsFromEnd() {
-  const ImGuiContext& context = *ImGui::GetCurrentContext();
-  if (context.OpenPopupStack.empty() || context.OpenPopupStack.back().Window == nullptr) {
-    ADD_FAILURE() << "no popup is open";
-    return {};
-  }
-  const ImGuiWindow& popup = *context.OpenPopupStack.back().Window;
-  const ImU32 selectedColor = ImGui::GetColorU32(ImGuiCol_Header);
-  std::set<int> rows;
-  const ImVector<ImDrawVert>& vertices = popup.DrawList->VtxBuffer;
-  for (int i = 0; i + 3 < vertices.Size; ++i) {
-    // A row background is one quad, from its top left to its bottom right corner.
-    if (std::all_of(&vertices[i], &vertices[i] + 4,
-                    [&](const ImDrawVert& vertex) { return vertex.col == selectedColor; })) {
-      const float top = vertices[i].pos.y;
-      const float bottom = vertices[i + 2].pos.y;
-      rows.insert(
-          static_cast<int>((popup.DC.CursorMaxPos.y - (top + bottom) * 0.5f) / (bottom - top)));
-      i += 3;
-    }
-  }
-  return {rows.begin(), rows.end()};
-}
+/// A reference to a drawing in \ref DrawingCelListTest. The URL refers to a string literal.
+struct DrawingCelListCase {
+  std::string_view name;
+  std::string_view url;
+  std::vector<int> rowsFromEnd;  //!< Rows drawn as selected, counted from the last one.
 
-TEST(EditorShellTest, DrawingCelListSelectsTheReferencedDrawing) {
+  friend std::ostream& operator<<(std::ostream& os, const DrawingCelListCase& test) {
+    return os << test.name;
+  }
+};
+
+class DrawingCelListTest : public testing::TestWithParam<DrawingCelListCase> {};
+
+TEST_P(DrawingCelListTest, SelectsTheReferencedDrawing) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Donner EditorShell drawing cel list",
       .initialWidth = 1280,
@@ -16916,44 +17061,42 @@ TEST(EditorShellTest, DrawingCelListSelectsTheReferencedDrawing) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  /// All views refer to string literals.
-  struct Case {
-    std::string_view url;
-    int rowFromEnd;  //!< Row of the referenced drawing, counted from the last one.
-  };
-  constexpr Case kCases[] = {
-      {"#cel", 3}, {"#%63el", 3}, {"#a b", 2}, {"#a%20b", 2}, {"#%41", 1}, {"#%2541", 0},
-  };
-  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
-    <defs><g id="cel"/><g id="a b"/><g id="A"/><g id="%41"/></defs>)svg";
-  for (std::size_t i = 0; i < std::size(kCases); ++i) {
-    source += "<use id=\"use" + std::to_string(i) +
-              R"svg(" href="#cel"><animate data-donner-motion="drawing" attributeName="href"
-                calcMode="discrete" dur="2s" fill="freeze" keyTimes="0;0.5" values=")svg" +
-              std::string(kCases[i].url) + ";#cel\"/></use>";
-  }
-  auto options = OptionsWithSource(source + "</svg>", "cel-list.svg");
+  // The first drawing's id is too long to be referenced.
+  const std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+    <defs><g id=")svg" + std::string(svg::Reference::kMaximumHrefBytes, 'x') +
+                             R"svg("/><g id="cel"/><g id="a b"/><g id="A"/><g id="%41"/></defs>
+    <use id="target" href="#cel"><animate data-donner-motion="drawing" attributeName="href"
+      calcMode="discrete" dur="2s" fill="freeze" keyTimes="0;0.5" values=")svg" +
+                             std::string(GetParam().url) + ";#cel\"/></use></svg>";
+  auto options = OptionsWithSource(source, "cel-list.svg");
   options.showTimeline = true;
   EditorShell shell(window, std::move(options));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
+  // Opening the timeline in the first frame resets its target.
   RunIdleFramesToQuiescence(window, shell, 4);
+  const auto use = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
+  ASSERT_THAT(use, testing::Ne(std::nullopt));
+  EditorShellTestAccess::SelectMotionTarget(shell, *use);
+  RunIdleFramesToQuiescence(window, shell, 2);
 
-  for (std::size_t i = 0; i < std::size(kCases); ++i) {
-    SCOPED_TRACE(kCases[i].url);
-    const auto use = EditorShellTestAccess::App(shell).document().document().querySelector(
-        "#use" + std::to_string(i));
-    ASSERT_THAT(use, testing::Ne(std::nullopt));
-    EditorShellTestAccess::SelectMotionTarget(shell, *use);
-    RunIdleFramesToQuiescence(window, shell, 2);
-    ImGuiWindow* timeline = ImGui::FindWindowByName("Motion timeline");
-    ASSERT_THAT(timeline, testing::NotNull());
-    ImGui::ActivateItemByID(timeline->GetID("##drawing_cel"));
-    RunIdleFramesToQuiescence(window, shell, 3);
-    EXPECT_THAT(SelectedPopupRowsFromEnd(), testing::ElementsAre(kCases[i].rowFromEnd));
-    ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/true);
-    RunIdleFramesToQuiescence(window, shell, 1);
-  }
+  ImGuiWindow* timeline = ImGui::FindWindowByName("Motion timeline");
+  ASSERT_THAT(timeline, testing::NotNull());
+  ImGui::ActivateItemByID(timeline->GetID("##drawing_cel"));
+  RunIdleFramesToQuiescence(window, shell, 3);
+  EXPECT_THAT(tests::SelectedPopupRowsFromEnd(), testing::ElementsAreArray(GetParam().rowsFromEnd));
 }
+
+INSTANTIATE_TEST_SUITE_P(References, DrawingCelListTest,
+                         testing::Values(DrawingCelListCase{"Plain", "#cel", {3}},
+                                         DrawingCelListCase{"Encoded", "#%63el", {3}},
+                                         DrawingCelListCase{"PlainSpace", "#a b", {2}},
+                                         DrawingCelListCase{"EncodedSpace", "#a%20b", {2}},
+                                         DrawingCelListCase{"DecodesToAnotherId", "#%41", {1}},
+                                         DrawingCelListCase{"IdWithAnEscape", "#%2541", {0}},
+                                         DrawingCelListCase{"NamesNoId", "#%00", {}}),
+                         [](const testing::TestParamInfo<DrawingCelListCase>& testInfo) {
+                           return std::string(testInfo.param.name);
+                         });
 
 TEST(EditorShellTest, DrawingCelTrackSnapshotsAndSamplesDiscreteUseHref) {
   gui::EditorWindow window(TestWindowOptions({

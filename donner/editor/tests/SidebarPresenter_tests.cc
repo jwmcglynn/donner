@@ -14,7 +14,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -33,6 +32,7 @@
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/editor/tests/ImGuiPopupTestUtils.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -93,32 +93,6 @@ std::optional<Box2d> OpenPopupWindowRect() {
     }
   }
   return std::nullopt;
-}
-
-/// Rows of the open popup that are drawn as selected, counted from its last row. The rows from the
-/// selected one on must be single lines of text.
-std::vector<int> SelectedPopupRowsFromEnd() {
-  const ImGuiContext& context = *ImGui::GetCurrentContext();
-  if (context.OpenPopupStack.empty() || context.OpenPopupStack.back().Window == nullptr) {
-    ADD_FAILURE() << "no popup is open";
-    return {};
-  }
-  const ImGuiWindow& popup = *context.OpenPopupStack.back().Window;
-  const ImU32 selectedColor = ImGui::GetColorU32(ImGuiCol_Header);
-  std::set<int> rows;
-  const ImVector<ImDrawVert>& vertices = popup.DrawList->VtxBuffer;
-  for (int i = 0; i + 3 < vertices.Size; ++i) {
-    // A row background is one quad, from its top left to its bottom right corner.
-    if (std::all_of(&vertices[i], &vertices[i] + 4,
-                    [&](const ImDrawVert& vertex) { return vertex.col == selectedColor; })) {
-      const float top = vertices[i].pos.y;
-      const float bottom = vertices[i + 2].pos.y;
-      rows.insert(
-          static_cast<int>((popup.DC.CursorMaxPos.y - (top + bottom) * 0.5f) / (bottom - top)));
-      i += 3;
-    }
-  }
-  return {rows.begin(), rows.end()};
 }
 
 /// Matches a box with the given width and height.
@@ -2608,7 +2582,7 @@ TEST_F(SidebarPresenterImGuiTest, DocumentMarkerListSelectsTheReferencedMarker) 
     ASSERT_THAT(popup, testing::NotNull());
     ImGui::SetScrollY(popup, popup->ScrollMax.y);
     frame(kOutside, false);
-    EXPECT_THAT(SelectedPopupRowsFromEnd(), testing::ElementsAreArray(test.rowsFromEnd));
+    EXPECT_THAT(tests::SelectedPopupRowsFromEnd(), testing::ElementsAreArray(test.rowsFromEnd));
     ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
   }
 }

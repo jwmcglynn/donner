@@ -11,6 +11,7 @@
 #include "donner/base/BezierUtils.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
+#include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LockState.h"
 #include "donner/editor/MotionKinematics.h"
@@ -293,7 +294,7 @@ void WriteDrawingTrackKeys(EditorApp& app, const svg::SVGElement& target,
       times << ';';
     }
     first = false;
-    values << pose.ref;
+    values << AnimatedHrefListEntry(pose.ref);
     times << static_cast<double>(frame) / kMotionLastFrame;
   }
   const bool create = !track;
