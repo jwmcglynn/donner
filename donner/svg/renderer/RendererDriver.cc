@@ -7065,7 +7065,8 @@ public:
     // leaving an instance drops them. Only those caches and the use-established viewport are
     // occurrence state; skipping the drop requires a key covering the root and that viewport.
     resetInstanceLayout();
-    child.ctx().emplace<components::ExternalUseInstanceContext>(root);
+    const Box2d hostViewport = Box2d::WithSize(components::LayoutSystem().getViewBox(use).size());
+    child.ctx().emplace<components::ExternalUseInstanceContext>(root, hostViewport);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     (void)components::LayoutSystem().createShadowSizedElementComponent(
         child, root, use, root, components::ShadowBranchType::Main, disabledSink);

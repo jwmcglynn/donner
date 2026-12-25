@@ -68,13 +68,18 @@ struct OccurrenceInputs {
 struct LayoutInputs {
   /// The viewport the `<use>` established, if any. A `<use>` of a whole document establishes none.
   std::optional<Box2d> viewport;
+  /// The viewport around the referencing `<use>` in its host document, if this is a fragment
+  /// instance.
+  std::optional<Box2d> hostViewport;
   /// The `viewBox` of the subtree's root, if it had one.
   std::optional<Box2d> viewBox;
 
-  /// Whether a layout for these inputs also holds for \p other. A `viewBox` hides the viewport from
-  /// the content.
+  /// Whether a layout for these inputs also holds for \p other. A `viewBox` hides the established
+  /// viewport from the content, while `hostViewport` still applies to percentages on the root and
+  /// on descendants of a non-viewport root.
   bool holdsFor(const LayoutInputs& other) const {
-    return viewBox == other.viewBox && (viewBox || viewport == other.viewport);
+    return hostViewport == other.hostViewport && viewBox == other.viewBox &&
+           (viewBox || viewport == other.viewport);
   }
 };
 
@@ -99,14 +104,19 @@ struct RenderTreeOccurrence {
   ResolvedPaintServer stroke;
   /// The viewport the `<use>` establishes for a referenced `<symbol>` or `<svg>`, if any.
   std::optional<Box2d> viewport;
+  /// The viewport around the referencing `<use>` in its host document, if this is a fragment
+  /// instance.
+  std::optional<Box2d> hostViewport;
   /// Fonts the host lent when the instances were built.
   std::uint64_t hostFontKey = 0;
 
   bool matches(const ExternalUseStyleContext& occurrence,
-               const std::optional<Box2d>& occurrenceViewport) const {
+               const std::optional<Box2d>& occurrenceViewport,
+               const std::optional<Box2d>& occurrenceHostViewport) const {
     return root == occurrence.root && hostFontKey == occurrence.hostFontKey &&
            IsProvablySamePaint(fill, occurrence.fill) &&
-           IsProvablySamePaint(stroke, occurrence.stroke) && viewport == occurrenceViewport;
+           IsProvablySamePaint(stroke, occurrence.stroke) && viewport == occurrenceViewport &&
+           hostViewport == occurrenceHostViewport;
   }
 };
 
@@ -334,7 +344,8 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
 void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
                                       const RenderTreeState& renderState,
                                       ExternalUseStyleContext& occurrence,
-                                      const std::optional<Box2d>& viewport) {
+                                      const std::optional<Box2d>& viewport,
+                                      const std::optional<Box2d>& hostViewport) {
   const auto entry =
       std::find_if(state.subtrees.begin(), state.subtrees.end(),
                    [&](const RetainedSubtree& s) { return s.root == occurrence.root; });
@@ -342,6 +353,7 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
     return;
   }
   const LayoutInputs inputs{.viewport = viewport,
+                            .hostViewport = hostViewport,
                             .viewBox = PresentedViewBox(registry, occurrence.root)};
   const std::optional<LayoutInputs> previous = std::exchange(entry->layout, inputs);
   if (!previous || previous->holdsFor(inputs)) {
@@ -366,10 +378,11 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
 void InstallOtherViewports(Registry& registry, const ExternalUseRetainedState& state,
                            Entity current) {
   for (const RetainedSubtree& other : state.subtrees) {
-    if (other.root != current && other.inputs && other.layout && other.layout->viewport &&
-        registry.valid(other.root)) {
-      registry.emplace_or_replace<ComputedShadowSizedElementComponent>(other.root,
-                                                                       *other.layout->viewport);
+    if (other.root != current && other.inputs && other.layout && registry.valid(other.root)) {
+      if (const std::optional<Box2d> box =
+              other.layout->viewport ? other.layout->viewport : other.layout->hostViewport) {
+        registry.emplace_or_replace<ComputedShadowSizedElementComponent>(other.root, *box);
+      }
     }
   }
 }
@@ -582,11 +595,16 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
   }
   const auto* sized = registry.try_get<ComputedShadowSizedElementComponent>(occurrence.root);
   const std::optional<Box2d> viewport = sized ? std::optional<Box2d>(sized->bounds) : std::nullopt;
+  const auto* instance = ExternalUseInstance(registry);
+  const std::optional<Box2d> hostViewport =
+      instance ? std::optional<Box2d>(instance->hostViewport) : std::nullopt;
   auto& renderState = GetOrEmplaceContext<RenderTreeState>(registry);
-  InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport);
+  InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport,
+                                   hostViewport);
   InstallOtherViewports(registry, *state, occurrence.root);
   const bool retain = state->unretainedRoot == entt::null;
-  if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport)) {
+  if (retain && state->renderTree &&
+      state->renderTree->matches(occurrence, viewport, hostViewport)) {
     return;
   }
   renderState.needsInstanceRebuild = true;
@@ -596,6 +614,7 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
                                              .fill = occurrence.fill,
                                              .stroke = occurrence.stroke,
                                              .viewport = viewport,
+                                             .hostViewport = hostViewport,
                                              .hostFontKey = occurrence.hostFontKey};
   }
   if (HasUnexpandedUse(registry, occurrence.root)) {

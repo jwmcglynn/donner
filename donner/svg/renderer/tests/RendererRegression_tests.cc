@@ -13611,5 +13611,105 @@ TEST_F(RendererRegressionTests, MaskRegionPercentagesUseDefinitionViewport) {
   }
 }
 
+/// Serves an in-memory map of external SVG documents by URL.
+class MapSvgResourceLoader final : public ResourceLoaderInterface {
+public:
+  explicit MapSvgResourceLoader(std::vector<std::pair<std::string, std::string>> files)
+      : files_(std::move(files)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    for (const auto& [name, content] : files_) {
+      if (url == name) {
+        return std::vector<uint8_t>(content.begin(), content.end());
+      }
+    }
+    return ResourceLoaderError::NotFound;
+  }
+
+private:
+  std::vector<std::pair<std::string, std::string>> files_;
+};
+
+// Percentages on elements inside a <g> referenced by an external <use> resolve against the
+// viewport around the <use>, including when one external file is used in two different viewports.
+TEST_F(RendererRegressionTests, ExternalUseGroupPercentagesResolveAgainstHostViewport) {
+  constexpr std::string_view kExternal = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <g id="a"><rect width="50%" height="25%" fill="blue"/></g>
+      <g id="b"><rect width="16" height="8" fill="blue" style="transform: translate(25%, 50%)"/></g>
+      <g id="c">
+        <g transform="scale(.5)" transform-origin="50% 50%"><rect width="16" height="8" fill="blue"/></g>
+      </g>
+    </svg>
+  )svg";
+
+  const auto renderExternal = [&](std::string_view hostSource) {
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::DynamicInteractive;
+    settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+        std::vector<std::pair<std::string, std::string>>{{"external.svg", std::string(kExternal)}});
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(hostSource, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    const char* fragment;
+    std::string_view expected;
+  };
+  constexpr Case kCases[] = {
+      {"rect_size", "a",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="0" y="0" width="32" height="16" fill="blue"/>
+       </svg>)svg"},
+      {"css_translate", "b",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="32" width="16" height="8" fill="blue"/>
+       </svg>)svg"},
+      {"transform_origin", "c",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="16" width="8" height="4" fill="blue"/>
+       </svg>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string host =
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><use href="external.svg#)svg") +
+        testCase.fragment + R"svg("/></svg>)svg";
+    const RendererBitmap expected = RenderFullSvgDocument64(testCase.expected);
+    ExpectVisibleBitmap(expected, std::string("ext_use_group_expected_") + testCase.name);
+    editor::tests::CompareBitmapToBitmap(renderExternal(host), expected,
+                                         std::string("ext_use_group_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // One external file used in two viewports of different sizes in the same host document.
+  const std::string dualHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="external.svg#a"/>
+      <svg y="32" width="32" height="32">
+        <use href="external.svg#a"/>
+      </svg>
+    </svg>
+  )svg";
+  const RendererBitmap dualExpected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="0" y="0" width="32" height="16" fill="blue"/>
+      <rect x="0" y="32" width="16" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(renderExternal(dualHost), dualExpected,
+                                       "ext_use_group_two_viewports",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

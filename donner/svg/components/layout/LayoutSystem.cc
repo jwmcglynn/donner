@@ -978,6 +978,7 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
   std::optional<Box2d> parentViewBox;
 
   // Traverse up through the parent list until we find the root or a previously computed viewBox.
+  const auto* externalInstance = ExternalUseInstance(registry);
   for (Entity parent = entity; parent != entt::null; parent = ViewportAncestor(registry, parent)) {
     if (const auto* computedViewBox = registry.try_get<ComputedViewBoxComponent>(parent)) {
       parentViewBox = computedViewBox->viewBox;
@@ -985,6 +986,10 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
     }
 
     parents.push_back(parent);
+    if (externalInstance != nullptr && parent == externalInstance->root) {
+      parentViewBox = externalInstance->hostViewport;
+      break;
+    }
   }
 
   assert(!parents.empty());
