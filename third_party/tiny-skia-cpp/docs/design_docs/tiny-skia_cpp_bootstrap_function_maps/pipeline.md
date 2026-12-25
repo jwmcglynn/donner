@@ -7,7 +7,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | --- | --- | --- | --- |
 | `Stage` variants | `pipeline::Stage` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineStageOrderingMatchesRustReference` |
 | `STAGES_COUNT` | `pipeline::kStagesCount` | 🟢 | Line-by-line audited: Covered by `ColorTest.RasterPipelineCompileRecordsStageCountForExecutionPlan` |
-| `Context` | `pipeline::Context` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineContextDefaultsMatchExpectedMembers` |
+| `Context` | `pipeline::Context` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineContextDefaultsMatchExpectedMembers`. C++ additionally aligns each parameter type that the stages read for every batch or pixel (`AAMaskCtx`, `MaskCtx`, `SamplerCtx`, `UniformColorCtx`, `TileCtx` and the gradient and pattern types) to its size, so that an object of such a type lies in one cache line. The members are in an order that needs little padding. The placement is covered by `tiny_skia_pipeline_state_tests` |
 | `AAMaskCtx::copy_at_xy` | `AAMaskCtx::copyAtXY` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineAAMaskCtxCopyAtXYReturnsExpectedPairs` |
 | `MaskCtx` | `pipeline::MaskCtx` | 🟢 | Line-by-line audited: Covered by `ColorTest.MaskCtxOffsetMatchesPackedCoordinateFormula` |
 | `SamplerCtx` | `pipeline::SamplerCtx` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineContextDefaultsMatchExpectedMembers` |
@@ -30,7 +30,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `StageFn` | `highp::StageFn` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
 | `fn_ptr_eq` | `highp::fnPtrEq` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
 | `fn_ptr` | `highp::fnPtr` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
-| `start` | `highp::start` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpStartUsesFullAndTailChunks` |
+| `start` | `highp::start` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpStartUsesFullAndTailChunks`. C++ additionally aligns the state on the stack to 64 bytes, so that the members that change with every batch share one cache line. Covered by `tiny_skia_pipeline_state_tests` |
 | `just_return` | `highp::justReturn` | 🟢 | Line-by-line audited: terminal no-op stage parity (`just_return` intentionally ends stage chain) |
 | `destination_atop` | `highp::destination_atop` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
 | `destination_in` | `highp::destination_in` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
@@ -106,7 +106,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `StageFn` | `lowp::StageFn` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
 | `fn_ptr_eq` | `lowp::fnPtrEq` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
 | `fn_ptr` | `lowp::fnPtr` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
-| `start` | `lowp::start` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineLowpStartUsesFullAndTailChunks` |
+| `start` | `lowp::start` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineLowpStartUsesFullAndTailChunks`. C++ additionally aligns the state on the stack to 64 bytes, as in `highp::start`. Covered by `tiny_skia_pipeline_state_tests` |
 | `just_return` | `lowp::justReturn` | 🟢 | Line-by-line audited: terminal no-op stage parity (`just_return` intentionally ends stage chain) |
 | `destination_atop` | `lowp::destination_atop` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
 | `destination_in` | `lowp::destination_in` | 🟢 | Line-by-line audited: Covered by `ColorTest.PipelineHighpLowpFunctionsHaveExpectedSignaturesAndDefaults` |
