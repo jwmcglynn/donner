@@ -1277,13 +1277,29 @@ TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherCont
 }
 
 TEST(CompositorGeodeSplashTest, HeldDragKeepsContentCreatedUnderAnEarlierCopy) {
-  // The copy is drawn below the target and the original above it, and they share their content.
+  // The copy is drawn below the target and the original above it, and they share their content. An
+  // earlier group can share the owner's mask, whose shape has content of its own.
   const RenderViewport viewport{Vector2d(64, 64)};
   const Vector2d step(3, 2);
   constexpr int kSteps = 2;
-  for (const std::string_view attributes : {"fill='blue'", "fill='blue' marker-start='url(#dot)'",
-                                            "fill='url(#tile)'", "fill='blue' mask='url(#half)'"}) {
-    SCOPED_TRACE(attributes);
+  struct Case {
+    std::string_view attributes;
+    std::string_view maskFill = "white";
+    std::string_view earlierGroup = "";
+    bool usesPieces = true;
+  };
+  constexpr Case kCases[] = {
+      {.attributes = "fill='blue'"},
+      {.attributes = "fill='blue' marker-start='url(#dot)'"},
+      {.attributes = "fill='url(#tile)'"},
+      {.attributes = "fill='blue' mask='url(#half)'"},
+      {.attributes = "fill='blue'",
+       .maskFill = "url(#light)",
+       .earlierGroup = "<g mask='url(#m)'><rect y='48' width='16' height='16' fill='blue'/></g>",
+       .usesPieces = false},
+  };
+  for (const Case& item : kCases) {
+    SCOPED_TRACE(testing::Message() << item.attributes << " mask " << item.maskFill);
     const std::string source =
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
           <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
@@ -1292,17 +1308,22 @@ TEST(CompositorGeodeSplashTest, HeldDragKeepsContentCreatedUnderAnEarlierCopy) {
           <pattern id="tile" width="8" height="8" patternUnits="userSpaceOnUse">
             <rect width="4" height="8" fill="lime"/>
           </pattern>
+          <pattern id="light" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="4" height="8" fill="white"/>
+          </pattern>
           <mask id="half" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
             <rect width="16" height="64" fill="white"/>
           </mask>
           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-            <rect width="64" height="64" fill="white"/>
-          </mask>
+            <rect width="64" height="64" fill=")svg" +
+        std::string(item.maskFill) + R"svg("/>
+          </mask>)svg" +
+        std::string(item.earlierGroup) + R"svg(
           <g id="owner" mask="url(#m)">
             <use href="#p" x="30"/>
             <rect id="target" x="12" y="40" width="12" height="12" fill="red"/>
             <path id="p" d="M8 8H24V24H8Z" )svg" +
-        std::string(attributes) + R"svg(/>
+        std::string(item.attributes) + R"svg(/>
           </g>
         </svg>)svg";
     const HeldMaskedDragResult held =
@@ -1313,7 +1334,7 @@ TEST(CompositorGeodeSplashTest, HeldDragKeepsContentCreatedUnderAnEarlierCopy) {
                           &referenceOffset);
     ASSERT_FALSE(held.ownerTexture.empty());
     ASSERT_FALSE(reference.empty());
-    EXPECT_GT(held.maskedChildComposeTiles, 0);
+    EXPECT_EQ(held.maskedChildComposeTiles > 0, item.usesPieces);
     editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference, "content_of_earlier_copy",
                                          editor::tests::PixelmatchIdentityParams());
   }

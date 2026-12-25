@@ -3824,7 +3824,7 @@ TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
   }
   const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
     <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
-      <rect width="16" height="16" fill="white"/>
+      <rect width="8" height="16" fill="white"/>
     </mask>
     <filter id="keep" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
       <feOffset/>
@@ -3841,12 +3841,15 @@ TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
     <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
       <feImage href="#source"/>
     </filter>)svg";
-  for (const std::string_view shape : {
-           R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg",
-           R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
-           R"svg(<path d="M0 0H12V12H0Z" fill="url(#q)"/>)svg",
-           R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
-           R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+  const css::RGBA green(0, 128, 0, 255);
+  const css::RGBA transparent(0, 0, 0, 0);
+  // The shape, and the color that it has in the half that the mask hides.
+  for (const auto& [shape, right] : std::initializer_list<std::pair<std::string_view, css::RGBA>>{
+           {R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg", green},
+           {R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg", green},
+           {R"svg(<path d="M0 0H12V12H0Z" fill="url(#q)"/>)svg", green},
+           {R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg", green},
+           {R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg", transparent},
        }) {
     // The left half uses the content first.
     for (const std::string_view first : {R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg",
@@ -3857,8 +3860,12 @@ TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
           std::string(first) +
           R"svg(<rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/></svg>)svg");
       const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
-      EXPECT_THAT(PixelAt(bitmap, 6, 6), test::RgbaEq(0, 128, 0, 255)) << "first";
-      EXPECT_THAT(PixelAt(bitmap, 22, 6), test::RgbaEq(0, 128, 0, 255)) << "second";
+      for (const int left : {0, 16}) {
+        SCOPED_TRACE(left == 0 ? "first" : "second");
+        EXPECT_THAT(PixelAt(bitmap, left + 6, 6), test::RgbaEq(0, 128, 0, 255));
+        EXPECT_THAT(PixelAt(bitmap, left + 10, 6),
+                    test::RgbaEq(right.r, right.g, right.b, right.a));
+      }
     }
   }
 }
