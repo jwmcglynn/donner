@@ -6828,6 +6828,36 @@ TEST(RendererPublicApiTest, NestedClipSiblingSurvivesOverflowingChildReference) 
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, RefusedNestedClipDrawsNothingBesideAValidSibling) {
+  // A chain of clip paths past the nesting limit refuses the whole clip, so the valid shape beside
+  // it does not let a part of the clipped rect through. The next element, with its own clip,
+  // still draws.
+  std::string chain;
+  for (int i = 0; i < 70; ++i) {
+    chain += "<clipPath id=\"c" + std::to_string(i) + "\"";
+    if (i + 1 < 70) {
+      chain += " clip-path=\"url(#c" + std::to_string(i + 1) + ")\"";
+    }
+    chain += R"svg(><rect width="32" height="16"/></clipPath>)svg";
+  }
+  const std::string children = R"svg(<rect x="2" y="4" width="6" height="8"/>
+        <rect x="20" y="4" width="6" height="8" clip-path="url(#c0)"/>)svg";
+  editor::tests::CompareBitmapToBitmap(RenderNestedClipSiblingFixture(chain, children),
+                                       RenderNestedClipEmptyReference(), "refused_nested_clip",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><defs>)svg" + chain +
+      R"svg(<clipPath id="good"><rect x="2" y="4" width="6" height="8"/></clipPath></defs>
+        <rect width="32" height="16" fill="#204060" clip-path="url(#c0)"/>
+        <rect width="32" height="16" fill="#204060" clip-path="url(#good)"/></svg>)svg");
+  Renderer renderer;
+  renderer.draw(document);
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(renderer.takeSnapshot()), RenderNestedClipSiblingReference(),
+      "clip_after_a_refused_clip", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, NestedClipSelfEmptyReferenceRemainsEmptyWithValidChild) {
   const RendererBitmap actual = RenderNestedClipSiblingFixture(
       R"svg(<clipPath id="empty"/>)svg", R"svg(<rect x="2" y="4" width="6" height="8"/>)svg",

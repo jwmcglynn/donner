@@ -7,9 +7,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -69,6 +71,26 @@ protected:
     }
 
     return result;
+  }
+
+  /// Collects the clip of `#target`, a rect clipped by `url(#outer)`, in a document with
+  /// \p definitions, and returns the number of clip shapes, 0 for a clip that was refused.
+  std::size_t CollectedClipShapes(std::string_view definitions) {
+    auto document =
+        ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+                 std::string(definitions) +
+                 R"svg(</defs><rect id="target" width="64" height="64" clip-path="url(#outer)"/>
+                   </svg>)svg");
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+    const auto target = document.querySelector("#target");
+    EXPECT_THAT(target, Optional(testing::_));
+    if (!target) {
+      return 0;
+    }
+    const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
+    EXPECT_THAT(clips, NotNull());
+    return clips ? clips->clipPaths.size() : 0;
   }
 
   ParseWarningSink warningSink_;
@@ -526,6 +548,77 @@ TEST_F(RenderingContextTest, NestedClipOverflowClearsStoredGeometry) {
     EXPECT_THAT(shape.parentFromEntity.data,
                 testing::Each(testing::Truly([](double value) { return std::isfinite(value); })));
   }
+}
+
+/// Where a `<clipPath>` of a test chain or tree refers to the next one.
+enum class ClipReferenceOn {
+  ClipPath,  ///< On the `<clipPath>` element.
+  Child,     ///< On its child shapes.
+};
+
+/// \p depth `<clipPath>` elements that each refer to the next one, from `#outer` inwards. Each has
+/// \p childCount shapes.
+std::string NestedClipPaths(std::size_t depth, ClipReferenceOn referenceOn,
+                            std::size_t childCount = 1) {
+  std::string result;
+  for (std::size_t i = 0; i < depth; ++i) {
+    const std::string reference =
+        i + 1 < depth ? " clip-path=\"url(#c" + std::to_string(i + 1) + ")\"" : "";
+    result += "<clipPath id=\"" + (i == 0 ? "outer" : "c" + std::to_string(i)) + "\"";
+    result += referenceOn == ClipReferenceOn::ClipPath ? reference : "";
+    result += ">";
+    for (std::size_t child = 0; child < childCount; ++child) {
+      result += "<rect width=\"64\" height=\"64\"";
+      result += referenceOn == ClipReferenceOn::Child ? reference : "";
+      result += "/>";
+    }
+    result += "</clipPath>";
+  }
+  return result;
+}
+
+TEST_F(RenderingContextTest, NestedClipPathChainIsRefusedPastTheDepthLimit) {
+  // Up to 64 nested clip paths are collected, one shape each. A longer chain is refused as a whole.
+  for (const ClipReferenceOn referenceOn : {ClipReferenceOn::ClipPath, ClipReferenceOn::Child}) {
+    SCOPED_TRACE(referenceOn == ClipReferenceOn::ClipPath ? "on the clip path" : "on its child");
+    for (const std::size_t depth : {std::size_t{1}, std::size_t{8}, std::size_t{64}}) {
+      EXPECT_THAT(CollectedClipShapes(NestedClipPaths(depth, referenceOn)), testing::Eq(depth));
+    }
+    for (const std::size_t depth : {std::size_t{65}, std::size_t{256}}) {
+      EXPECT_THAT(CollectedClipShapes(NestedClipPaths(depth, referenceOn)), testing::Eq(0u))
+          << "depth " << depth;
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, NestedClipPathTreeIsRefusedPastTheReferenceLimit) {
+  // Two children per clip path refer to the same next clip path, which doubles the references at
+  // each level: 12 levels make 4095 references, one below the limit, and 13 levels make 8191.
+  EXPECT_THAT(CollectedClipShapes(NestedClipPaths(12, ClipReferenceOn::Child, 2)),
+              testing::Eq(2u * 4095u));
+  EXPECT_THAT(CollectedClipShapes(NestedClipPaths(13, ClipReferenceOn::Child, 2)), testing::Eq(0u));
+}
+
+TEST_F(RenderingContextTest, RefusedNestedClipPathIsNotRestoredBySiblings) {
+  // A shape beside the refused one, before or after it, or in a clip path around both, does not
+  // bring part of the clip back.
+  const std::string chain = NestedClipPaths(65, ClipReferenceOn::ClipPath);
+  const auto definitions = [&chain](std::string_view children) {
+    std::string result = chain;
+    result.replace(result.find("\"outer\""), 7, "\"chain\"");
+    return result + R"svg(<clipPath id="outer">)svg" + std::string(children) + "</clipPath>";
+  };
+  const std::string good = R"svg(<rect width="8" height="8"/>)svg";
+  const std::string refused = R"svg(<rect width="8" height="8" clip-path="url(#chain)"/>)svg";
+  EXPECT_THAT(CollectedClipShapes(definitions(good)), testing::Eq(1u));
+  EXPECT_THAT(CollectedClipShapes(definitions(good + refused)), testing::Eq(0u));
+  EXPECT_THAT(CollectedClipShapes(definitions(refused + good)), testing::Eq(0u));
+  EXPECT_THAT(
+      CollectedClipShapes(
+          definitions(good + R"svg(<rect width="8" height="8" clip-path="url(#middle)"/>)svg" +
+                      good) +
+          R"svg(<clipPath id="middle">)svg" + refused + good + "</clipPath>"),
+      testing::Eq(0u));
 }
 
 TEST_F(RenderingContextTest, GradientAndClipPath) {
