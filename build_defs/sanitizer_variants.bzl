@@ -88,8 +88,13 @@ SANITIZER_VARIANT_PACKAGES = {
     ),
     "donner/editor/tests": struct(
         sanitizers = ("tsan",),
-        test_names = ("render_worker_tests",),
-        shard_count = 8,
+        test_names = (
+            "render_worker_tests",
+            "render_worker_compositing_tests",
+            "render_worker_e2e_tests",
+            "render_worker_coordinator_tests",
+        ),
+        shard_count = 2,
     ),
     "donner/svg/renderer/tests": struct(
         sanitizers = ("tsan",),

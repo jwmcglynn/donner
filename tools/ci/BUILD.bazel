@@ -83,6 +83,9 @@ test_suite(
     tags = ["manual"],
     tests = [
         "//donner/editor/tests:render_worker_tests_geode",
+        "//donner/editor/tests:render_worker_compositing_tests_geode",
+        "//donner/editor/tests:render_worker_e2e_tests_geode",
+        "//donner/editor/tests:render_worker_coordinator_tests_geode",
         "//donner/editor/tests:editor_window_tests_geode",
         "//donner/editor/tests:gl_rnr_replay_tests_geode",
         "//donner/editor/tests:layer_thumbnail_golden_tests_geode",
@@ -1207,6 +1210,9 @@ test_suite(
     tags = ["manual"],
     tests = [
         "//donner/editor/tests:ci_darwin_render_worker_tests_geode",
+        "//donner/editor/tests:ci_darwin_render_worker_compositing_tests_geode",
+        "//donner/editor/tests:ci_darwin_render_worker_e2e_tests_geode",
+        "//donner/editor/tests:ci_darwin_render_worker_coordinator_tests_geode",
         "//donner/editor/tests:ci_darwin_editor_window_tests_geode",
         "//donner/editor/tests:ci_darwin_gl_rnr_replay_tests_geode",
         "//donner/editor/tests:ci_darwin_layer_thumbnail_golden_tests_geode",
