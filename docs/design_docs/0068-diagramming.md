@@ -127,6 +127,11 @@ text stay in sync without a full document reparse.
 
 ### What ships today
 
+> **Note:** [0078-document_editing_model.md](0078-document_editing_model.md) moves source text,
+> incremental source edits, and byte-level deltas out of `applySourceEdit` and `ReparseScope` into
+> an optional `SourceView` over `TreeChange` groups. Diagram operations and `ReplaceTextRange` will
+> target that boundary as those milestones land.
+
 - **Structured editing API.** `SVGDocument::setElementAttribute`, `removeElementAttribute`,
   `insertElement`, `removeElement` and `setElementTextContent` (`donner/svg/SVGDocument.h`) mutate
   source-backed documents through the XML document and return an `xml::ApplySourceEditResult`
