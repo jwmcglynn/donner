@@ -20,9 +20,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Mutex.h"
 #include "donner/base/ParseWarningSink.h"
-#include "donner/base/StringUtils.h"
 #include "donner/base/VectorMap.h"
-#include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -642,19 +640,33 @@ std::optional<Lengthd> ResolveFontOperand(std::string_view value, double parentS
 }
 
 std::optional<Lengthd> ResolveFontDelta(std::string_view value, double parentSize) {
-  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
-  donner::parser::LengthParser::Options options;
-  options.unitOptional = true;
-  const auto parsed = donner::parser::LengthParser::Parse(trimmed, options);
-  if (parsed.hasResult() && parsed.result().consumedChars == trimmed.size() &&
-      parsed.result().length.value < 0) {
-    Lengthd magnitude = parsed.result().length;
-    magnitude.value = -magnitude.value;
-    auto resolved = ResolveFontOperand(magnitude.toRcString().str(), parentSize);
-    if (resolved) {
-      resolved->value = -resolved->value;
-    }
-    return resolved;
+  const auto params = parser::PropertyParseFnParams::CreateForAttribute(value);
+  const auto parsed = parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
+  if (!parsed.hasResult()) {
+    return ResolveFontOperand(value, parentSize);
+  }
+  const Lengthd& length = parsed.result();
+  if (length.hasMathExpr()) {
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(parentSize);
+    metrics.rootFontSize = 12.0;
+    const CssMathExprPtr bound =
+        length.mathExpr->bindDeclaringLengths(parentSize, metrics.rootFontSize, parentSize);
+    const double resolved = bound->evaluate(Box2d(), metrics, LengthExtent::Mixed);
+    return std::isfinite(resolved) ? std::optional(Lengthd(resolved, Lengthd::Unit::Px))
+                                   : std::nullopt;
+  }
+  if (!std::isfinite(length.value)) {
+    return std::nullopt;
+  }
+  if (length.value < 0) {
+    PropertyRegistry resolvedRegistry;
+    resolvedRegistry.fontSize.set(Lengthd(-length.value, length.unit),
+                                  css::Specificity::Animation());
+    resolvedRegistry.resolveFontSize(parentSize);
+    const Lengthd resolved = resolvedRegistry.fontSize.get().value();
+    return std::isfinite(resolved.value) && resolved.value >= 0
+               ? std::optional(Lengthd(-resolved.value, resolved.unit))
+               : std::nullopt;
   }
   return ResolveFontOperand(value, parentSize);
 }
