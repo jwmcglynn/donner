@@ -138,6 +138,10 @@ public:
    */
   xml::ApplySourceEditResult applySourceEdit(const xml::XMLEditIntent& intent);
 
+  /// Publish the diagnostic of the document's own source in place of the last one, which is about
+  /// an edit that was refused and that the user has taken back.
+  void discardRefusedEditDiagnostic();
+
   /// Direct access to the command queue. Tools push via `applyMutation`;
   /// this accessor exists for tests and for the main loop's `flushFrame`.
   [[nodiscard]] CommandQueue& queue() { return queue_; }

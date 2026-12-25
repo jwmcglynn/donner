@@ -1052,6 +1052,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.remove = components::TreeMutation::Remove;
   treeMutations.setValue = components::TreeMutation::SetValue;
   InstallRemovedNodeCallbacks(treeMutations, documentState_);
+  treeMutations.isRetainedWhenDetached = components::NodeLifetimeCollector::IsRetained;
   // The registry owns this callback, so it must not keep the document alive.
   treeMutations.directChange = [weakState = std::weak_ptr<DocumentState>(documentState_)](
                                    const std::function<void()>& change,

@@ -4797,9 +4797,10 @@ void EditorShell::convertSelectedTextToOutlines() {
 
 void EditorShell::requestRenderForAcceptedSourceEdit(std::uint64_t documentVersionBeforeTextSync) {
   // INVARIANT: Direct source edits bypass the queued mutation flush and need their own render
-  // request.
+  // request. The error of a refused change says nothing about the edits before it.
   if (app_.document().currentFrameVersion() != documentVersionBeforeTextSync &&
-      !app_.document().lastParseError().has_value()) {
+      (!app_.document().lastParseError().has_value() ||
+       documentSyncController_.hasRefusedSourceText())) {
     requestRenderAtEndOfFrame_ |= !showSamplePicker_ || samplePresentationPending_;
   }
 }

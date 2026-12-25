@@ -616,6 +616,14 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const xml::XMLEditI
   return result;
 }
 
+void AsyncSVGDocument::discardRefusedEditDiagnostic() {
+  if (document_.has_value()) {
+    publishParseDiagnostics({}, document_->withReadAccess([this](svg::DocumentReadAccess&) {
+      return document_->xmlDocument().sourceDiagnostic();
+    }));
+  }
+}
+
 bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   ParseWarningSink sink;
   auto result = svg::parser::SVGParser::ParseSVG(svgBytes, sink, EditorParseOptions());

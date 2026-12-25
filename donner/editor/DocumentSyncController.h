@@ -85,7 +85,26 @@ public:
     return !pendingSourceEditIntents_.empty() || textChangePending_;
   }
 
+  /// True while the pane holds text that the document refused at a limit.
+  [[nodiscard]] bool hasRefusedSourceText() const { return sourceTextRefused_; }
+
 private:
+  /// Apply the text of the source pane to the document.
+  /// @param app Application that holds the document.
+  /// @param newSource All of the text in the pane.
+  void dispatchTextChange(EditorApp& app, std::string_view newSource);
+
+  /// Replace the text in the pane with the source of the document.
+  /// @param app Application that holds the document.
+  /// @param textEditor Source pane to synchronize.
+  /// @return False if there is no document with a source.
+  bool mirrorWholeSource(EditorApp& app, TextEditor& textEditor);
+
+  /// Clear the error of a refused change once the pane holds the source of the document again.
+  /// @param app Application that holds the document.
+  /// @param textEditor Source pane.
+  void forgetRefusedTextIfReplaced(EditorApp& app, const TextEditor& textEditor);
+
   std::string previousSourceText_;
   std::optional<std::string> lastWritebackSourceText_;
   /// Pending transform writebacks that haven't been reflected in the source
@@ -98,6 +117,9 @@ private:
   SourceDiagnosticSnapshot sourceDiagnostics_;
   std::uint64_t lastSyncedDiagnosticsRevision_ = std::numeric_limits<std::uint64_t>::max();
 
+  /// The pane holds text that the document refused at a limit; `previousSourceText_` is the source
+  /// of the document.
+  bool sourceTextRefused_ = false;
   bool textChangePending_ = false;
   bool textDispatchThrottled_ = false;
   /// Continue dispatching each keystroke through a stylesheet edit burst, even if an

@@ -97,6 +97,10 @@ struct ApplySourceEditResult {
   /// `sourceDeltas` for the exact record of committed changes rather than assuming applied false
   /// means untouched bytes.
   bool applied = false;
+  /// True if \ref XMLDocument::applySourceEdit changed nothing because the result would exceed a
+  /// limit of the document, so that parsing the whole edited source fails too. False if the result
+  /// fits and the edit was only refused because removed nodes are still in use.
+  bool limitExceeded = false;
   ReparseScope scope = ReparseScope::Document;  ///< Reparse scope selected for the edit.
   /// Source edits committed by this operation, in order. Non-empty whenever source bytes
   /// changed, even if the operation did not fully apply.
