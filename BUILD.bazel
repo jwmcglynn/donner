@@ -120,6 +120,7 @@ exports_files(
         "codecov.yml",
         "renovate.json",
         ".bcr/metadata.template.json",
+        ".bcr/presubmit.yml",
         ".bcr/source.template.json",
         ".github/actions/apt-install/action.yml",
         ".github/actions/pr-trust/action.yml",

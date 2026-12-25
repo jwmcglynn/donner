@@ -622,6 +622,7 @@ py_test(
     srcs = ["repository_identity_tests.py"],
     data = [
         "//:.bcr/metadata.template.json",
+        "//:.bcr/presubmit.yml",
         "//:.bcr/source.template.json",
         "//:.github/actions/pr-trust/classify.sh",
         "//:github_action_definitions",

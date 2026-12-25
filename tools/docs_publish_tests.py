@@ -279,6 +279,33 @@ class DocsPublishTest(unittest.TestCase):
                  self.assertRaisesRegex(ValueError, "successful trusted-main"):
                 publish.fetch_composition("123/1", "b" * 64, self.root)
 
+    def test_manual_composition_is_accepted_under_either_name_of_the_repository(self):
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            work = self.root / name.replace("/", "-")
+            payload = work / "payload"
+            payload.mkdir(parents=True)
+            (payload / "part").write_bytes(b"site")
+            record = {"run_id": 123, "attempt": 1, "workflow_commit": "a" * 40,
+                      "payload_files": publish.site.inventory(payload, publish.store.CHUNK)}
+            (payload / "composition.json").write_text(json.dumps(record))
+            run = {"id": 123, "run_attempt": 1, "repository": {"id": 161747980, "full_name": name},
+                   "path": publish.WORKFLOW, "event": "workflow_dispatch", "head_branch": "main",
+                   "head_sha": "a" * 40, "status": "completed", "conclusion": "success"}
+            artifacts = {"artifacts": [{"id": 7, "name": "docs-site-payload-1", "expired": False,
+                                        "digest": "sha256:" + "c" * 64}]}
+            expected = publish.bcr_source.digest(payload / "composition.json")
+            with self.subTest(name=name), \
+                 mock.patch.object(publish, "github_json", side_effect=[run, artifacts]), \
+                 mock.patch.object(publish.candidate, "_download_checked"), \
+                 mock.patch.object(publish, "_extract_payload"), \
+                 mock.patch.object(publish, "attestation") as attestation, \
+                 mock.patch.object(publish, "_fetch_pages") as pages:
+                self.assertEqual(publish.fetch_composition("123/1", expected, work), record)
+                attestation.assert_called_once_with(
+                    payload / "composition.json", publish.WORKFLOW, "a" * 40,
+                    work / "composition-attestation.json")
+                pages.assert_called_once_with(record, work)
+
     def test_unrelated_branch_advance_blocks_automatic_restoration(self):
         self.api.tip.return_value = "f" * 40
         with mock.patch.object(publish, "deploy") as deploy:

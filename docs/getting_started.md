@@ -23,7 +23,18 @@ bazel_dep(name = "rules_cc", version = "0.2.26")
 ```
 
 The Bazel module is named `donner-svg`; `repo_name = "donner"` lets your labels start with `@donner`,
-as they do in this documentation. The release 0.8.0 itself still names its module `donner`.
+as they do in this documentation. The release 0.8.0 itself still names its module `donner`, and it is
+not in the registry. It does not load in Bazel 9. To build against that release, use Bazel 8 and the
+old module name, and override the module with the tag:
+
+```py
+bazel_dep(name = "donner", version = "0.8.0")
+git_override(
+    module_name = "donner",
+    remote = "https://github.com/jwmcglynn/donner-svg.git",
+    tag = "v0.8.0",
+)
+```
 
 Use standard `rules_cc` targets in `BUILD.bazel`:
 
@@ -53,7 +64,7 @@ bazel build --override_module=donner-svg=/path/to/donner //:my_app
 
 Once a BCR version is published, set the dependency to the version listed in the registry and
 run `bazel build //:my_app` without the override. Donner is built and tested against the Bazel
-version pinned in its `.bazelversion` (currently 8.8.1).
+version pinned in its `.bazelversion`.
 
 ## Adding to Your CMake Project {#GettingStartedCMake}
 

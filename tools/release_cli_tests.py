@@ -50,7 +50,7 @@ class ReleaseCliFixture:
             ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
         ).strip()
         self.lock_contents = json.dumps({
-            "registry": "https://bcr.bazel.build/modules/donner/0.8.0/MODULE.bazel",
+            "registry": "https://bcr.bazel.build/modules/donner-svg/0.8.1/MODULE.bazel",
         }) + "\n"
         (self.root / release_cli.LOCKFILE).write_text(self.lock_contents)
         (self.root / "LICENSE").write_text("MIT License fixture\n")
