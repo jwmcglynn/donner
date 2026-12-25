@@ -2437,6 +2437,8 @@ TEST(AttributeParserTest, AnimationTimingAttributeEdgeCases) {
                  data-user="kept"/>
         <animate id="a2" attributeName="width" dur="bad" repeatCount="bad" repeatDur="bad"
                  min="bad" max="bad"/>
+        <animate id="a3" attributeName="width" dur="0s"/>
+        <animate id="a4" attributeName="width" dur="-1s"/>
       </rect>
     </svg>
   )",
@@ -2472,6 +2474,12 @@ TEST(AttributeParserTest, AnimationTimingAttributeEdgeCases) {
   EXPECT_EQ(t2.repeatDur, std::nullopt);
   EXPECT_EQ(t2.min, std::nullopt);
   EXPECT_EQ(t2.max, std::nullopt);
+
+  // Non-positive dur values are ignored so the simple duration remains indefinite.
+  const auto& t3 = QueryComponent<components::AnimationTimingComponent>(document, "#a3");
+  EXPECT_EQ(t3.dur, std::nullopt);
+  const auto& t4 = QueryComponent<components::AnimationTimingComponent>(document, "#a4");
+  EXPECT_EQ(t4.dur, std::nullopt);
 }
 
 TEST(AttributeParserTest, AnimateTransformSkewYHrefAndSetAttributes) {

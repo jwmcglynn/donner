@@ -17,7 +17,9 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationPathValue.h"
+#include "donner/svg/components/animation/AnimationStateComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -826,18 +828,69 @@ TEST(SVGAnimateElement, BeginListWithNoResolvableOffsetNeverStarts) {
   EXPECT_FALSE(getAnimatedValue(document, "#r", "width", 100.0).has_value());
 }
 
-TEST(SVGAnimateElement, ZeroDurationNoEffect) {
-  // Explicit dur="0s" produces no animation effect.
-  auto document = parseSVGWithExperimental(R"(
+TEST(SVGAnimateElement, NonPositiveDurationIsIndefinite) {
+  // Per SVG Animations, dur must be a clock value greater than 0. Zero or negative dur values are
+  // ignored, making the simple duration indefinite so the initial value is held.
+  for (const char* dur : {"0s", "-1s"}) {
+    SCOPED_TRACE(dur);
+    auto document = parseSVGWithExperimental(std::string(R"(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <rect id="r" width="100" height="100">
+          <animate attributeName="width" from="10" to="100" begin="0s" dur=")") +
+                                             dur + R"(" />
+        </rect>
+      </svg>
+    )");
+
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 0.0),
+                testing::Optional(testing::StrEq("10")));
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+                testing::Optional(testing::StrEq("10")));
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 100.0),
+                testing::Optional(testing::StrEq("10")));
+  }
+
+  // An explicit end still bounds an animation whose non-positive dur fell back to indefinite.
+  auto bounded = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="r" width="100" height="100">
-        <animate attributeName="width" from="0" to="100" begin="0s" dur="0s" />
+        <animate attributeName="width" from="10" to="100" begin="0s" dur="0s" end="2s" />
       </rect>
     </svg>
   )");
+  EXPECT_THAT(getAnimatedValue(bounded, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  EXPECT_THAT(getAnimatedValue(bounded, "#r", "width", 2.0), testing::Eq(std::nullopt));
 
-  auto val0 = getAnimatedValue(document, "#r", "width", 0.0);
-  EXPECT_FALSE(val0.has_value());
+  // Direct AnimationTimingComponent values with non-positive dur also resolve as indefinite.
+  auto direct = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r" width="100" height="100">
+        <animate id="a" attributeName="width" from="10" to="100" begin="0s" />
+      </rect>
+    </svg>
+  )");
+  ASSERT_THAT(getAnimatedValue(direct, "#r", "width", 0.0),
+              testing::Optional(testing::StrEq("10")));
+  auto& timing =
+      direct.querySelector("#a")->entityHandle().get<components::AnimationTimingComponent>();
+  timing.dur = components::ClockValue::Seconds(-2.0);
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  timing.dur = components::ClockValue::Seconds(0.0);
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  // Editing a positive dur to 0s or a negative value falls back to indefinite.
+  auto animation = direct.querySelector("#a").value();
+  animation.setAttribute("dur", "2s");
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("55")));
+  animation.setAttribute("dur", "0s");
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  animation.setAttribute("dur", "-1s");
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
 }
 
 TEST(SVGAnimateElement, MinConstraint) {
@@ -1324,6 +1377,88 @@ TEST(SVGAnimateElement, EndListsChooseTheEndForEachInterval) {
               testing::Optional(testing::StrEq("12.5")));
   EXPECT_THAT(getAnimatedValue(document, "#r", "width", 7.0),
               testing::Optional(testing::StrEq("25")));
+}
+
+TEST(SVGAnimateElement, EndBeforeBeginSuppressesInterval) {
+  auto setDocument = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r"><set attributeName="fill" to="red" begin="5s" end="2s" dur="4s"/></rect>
+    </svg>)");
+  for (double time : {0.0, 2.0, 5.0, 6.0, 9.0}) {
+    SCOPED_TRACE(time);
+    EXPECT_THAT(getAnimatedValue(setDocument, "#r", "fill", time), testing::Eq(std::nullopt));
+  }
+
+  // A frozen animation with only end times before begin still produces no interval.
+  auto frozen = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r"><animate attributeName="width" from="0" to="100" begin="5s" end="2s" dur="4s"
+        fill="freeze"/></rect>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(frozen, "#r", "width", 6.0), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(frozen, "#r", "width", 10.0), testing::Eq(std::nullopt));
+
+  // A rejected later begin must not truncate an earlier valid interval extended by min.
+  auto earlier = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r"><animate attributeName="width" from="0" to="100" begin="0s;5s" end="2s"
+        dur="10s" min="8s"/></rect>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 6.0),
+              testing::Optional(testing::StrEq("60")));
+
+  // A resolved syncbase end before begin suppresses the interval.
+  auto syncbase = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect><set id="clock" attributeName="fill" to="blue" begin="0s" dur="2s"/></rect>
+      <rect id="r"><set attributeName="fill" to="red" begin="5s" end="clock.end" dur="4s"/></rect>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(syncbase, "#r", "fill", 6.0), testing::Eq(std::nullopt));
+}
+
+TEST(SVGAnimateElement, EndWithEventOrUnresolvedConditionLeavesIntervalOpen) {
+  // An event condition in end keeps the interval open even when all resolved times precede begin.
+  auto withEvent = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r">
+        <set id="a" attributeName="fill" to="red" begin="5s" end="2s;click+1s" dur="4s"/>
+      </rect>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(withEvent, "#r", "fill", 6.0),
+              testing::Optional(testing::StrEq("#ff0000")));
+
+  // A click fired before begin with a positive offset inserts an event end < begin (2s); the
+  // event condition still leaves the interval open.
+  const auto target = withEvent.querySelector("#r");
+  const auto anim = withEvent.querySelector("#a");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  ASSERT_THAT(anim, testing::Ne(std::nullopt));
+  components::AnimationSystem system;
+  EXPECT_TRUE(system.dispatchMouseEvent(withEvent.registry(), target->entityHandle().entity(),
+                                        EventType::Click, 1.0));
+  EXPECT_THAT(anim->entityHandle().get<components::AnimationStateComponent>().eventEndTimes,
+              testing::ElementsAre(2.0));
+  EXPECT_THAT(getAnimatedValue(withEvent, "#r", "fill", 6.0),
+              testing::Optional(testing::StrEq("#ff0000")));
+
+  // A click fired during the active interval ends it at t=6.5s.
+  EXPECT_TRUE(system.dispatchMouseEvent(withEvent.registry(), target->entityHandle().entity(),
+                                        EventType::Click, 5.5));
+  EXPECT_THAT(getAnimatedValue(withEvent, "#r", "fill", 6.0),
+              testing::Optional(testing::StrEq("#ff0000")));
+  EXPECT_THAT(getAnimatedValue(withEvent, "#r", "fill", 7.0), testing::Eq(std::nullopt));
+
+  // Unresolved event, indefinite, and unresolved syncbase end lists leave the interval open.
+  for (const char* endAttr : {"click", "indefinite", "2s;indefinite", "missing.end"}) {
+    SCOPED_TRACE(endAttr);
+    auto doc = parseSVGWithExperimental(
+        std::string(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r">)") +
+        R"(<set attributeName="fill" to="red" begin="5s" end=")" + endAttr +
+        R"(" dur="4s"/></rect></svg>)");
+    EXPECT_THAT(getAnimatedValue(doc, "#r", "fill", 6.0),
+                testing::Optional(testing::StrEq("#ff0000")));
+    EXPECT_THAT(getAnimatedValue(doc, "#r", "fill", 9.0), testing::Eq(std::nullopt));
+  }
 }
 
 TEST(SVGAnimateElement, RestartPolicyAppliesToEveryInstanceTime) {

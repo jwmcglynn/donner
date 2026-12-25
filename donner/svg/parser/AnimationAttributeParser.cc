@@ -223,7 +223,9 @@ bool ParseTimingDuration(components::AnimationTimingComponent& timing,
     return false;
   }
   auto result = ClockValueParser::Parse(value);
-  if (result.hasResult() && (name != XMLQualifiedNameRef("max") || result.result().seconds() > 0)) {
+  const bool requiresPositive =
+      name == XMLQualifiedNameRef("dur") || name == XMLQualifiedNameRef("max");
+  if (result.hasResult() && (!requiresPositive || result.result().seconds() > 0)) {
     *destination = result.result();
   }
   return true;
