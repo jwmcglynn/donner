@@ -16,8 +16,7 @@ namespace donner::svg {
  * access to either the first value in the list (for convenience) or the entire list.
  *
  * The list getters (\ref xList, \ref yList, \ref dxList, \ref dyList, \ref rotateList) return a
- * reference to a per-thread snapshot, which the next call to a getter of this class on the same
- * thread may overwrite. Copy the list to keep it.
+ * copy of the list. To read several values, call the getter once and keep the result.
  *
  * \see https://www.w3.org/TR/SVG2/text.html#InterfaceSVGTextPositioningElement
  */
@@ -65,9 +64,9 @@ public:
   /**
    * Gets the `x` attribute list (absolute x-position for each character).
    *
-   * @return Const reference to the list of coordinate values.
+   * @return The list of coordinate values.
    */
-  const SmallVector<Lengthd, 1>& xList() const;
+  SmallVector<Lengthd, 1> xList() const;
 
   /**
    * Sets the `y` attribute list to a single value (absolute y-position).
@@ -94,9 +93,9 @@ public:
   /**
    * Gets the `y` attribute list (absolute y-position for each character).
    *
-   * @return Const reference to the list of coordinate values.
+   * @return The list of coordinate values.
    */
-  const SmallVector<Lengthd, 1>& yList() const;
+  SmallVector<Lengthd, 1> yList() const;
 
   /**
    * Sets the `dx` attribute list to a single value (relative shift in x).
@@ -123,9 +122,9 @@ public:
   /**
    * Gets the `dx` attribute list (relative shift in x for each character).
    *
-   * @return Const reference to the list of coordinate values.
+   * @return The list of coordinate values.
    */
-  const SmallVector<Lengthd, 1>& dxList() const;
+  SmallVector<Lengthd, 1> dxList() const;
 
   /**
    * Sets the `dy` attribute list to a single value (relative shift in y).
@@ -152,9 +151,9 @@ public:
   /**
    * Gets the `dy` attribute list (relative shift in y for each character).
    *
-   * @return Const reference to the list of coordinate values.
+   * @return The list of coordinate values.
    */
-  const SmallVector<Lengthd, 1>& dyList() const;
+  SmallVector<Lengthd, 1> dyList() const;
 
   /**
    * Sets the `rotate` attribute list to a single value (rotation in degrees).
@@ -181,9 +180,9 @@ public:
   /**
    * Gets the `rotate` attribute list (rotation in degrees for each character).
    *
-   * @return Const reference to the list of rotation values in degrees.
+   * @return The list of rotation values in degrees.
    */
-  const SmallVector<double, 1>& rotateList() const;
+  SmallVector<double, 1> rotateList() const;
 };
 
 }  // namespace donner::svg

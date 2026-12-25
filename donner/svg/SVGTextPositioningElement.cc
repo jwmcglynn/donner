@@ -5,15 +5,25 @@
 namespace donner::svg {
 namespace {
 
-template <typename T>
-const SmallVector<T, 1>& SnapshotTextPositionList(const SmallVector<T, 1>* value) {
-  static thread_local SmallVector<T, 1> snapshot;
-  if (value) {
-    snapshot = *value;
-  } else {
-    snapshot.clear();
+/// A copy of the \p member list of \p handle's positions, or an empty list if it has none.
+template <typename Handle, typename T>
+SmallVector<T, 1> CopyPositionList(
+    const Handle& handle, SmallVector<T, 1> components::TextPositioningComponent::* member) {
+  [[maybe_unused]] DocumentReadAccess access = handle.readAccess();
+  const auto* component = handle.template try_get<components::TextPositioningComponent>();
+  return component ? component->*member : SmallVector<T, 1>();
+}
+
+/// The first value of the \p member list of \p handle's positions.
+template <typename Handle, typename T>
+std::optional<T> FirstPosition(const Handle& handle,
+                               SmallVector<T, 1> components::TextPositioningComponent::* member) {
+  [[maybe_unused]] DocumentReadAccess access = handle.readAccess();
+  const auto* component = handle.template try_get<components::TextPositioningComponent>();
+  if (!component || (component->*member).empty()) {
+    return std::nullopt;
   }
-  return snapshot;
+  return (component->*member)[0];
 }
 
 }  // namespace
@@ -44,19 +54,11 @@ void SVGTextPositioningElement::setXList(SmallVector<Lengthd, 1>&& value) {
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::x() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  const SmallVector<Lengthd, 1>& x =
-      component ? component->x : SnapshotTextPositionList<Lengthd>(nullptr);
-  if (x.empty()) {
-    return std::nullopt;
-  }
-
-  return x[0];
+  return FirstPosition(handle_, &components::TextPositioningComponent::x);
 }
 
-const SmallVector<Lengthd, 1>& SVGTextPositioningElement::xList() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  return SnapshotTextPositionList(component ? &component->x : nullptr);
+SmallVector<Lengthd, 1> SVGTextPositioningElement::xList() const {
+  return CopyPositionList(handle_, &components::TextPositioningComponent::x);
 }
 
 void SVGTextPositioningElement::setY(std::optional<Lengthd> value) {
@@ -80,19 +82,11 @@ void SVGTextPositioningElement::setYList(SmallVector<Lengthd, 1>&& value) {
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::y() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  const SmallVector<Lengthd, 1>& y =
-      component ? component->y : SnapshotTextPositionList<Lengthd>(nullptr);
-  if (y.empty()) {
-    return std::nullopt;
-  }
-
-  return y[0];
+  return FirstPosition(handle_, &components::TextPositioningComponent::y);
 }
 
-const SmallVector<Lengthd, 1>& SVGTextPositioningElement::yList() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  return SnapshotTextPositionList(component ? &component->y : nullptr);
+SmallVector<Lengthd, 1> SVGTextPositioningElement::yList() const {
+  return CopyPositionList(handle_, &components::TextPositioningComponent::y);
 }
 
 void SVGTextPositioningElement::setDx(std::optional<Lengthd> value) {
@@ -116,19 +110,11 @@ void SVGTextPositioningElement::setDxList(SmallVector<Lengthd, 1>&& value) {
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::dx() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  const SmallVector<Lengthd, 1>& dx =
-      component ? component->dx : SnapshotTextPositionList<Lengthd>(nullptr);
-  if (dx.empty()) {
-    return std::nullopt;
-  }
-
-  return dx[0];
+  return FirstPosition(handle_, &components::TextPositioningComponent::dx);
 }
 
-const SmallVector<Lengthd, 1>& SVGTextPositioningElement::dxList() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  return SnapshotTextPositionList(component ? &component->dx : nullptr);
+SmallVector<Lengthd, 1> SVGTextPositioningElement::dxList() const {
+  return CopyPositionList(handle_, &components::TextPositioningComponent::dx);
 }
 
 void SVGTextPositioningElement::setDy(std::optional<Lengthd> value) {
@@ -152,19 +138,11 @@ void SVGTextPositioningElement::setDyList(SmallVector<Lengthd, 1>&& value) {
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::dy() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  const SmallVector<Lengthd, 1>& dy =
-      component ? component->dy : SnapshotTextPositionList<Lengthd>(nullptr);
-  if (dy.empty()) {
-    return std::nullopt;
-  }
-
-  return dy[0];
+  return FirstPosition(handle_, &components::TextPositioningComponent::dy);
 }
 
-const SmallVector<Lengthd, 1>& SVGTextPositioningElement::dyList() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  return SnapshotTextPositionList(component ? &component->dy : nullptr);
+SmallVector<Lengthd, 1> SVGTextPositioningElement::dyList() const {
+  return CopyPositionList(handle_, &components::TextPositioningComponent::dy);
 }
 
 void SVGTextPositioningElement::setRotate(std::optional<double> degrees) {
@@ -189,19 +167,11 @@ void SVGTextPositioningElement::setRotateList(SmallVector<double, 1>&& value) {
 }
 
 std::optional<double> SVGTextPositioningElement::rotate() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  const SmallVector<double, 1>& rotateDegrees =
-      component ? component->rotateDegrees : SnapshotTextPositionList<double>(nullptr);
-  if (rotateDegrees.empty()) {
-    return std::nullopt;
-  }
-
-  return rotateDegrees[0];
+  return FirstPosition(handle_, &components::TextPositioningComponent::rotateDegrees);
 }
 
-const SmallVector<double, 1>& SVGTextPositioningElement::rotateList() const {
-  const auto* component = handle_.try_get<components::TextPositioningComponent>();
-  return SnapshotTextPositionList(component ? &component->rotateDegrees : nullptr);
+SmallVector<double, 1> SVGTextPositioningElement::rotateList() const {
+  return CopyPositionList(handle_, &components::TextPositioningComponent::rotateDegrees);
 }
 
 }  // namespace donner::svg

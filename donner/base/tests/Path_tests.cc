@@ -4318,4 +4318,39 @@ TEST(Path, QuadraticEndpointMarkersFollowTheOutgoingAndIncomingDirections) {
                                           VertexOrientationIs(Vector2d(diagonal, -diagonal)))));
 }
 
+TEST(Path, CommandIndexAtArcLength) {
+  // Ends: M 0, L 100, L 200, L 280, Z 320, M, C 350.
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d(0, 0))
+                        .lineTo(Vector2d(60, 80))
+                        .lineTo(Vector2d(-40, 80))
+                        .lineTo(Vector2d(-40, 0))
+                        .closePath()
+                        .moveTo(Vector2d(500, 0))
+                        .curveTo(Vector2d(510, 0), Vector2d(520, 0), Vector2d(530, 0))
+                        .build();
+  ASSERT_DOUBLE_EQ(path.pathLength(), 350.0);
+
+  EXPECT_THAT(path.commandIndexAtArcLength(-5), testing::Optional(0u));
+  EXPECT_THAT(path.commandIndexAtArcLength(0), testing::Optional(0u));
+  EXPECT_THAT(path.commandIndexAtArcLength(1), testing::Optional(1u));
+  EXPECT_THAT(path.commandIndexAtArcLength(100), testing::Optional(1u)) << "a boundary";
+  EXPECT_THAT(path.commandIndexAtArcLength(150), testing::Optional(2u));
+  EXPECT_THAT(path.commandIndexAtArcLength(250), testing::Optional(3u));
+  EXPECT_THAT(path.commandIndexAtArcLength(300), testing::Optional(4u)) << "the closing line";
+  EXPECT_THAT(path.commandIndexAtArcLength(320), testing::Optional(4u));
+  EXPECT_THAT(path.commandIndexAtArcLength(321), testing::Optional(6u)) << "skips the MoveTo";
+  EXPECT_THAT(path.commandIndexAtArcLength(1000), testing::Optional(6u));
+}
+
+TEST(Path, CommandIndexAtArcLengthWithoutLength) {
+  EXPECT_EQ(Path().commandIndexAtArcLength(0), std::nullopt);
+
+  const Path point = PathBuilder().moveTo(Vector2d(30, 40)).build();
+  EXPECT_THAT(point.commandIndexAtArcLength(0), testing::Optional(0u));
+  EXPECT_THAT(point.commandIndexAtArcLength(10), testing::Optional(0u));
+  EXPECT_EQ(point.commandIndexAtArcLength(std::numeric_limits<double>::quiet_NaN()), std::nullopt);
+  EXPECT_EQ(point.commandIndexAtArcLength(std::numeric_limits<double>::infinity()), std::nullopt);
+}
+
 }  // namespace donner

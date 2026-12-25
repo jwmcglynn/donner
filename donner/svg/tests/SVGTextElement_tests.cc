@@ -2016,4 +2016,26 @@ TEST(SVGTextElementPublicApiTests, GetCharNumAtPositionReturnsNegativeForMiss) {
   EXPECT_EQ(textElement.getCharNumAtPosition(Vector2d(0.0, 0.0)), -1);
 }
 
+/// Holding the list of one attribute while reading others, or changing it, keeps its values.
+TEST(SVGTextElementTests, PositionListsAreIndependentCopies) {
+  auto text = instantiateSubtreeElementAs<SVGTextElement>(
+      R"(<text x="1 2" y="3" dx="4 5" dy="6" rotate="7 8">AB</text>)", kExperimentalOptions);
+
+  const auto& x = text->xList();
+  const auto& y = text->yList();
+  const auto& dx = text->dxList();
+  const auto& dy = text->dyList();
+  const auto& rotate = text->rotateList();
+  text->setX(Lengthd(100));
+  text->setRotate(200.0);
+
+  EXPECT_THAT(x, testing::ElementsAre(Lengthd(1), Lengthd(2)));
+  EXPECT_THAT(y, testing::ElementsAre(Lengthd(3)));
+  EXPECT_THAT(dx, testing::ElementsAre(Lengthd(4), Lengthd(5)));
+  EXPECT_THAT(dy, testing::ElementsAre(Lengthd(6)));
+  EXPECT_THAT(rotate, testing::ElementsAre(7.0, 8.0));
+  EXPECT_THAT(text->xList(), testing::ElementsAre(Lengthd(100)));
+  EXPECT_THAT(text->rotateList(), testing::ElementsAre(200.0));
+}
+
 }  // namespace donner::svg

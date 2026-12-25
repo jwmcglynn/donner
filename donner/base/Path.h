@@ -392,6 +392,18 @@ public:
   PointOnPath pointAtArcLength(double distance) const;
 
   /**
+   * Find the command that draws the path at a distance along it.
+   *
+   * This is the first command whose end is at least \p distance along the path, so a distance on
+   * the boundary of two commands gives the earlier one, and zero gives the leading \c Verb::MoveTo.
+   *
+   * @param distance Distance along the path, clamped to `[0, pathLength()]`.
+   * @return Index into \ref commands, or \c std::nullopt if the path is empty or cannot be
+   *   measured, or \p distance is NaN or infinite.
+   */
+  std::optional<std::size_t> commandIndexAtArcLength(double distance) const;
+
+  /**
    * Evaluate the position on segment \p index at parameter \p t in [0, 1].
    *
    * - MoveTo: returns the point.

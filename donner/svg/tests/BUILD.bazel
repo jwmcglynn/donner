@@ -99,6 +99,7 @@ donner_cc_test(
         "SVGHeader_tests.cc",
         "SVGImageElement_tests.cc",
         "SVGInvalidation_tests.cc",
+        "SVGLength_tests.cc",
         "SVGLineElement_tests.cc",
         "SVGLinearGradientElement_tests.cc",
         "SVGMarkerElement_tests.cc",

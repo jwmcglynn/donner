@@ -3,12 +3,18 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <optional>
+#include <string_view>
+
 #include "donner/base/Path.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/core/tests/PathTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::ElementsAre;
+using testing::Eq;
 using testing::Optional;
 
 namespace donner::svg {
@@ -247,6 +253,51 @@ TEST(SVGPathElementTests, CssPathDataCascadeOrderAndInvalidFallback) {
       </style>
     )"),
               ComputedSplineIsEmpty());
+}
+
+TEST(SVGPathElementTests, PathSegmentAtLength) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(
+      R"(<path d="M 0 0 h 100 v 100 Q 50 50 0 100" pathLength="1"/>)");
+
+  EXPECT_THAT(path->getPathSegmentAtLength(-10), HoldsValue(Optional(0u)));
+  EXPECT_THAT(path->getPathSegmentAtLength(0), HoldsValue(Optional(0u)));
+  EXPECT_THAT(path->getPathSegmentAtLength(50), HoldsValue(Optional(1u)));
+  EXPECT_THAT(path->getPathSegmentAtLength(100), HoldsValue(Optional(1u)));
+  EXPECT_THAT(path->getPathSegmentAtLength(150), HoldsValue(Optional(2u)));
+  EXPECT_THAT(path->getPathSegmentAtLength(1000), HoldsValue(Optional(3u)));
+
+  path->setD("M 0 0 L 10 0");
+  EXPECT_THAT(path->getPathSegmentAtLength(150), HoldsValue(Optional(1u)));
+
+  path->setD("M 3 4");
+  EXPECT_THAT(path->getPathSegmentAtLength(10), HoldsValue(Optional(0u)));
+}
+
+TEST(SVGPathElementTests, PathSegmentAtLengthWithoutGeometryIsNotAnError) {
+  for (const std::string_view source : {"<path/>", "<path d=\"none\"/>", "<path d=\"L 1 1\"/>"}) {
+    SCOPED_TRACE(source);
+    auto path = instantiateSubtreeElementAs<SVGPathElement>(source);
+    EXPECT_THAT(path->getPathSegmentAtLength(0), HoldsValue(Eq(std::nullopt)));
+  }
+}
+
+TEST(SVGPathElementTests, PathSegmentAtLengthErrors) {
+  // The arguments are checked first, so the geometry makes no difference.
+  for (const std::string_view source : {"<path/>", "<path d=\"M 0 0 L 10 0\"/>"}) {
+    SCOPED_TRACE(source);
+    auto path = instantiateSubtreeElementAs<SVGPathElement>(source);
+    for (const double distance :
+         {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity()}) {
+      SCOPED_TRACE(distance);
+      EXPECT_THAT(path->getPathSegmentAtLength(distance), IsDomError(DomErrorType::TypeError));
+    }
+  }
+
+  // The length of this line is larger than the largest double.
+  auto tooLong = instantiateSubtreeElementAs<SVGPathElement>("<path/>");
+  tooLong->setSpline(PathBuilder().moveTo({-1e308, 0}).lineTo({1e308, 0}).build());
+  EXPECT_THAT(tooLong->getPathSegmentAtLength(0), IsDomError(DomErrorType::InvalidStateError));
 }
 
 }  // namespace donner::svg
