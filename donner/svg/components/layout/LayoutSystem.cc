@@ -450,7 +450,11 @@ bool PlacesContentInUserSpace(EntityHandle entity) {
 
 /// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
 bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
-  const Entity rootEntity = handle.registry()->ctx().get<SVGDocumentContext>().rootEntity;
+  const Registry& registry = *handle.registry();
+  if (ExternalUseInstanceRoot(registry) == handle.entity()) {
+    return false;
+  }
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
   return handle.entity() == rootEntity && handle.all_of<SizedElementComponent>() &&
          !PlacesContentInUserSpace(handle);
 }
@@ -1014,6 +1018,10 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
 
 Box2d LayoutSystem::getViewBoxAround(EntityHandle entity) {
   Registry& registry = *entity.registry();
+  if (const auto* externalInstance = ExternalUseInstance(registry);
+      externalInstance != nullptr && entity.entity() == externalInstance->root) {
+    return externalInstance->hostViewport;
+  }
   const Entity parent = ParentInDocument(registry, entity.entity());
   const Entity ancestor =
       parent != entt::null ? ViewportAroundResource(registry, parent) : entt::null;
@@ -1880,7 +1888,10 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
   const Entity rootEntity = entity.registry()->ctx().get<SVGDocumentContext>().rootEntity;
   const Entity ancestor = ViewportAncestor(*entity.registry(), entity.entity());
   Box2d viewBox;
-  if (ancestor != entt::null) {
+  if (const auto* externalInstance = ExternalUseInstance(*entity.registry());
+      externalInstance != nullptr && entity.entity() == externalInstance->root) {
+    viewBox = externalInstance->hostViewport;
+  } else if (ancestor != entt::null) {
     viewBox = getViewBox(EntityHandle(*entity.registry(), ancestor));
   } else if (entity.entity() != rootEntity) {
     // An element outside the document tree resolves against the document viewport instead of
@@ -1958,6 +1969,11 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
       bounds = sizedElement.bounds;
+    } else if (const auto* externalInstance = ExternalUseInstance(*handle.registry());
+               externalInstance != nullptr && handle.entity() == externalInstance->root) {
+      // An externally instanced root resolves its own transform percentages against the host
+      // `<use>`'s viewport rather than its own document's ancestors.
+      bounds = Box2d::WithSize(externalInstance->hostViewport.size());
     } else {
       // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
       // sits at user-space (0, 0) with the size of the nearest SVG viewport.

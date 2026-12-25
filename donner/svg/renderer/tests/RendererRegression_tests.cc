@@ -13711,5 +13711,106 @@ TEST_F(RendererRegressionTests, ExternalUseGroupPercentagesResolveAgainstHostVie
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// Percentages in the transform of an element in a third file reached through two external <use>
+// links resolve against the viewport around the first <use>.
+TEST_F(RendererRegressionTests, ChainedExternalUseTransformPercentagesResolveAgainstHostViewport) {
+  struct TargetCase {
+    const char* name;
+    std::string_view targetMarkup;
+    std::string_view expected;
+  };
+  constexpr TargetCase kTargets[] = {
+      {"group_transform_origin",
+       R"svg(<g id="y" transform="scale(.5)" transform-origin="50% 50%">
+         <rect width="16" height="8" fill="blue"/>
+       </g>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="16" width="8" height="4" fill="blue"/>
+       </svg>)svg"},
+      {"group_translate",
+       R"svg(<g id="y" style="transform: translate(25%, 50%)">
+         <rect width="16" height="8" fill="blue"/>
+       </g>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="32" width="16" height="8" fill="blue"/>
+       </svg>)svg"},
+      {"svg_transform_origin",
+       R"svg(<svg id="y" width="16" height="16" transform="scale(.5)" transform-origin="50% 50%">
+         <rect width="16" height="8" fill="blue"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="16" width="8" height="4" fill="blue"/>
+       </svg>)svg"},
+  };
+  struct MiddleCase {
+    const char* name;
+    std::string_view middleMarkup;
+  };
+  constexpr MiddleCase kMiddles[] = {
+      {"direct_use", R"svg(<use id="x" href="b.svg#y"/>)svg"},
+      {"group_wrapped_use", R"svg(<g id="x"><use href="b.svg#y"/></g>)svg"},
+  };
+
+  constexpr std::string_view kHost =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><use href="a.svg#x"/></svg>)svg";
+
+  for (const TargetCase& target : kTargets) {
+    const std::string bSvg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg") +
+        std::string(target.targetMarkup) + "</svg>";
+    const RendererBitmap expected = RenderFullSvgDocument64(target.expected);
+    ExpectVisibleBitmap(expected, std::string("chained_ext_use_expected_") + target.name);
+
+    for (const MiddleCase& middle : kMiddles) {
+      const std::string label = std::string(target.name) + "_" + middle.name;
+      SCOPED_TRACE(label);
+      const std::string aSvg =
+          std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg") +
+          std::string(middle.middleMarkup) + "</svg>";
+
+      const std::vector<std::pair<std::string, std::string>> files = {{"a.svg", aSvg},
+                                                                      {"b.svg", bSvg}};
+      auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+      auto makeParseCallback =
+          [](auto& self, const std::vector<std::pair<std::string, std::string>>& allFiles,
+             const std::shared_ptr<components::DocumentResourceFamilyBudget>& budget)
+          -> std::function<std::optional<SVGDocumentHandle>(const std::vector<uint8_t>&,
+                                                            ParseWarningSink&)> {
+        return [self, allFiles, budget](
+                   const std::vector<uint8_t>& bytes,
+                   ParseWarningSink& subWarnings) -> std::optional<SVGDocumentHandle> {
+          SVGDocument::Settings subSettings;
+          subSettings.processingMode = ProcessingMode::DynamicInteractive;
+          subSettings.resourceFamilyBudget = budget;
+          subSettings.resourceLoader = std::make_unique<MapSvgResourceLoader>(allFiles);
+          subSettings.svgParseCallback = self(self, allFiles, budget);
+          auto subParsed = parser::SVGParser::ParseSVG(
+              std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+              subWarnings, parser::SVGParser::Options(), std::move(subSettings));
+          if (subParsed.hasError()) {
+            return std::nullopt;
+          }
+          return subParsed.result().handle();
+        };
+      };
+
+      SVGDocument::Settings settings;
+      settings.processingMode = ProcessingMode::DynamicInteractive;
+      settings.resourceFamilyBudget = family;
+      settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(files);
+      settings.svgParseCallback = makeParseCallback(makeParseCallback, files, family);
+      ParseWarningSink warnings;
+      auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                                std::move(settings));
+      ASSERT_THAT(parsed, NoParseError());
+      SVGDocument document = std::move(parsed.result());
+      document.setCanvasSize(64, 64);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+          "chained_ext_use_" + label, editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
