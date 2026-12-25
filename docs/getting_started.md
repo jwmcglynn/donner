@@ -54,7 +54,9 @@ bazel build --override_module=donner-svg=/path/to/donner //:my_app
 
 Once a BCR version is published, set the dependency to the version listed in the registry and
 run `bazel build //:my_app` without the override. Donner is built and tested against the Bazel
-version pinned in its `.bazelversion` (currently 8.8.1).
+version pinned in its `.bazelversion` (currently 8.8.1). A project that uses Donner 0.8.1 needs Bazel
+7 or 8; Bazel 9 does not work with this version. The license notice targets need Bazel 8, see
+"Third-Party License Attribution" below.
 
 ## Adding to Your CMake Project {#GettingStartedCMake}
 
@@ -216,10 +218,17 @@ ships a `donner_notice_file` rule that aggregates every required license into a 
 
 Pick the variant that matches your build configuration:
 
-| Variant                          | Bazel target                                     |
-| -------------------------------- | ------------------------------------------------ |
-| Default (tiny-skia)              | `@donner//third_party/licenses:notice_default`   |
-| tiny-skia + `--config=text-full` | `@donner//third_party/licenses:notice_text_full` |
+| Variant                          | Bazel target                                   |
+| -------------------------------- | ---------------------------------------------- |
+| Default (tiny-skia)              | `@donner//third_party/licenses:notice_default` |
+| tiny-skia + `--config=text-full` | `//third_party/licenses:notice_text_full`      |
+
+`notice_text_full` builds only in Donner's own repository. It needs license files from HarfBuzz and
+woff2, which are development-only dependencies that a project using Donner does not have.
+
+In a project that uses Donner, `notice_default` and `//tools:embed_resources` need Bazel 8. With
+Bazel 7, copy the `NOTICE` file from the top folder of the Donner version that you use. It has the
+same text as `notice_default`; a test in Donner's repository keeps the two equal.
 
 ### Previewing the aggregated notice
 
@@ -251,8 +260,8 @@ Each variant produces two files next to each other:
 The `donner_notice_file` rule exposes its text file (`notice_default.txt` for
 `notice_default`) under `output_group = "notice"`; the `.json` manifest is not needed at runtime.
 Select the text with a `filegroup` and pass it through Donner's `//tools:embed_resources` helper to
-produce a linkable C++ symbol. With `donner_cc_binary` loaded from `@donner//build_defs:rules.bzl`,
-the recipe is:
+produce a linkable C++ symbol. With `cc_binary` and `cc_library` loaded from
+`@rules_cc//cc:defs.bzl`, the recipe is:
 
 <!-- example: examples/BUILD.bazel [embed_notice] -->
 
@@ -267,13 +276,13 @@ genrule(
     name = "embed_notice",
     srcs = [":notice_txt"],
     outs = [
-        "embedded/notice_embedded.h",
-        "embedded/notice_default_txt.cpp",
+        "include/embedded/notice_embedded.h",
+        "include/embedded/notice_default_txt.cpp",
     ],
     cmd = """
-        mkdir -p $(@D)/embedded
+        mkdir -p $(@D)/include/embedded
         $(location @donner//tools:embed_resources) \\
-            --out $(@D)/embedded \\
+            --out $(@D)/include/embedded \\
             --header notice_embedded.h \\
             kDonnerNotice=$(location :notice_txt)
     """,
@@ -282,12 +291,12 @@ genrule(
 
 cc_library(
     name = "embedded_notice",
-    srcs = ["embedded/notice_default_txt.cpp"],
-    hdrs = ["embedded/notice_embedded.h"],
-    includes = ["."],
+    srcs = ["include/embedded/notice_default_txt.cpp"],
+    hdrs = ["include/embedded/notice_embedded.h"],
+    includes = ["include"],
 )
 
-donner_cc_binary(
+cc_binary(
     name = "third_party_notice",
     srcs = ["third_party_notice.cc"],
     deps = [
@@ -297,8 +306,8 @@ donner_cc_binary(
 )
 ```
 
-`includes = ["."]` lets sources include the generated header as `embedded/notice_embedded.h` from
-any package. Donner builds this recipe as `//examples:third_party_notice`.
+`includes = ["include"]` lets sources include the generated header as `embedded/notice_embedded.h`
+from any package. Donner builds this recipe as `//examples:third_party_notice`.
 
 The generated `.cpp` filename is the input filename with non-alphanumeric characters replaced by
 underscores, so `notice_default.txt` becomes `notice_default_txt.cpp`.
@@ -318,8 +327,8 @@ at runtime through Bazel runfiles.
 The variant lists live in
 [`third_party/licenses/BUILD.bazel`](https://github.com/jwmcglynn/donner-svg/blob/main/third_party/licenses/BUILD.bazel)
 and are kept in sync with Donner's `//examples:svg_to_png` dependency graph. When you change
-build configuration (for example, enabling `--config=text-full`), update your consumer BUILD
-files to reference the matching `notice_*` target. The
+build configuration inside Donner's repository (for example, enabling `--config=text-full`), use the
+matching `notice_*` target. The
 [build report](build_report.md#external-dependencies) enumerates every third-party dep per
 variant alongside its SPDX identifier and upstream link.
 

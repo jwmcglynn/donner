@@ -173,13 +173,14 @@ when donner is the root module, regardless of feature flags); targets needing th
 skipped via `target_compatible_with` guards (see `third_party/bazel/non_bcr_deps.bzl`).
 
 License attribution: Donner bundles permissively-licensed third parties whose notices you must
-redistribute. Build the aggregate NOTICE target matching your configuration —
-`@donner//third_party/licenses:notice_default` (default tiny-skia config), `notice_text_full`
-(tiny-skia + `text_full = True`), `notice_skia_text_full` (stale "skia" backend),
-`notice_editor` (editor binary; auto-derived) — and embed the produced `notice_<variant>.txt`.
-Re-list with `grep 'name = "notice' third_party/licenses/BUILD.bazel`. Full recipe
-(filegroup + `//tools:embed_resources`) is in `docs/getting_started.md` § Third-Party License
-Attribution.
+redistribute. In a dependent project, build `@donner//third_party/licenses:notice_default` (default
+tiny-skia config; needs Bazel 8) and embed the produced `notice_default.txt`. With Bazel 7, use the
+`NOTICE` file at the repository root, which has the same text. `notice_text_full` (tiny-skia +
+`--config=text-full`) and `notice_editor` (editor binary; auto-derived) build only in Donner's own
+repository. Do not use `notice_skia_text_full`: its backend was removed and its list is empty.
+Re-list with `grep 'name = "notice' third_party/licenses/BUILD.bazel`. The full recipe (filegroup +
+`//tools:embed_resources`) is in `docs/getting_started.md`, section "Third-Party License
+Attribution".
 
 ## Consuming Donner from CMake
 

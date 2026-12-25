@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_test")
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_multi_transitioned_test", "identical_code_folding_linkopts")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 
@@ -95,13 +96,13 @@ genrule(
     name = "embed_notice",
     srcs = [":notice_txt"],
     outs = [
-        "embedded/notice_embedded.h",
-        "embedded/notice_default_txt.cpp",
+        "include/embedded/notice_embedded.h",
+        "include/embedded/notice_default_txt.cpp",
     ],
     cmd = """
-        mkdir -p $(@D)/embedded
+        mkdir -p $(@D)/include/embedded
         $(location @donner//tools:embed_resources) \\
-            --out $(@D)/embedded \\
+            --out $(@D)/include/embedded \\
             --header notice_embedded.h \\
             kDonnerNotice=$(location :notice_txt)
     """,
@@ -110,12 +111,12 @@ genrule(
 
 cc_library(
     name = "embedded_notice",
-    srcs = ["embedded/notice_default_txt.cpp"],
-    hdrs = ["embedded/notice_embedded.h"],
-    includes = ["."],
+    srcs = ["include/embedded/notice_default_txt.cpp"],
+    hdrs = ["include/embedded/notice_embedded.h"],
+    includes = ["include"],
 )
 
-donner_cc_binary(
+cc_binary(
     name = "third_party_notice",
     srcs = ["third_party_notice.cc"],
     deps = [

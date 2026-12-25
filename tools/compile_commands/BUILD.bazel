@@ -1,0 +1,12 @@
+"""Generates compile_commands.json, see `tools/refresh_compile_commands.sh`.
+
+This target has its own package because `@hedron_compile_commands` is a development-only dependency.
+Projects that depend on Donner do not have it, and they load `//tools` for the license notice.
+"""
+
+load("@hedron_compile_commands//:refresh_compile_commands.bzl", "refresh_compile_commands")
+
+refresh_compile_commands(
+    name = "refresh_compile_commands",
+    targets = "//donner/...",
+)

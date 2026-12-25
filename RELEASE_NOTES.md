@@ -23,12 +23,16 @@ working, so nothing else in your build files changes. If you have a `git_overrid
 `archive_override` or `local_path_override` for Donner, set `module_name = "donner-svg"` there too.
 If you use `--override_module` on the command line, write `--override_module=donner-svg=...`.
 Scripts that read files below `bazel-bin/external/donner+/`, such as the license notices, find them
-in `bazel-bin/external/donner-svg+/` now.
+in `bazel-bin/external/donner-svg+/` now. Bazel 7 writes `~` instead of `+` in these names.
 
 If you move to v0.8.1 and keep the old name, Bazel stops before it builds anything. With an override
 it says that Donner's `MODULE.bazel` file "declares a different name (donner-svg)". Without one it
 says that `donner@0.8.1` was "not found in registries". A build that stays on v0.8.0 is not
 affected.
+
+Your project needs Bazel 7 or 8. Bazel 9 does not work with v0.8.1. The license notice targets need
+Bazel 8. With Bazel 7, use the `NOTICE` file from Donner's repository, which has the same text as
+`notice_default`.
 
 C++ code needs no change: include paths, namespaces and target names are the same. CMake builds are
 not affected either.
