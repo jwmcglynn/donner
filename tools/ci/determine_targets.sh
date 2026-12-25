@@ -315,26 +315,43 @@ determine() {
   # definition, the rule definitions and BUILD file of build_defs (its other files are ordinary
   # sources the graph diff tracks), the composite actions, and this workflow and the one that
   # calls it on a base change. Another workflow cannot change this workflow's Bazel commands.
+  # Local repositories declared in MODULE.bazel are separate Bazel repositories that bazel-diff
+  # does not hash (--excludeExternalTargets skips //external), so a change below any of their
+  # paths forces full coverage and marks the WebGPU reference unknown. A policy test in
+  # determine_targets_tests.py keeps that path list equal to MODULE.bazel.
   should_fallback=false
+  vendored_repo_changed=false
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
-    if is_workflow_logic "$path"; then
-      echo "Infra change requires full //... coverage: $path"
-      should_fallback=true
-      break
+    if [[ "$should_fallback" != "true" ]]; then
+      if is_workflow_logic "$path"; then
+        echo "Infra change requires full //... coverage: $path"
+        should_fallback=true
+      else
+        case "$path" in
+          MODULE.bazel|.bazelversion|WORKSPACE|WORKSPACE.*|.bazelrc|build_defs/*.bzl|build_defs/BUILD.bazel)
+            echo "Infra change requires full //... coverage: $path"
+            should_fallback=true
+            ;;
+          .github/actions/*|.github/workflows/main.yml|.github/workflows/pr_base_change.yml)
+            echo "Infra change requires full //... coverage: $path"
+            should_fallback=true
+            ;;
+        esac
+      fi
     fi
     case "$path" in
-      MODULE.bazel|.bazelversion|WORKSPACE|WORKSPACE.*|.bazelrc|build_defs/*.bzl|build_defs/BUILD.bazel)
-        echo "Infra change requires full //... coverage: $path"
-        should_fallback=true
-        break
-        ;;
-      .github/actions/*|.github/workflows/main.yml|.github/workflows/pr_base_change.yml)
-        echo "Infra change requires full //... coverage: $path"
-        should_fallback=true
-        break
+      third_party/css-parsing-tests/*|third_party/entt/*|third_party/stb/*|third_party/tiny-skia-cpp/*)
+        if [[ "$vendored_repo_changed" != "true" ]]; then
+          echo "Vendored repository change requires full //... coverage: $path"
+          vendored_repo_changed=true
+          should_fallback=true
+        fi
         ;;
     esac
+    if [[ "$should_fallback" == "true" && "$vendored_repo_changed" == "true" ]]; then
+      break
+    fi
   done <<< "$changed_files"
 
   if [[ "$should_fallback" == "true" ]]; then
@@ -355,6 +372,9 @@ determine() {
     rm -f "$self_check"
     echo "fallback=true" >> "$GITHUB_OUTPUT"
     echo "affected=" >> "$GITHUB_OUTPUT"
+    if [[ "$vendored_repo_changed" == "true" ]]; then
+      echo "wgpu_reference_unknown=true" >> "$GITHUB_OUTPUT"
+    fi
     exit 0
   fi
 

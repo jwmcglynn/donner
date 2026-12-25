@@ -628,6 +628,7 @@ py_test(
     data = [
         "determine_targets.sh",
         "fetch_bazel_diff.sh",
+        "//:MODULE.bazel",
         ":hosted_editor_selection_sources",
     ],
     deps = [
