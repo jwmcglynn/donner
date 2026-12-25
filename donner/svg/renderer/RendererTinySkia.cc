@@ -231,6 +231,32 @@ void ReserveEstimatedDashWork(const std::optional<tiny_skia::StrokeDash>& dash,
   }
 }
 
+/**
+ * Captures a stroke with its expansion bounded by \p maxPoints and by what \p drawBudget's frame
+ * stroke output allows, charging what it emits. A stroke past either bound draws and records
+ * nothing and rejects \p drawBudget; nothing is stroked once the budget is rejected.
+ *
+ * @return Whether the stroke was captured.
+ */
+bool CaptureTinyStrokeWithinOutputLimit(tiny_skia::SpanCapture& capture,
+                                        tiny_skia::MutablePixmapView& target,
+                                        const tiny_skia::Path& path, const tiny_skia::Paint& paint,
+                                        const tiny_skia::Stroke& stroke,
+                                        tiny_skia::Transform transform, const tiny_skia::Mask* mask,
+                                        std::size_t maxPoints, RendererDrawBudget& drawBudget) {
+  if (drawBudget.rejected()) {
+    return false;
+  }
+  tiny_skia::StrokeOutputLimit limit{
+      .maxPoints = std::min(maxPoints, drawBudget.remainingStrokeOutputPoints())};
+  const bool captured = capture.strokePath(target, path, paint, stroke, transform, mask, &limit);
+  if (limit.exceeded || !drawBudget.reserveStrokeOutputPoints(limit.emittedPoints)) {
+    drawBudget.reject();
+    return false;
+  }
+  return captured;
+}
+
 bool HasOpenDashSeam(const std::optional<tiny_skia::StrokeDash>& dash,
                      bool dashHasOnlyZeroLengthGaps) {
   return dash.has_value() && dashHasOnlyZeroLengthGaps;
@@ -2481,18 +2507,18 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     drawRetainablePass(
         slot, key, pixmapView, mask, retainedSpanStats_,
         [&] {
-          tiny_skia::Painter::strokePath(pixmapView, strokePath(), *strokePaint, tinyStroke,
-                                         toTinyTransform(deviceFromLocalTransform_), mask);
+          strokeIntoWithinOutputLimit(pixmapView, strokePath(), *strokePaint, tinyStroke, mask);
         },
         [&](tiny_skia::SpanCapture& capture) {
-          return capture.strokePath(pixmapView, strokePath(), *strokePaint, tinyStroke,
-                                    toTinyTransform(deviceFromLocalTransform_), mask);
+          return CaptureTinyStrokeWithinOutputLimit(capture, pixmapView, strokePath(), *strokePaint,
+                                                    tinyStroke,
+                                                    toTinyTransform(deviceFromLocalTransform_),
+                                                    mask, strokeOutputPointLimit_, *drawBudget_);
         });
 
     if (strokePaintPixmap != nullptr) {
       auto strokePaintView = strokePaintPixmap->mutableView();
-      tiny_skia::Painter::strokePath(strokePaintView, strokePath(), *strokePaint, tinyStroke,
-                                     toTinyTransform(deviceFromLocalTransform_), mask);
+      strokeIntoWithinOutputLimit(strokePaintView, strokePath(), *strokePaint, tinyStroke, mask);
     }
     if (usedPatternStroke) {
       patternStrokePaint_.reset();
@@ -2567,14 +2593,7 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
     tinyStroke.lineCap = toTinyLineCap(stroke.lineCap);
     tinyStroke.lineJoin = toTinyLineJoin(stroke.lineJoin);
 
-    auto pixmapView = currentPixmapView();
-    tiny_skia::Painter::strokePath(pixmapView, path, *strokePaint, tinyStroke,
-                                   toTinyTransform(deviceFromLocalTransform_), mask);
-    if (strokePaintPixmap != nullptr) {
-      auto strokePaintView = strokePaintPixmap->mutableView();
-      tiny_skia::Painter::strokePath(strokePaintView, path, *strokePaint, tinyStroke,
-                                     toTinyTransform(deviceFromLocalTransform_), mask);
-    }
+    strokeWithinOutputLimit(path, *strokePaint, tinyStroke, mask, strokePaintPixmap);
     if (usedPatternStroke) {
       patternStrokePaint_.reset();
     }
@@ -2632,14 +2651,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
     tinyStroke.lineCap = toTinyLineCap(stroke.lineCap);
     tinyStroke.lineJoin = toTinyLineJoin(stroke.lineJoin);
 
-    auto pixmapView = currentPixmapView();
-    tiny_skia::Painter::strokePath(pixmapView, path, *strokePaint, tinyStroke,
-                                   toTinyTransform(deviceFromLocalTransform_), mask);
-    if (strokePaintPixmap != nullptr) {
-      auto strokePaintView = strokePaintPixmap->mutableView();
-      tiny_skia::Painter::strokePath(strokePaintView, path, *strokePaint, tinyStroke,
-                                     toTinyTransform(deviceFromLocalTransform_), mask);
-    }
+    strokeWithinOutputLimit(path, *strokePaint, tinyStroke, mask, strokePaintPixmap);
     if (usedPatternStroke) {
       patternStrokePaint_.reset();
     }
@@ -3085,8 +3097,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         return;
       }
       for (const auto& tinyPath : runGlyphPaths) {
-        tiny_skia::Painter::strokePath(pixmapView, tinyPath, *spanStrokePaint, spanTinyStroke,
-                                       toTinyTransform(deviceFromLocalTransform_), mask);
+        strokeIntoWithinOutputLimit(pixmapView, tinyPath, *spanStrokePaint, spanTinyStroke, mask);
       }
     };
 
@@ -3233,8 +3244,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
           if (decoStrokePaint && span.decorationStrokeWidth > 0.0) {
             tiny_skia::Stroke stroke;
             stroke.width = NarrowToFloat(span.decorationStrokeWidth);
-            tiny_skia::Painter::strokePath(pixmapView, tinyPath, *decoStrokePaint, stroke,
-                                           toTinyTransform(deviceFromLocalTransform_), mask);
+            strokeIntoWithinOutputLimit(pixmapView, tinyPath, *decoStrokePaint, stroke, mask);
           }
         };
 
@@ -3419,6 +3429,7 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
   renderer->surfaceBudget_ = surfaceBudget_;
   renderer->ownsSurfaceBudget_ = false;
   renderer->dashedPathWorkBudget_ = dashedPathWorkBudget_;
+  renderer->strokeOutputPointLimit_ = strokeOutputPointLimit_;
   renderer->textMaterializationBudget_ = textMaterializationBudget_;
   renderer->ownsTextMaterializationBudget_ = false;
   return renderer;
@@ -3426,6 +3437,45 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
 
 RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
   return filterPreparationBudget_.get();
+}
+
+void RendererTinySkia::strokeWithinOutputLimit(const tiny_skia::Path& path,
+                                               const tiny_skia::Paint& paint,
+                                               const tiny_skia::Stroke& stroke,
+                                               const tiny_skia::Mask* mask,
+                                               tiny_skia::Pixmap* strokePaintPixmap) {
+  auto pixmapView = currentPixmapView();
+  strokeIntoWithinOutputLimit(pixmapView, path, paint, stroke, mask);
+  if (strokePaintPixmap != nullptr) {
+    auto strokePaintView = strokePaintPixmap->mutableView();
+    strokeIntoWithinOutputLimit(strokePaintView, path, paint, stroke, mask);
+  }
+}
+
+void RendererTinySkia::strokeIntoWithinOutputLimit(tiny_skia::MutablePixmapView& target,
+                                                   const tiny_skia::Path& path,
+                                                   const tiny_skia::Paint& paint,
+                                                   const tiny_skia::Stroke& stroke,
+                                                   const tiny_skia::Mask* mask) {
+  if (drawBudget_->rejected()) {
+    return;
+  }
+  ++frameCounters_.limitedStrokes;
+  tiny_skia::StrokeOutputLimit limit{
+      .maxPoints = std::min(strokeOutputPointLimit_, drawBudget_->remainingStrokeOutputPoints())};
+  tiny_skia::Painter::strokePath(target, path, paint, stroke,
+                                 toTinyTransform(deviceFromLocalTransform_), mask, nullptr, &limit);
+  if (limit.exceeded || !drawBudget_->reserveStrokeOutputPoints(limit.emittedPoints)) {
+    drawBudget_->reject();
+  }
+}
+
+void RendererTinySkia::setStrokeOutputPointLimitForTesting(std::size_t maximumPoints) {
+  strokeOutputPointLimit_ = std::min(strokeOutputPointLimit_, maximumPoints);
+}
+
+void RendererTinySkia::setFrameStrokeOutputPointLimitForTesting(std::size_t maximumPoints) {
+  drawBudget_->setStrokeOutputPointLimitForTesting(maximumPoints);
 }
 
 void RendererTinySkia::setDashWorkBudgetForTesting(std::size_t maximumWorkUnits) {
@@ -3481,6 +3531,7 @@ RendererResourceStats RendererTinySkia::resourceStats() const {
       .textGlyphDecodeWork = textMaterializationBudget_->decodeWork(),
       .textGlyphOccurrences = textMaterializationBudget_->glyphOccurrences(),
       .textMaterializationBudgetRejected = textMaterializationBudget_->rejected(),
+      .strokeOutputPoints = drawBudget_->strokeOutputPoints(),
   };
 }
 

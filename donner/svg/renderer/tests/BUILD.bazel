@@ -1388,6 +1388,15 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "tiny_skia_path_tests",
+    srcs = ["TinySkiaPath_tests.cc"],
+    deps = [
+        "@com_google_gtest//:gtest_main",
+        "@tiny-skia-cpp//src:tiny_skia_lib",
+    ],
+)
+
 donner_cc_library(
     name = "svg_suite_render",
     testonly = 1,
