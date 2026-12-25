@@ -30,6 +30,21 @@ export function ownedGroup(rows, groupId) {
   return rows.filter((row) => row.pgid === groupId);
 }
 
+// The members of the group that outlived its leader. The caller has seen the leader exit, so a
+// process with the leader's number is a new one, and the group is no longer the watchdog's own.
+export function leftoverMembers(rows, groupId) {
+  if (rows.some((row) => row.pid === groupId)) return [];
+  return ownedGroup(rows, groupId);
+}
+
+// On macOS, a child can miss a group kill that arrives while the anchor is starting it. Ends such
+// children one by one. The caller checks the group again, so a failure here is not lost.
+function endLeftoverMembers(listProcesses, groupId) {
+  try {
+    for (const row of leftoverMembers(listProcesses(), groupId)) process.kill(row.pid, "SIGKILL");
+  } catch {}
+}
+
 export async function supervise(executable, args, options = {}) {
   const outputDir = options.outputDir ?? process.env.TEST_UNDECLARED_OUTPUTS_DIR;
   if (!outputDir) throw new Error("watchdog requires a scoped artifact directory");
@@ -327,6 +342,10 @@ export async function supervise(executable, args, options = {}) {
             break;
           }
         }
+      }
+      // The group still exists. Members that got the kill may need a moment to end.
+      if (terminationError === null && attempt % 20 === 19) {
+        endLeftoverMembers(listProcesses, anchor.pid);
       }
       await pause();
     }
