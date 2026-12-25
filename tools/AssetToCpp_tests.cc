@@ -45,7 +45,8 @@ void WriteBytesFile(const std::filesystem::path& path, std::span<const std::uint
 }
 
 TEST(AssetToCppTest, SanitizeIdentifierHandlesValidPunctuationDigitsAndEmpty) {
-  EXPECT_THAT(SanitizeIdentifier("__donner_embedded_kFont"), Optional(Eq("__donner_embedded_kFont")));
+  EXPECT_THAT(SanitizeIdentifier("__donner_embedded_kFont"),
+              Optional(Eq("__donner_embedded_kFont")));
   EXPECT_THAT(SanitizeIdentifier("dir/my-file.svg"), Optional(Eq("dir_my_file_svg")));
   EXPECT_THAT(SanitizeIdentifier("0asset.bin"), Optional(Eq("__0asset_bin")));
   EXPECT_THAT(SanitizeIdentifier("9"), Optional(Eq("__9")));
@@ -72,12 +73,11 @@ TEST(AssetToCppTest, FormatAssetAsCppSingleAndPartialLine) {
   for (std::size_t i = 0; i < eleven.size(); ++i) {
     eleven[i] = static_cast<std::uint8_t>(i);
   }
-  EXPECT_THAT(
-      FormatAssetAsCpp(eleven, "eleven"),
-      Optional(Eq("unsigned char eleven[] = {\n"
-                  "  0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a\n"
-                  "};\n"
-                  "unsigned int eleven_len = 11;\n")));
+  EXPECT_THAT(FormatAssetAsCpp(eleven, "eleven"),
+              Optional(Eq("unsigned char eleven[] = {\n"
+                          "  0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a\n"
+                          "};\n"
+                          "unsigned int eleven_len = 11;\n")));
 }
 
 TEST(AssetToCppTest, FormatAssetAsCppExactMultipleOfTwelveAndMultiline) {
@@ -148,11 +148,10 @@ TEST(AssetToCppTest, ConvertAssetFileToCppTruncatesExistingOutputAndEnforcesMaxB
   const AssetToCppResult ok =
       ConvertAssetFileToCpp(inputFile.string(), outputFile.string(), "__donner_embedded_kSample");
   EXPECT_TRUE(ok.success) << ok.errorMessage;
-  EXPECT_THAT(ReadTextFile(outputFile),
-              Eq("unsigned char __donner_embedded_kSample[] = {\n"
-                 "  0x01, 0x02, 0xab\n"
-                 "};\n"
-                 "unsigned int __donner_embedded_kSample_len = 3;\n"));
+  EXPECT_THAT(ReadTextFile(outputFile), Eq("unsigned char __donner_embedded_kSample[] = {\n"
+                                           "  0x01, 0x02, 0xab\n"
+                                           "};\n"
+                                           "unsigned int __donner_embedded_kSample_len = 3;\n"));
 
   const AssetToCppResult tooBig = ConvertAssetFileToCpp(inputFile.string(), outputFile.string(),
                                                         "__donner_embedded_kSample", 2);
@@ -161,8 +160,8 @@ TEST(AssetToCppTest, ConvertAssetFileToCppTruncatesExistingOutputAndEnforcesMaxB
   // Failed bounded read must not clobber the existing output file.
   EXPECT_THAT(ReadTextFile(outputFile), HasSubstr("__donner_embedded_kSample_len = 3;"));
 
-  const AssetToCppResult missing = ConvertAssetFileToCpp((dir / "missing.bin").string(),
-                                                         outputFile.string(), "kMissing");
+  const AssetToCppResult missing =
+      ConvertAssetFileToCpp((dir / "missing.bin").string(), outputFile.string(), "kMissing");
   EXPECT_FALSE(missing.success);
   EXPECT_THAT(missing.errorMessage, HasSubstr("Failed to open input file"));
 
@@ -187,8 +186,8 @@ TEST(AssetToCppTest, RunAssetToCppCliValidAndErrorPaths) {
   const std::string outputStr = outputFile.string();
   {
     std::ostringstream err;
-    const std::vector<std::string_view> args = {"--variable", "kCli", "--input", inputStr,
-                                                "--output",   outputStr};
+    const std::vector<std::string_view> args = {"--variable", "kCli",     "--input",
+                                                inputStr,     "--output", outputStr};
     EXPECT_EQ(RunAssetToCppCli(args, err), 0);
     EXPECT_THAT(err.str(), IsEmpty());
     EXPECT_THAT(ReadTextFile(outputFile), Eq("unsigned char kCli[] = {\n"
@@ -213,16 +212,16 @@ TEST(AssetToCppTest, RunAssetToCppCliValidAndErrorPaths) {
 
   {
     std::ostringstream err;
-    const std::vector<std::string_view> args = {"--unknown", "value", "--input", inputStr,
-                                                "--output",  outputStr};
+    const std::vector<std::string_view> args = {"--unknown", "value",    "--input",
+                                                inputStr,    "--output", outputStr};
     EXPECT_EQ(RunAssetToCppCli(args, err), 1);
     EXPECT_THAT(err.str(), HasSubstr("Unknown flag"));
   }
 
   {
     std::ostringstream err;
-    const std::vector<std::string_view> args = {"--variable", "", "--input", inputStr, "--output",
-                                                outputStr};
+    const std::vector<std::string_view> args = {"--variable", "",         "--input",
+                                                inputStr,     "--output", outputStr};
     EXPECT_EQ(RunAssetToCppCli(args, err), 1);
     EXPECT_THAT(err.str(), HasSubstr("Invalid variable name"));
   }
