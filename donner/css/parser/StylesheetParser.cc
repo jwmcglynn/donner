@@ -556,28 +556,114 @@ std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations)
   return fontFace;
 }
 
-std::optional<SelectorRule> ParseQualifiedSelectorRule(std::string_view source,
-                                                       QualifiedRule& qualifiedRule,
-                                                       ParseWarningSink& warningSink,
-                                                       Stylesheet::SecurityStats& securityStats) {
-  auto selectorResult = SelectorParser::ParseComponents(qualifiedRule.prelude);
-  if (selectorResult.hasError()) {
-    warningSink.add(std::move(selectorResult.error()));
+std::size_t CountSelectorNodes(const Selector& selector, std::size_t limit) {
+  std::size_t count = 0;
+  for (const ComplexSelector& complex : selector.entries) {
+    for (const ComplexSelector::Entry& entry : complex.entries) {
+      for (const CompoundSelector::Entry& simple : entry.compoundSelector.entries) {
+        if (++count > limit) {
+          return count;
+        }
+        if (const auto* pseudo = std::get_if<PseudoClassSelector>(&simple);
+            pseudo && pseudo->selector) {
+          count += CountSelectorNodes(*pseudo->selector, limit - count);
+          if (count > limit) {
+            return count;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
+PseudoClassSelector MakeParentIsPseudo(const Selector& parent) {
+  PseudoClassSelector pseudo(RcString("is"));
+  pseudo.argsIfFunction.emplace();
+  Selector validParent;
+  for (const ComplexSelector& entry : parent.entries) {
+    if (entry.isValid()) {
+      validParent.entries.push_back(entry);
+    }
+  }
+  pseudo.selector = std::make_unique<Selector>(std::move(validParent));
+  return pseudo;
+}
+
+bool ComplexSelectorContainsNesting(const ComplexSelector& complex) {
+  for (const ComplexSelector::Entry& entry : complex.entries) {
+    for (const CompoundSelector::Entry& simple : entry.compoundSelector.entries) {
+      if (std::holds_alternative<NestingSelector>(simple)) {
+        return true;
+      }
+      if (const auto* pseudo = std::get_if<PseudoClassSelector>(&simple);
+          pseudo && pseudo->selector) {
+        for (const ComplexSelector& sub : pseudo->selector->entries) {
+          if (ComplexSelectorContainsNesting(sub)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool SubstituteNestingInComplex(ComplexSelector& complex, const Selector& parent,
+                                std::size_t parentNodes, std::size_t& remainingNodes) {
+  for (ComplexSelector::Entry& entry : complex.entries) {
+    for (CompoundSelector::Entry& simple : entry.compoundSelector.entries) {
+      if (std::holds_alternative<NestingSelector>(simple)) {
+        if (parentNodes > remainingNodes) {
+          return false;
+        }
+        remainingNodes -= parentNodes;
+        simple = MakeParentIsPseudo(parent);
+      } else if (auto* pseudo = std::get_if<PseudoClassSelector>(&simple);
+                 pseudo && pseudo->selector) {
+        for (ComplexSelector& sub : pseudo->selector->entries) {
+          if (!SubstituteNestingInComplex(sub, parent, parentNodes, remainingNodes)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+std::optional<Selector> ResolveNestedSelector(const Selector& nested, const Selector& parent) {
+  const std::size_t limit = Stylesheet::kMaximumExpandedSelectorNodes;
+  const std::size_t parentNodes = CountSelectorNodes(parent, limit);
+  const std::size_t nestedNodes = CountSelectorNodes(nested, limit);
+  if (parentNodes > limit || nestedNodes > limit) {
     return std::nullopt;
   }
 
-  DeclarationListParser::SecurityStats declarationStats;
-  std::vector<Declaration> declarations =
-      DeclarationListParser::ParseRuleDeclarations(qualifiedRule.block.values, &declarationStats);
-  if (!ChargeDeclarations(securityStats, declarationStats, declarations.size())) {
-    return std::nullopt;
+  std::size_t remainingNodes = limit - nestedNodes;
+  Selector resolved;
+  resolved.entries.reserve(nested.entries.size());
+  for (ComplexSelector complex : nested.entries) {
+    const bool hasLeadingCombinator =
+        !complex.entries.empty() && complex.entries.front().combinator != Combinator::Descendant;
+    const bool hasNesting = ComplexSelectorContainsNesting(complex);
+    if (hasNesting && !SubstituteNestingInComplex(complex, parent, parentNodes, remainingNodes)) {
+      return std::nullopt;
+    }
+    if (hasLeadingCombinator || !hasNesting) {
+      if (parentNodes > remainingNodes) {
+        return std::nullopt;
+      }
+      remainingNodes -= parentNodes;
+      CompoundSelector parentCompound;
+      parentCompound.entries.emplace_back(MakeParentIsPseudo(parent));
+      complex.entries.insert(
+          complex.entries.begin(),
+          ComplexSelector::Entry{Combinator::Descendant, std::move(parentCompound)});
+    }
+    resolved.entries.push_back(std::move(complex));
   }
-
-  SelectorRule selectorRule;
-  selectorRule.selector = std::move(selectorResult.result());
-  selectorRule.declarations = std::move(declarations);
-  PopulateSelectorRuleSourceRanges(source, qualifiedRule, &selectorRule);
-  return selectorRule;
+  return resolved;
 }
 
 std::optional<FontFace> ParseFontFaceRule(AtRule& atRule,
@@ -835,6 +921,7 @@ bool AtRuleEndsImportSection(const AtRule& atRule) {
 struct RuleContext {
   LayerId layer = kUnlayered;              //!< Enclosing cascade layer.
   ConditionId condition = kUnconditional;  //!< Innermost enclosing media condition.
+  std::size_t nestingDepth = 0;            //!< Style-rule nesting depth.
 };
 
 /// Mutable state threaded through top-level rules and the bodies of layer and conditional rules.
@@ -1177,17 +1264,219 @@ void HandleAtRule(std::string_view source, AtRule& atRule, StylesheetParseState&
   }
 }
 
+void HandleStyleBlockContents(std::string_view source, const Selector& selector, SimpleBlock& block,
+                              const QualifiedRule* sourceRule, StylesheetParseState& state,
+                              ParseWarningSink& warningSink, RuleContext context);
+
+void EmitStyleDeclarations(std::string_view source, const Selector& selector,
+                           std::vector<Declaration>& pendingDeclarations,
+                           const QualifiedRule* sourceRule, bool& emittedFirst,
+                           StylesheetParseState& state, RuleContext context) {
+  if (pendingDeclarations.empty()) {
+    return;
+  }
+  if (!ChargeDeclarations(state.securityStats, {}, pendingDeclarations.size())) {
+    pendingDeclarations.clear();
+    return;
+  }
+  SelectorRule selectorRule;
+  selectorRule.selector = selector;
+  selectorRule.declarations = std::move(pendingDeclarations);
+  pendingDeclarations.clear();
+  selectorRule.layer = context.layer;
+  selectorRule.condition = context.condition;
+  if (sourceRule != nullptr && !emittedFirst) {
+    PopulateSelectorRuleSourceRanges(source, *sourceRule, &selectorRule);
+    emittedFirst = true;
+  }
+  state.selectorRules.push_back(std::move(selectorRule));
+  ++state.securityStats.rules;
+}
+
+void HandleNestedStyleMediaRule(std::string_view source, const Selector& parentSelector,
+                                AtRule& rule, StylesheetParseState& state,
+                                ParseWarningSink& warningSink, RuleContext context) {
+  state.securityStats.hasConditionalRule = true;
+  if (!rule.block) {
+    return;
+  }
+  RuleContext childContext = context;
+  childContext.condition = AddCondition(rule, rule.prelude, context.condition, state, warningSink);
+  childContext.nestingDepth = context.nestingDepth + 1;
+  HandleStyleBlockContents(source, parentSelector, *rule.block, nullptr, state, warningSink,
+                           childContext);
+}
+
+void HandleNestedStyleSupportsRule(std::string_view source, const Selector& parentSelector,
+                                   AtRule& rule, StylesheetParseState& state,
+                                   ParseWarningSink& warningSink, RuleContext context) {
+  state.securityStats.hasConditionalRule = true;
+  if (!rule.block) {
+    return;
+  }
+  const auto supported = EvaluateSupportsCondition(rule.prelude, state.options.supportsDeclaration);
+  if (!supported) {
+    WarnAt(rule, warningSink, "Invalid CSS @supports condition; this rule is ignored");
+    return;
+  }
+  if (*supported) {
+    RuleContext childContext = context;
+    childContext.nestingDepth = context.nestingDepth + 1;
+    HandleStyleBlockContents(source, parentSelector, *rule.block, nullptr, state, warningSink,
+                             childContext);
+  }
+}
+
+void HandleNestedStyleLayerRule(std::string_view source, const Selector& parentSelector,
+                                AtRule& rule, StylesheetParseState& state,
+                                ParseWarningSink& warningSink, RuleContext context) {
+  const auto names = ParseLayerRuleNames(rule);
+  if (!names) {
+    WarnAt(rule, warningSink, "Invalid CSS cascade layer name");
+    return;
+  }
+  const auto ids = AddLayerDeclaration(state, context.layer, *names);
+  if (!ids) {
+    WarnLayerLimit(rule, warningSink);
+    return;
+  }
+  const auto kind = rule.block ? LayerEvent::Kind::Block : LayerEvent::Kind::Statement;
+  for (LayerId layer : *ids) {
+    RecordLayerEvent(state, {kind, layer, context.condition});
+  }
+  if (rule.block) {
+    HandleStyleBlockContents(source, parentSelector, *rule.block, nullptr, state, warningSink,
+                             {ids->front(), context.condition, context.nestingDepth + 1});
+  }
+}
+
+void HandleNestedStyleAtRule(std::string_view source, const Selector& parentSelector, AtRule& rule,
+                             StylesheetParseState& state, ParseWarningSink& warningSink,
+                             RuleContext context) {
+  if (rule.name.equalsLowercase("media")) {
+    HandleNestedStyleMediaRule(source, parentSelector, rule, state, warningSink, context);
+  } else if (rule.name.equalsLowercase("supports")) {
+    HandleNestedStyleSupportsRule(source, parentSelector, rule, state, warningSink, context);
+  } else if (rule.name.equalsLowercase("layer")) {
+    HandleNestedStyleLayerRule(source, parentSelector, rule, state, warningSink, context);
+  }
+}
+
+bool ConsumeNestedRuleBudget(StylesheetParseState& state, RuleContext context) {
+  if (state.nestedRulesRemaining == 0 ||
+      context.nestingDepth + 1 >= Stylesheet::kMaximumNestingDepth) {
+    state.securityStats.rejected = true;
+    return false;
+  }
+  --state.nestedRulesRemaining;
+  return true;
+}
+
+void EmitPlainStyleRule(std::string_view source, const Selector& selector,
+                        std::vector<BlockContentsItem>& items,
+                        const DeclarationListParser::SecurityStats& declarationStats,
+                        const QualifiedRule& sourceRule, StylesheetParseState& state,
+                        RuleContext context) {
+  std::vector<Declaration> declarations;
+  declarations.reserve(items.size());
+  for (BlockContentsItem& item : items) {
+    declarations.push_back(std::move(std::get<Declaration>(item.value)));
+  }
+  if (!ChargeDeclarations(state.securityStats, declarationStats, declarations.size())) {
+    return;
+  }
+  SelectorRule selectorRule;
+  selectorRule.selector = selector;
+  selectorRule.declarations = std::move(declarations);
+  selectorRule.layer = context.layer;
+  selectorRule.condition = context.condition;
+  PopulateSelectorRuleSourceRanges(source, sourceRule, &selectorRule);
+  state.selectorRules.push_back(std::move(selectorRule));
+  ++state.securityStats.rules;
+}
+
+void HandleNestedQualifiedRule(std::string_view source, const Selector& parentSelector,
+                               QualifiedRule& nestedQualified, StylesheetParseState& state,
+                               ParseWarningSink& warningSink, RuleContext context) {
+  if (!ConsumeNestedRuleBudget(state, context)) {
+    return;
+  }
+  auto nestedSelector = SelectorParser::ParseRelativeComponents(nestedQualified.prelude);
+  if (nestedSelector.hasError()) {
+    warningSink.add(std::move(nestedSelector.error()));
+    return;
+  }
+  auto resolved = ResolveNestedSelector(nestedSelector.result(), parentSelector);
+  if (!resolved) {
+    state.securityStats.rejected = true;
+    return;
+  }
+  HandleStyleBlockContents(source, *resolved, nestedQualified.block, nullptr, state, warningSink,
+                           {context.layer, context.condition, context.nestingDepth + 1});
+}
+
+void DispatchNestedStyleItem(std::string_view source, const Selector& selector,
+                             BlockContentsItem& item, StylesheetParseState& state,
+                             ParseWarningSink& warningSink, RuleContext context) {
+  if (auto* nestedQualified = std::get_if<QualifiedRule>(&item.value)) {
+    HandleNestedQualifiedRule(source, selector, *nestedQualified, state, warningSink, context);
+  } else if (auto* nestedAtRule = std::get_if<AtRule>(&item.value);
+             nestedAtRule && ConsumeNestedRuleBudget(state, context)) {
+    HandleNestedStyleAtRule(source, selector, *nestedAtRule, state, warningSink, context);
+  }
+}
+
+void HandleStyleBlockContents(std::string_view source, const Selector& selector, SimpleBlock& block,
+                              const QualifiedRule* sourceRule, StylesheetParseState& state,
+                              ParseWarningSink& warningSink, RuleContext context) {
+  DeclarationListParser::SecurityStats declarationStats;
+  std::vector<BlockContentsItem> items =
+      DeclarationListParser::ParseBlockContents(block.values, &declarationStats);
+  if (declarationStats.rejected) {
+    state.securityStats.rejected = true;
+    return;
+  }
+
+  const bool hasNestedItems = std::ranges::any_of(items, [](const BlockContentsItem& item) {
+    return !std::holds_alternative<Declaration>(item.value);
+  });
+  if (!hasNestedItems && sourceRule != nullptr) {
+    EmitPlainStyleRule(source, selector, items, declarationStats, *sourceRule, state, context);
+    return;
+  }
+
+  state.securityStats.hasNestedRule |= hasNestedItems;
+  std::vector<Declaration> pendingDeclarations;
+  bool emittedFirst = false;
+  for (BlockContentsItem& item : items) {
+    if (state.securityStats.rejected) {
+      break;
+    }
+    if (auto* decl = std::get_if<Declaration>(&item.value)) {
+      pendingDeclarations.push_back(std::move(*decl));
+      continue;
+    }
+    EmitStyleDeclarations(source, selector, pendingDeclarations, sourceRule, emittedFirst, state,
+                          context);
+    if (!state.securityStats.rejected) {
+      DispatchNestedStyleItem(source, selector, item, state, warningSink, context);
+    }
+  }
+  EmitStyleDeclarations(source, selector, pendingDeclarations, sourceRule, emittedFirst, state,
+                        context);
+}
+
 void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state,
                 ParseWarningSink& warningSink, RuleContext context) {
   if (auto* qualified = std::get_if<QualifiedRule>(&rule.value)) {
-    if (auto parsed =
-            ParseQualifiedSelectorRule(source, *qualified, warningSink, state.securityStats)) {
-      parsed->layer = context.layer;
-      parsed->condition = context.condition;
-      state.selectorRules.push_back(std::move(*parsed));
-      ++state.securityStats.rules;
-      state.importsAllowed = false;
+    auto selectorResult = SelectorParser::ParseComponents(qualified->prelude);
+    if (selectorResult.hasError()) {
+      warningSink.add(std::move(selectorResult.error()));
+      return;
     }
+    state.importsAllowed = false;
+    HandleStyleBlockContents(source, selectorResult.result(), qualified->block, qualified, state,
+                             warningSink, context);
   } else if (auto* atRule = std::get_if<AtRule>(&rule.value)) {
     HandleAtRule(source, *atRule, state, warningSink, context);
   }
@@ -1537,9 +1826,10 @@ bool IsWholeTextEdit(std::string_view before, std::string_view after,
 bool CanReparseQualifiedEdit(const Stylesheet& old, std::string_view before, std::string_view after,
                              StylesheetParser::TextEdit edit) {
   return !old.securityStats().rejected && !old.securityStats().hasImportRule &&
-         !old.securityStats().hasConditionalRule && !old.layers() && old.imports().empty() &&
-         old.fontFaces().empty() && !before.starts_with("@charset") &&
-         !after.starts_with("@charset") && IsWholeTextEdit(before, after, edit);
+         !old.securityStats().hasConditionalRule && !old.securityStats().hasNestedRule &&
+         !old.layers() && old.imports().empty() && old.fontFaces().empty() &&
+         !before.starts_with("@charset") && !after.starts_with("@charset") &&
+         IsWholeTextEdit(before, after, edit);
 }
 
 std::optional<std::size_t> VerifiedWindowEnd(std::span<const SelectorRule> rules, RuleWindow window,
