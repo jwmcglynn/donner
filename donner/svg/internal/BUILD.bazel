@@ -18,8 +18,6 @@ donner_cc_library(
         "//donner/svg/components/style:components",
         "//donner/svg/components/style:style_system",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_library(
@@ -33,7 +31,6 @@ donner_cc_library(
         "//donner/base",
         "//donner/svg/components/animation:animation_system",
     ],
-    variant_neutral = False,
 )
 
 donner_cc_library(
@@ -57,5 +54,4 @@ donner_cc_library(
         "//donner/svg/core",
         "//donner/svg/renderer:renderer_utils",
     ],
-    variant_neutral = False,
 )

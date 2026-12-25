@@ -59,7 +59,11 @@ _COMPILE_MNEMONICS = ["CppCompile", "ObjcCompile", "ObjcppCompile"]
 _COMPILE_ATTRS = ["copts", "defines", "local_defines", "includes", "include_prefix", "strip_include_prefix"]
 _COMPILE_DEP_ATTRS = ["deps", "implementation_deps"]
 _COMPILE_FILE_ATTRS = ["srcs", "hdrs", "textual_hdrs", "additional_compiler_inputs"]
-_TRAVERSED_ATTRS = _COMPILE_DEP_ATTRS + _COMPILE_FILE_ATTRS + ["actual"]
+# _compile_inputs attaches _header_actions directly to both deps and implementation_deps of the
+# checked library. rules_cc never propagates a dependency's implementation_deps into a consumer's
+# CcInfo.compilation_context, so _header_actions must not recurse into transitive
+# implementation_deps (for example private WOFF2/Brotli or SheenBidi implementation dependencies).
+_TRAVERSED_ATTRS = ["deps"] + _COMPILE_FILE_ATTRS + ["actual"]
 
 def _normalize(value):
     """Replaces each configuration directory under bazel-out with a placeholder."""

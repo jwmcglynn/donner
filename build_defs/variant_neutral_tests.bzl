@@ -195,6 +195,15 @@ def variant_neutral_test_suite(name):
     # string in every configuration; only the expanded compile command differs.
     _tier_variable(name = "_variant_neutral_tier_variable", value = _tier_select("2", "1"), **common)
 
+    # A dependency whose private implementation_deps contains a variant-only generated header.
+    # rules_cc does not propagate implementation_deps to consumers' compilation contexts.
+    cc_library(
+        name = "_variant_neutral_private_generated_dep",
+        hdrs = ["testdata/variant_neutral/Reader.h"],
+        implementation_deps = [":_variant_neutral_generated_header_reader"],
+        **common
+    )
+
     _fixture(name = "_variant_neutral_clean")
 
     # A library that is only compatible in the full text tier still shares its compile there.
@@ -206,6 +215,8 @@ def variant_neutral_test_suite(name):
     _fixture(name = "_variant_neutral_dep_header", deps = [":_variant_neutral_header_reader"])
     _fixture(name = "_variant_neutral_generated", deps = [":_variant_neutral_generated_header_reader"])
     _fixture(name = "_variant_neutral_unlisted", deps = [":_variant_neutral_unlisted_header_reader"])
+    _fixture(name = "_variant_neutral_transitive_impl_dep", deps = [":_variant_neutral_private_generated_dep"])
+    _fixture(name = "_variant_neutral_direct_impl_dep", implementation_deps = [":_variant_neutral_generated_header_reader"])
     _fixture(
         name = "_variant_neutral_own_select",
         local_defines = select({
@@ -226,6 +237,7 @@ def variant_neutral_test_suite(name):
         "variant_neutral_accepts_unused_select_test": (_links_neutral_objects_geode_test, "dep_define"),
         "variant_neutral_accepts_unused_make_variable_test": (_links_neutral_objects_geode_test, "make_variable"),
         "variant_neutral_keeps_variant_compatibility_test": (_links_neutral_objects_test, "tier_compatible"),
+        "variant_neutral_ignores_transitive_impl_dep_test": (_links_neutral_objects_test, "transitive_impl_dep"),
     }
 
     # Real libraries: donner_cc_library shares by default, and the flag turns sharing off.
@@ -270,6 +282,11 @@ def variant_neutral_test_suite(name):
             _rejected_default_test,
             "unlisted",
             "_variant_neutral_unlisted_header, which is written outside the deps",
+        ),
+        "variant_neutral_rejects_direct_impl_dep_test": (
+            _rejected_text_full_test,
+            "direct_impl_dep",
+            "echo '#define VARIANT_NEUTRAL_TEST_TIER 2'",
         ),
     }
     for test_name, (make_test, fixture) in accepted.items():
