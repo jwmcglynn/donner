@@ -18,6 +18,7 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationPathValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -826,18 +827,70 @@ TEST(SVGAnimateElement, BeginListWithNoResolvableOffsetNeverStarts) {
   EXPECT_FALSE(getAnimatedValue(document, "#r", "width", 100.0).has_value());
 }
 
-TEST(SVGAnimateElement, ZeroDurationNoEffect) {
-  // Explicit dur="0s" produces no animation effect.
-  auto document = parseSVGWithExperimental(R"(
+TEST(SVGAnimateElement, NonPositiveDurationIsIndefinite) {
+  // Per SVG Animations, dur must be a clock value greater than 0. Zero or negative dur values are
+  // ignored, making the simple duration indefinite so the initial value is held.
+  for (const char* dur : {"0s", "-1s"}) {
+    SCOPED_TRACE(dur);
+    auto document = parseSVGWithExperimental(
+        std::string(R"(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <rect id="r" width="100" height="100">
+          <animate attributeName="width" from="10" to="100" begin="0s" dur=")") +
+        dur + R"(" />
+        </rect>
+      </svg>
+    )");
+
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 0.0),
+                testing::Optional(testing::StrEq("10")));
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.0),
+                testing::Optional(testing::StrEq("10")));
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", 100.0),
+                testing::Optional(testing::StrEq("10")));
+  }
+
+  // An explicit end still bounds an animation whose non-positive dur fell back to indefinite.
+  auto bounded = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="r" width="100" height="100">
-        <animate attributeName="width" from="0" to="100" begin="0s" dur="0s" />
+        <animate attributeName="width" from="10" to="100" begin="0s" dur="0s" end="2s" />
       </rect>
     </svg>
   )");
+  EXPECT_THAT(getAnimatedValue(bounded, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  EXPECT_THAT(getAnimatedValue(bounded, "#r", "width", 2.0), testing::Eq(std::nullopt));
 
-  auto val0 = getAnimatedValue(document, "#r", "width", 0.0);
-  EXPECT_FALSE(val0.has_value());
+  // Direct AnimationTimingComponent values with non-positive dur also resolve as indefinite.
+  auto direct = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r" width="100" height="100">
+        <animate id="a" attributeName="width" from="10" to="100" begin="0s" />
+      </rect>
+    </svg>
+  )");
+  ASSERT_THAT(getAnimatedValue(direct, "#r", "width", 0.0),
+              testing::Optional(testing::StrEq("10")));
+  auto& timing =
+      direct.querySelector("#a")->entityHandle().get<components::AnimationTimingComponent>();
+  timing.dur = components::ClockValue::Seconds(-2.0);
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  timing.dur = components::ClockValue::Seconds(0.0);
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  // Editing a positive dur to 0s or a negative value falls back to indefinite.
+  auto animation = direct.querySelector("#a").value();
+  animation.setAttribute("dur", "2s");
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("55")));
+  animation.setAttribute("dur", "0s");
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
+  animation.setAttribute("dur", "-1s");
+  EXPECT_THAT(getAnimatedValue(direct, "#r", "width", 1.0),
+              testing::Optional(testing::StrEq("10")));
 }
 
 TEST(SVGAnimateElement, MinConstraint) {

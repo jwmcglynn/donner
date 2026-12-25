@@ -85,7 +85,7 @@ claim complete SVG dynamic-interactive conformance or editor UI qualification.
 | Target properties | Opacity (`opacity`), color (`fill`), geometry (`x`), compatible path morphing (`d`), additive transforms (`translate`), motion paths | `smil-matrix.svg`, `interpolation.svg`, `contextual-use.svg` | Supported & tested (TinySkia + Geode) |
 | Timing & lifecycle | `begin` offsets/lists/syncbase, `dur`, `end`, `repeatCount`, `fill="remove"` and `fill="freeze"`, `restart="always"\|"whenNotActive"\|"never"`, backward seek, `restartAnimations()` | `smil-matrix.svg`, `timing.svg`, `absolute-time.svg`, `click-start.svg` | Supported & tested (TinySkia + Geode) |
 | Interpolation & composition | `calcMode="discrete"\|"linear"\|"paced"\|"spline"`, `keyTimes`, `keySplines`, `additive="sum"`, `accumulate="sum"`, `to` precedence over `by` | `smil-matrix.svg`, `interpolation.svg`, `AnimateTransformElement_tests.cc` | Supported & tested |
-| Known divergences / partial | `dur="0s"` or negative `dur` clamps to zero active duration instead of indefinite; `<mpath>` referencing non-`<path>` basic shapes is ignored; CSS-only non-presentation properties are not animated | Tracked in `docs/spec_audit/animation.md` | Documented gap |
+| Known divergences / partial | `<mpath>` referencing non-`<path>` basic shapes is ignored; CSS-only non-presentation properties are not animated | Tracked in `docs/spec_audit/animation.md` | Documented gap |
 | Out of scope | CSS Animations / Transitions, Web Animations, `accessKey` / `wallclock` timing, scripted `TimeEvent` feedback, sustained real-time cadence | — | Deferred |
 
 Sampling contract for deterministic pose comparison:
