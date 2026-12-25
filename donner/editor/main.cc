@@ -584,6 +584,7 @@ int main(int argc, char** argv) {
           .initialPath = initialPath,
           .showWelcome = showWelcome,
           .editorNoticeText = EmbeddedBytesToString(donner::embedded::kEditorNoticeText),
+          .prepareFilterPrograms = true,
           .editorBuildInfo = EmbeddedBytesToString(donner::embedded::kEditorBuildInfo),
           .fontPreviewCachePath =
               imguiIniPath.empty()

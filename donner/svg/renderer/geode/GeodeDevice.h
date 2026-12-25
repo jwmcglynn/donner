@@ -956,10 +956,20 @@ public:
   /// lazy path - most documents don't use `<clipPath>` and the
   /// production WASM path avoids the cost.
   GeodeMaskPipeline& maskPipeline() const;
-  /// GPU filter-graph executor. Owns ~18 compute pipelines for SVG
+  /// GPU filter-graph executor. Owns 21 compute pipelines for SVG
   /// filter primitives. Built lazily on first access so contexts that
   /// never execute SVG filters avoid compiling filter shaders at startup.
+  /// A filter program the runtime refuses stays null, and a filter that needs it fails when it
+  /// executes. The build is serialized, so threads that both ask first get the same complete
+  /// engine, but it uses the runtime device, which no other thread may use meanwhile.
   GeodeFilterEngine& filterEngine() const;
+  /// Builds one more part of the filter engine, for an owner that has time before the first filter.
+  /// \ref filterEngine completes an engine left partly built.
+  /// @return True while parts are missing.
+  bool buildFilterEngineStep() const;
+  /// The filter engine if something already built it, null otherwise. Never builds it: for cache
+  /// upkeep that has nothing to do before the first filter.
+  GeodeFilterEngine* filterEngineIfBuilt() const;
   /// Framebuffer checkerboard underlay pipeline used by the editor's direct
   /// presentation path. Built lazily on first access - only the editor draws
   /// it, so headless/WASM consumers never pay the compile cost.

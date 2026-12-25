@@ -1497,7 +1497,8 @@ std::shared_ptr<geode::GeodeDevice> UiGeodeDevice(gui::EditorWindow& window) {
 }
 
 void ConfigureNativeGpuIdleMaintenance(RenderWorker& worker,
-                                       std::shared_ptr<geode::GeodeDevice> context) {
+                                       std::shared_ptr<geode::GeodeDevice> context,
+                                       bool warmFilterPrograms) {
 #if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
   if (!context) {
     return;
@@ -1505,9 +1506,13 @@ void ConfigureNativeGpuIdleMaintenance(RenderWorker& worker,
   worker.setIdleMaintenance([context] { context->pollIdle(); },
                             [context] { return context->hasIdleWork(); });
   context->setIdleWakeCallback([target = &worker] { target->requestIdleMaintenance(); });
+  if (warmFilterPrograms) {
+    worker.setIdleWarmup([context] { return context->buildFilterEngineStep(); });
+  }
 #else
   (void)worker;
   (void)context;
+  (void)warmFilterPrograms;
 #endif
 }
 
@@ -1795,6 +1800,9 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   initializePresentationRenderers();
   PrewarmEditorIcons();
 #if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+  if (options_.prepareFilterPrograms) {
+    (void)UiGeodeDevice(window_)->filterEngine();
+  }
   // Native OS cursor objects require CPU pixels. Keep the standard platform cursor through the
   // first completed document presentation, then perform the one explicit cursor-atlas readback.
   nativeCursorInitializationPending_ = window_.rawHandle() != nullptr;
@@ -1814,7 +1822,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
     whole_app_worker::RequestFrame();
 #endif
   });
-  ConfigureNativeGpuIdleMaintenance(renderCoordinator_.renderWorker(), window_.geodeDevice());
+  ConfigureNativeGpuIdleMaintenance(renderCoordinator_.renderWorker(), window_.geodeDevice(),
+                                    options_.prepareFilterPrograms);
 #ifndef __EMSCRIPTEN__
   if (options_.reproOutputPath.has_value()) {
     repro::ReproRecorderOptions recorderOptions;

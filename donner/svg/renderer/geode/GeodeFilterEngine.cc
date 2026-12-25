@@ -7,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <numbers>
@@ -1522,57 +1523,117 @@ RuntimeComputeProgram CreateReflectedProgram(gpu::Device& runtime,
 }
 
 GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose)
-    : device_(device), verbose_(verbose), resourceCache_(std::make_unique<FilterResourceCache>()) {
+    : GeodeFilterEngine(device, verbose, ProgramsBuiltLater{}) {
+  while (buildNextProgram()) {}
+}
+
+GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose, ProgramsBuiltLater)
+    : device_(device), verbose_(verbose), resourceCache_(std::make_unique<FilterResourceCache>()) {}
+
+bool GeodeFilterEngine::buildNextProgram() {
   // Every program is built from its precompiled artifact; binding slots and workgroup shapes
   // come from reflection, so a shader edit that changes them cannot desynchronize the host.
-  gpu::Device& runtime = device_.runtimeDevice();
-  blurProgram_ = CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur),
-                                              "GaussianBlur");
-  blurLineProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
-  offsetProgram_ =
-      CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset), "Offset");
-  colorMatrixProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterColorMatrix), "FilterColorMatrix");
-  floodProgram_ =
-      CreateReflectedOutputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Flood), "Flood");
-  mergeProgram_ =
-      CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Merge), "Merge",
-                                     {"sourceTexture", "destinationTexture", "outputTexture", ""});
-  compositeProgram_ =
-      CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Composite), "Composite",
-                                     {"sourceTexture", "destinationTexture"});
-  blendProgram_ =
-      CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterBlend),
-                                     "FilterBlend", {"in1_tex", "in2_tex", "output_tex"});
-  morphologyProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(Morphology), "Morphology");
-  componentTransferProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(ComponentTransfer), "ComponentTransfer");
-  convolveMatrixProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(ConvolveMatrix), "ConvolveMatrix");
-  turbulenceProgram_ =
-      CreateReflectedProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Turbulence), "Turbulence");
-  displacementMapProgram_ =
-      CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DisplacementMap),
-                                     "DisplacementMap", {"sourceTexture", "mapTexture"});
-  diffuseLightingProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(DiffuseLighting), "DiffuseLighting");
-  specularLightingProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(SpecularLighting), "SpecularLighting");
-  dropShadowProgram_ =
-      CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DropShadow),
-                                     "DropShadow", {"sourceTexture", "blurredTexture"});
-  imageProgram_ = CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterImage),
-                                               "FilterImage", "imageTexture");
-  tileProgram_ = CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Tile), "Tile");
-  subregionClipProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(SubregionClip), "SubregionClip");
-  filterResolveProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterResolve), "FilterResolve");
-  colorSpaceConvertProgram_ = CreateReflectedFilterProgram(
-      runtime, DONNER_LINKED_SHADER_ARTIFACT(ColorSpaceConvert), "ColorSpaceConvert");
+  using Step = void (*)(GeodeFilterEngine&, gpu::Device&);
+  static constexpr Step kSteps[] = {
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.blurProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur), "GaussianBlur");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.blurLineProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.offsetProgram_ =
+            CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset), "Offset");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.colorMatrixProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterColorMatrix), "FilterColorMatrix");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.floodProgram_ =
+            CreateReflectedOutputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Flood), "Flood");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.mergeProgram_ = CreateReflectedTwoInputProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(Merge), "Merge",
+            {"sourceTexture", "destinationTexture", "outputTexture", ""});
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.compositeProgram_ =
+            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Composite),
+                                           "Composite", {"sourceTexture", "destinationTexture"});
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.blendProgram_ =
+            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterBlend),
+                                           "FilterBlend", {"in1_tex", "in2_tex", "output_tex"});
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.morphologyProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(Morphology), "Morphology");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.componentTransferProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(ComponentTransfer), "ComponentTransfer");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.convolveMatrixProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(ConvolveMatrix), "ConvolveMatrix");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.turbulenceProgram_ = CreateReflectedProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(Turbulence), "Turbulence");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.displacementMapProgram_ =
+            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DisplacementMap),
+                                           "DisplacementMap", {"sourceTexture", "mapTexture"});
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.diffuseLightingProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(DiffuseLighting), "DiffuseLighting");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.specularLightingProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(SpecularLighting), "SpecularLighting");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.dropShadowProgram_ =
+            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DropShadow),
+                                           "DropShadow", {"sourceTexture", "blurredTexture"});
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.imageProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterImage), "FilterImage", "imageTexture");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.tileProgram_ =
+            CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Tile), "Tile");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.subregionClipProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(SubregionClip), "SubregionClip");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.filterResolveProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterResolve), "FilterResolve");
+      },
+      [](GeodeFilterEngine& self, gpu::Device& runtime) {
+        self.colorSpaceConvertProgram_ = CreateReflectedFilterProgram(
+            runtime, DONNER_LINKED_SHADER_ARTIFACT(ColorSpaceConvert), "ColorSpaceConvert");
+      },
+      [](GeodeFilterEngine& self, gpu::Device&) { self.createColorTransferTable(); },
+  };
+  if (nextProgram_ == std::size(kSteps)) {
+    return false;
+  }
+  kSteps[nextProgram_++](*this, device_.runtimeDevice());
+  return nextProgram_ < std::size(kSteps);
+}
 
+void GeodeFilterEngine::createColorTransferTable() {
   // The transfer table is immutable process data shared by resolve and color-space conversion.
   {
     const auto& samples = gpu::shader::programs::ColorTransferSamples();

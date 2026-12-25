@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -22,6 +23,7 @@
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/RecordingDevice.h"
+#include "donner/gpu/shader/ProductionShaderFamilies.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/gpu/tests/SharingTestDevice.h"
 #include "donner/svg/renderer/geode/GeodeCheckerboardPipeline.h"
@@ -1388,6 +1390,98 @@ TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIsBuiltLazilyOnFirstAccess) {
   EXPECT_EQ(&second, &first);
   EXPECT_THAT(recording.serialize(), Eq(afterFirst))
       << "subsequent filterEngine() calls must reuse the cached instance";
+}
+
+/// The complete engine has the program of every filter shader family a production library links. A
+/// family without an entry in the engine's table of programs would leave its filter without one.
+TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineHasAProgramForEveryFilterShaderFamily) {
+  std::vector<std::string> families = {
+#define DONNER_SHADER_FAMILY_NAME(name) #name,
+      DONNER_FOR_EACH_PRODUCTION_SHADER_FAMILY(DONNER_SHADER_FAMILY_NAME)
+#undef DONNER_SHADER_FAMILY_NAME
+  };
+  for (const std::string_view drawing : {"Checkerboard", "ImageBlit", "SlugFill", "SlugGradient",
+                                         "SlugMask", "SnapshotUnpremultiply", "UiDraw"}) {
+    EXPECT_THAT(std::erase(families, drawing), Eq(1u)) << drawing << " is not a family";
+  }
+
+  auto context = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                             gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(context, NotNull());
+  (void)context->filterEngine();
+
+  // The runtime creates a pipeline last, once the rest of its program is valid, and a program that
+  // is dropped destroys its pipeline.
+  std::istringstream capture(
+      static_cast<const gpu::RecordingDevice&>(context->runtimeDevice()).serialize());
+  std::vector<std::string> programs;
+  for (std::string line; std::getline(capture, line);) {
+    EXPECT_THAT(line, testing::Not(testing::StartsWith("destroy computePipeline")));
+    if (line.starts_with("createComputePipeline ")) {
+      const std::string_view label = "label=\"";
+      const std::size_t begin = line.find(label) + label.size();
+      programs.push_back(line.substr(begin, line.find('"', begin) - begin));
+    }
+  }
+  EXPECT_THAT(programs, testing::UnorderedElementsAreArray(families));
+}
+
+/// Asking whether the engine exists must not build it, or cache upkeep would compile every filter
+/// program on devices that never run one.
+TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIfBuiltNeverBuildsTheEngine) {
+  auto context = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                             gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(context, NotNull());
+  const auto& recording = static_cast<const gpu::RecordingDevice&>(context->runtimeDevice());
+  const std::string before = recording.serialize();
+
+  EXPECT_EQ(context->filterEngineIfBuilt(), nullptr);
+  EXPECT_THAT(recording.serialize(), Eq(before));
+
+  GeodeFilterEngine& engine = context->filterEngine();
+  EXPECT_EQ(context->filterEngineIfBuilt(), &engine);
+}
+
+/// Threads that race for the first access get one complete engine, while another thread keeps
+/// asking for it the way a texture release does. ThreadSanitizer checks the publication.
+TEST(GeodeAdoptedRuntimeDeviceSource, RacingFirstAccessesBuildOneFilterEngine) {
+  constexpr int kBuilders = 4;
+  auto context = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                             gpu::TextureFormat::RGBA8Unorm);
+  auto reference = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                               gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(context, NotNull());
+  ASSERT_THAT(reference, NotNull());
+  (void)reference->filterEngine();
+
+  std::latch start(kBuilders + 1);
+  std::array<GeodeFilterEngine*, kBuilders> built = {};
+  GeodeFilterEngine* observed = nullptr;
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kBuilders; ++i) {
+    threads.emplace_back([&, i] {
+      start.arrive_and_wait();
+      built[i] = &context->filterEngine();
+    });
+  }
+  threads.emplace_back([&] {
+    start.arrive_and_wait();
+    while (observed == nullptr) {
+      observed = context->filterEngineIfBuilt();
+      if (observed == nullptr) {
+        std::this_thread::yield();
+      }
+    }
+    observed->forgetTexture(gpu::ResourceIdentity{});
+  });
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  EXPECT_THAT(built, testing::Each(Eq(observed)));
+  EXPECT_THAT(static_cast<const gpu::RecordingDevice&>(context->runtimeDevice()).serialize(),
+              Eq(static_cast<const gpu::RecordingDevice&>(reference->runtimeDevice()).serialize()))
+      << "racing threads must create exactly what one access creates";
 }
 
 TEST(GeodeAdoptedRuntimeDeviceSource, QueueIdleStallBoundAndReadbackBudgetForTestingClampProperly) {

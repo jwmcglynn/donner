@@ -1065,6 +1065,16 @@ public:
   /// before sleeping and on short timed wakes only while completed work may free resources.
   void setIdleMaintenance(std::function<void()> poll, std::function<bool()> hasWork);
 
+  /**
+   * Work to do once, in small steps, while the worker has nothing else to do. Steps run on the
+   * worker thread after the first render finished, behind every other kind of work, and the worker
+   * looks for a request or a shutdown between two steps. An inline worker never runs them.
+   *
+   * @param step Does one step and returns whether more remain. Not called again after it returns
+   *   false.
+   */
+  void setIdleWarmup(std::function<bool()> step);
+
   /// Wake the worker when another thread retires a handle to its GPU context.
   void requestIdleMaintenance();
 
@@ -1301,6 +1311,8 @@ private:
   RenderRequest stageRenderRequestLocked(const RenderRequest& request);
   /// Execute a foreground render synchronously on the caller's thread in Inline mode.
   void requestRenderInline(const RenderRequest& request);
+  /// Run one step of the idle warmup unless other work is waiting. Worker thread only.
+  void runIdleWarmupStep();
   /// Run one idle-maintenance callback slice for Inline mode.
   void runIdlePollSlice();
   /// Run one pending compositor-warmup slice for Inline mode.
@@ -1443,6 +1455,9 @@ private:
   bool warmupPausedByBudget_ = false;
   std::function<void()> idlePoll_;
   std::function<bool()> idleHasWork_;
+  std::function<bool()> idleWarmupStep_;
+  /// Worker thread only: whether a render finished, which \ref idleWarmupStep_ waits for.
+  bool renderedOnce_ = false;
   std::atomic<bool> idleWakeRequested_{false};
 
   struct IdleState {};
