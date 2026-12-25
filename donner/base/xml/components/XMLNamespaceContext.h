@@ -13,8 +13,10 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Mutex.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
+#include "donner/base/Utils.h"
 #include "donner/base/VectorMap.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
@@ -30,6 +32,10 @@ namespace donner::xml::components {
  * ```
  * XMLNamespaceContext& context = registry.ctx().get<XMLNamespaceContext>();
  * ```
+ *
+ * Lookups may run on several threads that share read access to the document. They fill a cache, so
+ * a lock guards this class's state. Changes to declarations or to the tree need exclusive access to
+ * the document, like any other write.
  */
 class XMLNamespaceContext {
 public:
@@ -70,6 +76,7 @@ public:
       return;
     }
 
+    const LockGuard lock(mutex_);
     declarations_[entity].insertOrAssign(prefix.value(), uri);
     recordDeclarationMutationLookup(entity);
     invalidateScopes();
@@ -88,6 +95,7 @@ public:
       return;
     }
 
+    const LockGuard lock(mutex_);
     recordDeclarationMutationLookup(entity);
     if (auto it = declarations_.find(entity); it != declarations_.end()) {
       it->second.erase(prefix.value());
@@ -103,16 +111,17 @@ public:
    * Get the URI for the given namespace prefix.
    *
    * Resolved scopes are cached, so the first lookup below an element pays for the ancestor walk
-   * and later ones are a map lookup. Like the rest of the document's read paths that populate
-   * state on demand, this must not run concurrently with another access to the same document.
+   * and later ones are a map lookup. Safe to call from several threads that share read access to
+   * the document.
    *
    * @param registry Registry to use for the lookup.
    * @param entity Entity to get the namespace URI for.
    * @param prefix Namespace prefix to get the URI for.
-   * @return The URI for the given namespace prefix, or an empty string if the prefix is not found.
+   * @return The URI for the given namespace prefix, or \c std::nullopt if the prefix is not found.
    */
   std::optional<RcString> getNamespaceUri(Registry& registry, Entity entity,
                                           const RcString& prefix) const {
+    const LockGuard lock(mutex_);
     if (scopeCacheRejected_) {
       return resolveNamespaceUriUncached(registry, entity, prefix);
     }
@@ -151,24 +160,35 @@ public:
   /// Number of entities whose scope has been computed from their ancestors, which only happens
   /// when the entity has no cached scope. Lets a test tell a cache hit from a recomputation.
   [[nodiscard]] std::uint64_t scopeResolutionCountForTesting() const {
+    const LockGuard lock(mutex_);
     return scopeResolutionCount_;
   }
 
   /// Cached-scope entries examined by scope cache lookups so far, so a test can check that the
   /// lookup cost per element does not grow with the document.
-  [[nodiscard]] std::uint64_t scopeCacheProbesForTesting() const { return scopeCacheProbes_; }
+  [[nodiscard]] std::uint64_t scopeCacheProbesForTesting() const {
+    const LockGuard lock(mutex_);
+    return scopeCacheProbes_;
+  }
 
   /// Scope-cache entries and binding records examined while invalidating or destroying entities,
   /// so a test can check that tree removals and entity destruction do not scan the whole cache.
   [[nodiscard]] std::uint64_t scopeMaintenanceWorkForTesting() const {
+    const LockGuard lock(mutex_);
     return scopeMaintenanceWork_;
   }
 
   /// Number of unique prefix bindings retained by cached scope maps.
-  [[nodiscard]] std::size_t cachedScopeBindingsForTesting() const { return cachedScopeBindings_; }
+  [[nodiscard]] std::size_t cachedScopeBindingsForTesting() const {
+    const LockGuard lock(mutex_);
+    return cachedScopeBindings_;
+  }
 
   /// True after namespace-scope cache admission exceeded its aggregate bound.
-  [[nodiscard]] bool scopeCacheRejectedForTesting() const { return scopeCacheRejected_; }
+  [[nodiscard]] bool scopeCacheRejectedForTesting() const {
+    const LockGuard lock(mutex_);
+    return scopeCacheRejected_;
+  }
 
 private:
   /// Namespace declarations made by a single element, mapping prefix to URI. The default
@@ -207,7 +227,8 @@ private:
 
   /** Resolve one prefix without materializing an in-scope namespace map. */
   std::optional<RcString> resolveNamespaceUriUncached(Registry& registry, Entity entity,
-                                                      const RcString& prefix) const {
+                                                      const RcString& prefix) const
+      DONNER_REQUIRES(mutex_) {
     std::uint64_t maximumNodes = XMLDocumentContext::kDefaultMaximumSourceEditTreeNodes;
     if (const auto* documentContext = registry.ctx().find<XMLDocumentContext>()) {
       maximumNodes = documentContext->maximumSourceEditTreeNodes;
@@ -242,8 +263,11 @@ private:
    *
    * @param registry Registry to use for the lookup.
    * @param entity Entity to resolve the scope for.
+   * @return Reference into this object's scope cache, valid until the cache next changes.
    */
-  const std::shared_ptr<CachedScope>& resolveScope(Registry& registry, Entity entity) const {
+  const std::shared_ptr<CachedScope>& resolveScope(Registry& registry,
+                                                   Entity entity) const UTILS_LIFETIME_BOUND
+      DONNER_REQUIRES(mutex_) {
     if (entity == entt::null || scopeCacheRejected_) {
       return EmptyScope();
     }
@@ -288,7 +312,8 @@ private:
   }
 
   /// The cached scope for \p entity, or null if none is cached.
-  const std::shared_ptr<CachedScope>* findCachedScope(Entity entity) const {
+  const std::shared_ptr<CachedScope>* findCachedScope(Entity entity) const UTILS_LIFETIME_BOUND
+      DONNER_REQUIRES(mutex_) {
     if (scopeCache_.bucket_count() != 0) {
       scopeCacheProbes_ += scopeCache_.bucket_size(scopeCache_.bucket(entity));
     }
@@ -296,7 +321,8 @@ private:
     return it != scopeCache_.end() ? &it->second : nullptr;
   }
 
-  const DeclarationMap* findDeclarations(Entity entity) const {
+  const DeclarationMap* findDeclarations(Entity entity) const UTILS_LIFETIME_BOUND
+      DONNER_REQUIRES(mutex_) {
     if (declarations_.bucket_count() != 0) {
       scopeCacheProbes_ += declarations_.bucket_size(declarations_.bucket(entity));
     }
@@ -304,14 +330,14 @@ private:
     return it != declarations_.end() ? &it->second : nullptr;
   }
 
-  void recordDeclarationMutationLookup(Entity entity) const {
+  void recordDeclarationMutationLookup(Entity entity) const DONNER_REQUIRES(mutex_) {
     if (declarations_.bucket_count() != 0) {
       scopeMaintenanceWork_ +=
           std::max<std::size_t>(1, declarations_.bucket_size(declarations_.bucket(entity)));
     }
   }
 
-  void acquireScopeRef(const std::shared_ptr<CachedScope>& scope) const {
+  void acquireScopeRef(const std::shared_ptr<CachedScope>& scope) const DONNER_REQUIRES(mutex_) {
     if (scope && !scope->bindings.empty()) {
       if (scope->activeCacheRefs == 0) {
         cachedScopeBindings_ += scope->bindings.size();
@@ -320,7 +346,7 @@ private:
     }
   }
 
-  void releaseScopeRef(const std::shared_ptr<CachedScope>& scope) const {
+  void releaseScopeRef(const std::shared_ptr<CachedScope>& scope) const DONNER_REQUIRES(mutex_) {
     if (scope && !scope->bindings.empty()) {
       assert(scope->activeCacheRefs > 0);
       --scope->activeCacheRefs;
@@ -331,7 +357,8 @@ private:
     }
   }
 
-  void cacheEntityScope(Entity entity, std::shared_ptr<CachedScope> scope) const {
+  void cacheEntityScope(Entity entity, std::shared_ptr<CachedScope> scope) const
+      DONNER_REQUIRES(mutex_) {
     auto [it, inserted] = scopeCache_.try_emplace(entity, nullptr);
     if (!inserted && it->second == scope) {
       return;
@@ -343,7 +370,7 @@ private:
     it->second = std::move(scope);
   }
 
-  bool eraseCachedScope(Entity entity) {
+  bool eraseCachedScope(Entity entity) DONNER_REQUIRES(mutex_) {
     if (scopeCache_.empty()) {
       return false;
     }
@@ -360,7 +387,7 @@ private:
     return true;
   }
 
-  void clearScopeCache() const {
+  void clearScopeCache() const DONNER_REQUIRES(mutex_) {
     for (auto& [entity, scope] : scopeCache_) {
       (void)entity;
       if (scope && !scope->bindings.empty()) {
@@ -382,7 +409,8 @@ private:
    * @param parentScope Scope inherited from the entity's ancestors.
    */
   std::shared_ptr<CachedScope> extendScope(Registry& registry, Entity entity,
-                                           std::shared_ptr<CachedScope> parentScope) const {
+                                           std::shared_ptr<CachedScope> parentScope) const
+      DONNER_REQUIRES(mutex_) {
     const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
     if (attributes == nullptr || !attributes->hasNamespaceOverrides()) {
       return parentScope;
@@ -418,13 +446,14 @@ private:
 
   /// Drop all cached scopes, after a declaration change that may apply anywhere below the
   /// declaring element.
-  void invalidateScopes() {
+  void invalidateScopes() DONNER_REQUIRES(mutex_) {
     clearScopeCache();
     scopeCacheRejected_ = false;
   }
 
   /// Drop cached scopes for \p entity and everything below it.
   void invalidateSubtreeScopes(Registry& registry, Entity entity) {
+    const LockGuard lock(mutex_);
     if (scopeCache_.empty()) {
       return;
     }
@@ -448,6 +477,7 @@ private:
 
   /// Called when an entity is destroyed.
   void onEntityDestroy(Registry& registry, Entity entity) {
+    const LockGuard lock(mutex_);
     eraseCachedScope(entity);
 
     const auto& attributes = registry.get<donner::components::AttributesComponent>(entity);
@@ -458,8 +488,11 @@ private:
     }
   }
 
+  /// Guards the declarations, the cache and the counters, because lookups fill the cache.
+  mutable Mutex mutex_;
+
   /// Namespace declarations made by each element that has any.
-  std::unordered_map<Entity, DeclarationMap> declarations_;
+  std::unordered_map<Entity, DeclarationMap> declarations_ DONNER_GUARDED_BY(mutex_);
 
   /**
    * Resolved scopes, rebuilt on demand after any declaration or tree-structure change.
@@ -473,20 +506,21 @@ private:
    * different key and can never hit a stale entry. It holds one entry per element, so lookups
    * must not scan it.
    */
-  mutable std::unordered_map<Entity, std::shared_ptr<CachedScope>> scopeCache_;
+  mutable std::unordered_map<Entity, std::shared_ptr<CachedScope>> scopeCache_
+      DONNER_GUARDED_BY(mutex_);
 
-  std::size_t maximumCachedScopeBindings_ = kMaximumCachedScopeBindings;
-  mutable std::size_t cachedScopeBindings_ = 0;
-  mutable bool scopeCacheRejected_ = false;
+  const std::size_t maximumCachedScopeBindings_;
+  mutable std::size_t cachedScopeBindings_ DONNER_GUARDED_BY(mutex_) = 0;
+  mutable bool scopeCacheRejected_ DONNER_GUARDED_BY(mutex_) = false;
 
   /// Counts entities whose scope was computed rather than read from \ref scopeCache_.
-  mutable std::uint64_t scopeResolutionCount_ = 0;
+  mutable std::uint64_t scopeResolutionCount_ DONNER_GUARDED_BY(mutex_) = 0;
 
   /// Counts cached-scope entries examined by \ref findCachedScope.
-  mutable std::uint64_t scopeCacheProbes_ = 0;
+  mutable std::uint64_t scopeCacheProbes_ DONNER_GUARDED_BY(mutex_) = 0;
 
   /// Counts scope-cache entries and binding records examined during scope invalidation/destruction.
-  mutable std::uint64_t scopeMaintenanceWork_ = 0;
+  mutable std::uint64_t scopeMaintenanceWork_ DONNER_GUARDED_BY(mutex_) = 0;
 };
 
 }  // namespace donner::xml::components

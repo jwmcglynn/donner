@@ -21,6 +21,7 @@ donner_cc_library(
     ],
     deps = [
         "//donner/base",
+        "//donner/base:mutex",
         "//donner/base/xml:xml_qualified_name",
     ],
 )

@@ -2,7 +2,6 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -462,7 +461,7 @@ TEST(SVGDocumentConcurrencyTests, TryUpgradeFailsImmediatelyAndRetainsReadUnderC
   EXPECT_FALSE(diagnostics.writeLockHeld);
 }
 
-TEST(SVGDocumentConcurrencyTests, TryWriteAccessFailsImmediatelyWhileWorkerOwnsDocument) {
+TEST(SVGDocumentConcurrencyTests, TryWriteAccessFailsWithoutWaitingWhileWorkerOwnsDocument) {
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
 
@@ -480,11 +479,9 @@ TEST(SVGDocumentConcurrencyTests, TryWriteAccessFailsImmediatelyWhileWorkerOwnsD
     std::this_thread::yield();
   }
 
-  const auto start = std::chrono::steady_clock::now();
+  // The worker keeps the document until this returns, so an attempt that waits never finishes.
   std::optional<DocumentWriteAccess> writeAccess = document.tryWriteAccess();
-  const auto elapsed = std::chrono::steady_clock::now() - start;
   EXPECT_FALSE(writeAccess.has_value());
-  EXPECT_LT(elapsed, std::chrono::milliseconds(100));
 
   releaseCompetingWriter.store(true, std::memory_order_release);
   competingWriter.join();
