@@ -1386,8 +1386,9 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
 
   const bool objectBoundingBox =
       computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
+  const Box2d& userSpaceViewBox = computedGradient->userSpaceViewBox.value_or(viewBox);
   const std::optional<Transform2d> pathFromGradientUnits =
-      resolveGradientPathTransform(handle, ref, objectBoundingBox, pathBounds, viewBox);
+      resolveGradientPathTransform(handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox);
   if (!pathFromGradientUnits.has_value()) {
     return std::nullopt;
   }
@@ -1414,7 +1415,7 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return tiny_skia::Shader(stops.front().color);
   }
 
-  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
 
   if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {

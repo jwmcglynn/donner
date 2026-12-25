@@ -6688,8 +6688,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   }
 
   components::LayoutSystem layoutSystem;
-  // Marker percentages use the referencing shape's viewport, including nested SVG instances.
-  const Box2d markerPercentViewport = layoutSystem.getViewBox(instance.dataHandle(registry));
+  // Marker percentages resolve against the viewport around the marker definition.
+  const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
   const Vector2d dimensions = MarkerDimensions(marker, *markerComponent, markerPercentViewport);
 
   if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {

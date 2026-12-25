@@ -6457,12 +6457,44 @@ TEST_F(RendererRegressionTests, FractionalStrokeUnionPreservesClipMaskCoverage) 
   }
 }
 
-TEST_F(RendererRegressionTests, MarkerPercentResolvesAgainstReferencingViewport) {
-  const char* svg = "donner/svg/renderer/testdata/marker_percent_nested_viewport.svg";
-  const char* golden = "donner/svg/renderer/testdata/golden/marker_percent_nested_viewport.png";
+TEST_F(RendererRegressionTests, MarkerPercentResolvesAgainstDefinitionViewport) {
+  const auto render100 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(100, 100);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
 
-  SVGDocument document = loadSVG(svg, ResvgResourceRoot());
-  renderAndCompare(document, svg, golden, GoldenParams());
+  // Marker `m` is defined in the root 100x100 viewport, so markerWidth="20%" resolves to 20 user
+  // units even when referenced by a path inside a nested 10x10 viewBox.
+  const RendererBitmap actual = render100(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+      <defs>
+        <marker id="m" markerWidth="20%" markerHeight="20%" refX="0" refY="0"
+                markerUnits="userSpaceOnUse" orient="0">
+          <rect width="100%" height="100%" fill="red"/>
+        </marker>
+      </defs>
+      <svg x="0" y="0" width="100" height="100" viewBox="0 0 10 10">
+        <path d="M 5 5 L 9 5" stroke="black" stroke-width="0.5" marker-start="url(#m)"/>
+      </svg>
+    </svg>
+  )svg");
+  const RendererBitmap expected = render100(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+      <defs>
+        <marker id="m" markerWidth="20" markerHeight="20" refX="0" refY="0"
+                markerUnits="userSpaceOnUse" orient="0">
+          <rect width="100%" height="100%" fill="red"/>
+        </marker>
+      </defs>
+      <svg x="0" y="0" width="100" height="100" viewBox="0 0 10 10">
+        <path d="M 5 5 L 9 5" stroke="black" stroke-width="0.5" marker-start="url(#m)"/>
+      </svg>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "marker_percent_definition_viewport_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "marker_percent_definition_viewport",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// Renders a stroked, unfilled underlined text with \p attributes, holding \p content, in a
@@ -13301,6 +13333,193 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
   editor::tests::CompareBitmapToBitmap(
       RenderDocumentWithBackend(mutualDoc, ActiveRendererBackend()), expectedMutual,
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
+}
+
+// Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
+// around their definition, ignoring any enclosing <symbol> definition.
+TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
+  const auto render128 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(128, 128);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    std::string_view actual;
+    std::string_view expected;
+  };
+
+  const Case kCases[] = {
+      {"linear_gradient_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </linearGradient>
+         </svg>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4" y2="0" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </linearGradient>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg"},
+      {"linear_gradient_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </linearGradient>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="url(#g)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="16" y2="0" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </linearGradient>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="url(#g)"/>
+         </svg>
+       </svg>)svg"},
+      {"radial_gradient_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="12.5%" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </radialGradient>
+         </svg>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="4" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </radialGradient>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg"},
+      {"linear_gradient_symbol_to_same_symbol",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </linearGradient>
+           <rect width="32" height="32" fill="url(#g)"/>
+         </symbol>
+         <use href="#s" width="128" height="128"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="16" y2="0" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </linearGradient>
+           <rect width="32" height="32" fill="url(#g)"/>
+         </symbol>
+         <use href="#s" width="128" height="128"/>
+       </svg>)svg"},
+      {"pattern_symbol_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <pattern id="p" patternUnits="userSpaceOnUse" width="12.5%" height="12.5%">
+             <rect width="4" height="4" fill="blue"/>
+           </pattern>
+         </symbol>
+         <rect width="128" height="128" fill="url(#p)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+           <rect width="4" height="4" fill="blue"/>
+         </pattern>
+         <rect width="128" height="128" fill="url(#p)"/>
+       </svg>)svg"},
+      {"pattern_symbol_to_same_symbol_scaled_doc_viewbox",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+         <symbol id="s" viewBox="0 0 32 32">
+           <pattern id="p" patternUnits="userSpaceOnUse" width="12.5%" height="12.5%">
+             <rect width="2" height="2" fill="blue"/>
+           </pattern>
+           <rect width="32" height="32" fill="url(#p)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+         <symbol id="s" viewBox="0 0 32 32">
+           <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+             <rect width="2" height="2" fill="blue"/>
+           </pattern>
+           <rect width="32" height="32" fill="url(#p)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg"},
+      {"marker_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <marker id="m" markerUnits="userSpaceOnUse" markerWidth="12.5%" markerHeight="12.5%">
+             <rect width="999" height="999" fill="blue"/>
+           </marker>
+         </svg>
+         <path d="M 16 16 L 64 16" marker-start="url(#m)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <marker id="m" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4">
+           <rect width="999" height="999" fill="blue"/>
+         </marker>
+         <path d="M 16 16 L 64 16" marker-start="url(#m)"/>
+       </svg>)svg"},
+      {"marker_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <marker id="m" markerUnits="userSpaceOnUse" markerWidth="12.5%" markerHeight="12.5%">
+           <rect width="999" height="999" fill="blue"/>
+         </marker>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
+           <rect width="999" height="999" fill="blue"/>
+         </marker>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </svg>
+       </svg>)svg"},
+      {"marker_symbol_to_same_symbol",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <marker id="m" markerUnits="userSpaceOnUse" markerWidth="12.5%" markerHeight="12.5%">
+             <rect width="999" height="999" fill="blue"/>
+           </marker>
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
+             <rect width="999" height="999" fill="blue"/>
+           </marker>
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap expected = render128(testCase.expected);
+    ExpectVisibleBitmap(expected, std::string("def_viewport_expected_") + testCase.name);
+    editor::tests::CompareBitmapToBitmap(render128(testCase.actual), expected,
+                                         std::string("def_viewport_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 }  // namespace

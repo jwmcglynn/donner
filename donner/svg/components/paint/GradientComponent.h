@@ -4,6 +4,7 @@
 #include <optional>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/graph/Reference.h"
@@ -86,6 +87,9 @@ struct ComputedGradientComponent {
 
   /// Parsed gradient stops from \ref xml_stop child elements.
   std::vector<GradientStop> stops;
+
+  /// Viewport around the gradient definition for resolving `userSpaceOnUse` percentages.
+  std::optional<Box2d> userSpaceViewBox;
 
   /**
    * Resolve unspecified attributes to default values or inherit from the given base gradient

@@ -287,7 +287,8 @@ ElementType PresentedElementType(const Registry& registry, Entity entity) {
 bool IsSharedResource(const Registry& registry, Entity entity) {
   const ElementType type = PresentedElementType(registry, entity);
   return type == ElementType::ClipPath || type == ElementType::Mask ||
-         type == ElementType::Pattern || type == ElementType::Marker;
+         type == ElementType::Pattern || type == ElementType::Marker ||
+         type == ElementType::LinearGradient || type == ElementType::RadialGradient;
 }
 
 /// The parent of \p entity, or \c entt::null. The root of an offscreen branch has the parent of the
@@ -1008,8 +1009,14 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
 
 Box2d LayoutSystem::getViewBoxAround(EntityHandle entity) {
   Registry& registry = *entity.registry();
-  const Entity ancestor = ViewportAncestor(registry, entity.entity());
-  return getViewBox(ancestor != entt::null ? EntityHandle(registry, ancestor) : entity);
+  const Entity parent = ParentInDocument(registry, entity.entity());
+  const Entity ancestor =
+      parent != entt::null ? ViewportAroundResource(registry, parent) : entt::null;
+  if (ancestor != entt::null) {
+    return getViewBox(EntityHandle(registry, ancestor));
+  }
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  return getViewBox(EntityHandle(registry, rootEntity));
 }
 
 bool LayoutSystem::overridesViewBox(EntityHandle entity) const {

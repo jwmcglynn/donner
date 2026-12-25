@@ -333,7 +333,7 @@ TEST(RendererAnimationCoordinateContext, MixedTextPathOffsetUsesFinalPathLength)
   }
 }
 
-TEST(RendererAnimationCoordinateContext, SharedMarkerMixedLengthsUseEachReferencingViewport) {
+TEST(RendererAnimationCoordinateContext, SharedMarkerMixedLengthsUseDefinitionViewport) {
   const std::string marker =
       " markerHeight='10' markerUnits='userSpaceOnUse' viewBox='0 0 10 10' "
       "preserveAspectRatio='none'>"
@@ -341,23 +341,20 @@ TEST(RendererAnimationCoordinateContext, SharedMarkerMixedLengthsUseEachReferenc
   const std::string shapes =
       "<path d='M0 10H20' marker-end='url(#a)'/>"
       "<svg y='40' width='50' height='30' viewBox='0 0 50 30'>"
-      "<path d='M0 10H20' marker-end='url(#b)'/></svg>";
+      "<path d='M0 10H20' marker-end='url(#a)'/></svg>";
   auto document =
       instantiateSubtree("<defs><marker id='a'" + marker +
                              "<animate attributeName='markerWidth' from='50%' to='10' dur='2s'/>"
-                             "</marker></defs><path d='M0 10H20' marker-end='url(#a)'/>"
-                             "<svg y='40' width='50' height='30' viewBox='0 0 50 30'>"
-                             "<path d='M0 10H20' marker-end='url(#a)'/></svg>",
+                             "</marker></defs>" +
+                             shapes,
                          parser::SVGParser::Options(), Vector2i(100, 80));
-  auto expected = instantiateSubtree("<defs><marker id='a' markerWidth='30'" + marker +
-                                         "</marker>"
-                                         "<marker id='b' markerWidth='17.5'" +
-                                         marker + "</marker></defs>" + shapes,
-                                     parser::SVGParser::Options(), Vector2i(100, 80));
+  const std::string expectedSvg =
+      "<defs><marker id='a' markerWidth='30'" + marker + "</marker></defs>" + shapes;
+  auto expected = instantiateSubtree(expectedSvg, parser::SVGParser::Options(), Vector2i(100, 80));
   document.setTime(1);
   editor::tests::CompareBitmapToBitmap(
       RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
-      "marker-per-reference-viewport", editor::tests::PixelmatchIdentityParams());
+      "marker-definition-viewport", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererAnimationCoordinateContext, InheritedPrimitiveUsesReferencingFilterUnits) {

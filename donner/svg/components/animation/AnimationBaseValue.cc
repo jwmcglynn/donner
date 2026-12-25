@@ -1019,10 +1019,12 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
   ConfigureValueKinds(registry, target, traits, result);
   ConfigureNumericContext(registry, target, attribute, traits, result);
   const EntityHandle handle(registry, target);
-  // The tile of a pattern does not refer to the `viewBox` of the pattern.
-  result.viewBox = registry.all_of<PatternComponent>(target)
-                       ? LayoutSystem().getViewBoxAround(handle)
-                       : LayoutSystem().getViewBox(handle);
+  // Percentages on a pattern, gradient or marker resolve against the viewport around its
+  // definition (not its own `viewBox` or any enclosing `<symbol>` definition).
+  const bool usesDefinitionViewport =
+      registry.any_of<PatternComponent, GradientComponent, MarkerComponent>(target);
+  result.viewBox = usesDefinitionViewport ? LayoutSystem().getViewBoxAround(handle)
+                                          : LayoutSystem().getViewBox(handle);
   if (ResourceUsesBoundingBoxUnits(registry, target, budget)) {
     result.viewBox = Box2d{{0, 0}, {1, 1}};
   }
