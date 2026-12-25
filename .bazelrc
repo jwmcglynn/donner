@@ -928,6 +928,9 @@ build:ci-local --config=re
 build:ci-local --config=ci-test-lane
 build:ci-local --config=interface-shared-libs
 build:ci-local --config=ci-platforms
+# As in the lane: a test runs on this machine only if its tags forbid remote execution, which the
+# lane allows for its two display tests alone (tools/ci/linux_test_venue.bzl).
+build:ci-local --strategy=TestRunner=remote,local
 # Keeps results of actions that ran on a developer's machine out of the lane's cache. This prevents
 # accidents only: a later option can undo it, and the cache service decides who may write.
 build:ci-local --noremote_upload_local_results

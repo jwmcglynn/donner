@@ -567,16 +567,16 @@ variants run on the remote macOS workers for both sides and can be shared.
 
 The config includes `--config=re`, so the executor and cache endpoints and their credentials come
 from an untracked rc file, and the executor must be the lane's. It does not upload the results of
-actions that ran on your machine. Pass it on the command line and do not turn uploads back on: as a
-default in an rc file, a later `--remote_upload_local_results` there overrides it. Put your own
-options after it:
+actions that ran on your machine, unless a later option turns uploads back on. Put your own options
+after it:
 
 - `--config=ci-local --config=asan`: a sanitizer config must come after `ci-local`. Sanitizer
   builds, and builds with options such as `--copt` or `-c dbg`, have their own cache entries. Under
   `asan` the tests run on your machine, without the library variables that `ci-platforms` unsets.
   If your machine's loader needs them, set them again with `--test_env` after both configs.
-- The two Vulkan display tests in `//donner/editor/tests` need the local machine's Xvfb. `ci-local`
-  alone runs every test remotely, so run them without it.
+- The two Vulkan display tests in `//donner/editor/tests` need the local machine's Xvfb. Their tags
+  forbid remote execution, so they run on your machine, as in the lane. Every other test runs
+  remotely, and fails when the service cannot be reached.
 - Cases that need an OpenGL context, such as most of `//donner/editor/tests:gl_rnr_replay_tests`,
   are skipped, as with `--config=re`: only the lane sets the graphics driver variables they need.
   Their targets still report `PASSED`, so a green local run does not cover them. Pull request CI
@@ -592,6 +592,33 @@ therefore unsets the library variables that a host's own rc file may set for eve
 lane's invocation policy resets that file's link options. `//tools:ci_lane_parity_tests` fails when
 the repository's options for `ci-local` and the lane differ in a way that reaches a key. It cannot
 see a host's rc file: a new variable or link option there needs the same treatment here.
+
+#### Sharing cache entries by default
+
+A Linux ARM64 machine that has the lane's executor can use `ci-local` without the flag, in every
+checkout. The executor and cache endpoints stay under `build:re` in the machine's own rc file, and
+this becomes its **last** line:
+
+```
+try-import %workspace%/tools/shared-cache.bazelrc
+```
+
+Bazel ignores the line in a workspace without that file. It must be the last one because a later
+line wins: `--remote_upload_local_results` below it would upload the results of actions that ran on
+the machine. In `.bazelrc.user` it does not work, because Bazel reads the machine's rc file after
+the workspace's. The account that runs CI jobs must not have the line.
+
+What changes for you on such a machine:
+
+- Compiles and tests run on the workers. `bazel run` builds there and starts the program here. A
+  benchmark under `bazel test` measures a worker.
+- `--config=this-machine` runs everything here and uses neither the executor nor the remote cache,
+  for example when the service is down (`Failed to query remote execution capabilities`).
+  `--config=debug` and `--config=time-trace` include it.
+- Each switch between the default and `this-machine` discards the checkout's analysis cache, and so
+  does the first build after the line is added.
+- `bazel run` gives the editor its real commit, which `bazel build` and `bazel test` do not. Start
+  an editor for work on the font previews with `bazel run`.
 
 ## Remote macOS execution {#RemoteMacosExecution}
 
