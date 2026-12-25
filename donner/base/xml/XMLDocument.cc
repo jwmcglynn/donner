@@ -1723,6 +1723,13 @@ UntouchedNodeRanges CollectUntouchedNodes(const XMLNode& root, SourceEditRange r
   return untouched;
 }
 
+/// Ranges of all descendants of \p root in the current source, as offsets from \p base, which is
+/// not behind the start of \p root.
+UntouchedNodeRanges CollectDescendantRanges(const XMLNode& root, std::size_t base) {
+  return CollectUntouchedNodes(root, SourceEditRange{.start = 0, .end = base},
+                               /*insertedLength=*/0);
+}
+
 /// Pairs the existing children of an element with the children that a reparse produced for it.
 struct ChildMatches {
   std::vector<XMLNode> oldChildren;  //!< Existing children, in document order.
@@ -2120,28 +2127,51 @@ bool HasCompatibleSubtreeShape(const XMLNode& target, const XMLNode& parsedNode)
   return true;
 }
 
+/// Replace the attributes of the subtree \p node in \p total with those of \p parsedNode.
+bool ReplaceSubtreeAttributeCount(std::uint64_t& total, const XMLNode& node,
+                                  const XMLNode& parsedNode) {
+  const std::optional<std::uint64_t> oldAttributes = CountSubtreeAttributes(node);
+  const std::optional<std::uint64_t> newAttributes = CountSubtreeAttributes(parsedNode);
+  return oldAttributes && newAttributes &&
+         ReplaceAttributeCount(total, *oldAttributes, *newAttributes);
+}
+
+/// Whether the document stays within its tree-node limit with \p added and \p extra more nodes.
+/// Detached nodes stay live and count too.
+bool FitsTreeNodeLimit(XMLDocument& document, std::optional<std::uint64_t> added,
+                       std::uint64_t extra = 0) {
+  const std::uint64_t limit =
+      document.registry().ctx().get<XMLDocumentContext>().maximumSourceEditTreeNodes;
+  const std::uint64_t liveNodes = CountLiveXmlNodes(document);
+  return added && CheckedAccumulate(*added, extra) && liveNodes <= limit &&
+         *added <= limit - liveNodes;
+}
+
+/// Whether \p node, parsed from its new source, fits into the tree-depth limit below \p parent.
+bool FitsTreeDepthLimit(XMLDocument& document, const XMLNode& parent, const XMLNode& node) {
+  const int limit = document.registry().ctx().get<XMLDocumentContext>().maximumSourceEditTreeDepth;
+  const std::size_t parentDepth = ElementDepth(parent);
+  const std::size_t subtreeDepth = MaximumElementDepth(node, 1);
+  return limit >= 0 && subtreeDepth <= std::numeric_limits<std::size_t>::max() - parentDepth &&
+         parentDepth + subtreeDepth <= static_cast<std::size_t>(limit);
+}
+
 std::optional<ParseDiagnostic> ValidateStructuralTreeLimits(
     XMLDocument& document, const XMLNode& parent, const XMLNode& node, const XMLNode& parsedNode,
-    bool syncByPosition, SourceRange diagnosticRange) {
+    bool syncByPosition, const UntouchedNodeRanges& untouched, SourceRange diagnosticRange) {
   const auto& context = document.registry().ctx().get<XMLDocumentContext>();
-  // Detached DOM nodes remain live; only reconciliation clones add to the registry count.
-  const std::uint64_t liveNodes = CountLiveXmlNodes(document);
   const std::optional<std::uint64_t> addedNodes =
-      syncByPosition ? std::optional<std::uint64_t>(0) : CountNewNodesRequired(node, parsedNode);
-  if (!addedNodes || liveNodes > context.maximumSourceEditTreeNodes ||
-      *addedNodes > context.maximumSourceEditTreeNodes - liveNodes) {
+      syncByPosition ? std::optional<std::uint64_t>(0)
+                     : CountNewNodesRequired(node, parsedNode, /*sourceOffsetBase=*/0, untouched);
+  if (!FitsTreeNodeLimit(document, addedNodes)) {
     return MakeEditDiagnostic("Structural edit exceeds the document tree-node limit",
                               diagnosticRange);
   }
 
-  const std::size_t parentDepth = ElementDepth(parent);
-  const std::size_t subtreeDepth = MaximumElementDepth(parsedNode, 1);
   const std::size_t outsideDepth =
       MaximumElementDepth(document.root(), 0, node.entityHandle().entity());
-  if (context.maximumSourceEditTreeDepth < 0 ||
-      subtreeDepth > std::numeric_limits<std::size_t>::max() - parentDepth ||
-      std::max(outsideDepth, parentDepth + subtreeDepth) >
-          static_cast<std::size_t>(context.maximumSourceEditTreeDepth)) {
+  if (!FitsTreeDepthLimit(document, parent, parsedNode) ||
+      outsideDepth > static_cast<std::size_t>(context.maximumSourceEditTreeDepth)) {
     return MakeEditDiagnostic("Structural edit exceeds the document tree-depth limit",
                               diagnosticRange);
   }
@@ -2149,13 +2179,10 @@ std::optional<ParseDiagnostic> ValidateStructuralTreeLimits(
   std::optional<std::uint64_t> attributes = CountLiveXmlAttributes(document);
   bool attributesValid = attributes.has_value();
   if (attributesValid && syncByPosition) {
-    const std::optional<std::uint64_t> oldAttributes = CountSubtreeAttributes(node);
-    const std::optional<std::uint64_t> newAttributes = CountSubtreeAttributes(parsedNode);
-    attributesValid = oldAttributes && newAttributes &&
-                      ReplaceAttributeCount(*attributes, *oldAttributes, *newAttributes);
+    attributesValid = ReplaceSubtreeAttributeCount(*attributes, node, parsedNode);
   } else if (attributesValid) {
     attributesValid = ApplySyncedSubtreeAttributeCount(*attributes, node, parsedNode,
-                                                       /*sourceOffsetBase=*/0, /*untouched=*/{});
+                                                       /*sourceOffsetBase=*/0, untouched);
   }
   if (!attributesValid || *attributes > context.maximumSourceEditTotalAttributes) {
     return MakeEditDiagnostic("Structural edit exceeds the document total-attribute limit",
@@ -2473,13 +2500,15 @@ struct StructuralReparse {
   XMLDocument document;
   XMLNode node;  //!< Handle owned by document.
   bool syncByPosition;
+  UntouchedNodeRanges untouched;  //!< Descendants to keep, with offsets relative to `node`.
 };
 
 ParseResult<StructuralReparse> ParseStructuralSubtree(XMLDocument& document, const XMLNode& parent,
                                                       const XMLNode& node, std::string_view source,
                                                       SourceEditRange sourceRange,
                                                       SourceRange diagnosticRange,
-                                                      RcString missingElementReason) {
+                                                      RcString missingElementReason,
+                                                      UntouchedNodeRanges untouched = {}) {
   ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseElement(
       source, IncrementalReparseOptions(document, source.size()));
   if (parsed.hasError()) {
@@ -2491,46 +2520,52 @@ ParseResult<StructuralReparse> ParseStructuralSubtree(XMLDocument& document, con
   }
   const bool syncByPosition = HasCompatibleSubtreeShape(node, *parsedNode);
   if (auto diagnostic = ValidateStructuralTreeLimits(document, parent, node, *parsedNode,
-                                                     syncByPosition, diagnosticRange)) {
+                                                     syncByPosition, untouched, diagnosticRange)) {
     return *diagnostic;
   }
-  return StructuralReparse{std::move(parsed.result()), *parsedNode, syncByPosition};
+  return StructuralReparse{std::move(parsed.result()), *parsedNode, syncByPosition,
+                           std::move(untouched)};
+}
+
+/// Reconcile the moved \p node with its reparse at \p sourceOffset, its new place in the source.
+void SyncMovedNode(XMLDocument& document, XMLNode& node, StructuralReparse& reparse,
+                   std::size_t sourceOffset) {
+  for (auto& [entity, range] : reparse.untouched) {
+    range.start += sourceOffset;
+    range.end += sourceOffset;
+  }
+  SyncNodeFromParsed(document, node, reparse.node, sourceOffset, /*mutations=*/nullptr,
+                     ReparseScope::Document, reparse.untouched);
 }
 
 /// Tree limits for replacing \p node with \p parsedNode under a renamed tag. The replaced
 /// element stays live once detached, so nothing it holds is credited back. The new element adds
 /// one node and its own attributes. Children shaped like the parsed ones move into it unchanged;
-/// otherwise children with matching ids are reused and the rest are cloned (children without an id
-/// lose their nodes), and their attributes are counted the way that reconciliation changes them.
+/// otherwise children in \p untouched and children with matching ids are reused and the rest are
+/// cloned, and their attributes are counted the way that reconciliation changes them.
 std::optional<ParseDiagnostic> ValidateOpeningTagRenameLimits(
     XMLDocument& document, const XMLNode& parent, const XMLNode& node, const XMLNode& parsedNode,
-    bool reuseChildren, SourceRange diagnosticRange) {
+    bool reuseChildren, std::size_t sourceOffsetBase, const UntouchedNodeRanges& untouched,
+    SourceRange diagnosticRange) {
   const auto& context = document.registry().ctx().get<XMLDocumentContext>();
-  std::optional<std::uint64_t> subtreeNodes =
-      reuseChildren ? std::optional<std::uint64_t>(0) : CountNewNodesRequired(node, parsedNode);
-  const std::uint64_t liveNodes = CountLiveXmlNodes(document);
-  if (!subtreeNodes || !CheckedAccumulate(*subtreeNodes, 1) ||
-      liveNodes > context.maximumSourceEditTreeNodes ||
-      *subtreeNodes > context.maximumSourceEditTreeNodes - liveNodes) {
+  const std::optional<std::uint64_t> subtreeNodes =
+      reuseChildren ? std::optional<std::uint64_t>(0)
+                    : CountNewNodesRequired(node, parsedNode, sourceOffsetBase, untouched);
+  if (!FitsTreeNodeLimit(document, subtreeNodes, /*extra=*/1)) {
     return MakeEditDiagnostic("Structural edit exceeds the document tree-node limit",
                               diagnosticRange);
   }
 
-  if (!reuseChildren) {
-    const std::size_t parentDepth = ElementDepth(parent);
-    const std::size_t subtreeDepth = MaximumElementDepth(parsedNode, 1);
-    if (context.maximumSourceEditTreeDepth < 0 ||
-        subtreeDepth > std::numeric_limits<std::size_t>::max() - parentDepth ||
-        parentDepth + subtreeDepth > static_cast<std::size_t>(context.maximumSourceEditTreeDepth)) {
-      return MakeEditDiagnostic("Structural edit exceeds the document tree-depth limit",
-                                diagnosticRange);
-    }
+  if (!reuseChildren && !FitsTreeDepthLimit(document, parent, parsedNode)) {
+    return MakeEditDiagnostic("Structural edit exceeds the document tree-depth limit",
+                              diagnosticRange);
   }
 
   std::optional<std::uint64_t> attributes = CountLiveXmlAttributes(document);
   const bool attributesValid =
       attributes && CheckedAccumulate(*attributes, AttributeCount(parsedNode)) &&
-      (reuseChildren || ApplyReplacedChildrenAttributeCount(*attributes, node, parsedNode));
+      (reuseChildren || ApplyReplacedChildrenAttributeCount(*attributes, node, parsedNode,
+                                                            sourceOffsetBase, untouched));
   if (!attributesValid || *attributes > context.maximumSourceEditTotalAttributes) {
     return MakeEditDiagnostic("Structural edit exceeds the document total-attribute limit",
                               diagnosticRange);
@@ -2618,9 +2653,10 @@ std::optional<ParseDiagnostic> PreflightOpeningTagRename(XMLDocument& document,
       parsedNode->nextSibling().has_value()) {
     return std::nullopt;
   }
-  return ValidateOpeningTagRenameLimits(document, *parent, edit.node, *parsedNode,
-                                        ChildrenMatchByPosition(edit.node, *parsedNode),
-                                        intent.range);
+  return ValidateOpeningTagRenameLimits(
+      document, *parent, edit.node, *parsedNode, ChildrenMatchByPosition(edit.node, *parsedNode),
+      nodeSpan->start, CollectUntouchedNodes(edit.node, range, intent.replacement.size()),
+      intent.range);
 }
 
 std::optional<ParseDiagnostic> PreflightOpeningTagEdit(XMLDocument& document, XMLSourceStore& store,
@@ -2851,8 +2887,10 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
   }
   const XMLNode& parsedNode = parsed.result().node;
   const bool reuseChildren = ChildrenMatchByPosition(oldNode, parsedNode);
-  if (std::optional<ParseDiagnostic> diagnostic = ValidateOpeningTagRenameLimits(
-          document, parent, oldNode, parsedNode, reuseChildren, intent.range)) {
+  const UntouchedNodeRanges untouched = CollectDescendantRanges(oldNode, /*base=*/0);
+  if (std::optional<ParseDiagnostic> diagnostic =
+          ValidateOpeningTagRenameLimits(document, parent, oldNode, parsedNode, reuseChildren,
+                                         nodeSpan->start, untouched, intent.range)) {
     result.diagnostic = std::move(diagnostic);
     return result;
   }
@@ -2874,11 +2912,12 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
     }
   } else {
     // Children differ in shape, for example when the reparse keeps a comment the initial parse
-    // dropped: reconcile them by id, so children with matching ids keep their nodes.
+    // dropped: reconcile them by source range, then by id.
     while (std::optional<XMLNode> child = oldNode.firstChild()) {
       renamed.appendChildWithoutReport(*child);
     }
-    ReplaceChildrenFromParsedNode(document, renamed, parsedNode, nodeSpan->start);
+    ReplaceChildrenFromParsedNode(document, renamed, parsedNode, nodeSpan->start,
+                                  /*mutations=*/nullptr, ReparseScope::Document, untouched);
   }
   SyncValueFromParsed(renamed, parsedNode);
   SetSourceOffsetsFromParsed(renamed, parsedNode, nodeSpan->start);
@@ -4174,7 +4213,8 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
 
     ParseResult<StructuralReparse> parsedMoved = ParseStructuralSubtree(
         *this, parent, node, serialized, *removalRange, MakeNodeDiagnosticRange(node),
-        "Moved source did not produce an element");
+        "Moved source did not produce an element",
+        CollectDescendantRanges(node, removalRange->start));
     if (parsedMoved.hasError()) {
       result.diagnostic = std::move(parsedMoved).error();
       return result;
@@ -4244,7 +4284,7 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
       SyncSourceLocationsFromParsedByPosition(node, parsedNode,
                                               appliedInsertionPlan.insertedNodeOffset);
     } else {
-      SyncNodeFromParsed(*this, node, parsedNode, appliedInsertionPlan.insertedNodeOffset);
+      SyncMovedNode(*this, node, parsedMoved.result(), appliedInsertionPlan.insertedNodeOffset);
     }
     parent.insertBeforeWithoutReport(node, referenceNode);
     result.mutations.push_back(XMLMutation{

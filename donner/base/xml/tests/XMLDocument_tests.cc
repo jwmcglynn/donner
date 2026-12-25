@@ -7729,4 +7729,163 @@ TEST_F(XMLDocumentTests, NodeOnlyInTheTreeDoesNotJoinTheTextsAroundIt) {
                                    testing::Pair("xy", "xy")));
 }
 
+/// Tag, `n` attribute, value and entity of every element that has an `n` attribute.
+std::vector<std::string> DescribeNamedElements(const XMLDocument& doc) {
+  std::vector<std::string> result;
+  for (const auto& [name, node] : NamedElements(doc)) {
+    result.push_back(DescribeNode(node));
+  }
+  return result;
+}
+
+/// Content of a moved or renamed element. The parser drops comments and instructions, so the tree
+/// has fewer nodes than the source.
+class XMLDocumentUnchangedContentTest : public testing::TestWithParam<std::string_view> {
+protected:
+  /// Expect the tree to match a parse of the current source that keeps every node.
+  static void expectTreeMatchesSource(const XMLDocument& doc) {
+    XMLParser::Options options;
+    options.parseComments = true;
+    options.parseProcessingInstructions = true;
+    EXPECT_THAT(DescribeTree(doc), Eq(DescribeTree(ParseDocument(doc.source(), options))));
+  }
+
+  /// Change the attribute `x` of the element named `last` in the source.
+  static void expectSourceEditReachesNode(XMLDocument& doc, std::string_view value) {
+    const XMLNode last = NamedElements(doc).at("last");
+    const std::size_t start = doc.source().find("x='") + 3;
+    const ApplySourceEditResult result = doc.applySourceEdit(XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+        .replacement = value,
+        .sourceVersion = doc.sourceVersion(),
+    });
+    EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(result.scope, Eq(ReparseScope::AttributeValue));
+    EXPECT_THAT(last.getAttribute("x"), Optional(RcString(value)));
+  }
+};
+
+TEST_P(XMLDocumentUnchangedContentTest, MoveKeepsNodesAndCanBeUndone) {
+  const std::string moved = "<m n='moved'>" + std::string(GetParam()) + "</m>";
+  for (const bool forward : {false, true}) {
+    SCOPED_TRACE(forward ? "forward" : "backward");
+    XMLDocument doc = ParseDocument(forward ? "<r>" + moved + "<to n='to'></to></r>"
+                                            : "<r><to n='to'></to>" + moved + "</r>");
+    const std::string source(doc.source());
+    const std::vector<std::string> elements = DescribeNamedElements(doc);
+    XMLNode root = ElementChild(doc.root(), 0);
+    XMLNode node = NamedElements(doc).at("moved");
+    XMLNode to = NamedElements(doc).at("to");
+
+    ASSERT_THAT(doc.insertNode(to, node), HasNoDiagnostic());
+    EXPECT_THAT(doc.source(), Eq("<r><to n='to'>" + moved + "</to></r>"));
+    EXPECT_THAT(DescribeNamedElements(doc), Eq(elements));
+    expectTreeMatchesSource(doc);
+    expectSourceEditReachesNode(doc, "2");
+
+    ASSERT_THAT(doc.insertNode(root, node, forward ? std::make_optional(to) : std::nullopt),
+                HasNoDiagnostic());
+    EXPECT_THAT(DescribeNamedElements(doc), Eq(elements));
+    expectTreeMatchesSource(doc);
+    expectSourceEditReachesNode(doc, "1");
+    EXPECT_THAT(doc.source(), Eq(source));
+  }
+}
+
+TEST_P(XMLDocumentUnchangedContentTest, RenameKeepsNodesAndCanBeUndone) {
+  const std::string content(GetParam());
+  XMLDocument doc = ParseDocument("<r><m y='1'>" + content + "</m></r>");
+  const std::string source(doc.source());
+  const std::vector<std::string> elements = DescribeNamedElements(doc);
+  const auto rename = [&doc](std::string_view from, std::string_view to) {
+    // The closing tag alone does not parse, so only the second edit renames the element.
+    const std::string slash = "/";
+    (void)ReplaceFirst(doc, slash + std::string(from), slash + std::string(to));
+    EXPECT_THAT(ReplaceFirst(doc, std::string(from) + " y=", std::string(to) + " y="),
+                HasNoDiagnostic());
+    EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
+  };
+
+  rename("m", "q");
+  EXPECT_THAT(doc.source(), Eq("<r><q y='1'>" + content + "</q></r>"));
+  EXPECT_THAT(DescribeNamedElements(doc), Eq(elements));
+  expectTreeMatchesSource(doc);
+  expectSourceEditReachesNode(doc, "2");
+
+  rename("q", "m");
+  EXPECT_THAT(DescribeNamedElements(doc), Eq(elements));
+  expectTreeMatchesSource(doc);
+  expectSourceEditReachesNode(doc, "1");
+  EXPECT_THAT(doc.source(), Eq(source));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Contents, XMLDocumentUnchangedContentTest,
+    testing::Values("<a n='last' x='1'/>", "<!--c--><a n='last' x='1'/>",
+                    "<a n='last' x='1'/><!--c-->", "<a n='1'/><!--c--><a n='last' x='1'/>",
+                    "<!--c--><a n='1'/><a n='2'/><b n='3'/><a n='last' x='1'/>",
+                    "<a n='1'><!--c--><b n='last' x='1'/></a>",
+                    "<a n='1'><b n='2'><!--c--><b n='last' x='1'/></b></a><a n='3'/>",
+                    "<?p d?><a n='last' x='1'/>", "t<!--c--><a n='last' x='1'/>u",
+                    "<a n='last' x='1'>t<!--c--></a>", "<![CDATA[t]]><!--c--><a n='last' x='1'/>",
+                    " <a n='1'> <!--c--> <b n='last' x='1'/> </a> ",
+                    "<!--c--><a n='1' id='i'/><a n='2' id='i'/><a n='last' id='j' x='1'/>"));
+
+// The content that stays is not counted twice.
+TEST(XMLDocument, MoveOfUnchangedContentFitsTheLimits) {
+  constexpr std::string_view kSource = "<r><g n='g'><!--c--><a b='1'/></g><to n='to'></to></r>";
+  // Four elements, and the move adds the comment.
+  for (const auto& [nodes, fits] : {std::pair(5, true), std::pair(4, false)}) {
+    SCOPED_TRACE(testing::Message() << nodes << " nodes");
+    XMLParser::Options options;
+    options.maxTotalAttributes = 3;
+    XMLDocument doc = ParseDocument(kSource, options);
+    doc.setSourceEditTreeLimits(nodes, 10);
+
+    const ApplySourceEditResult result =
+        doc.insertNode(NamedElements(doc).at("to"), NamedElements(doc).at("g"));
+
+    EXPECT_THAT(result.applied, Eq(fits));
+    EXPECT_THAT(result.diagnostic.has_value(), Eq(!fits));
+  }
+}
+
+TEST(XMLDocument, RenameOfUnchangedContentFitsTheLimits) {
+  // Three elements. The rename adds the new element with its attribute, and the comment.
+  for (const auto& [nodes, fits] : {std::pair(5, true), std::pair(4, false)}) {
+    SCOPED_TRACE(testing::Message() << nodes << " nodes");
+    XMLParser::Options options;
+    options.maxTotalAttributes = 3;
+    XMLDocument doc = ParseDocument("<r><m y='0'><!--c--><a b='1'/></m></r>", options);
+    doc.setSourceEditTreeLimits(nodes, 10);
+    (void)ReplaceFirst(doc, "/m", "/q");
+
+    const ApplySourceEditResult result = ReplaceFirst(doc, "m y", "q y");
+
+    EXPECT_THAT(result.diagnostic.has_value(), Eq(!fits));
+    EXPECT_THAT(ElementChild(ElementChild(doc.root(), 0), 0).tagName(),
+                Eq(XMLQualifiedNameRef(fits ? "q" : "m")));
+  }
+}
+
+// A child that the source has in another place, or does not have, is not taken for one that the
+// source has.
+TEST(XMLDocument, MoveOfElementWithTreeOnlyChildrenFollowsTheSource) {
+  XMLDocument doc =
+      ParseDocument("<r><m n='m'><a n='1'/><!--c--><a n='2'/></m><to n='to'></to></r>");
+  const std::map<std::string, XMLNode> named = NamedElements(doc);
+  XMLNode moved = named.at("m");
+  const XMLNode first = named.at("1");
+  const XMLNode second = named.at("2");
+  moved.insertBefore(second, first);
+  const XMLNode treeOnly = XMLNode::CreateElementNode(doc, "a");
+  moved.insertBefore(treeOnly, first);
+
+  ASSERT_THAT(doc.insertNode(named.at("to"), moved), HasNoDiagnostic());
+
+  EXPECT_THAT(ElementChild(moved, 0), IsNode(first));
+  EXPECT_THAT(ElementChild(moved, 1), IsNode(second));
+  EXPECT_THAT(treeOnly.parentElement(), Eq(std::nullopt));
+}
+
 }  // namespace donner::xml

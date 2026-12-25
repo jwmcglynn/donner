@@ -253,8 +253,6 @@ public:
    * belongs to the current contents: replacing or editing the stylesheet text enables the
    * stylesheet again, as HTML specifies for the `<style>` element. Unlike in HTML, it can be set
    * while the element is outside the tree, and it stays as long as the document keeps the element.
-   * Moving a parent of a `<style>` that has text and no `id` replaces the `<style>` with a new
-   * element, so its stylesheet is enabled again.
    *
    * Ignored if the stylesheet is not of type `text/css`.
    *

@@ -5291,9 +5291,9 @@ TEST(SVGDocument, AppendedTextKeepsTextNodesOfTheTree) {
   }
 }
 
-// The XML tree has no text after setTextContent, so it does not match the source. The move then
-// replaces children without an id (#3317). Elements that were created behave like parsed ones.
-TEST(SVGDocument, MoveAfterSetTextContentReplacesChildrenWithoutId) {
+// The XML tree has no text after setTextContent, so it does not match the source. The move keeps
+// the children anyway. Elements that were created behave like parsed ones.
+TEST(SVGDocument, MoveAfterSetTextContentKeepsChildrenWithoutId) {
   for (const bool created : {false, true}) {
     SCOPED_TRACE(created ? "created" : "parsed");
     auto document =
@@ -5314,12 +5314,39 @@ TEST(SVGDocument, MoveAfterSetTextContentReplacesChildrenWithoutId) {
 
     EXPECT_THAT(document.source(),
                 testing::HasSubstr("<g id='to'><g><rect/><text>a</text></g></g>"));
-    EXPECT_THAT(document.querySelector("rect"), Optional(testing::Ne(rect)));
-    EXPECT_THAT(rect.parentElement(), Eq(std::nullopt));
+    EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
   }
 }
 
-// The tree has to match the source, or a move replaces children that have no id.
+TEST(SVGDocument, MoveOfAParentKeepsAStylesheetDisabled) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='from'>\n<style>rect { fill: red }</style>\n"
+      "</g><g id='to'/></svg>");
+  document.querySelector("style")->cast<SVGStyleElement>().setDisabled(true);
+
+  ElementById(document, "to").appendChild(ElementById(document, "from"));
+
+  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><g id='from'>"));
+  EXPECT_TRUE(document.querySelector("style")->cast<SVGStyleElement>().disabled());
+}
+
+TEST(SVGDocument, MoveOfTextWithNewSpanKeepsTheSpan) {
+  auto document =
+      ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='from'/><g id='to'/></svg>");
+  SVGTextElement text = SVGTextElement::Create(document);
+  text.setTextContent("a\n");
+  ElementById(document, "from").appendChild(text);
+  SVGTSpanElement span = SVGTSpanElement::Create(document);
+  text.appendChild(span);
+
+  ElementById(document, "to").appendChild(text);
+
+  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n  <tspan/>\n</text></g>"));
+  EXPECT_THAT(document.querySelector("tspan"), Optional(IsElement(span)));
+  span.setAttribute("fill", "red");
+  EXPECT_THAT(document.source(), testing::HasSubstr("a\n  <tspan fill=\"red\"/>\n</text>"));
+}
+
 TEST(SVGDocument, MoveAfterAppendedTextKeepsChildrenConnected) {
   for (const bool readAgain : {false, true}) {
     SCOPED_TRACE(readAgain ? "read again" : "inserted");
@@ -5504,6 +5531,132 @@ TEST(SVGDocument, ChangedTextDoesNotBlockInsertionAtTheTreeNodeLimit) {
   ElementById(document, "to").appendChild(element);
 
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<text id="e"/></g>)"));
+}
+
+/// Every element below \p element, in document order.
+std::vector<SVGElement> Descendants(const SVGElement& element) {
+  std::vector<SVGElement> result;
+  for (std::optional<SVGElement> child = element.firstChild(); child;
+       child = child->nextSibling()) {
+    result.push_back(*child);
+    const std::vector<SVGElement> nested = Descendants(*child);
+    result.insert(result.end(), nested.begin(), nested.end());
+  }
+  return result;
+}
+
+std::vector<std::string> DescribeElements(const std::vector<SVGElement>& elements) {
+  std::vector<std::string> result;
+  for (const SVGElement& element : elements) {
+    result.push_back(DescribeElement(element));
+  }
+  return result;
+}
+
+/// Tag and source of every element of \p document, in document order.
+std::vector<std::string> ElementSources(SVGDocument& document) {
+  std::vector<std::string> result;
+  for (const SVGElement& element : Descendants(document.svgElement())) {
+    const std::optional<SourceRange> range =
+        xml::XMLNode::TryCast(element.entityHandle()).value().getNodeLocation();
+    result.push_back(
+        element.tagName().toString() + " " +
+        (range ? std::string(document.source().substr(
+                     range->start.offset.value(), range->end.offset.value() - *range->start.offset))
+               : "without a range"));
+  }
+  return result;
+}
+
+/// Content of `#e`, a `<g>` that is moved or renamed without a change of this content.
+class SVGDocumentUnchangedContentTest : public testing::TestWithParam<std::string_view> {
+protected:
+  static void expectMatchesSource(SVGDocument& document) {
+    SVGDocument parsed = ParseSVG(document.source());
+    EXPECT_THAT(ElementSources(document), Eq(ElementSources(parsed)));
+  }
+
+  static std::string source(std::string_view content) {
+    return "<svg xmlns='http://www.w3.org/2000/svg'><g id='to'></g>\n<g id='e'>" +
+           std::string(content) + "</g></svg>";
+  }
+};
+
+TEST_P(SVGDocumentUnchangedContentTest, MoveKeepsElementsAndCanBeUndone) {
+  SVGDocument document = ParseSVG(source(GetParam()));
+  SVGElement moved = ElementById(document, "e");
+  const std::vector<std::string> elements = DescribeElements(Descendants(moved));
+  SVGElement rect = document.querySelector("rect").value();
+
+  ElementById(document, "to").appendChild(moved);
+  EXPECT_THAT(DescribeElements(Descendants(moved)), Eq(elements));
+  expectMatchesSource(document);
+  rect.setAttribute("x", "1");
+  EXPECT_THAT(document.source(), testing::HasSubstr("<rect x=\"1\"/>"));
+
+  document.svgElement().appendChild(moved);
+  EXPECT_THAT(DescribeElements(Descendants(moved)), Eq(elements));
+  expectMatchesSource(document);
+  rect.setAttribute("x", "2");
+  EXPECT_THAT(document.source(), testing::HasSubstr("<rect x=\"2\"/>"));
+  expectMatchesSource(document);
+}
+
+TEST_P(SVGDocumentUnchangedContentTest, RenameKeepsElements) {
+  SVGDocument document = ParseSVG(source(GetParam()));
+  const std::vector<std::string> elements =
+      DescribeElements(Descendants(ElementById(document, "e")));
+  SVGElement rect = document.querySelector("rect").value();
+  const auto replace = [&document](std::size_t offset) {
+    return document.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset + 1)},
+        .replacement = "a",
+        .sourceVersion = document.sourceVersion(),
+    });
+  };
+
+  // The closing tag alone does not parse, so only the second edit renames the element.
+  (void)replace(document.source().rfind("</g>") + 2);
+  EXPECT_THAT(replace(document.source().find("g id='e'")).diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(ElementById(document, "e").type(), Eq(ElementType::A));
+  EXPECT_THAT(DescribeElements(Descendants(ElementById(document, "e"))), Eq(elements));
+  expectMatchesSource(document);
+  rect.setAttribute("x", "1");
+  EXPECT_THAT(document.source(), testing::HasSubstr("<rect x=\"1\"/>"));
+  expectMatchesSource(document);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Contents, SVGDocumentUnchangedContentTest,
+    testing::Values("<rect/>", " <rect/> ", "\n  <circle/>\n  <rect/>\n", "<rect/><text>a</text>",
+                    "<text>a<tspan>b</tspan>c</text><rect/>", " <g> <g> <rect/> </g> </g> <g/> ",
+                    "<!--c--><rect/><rect/>", "<g><title>t</title> <rect/></g>",
+                    "<style>rect { fill: red }</style> <rect/>",
+                    " <linearGradient> <stop/> <stop/> </linearGradient> <rect/>",
+                    " <circle id='c'/> <rect/> <use href='#c'/> "));
+
+// Typed setters change only the document (#3279). An element that a move keeps also keeps values
+// that take precedence over its attributes. Others go back to the attribute.
+TEST(SVGDocument, MoveTreatsTypedValuesTheSameWithAndWithoutId) {
+  for (const std::string_view id : {" id='i'", ""}) {
+    SCOPED_TRACE(id);
+    auto document =
+        ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='to'/><g id='e'> <image" +
+                 std::string(id) + " width='1' preserveAspectRatio='none'/> </g></svg>");
+    SVGImageElement image = document.querySelector("image")->cast<SVGImageElement>();
+    image.setWidth(Lengthd(5));
+    image.setHeight(Lengthd(7));
+    image.setPreserveAspectRatio(PreserveAspectRatio::Default());
+
+    ElementById(document, "to").appendChild(ElementById(document, "e"));
+
+    EXPECT_THAT(document.querySelector("image"), Optional(IsElement(image)));
+    EXPECT_THAT(image.width(), Optional(Lengthd(5)));
+    EXPECT_THAT(image.height(), Optional(Lengthd(7)));
+    EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::None()));
+    EXPECT_THAT(document.source(), testing::HasSubstr("width='1' preserveAspectRatio='none'/>"));
+  }
 }
 
 }  // namespace donner::svg
