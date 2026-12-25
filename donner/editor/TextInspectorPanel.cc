@@ -76,37 +76,46 @@ void RenderFontAvailability(const svg::FontCatalog* fontCatalog, std::string_vie
 using internal::FormatColor;
 using internal::SingleSelectedText;
 
-void TextInspectorPanel::syncBuffersFromSelection(const svg::SVGElement& text) {
-  // §concurrent-dom: the live editor keeps the document in ThreadingMode::ConcurrentDom, so reading
-  // textContent()/attributes (raw ECS access) from this UI-thread render path needs a scoped read
-  // access - without it `SVGTextContentElement::textContent()` trips the access assert and aborts.
-  text.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
-    contentText_ = text.isa<svg::SVGTextElement>()
-                       ? text.cast<svg::SVGTextElement>().textContent().str()
-                       : std::string();
-
-    const auto attributeText = [&text](std::string_view name) {
-      const auto value = text.getAttribute(xml::XMLQualifiedNameRef(name));
-      return value.has_value() ? value->str() : std::string();
-    };
-    fontFamilyText_ = attributeText("font-family");
-    fontSizeText_ = attributeText("font-size");
-    strokeWidthText_ = attributeText("stroke-width");
-  });
-
-  contentDirty_ = false;
+void TextInspectorPanel::resetEdits() {
+  for (TextField* field : {&content_, &fontFamily_, &fontSize_, &strokeWidth_}) {
+    field->active = false;
+    field->changed = false;
+  }
   fillDragBeforeSource_.reset();
   strokeDragBeforeSource_.reset();
 }
 
+void TextInspectorPanel::refillIdleFields(const svg::SVGElement& text) {
+  // §concurrent-dom: the live editor keeps the document in ThreadingMode::ConcurrentDom, so reading
+  // textContent()/attributes (raw ECS access) from this UI-thread render path needs a scoped read
+  // access - without it `SVGTextContentElement::textContent()` trips the access assert and aborts.
+  text.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
+    if (!content_.active && !content_.changed) {
+      content_.text = text.isa<svg::SVGTextElement>()
+                          ? text.cast<svg::SVGTextElement>().textContent().str()
+                          : std::string();
+    }
+
+    const auto refill = [&text](TextField& field, std::string_view name) {
+      if (!field.active && !field.changed) {
+        const auto value = text.getAttribute(xml::XMLQualifiedNameRef(name));
+        field.text = value.has_value() ? value->str() : std::string();
+      }
+    };
+    refill(fontFamily_, "font-family");
+    refill(fontSize_, "font-size");
+    refill(strokeWidth_, "stroke-width");
+  });
+}
+
 bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
-  if (!contentDirty_ || !trackedElement_.has_value() || !liveApp.document().hasDocument()) {
+  if (!content_.changed || !trackedElement_.has_value() || !liveApp.document().hasDocument()) {
     return false;
   }
   const std::string beforeSource(liveApp.document().document().source());
-  liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, contentText_));
+  liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, content_.text));
   liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource);
-  contentDirty_ = false;
+  content_.changed = false;
   return true;
 }
 
@@ -149,17 +158,6 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
   return true;
 }
 
-bool RenderTrackedTextField(EditorApp& liveApp,
-                            const std::optional<svg::SVGElement>& trackedElement, const char* title,
-                            std::string* value, ImGuiInputTextFlags flags,
-                            std::string_view undoLabel, std::string_view attrName) {
-  ImGui::InputText(title, value, flags);
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    return ApplyTrackedAttribute(liveApp, trackedElement, undoLabel, attrName, *value);
-  }
-  return false;
-}
-
 bool RenderTrackedColorField(EditorApp& liveApp,
                              const std::optional<svg::SVGElement>& trackedElement,
                              const char* title, std::array<float, 4>& color,
@@ -184,6 +182,21 @@ bool RenderTrackedColorField(EditorApp& liveApp,
 }
 
 }  // namespace
+
+bool TextInspectorPanel::renderAttributeField(EditorApp& liveApp, const char* title,
+                                              TextField& field, int flags,
+                                              std::string_view undoLabel,
+                                              std::string_view attrName) {
+  if (ImGui::InputText(title, &field.text, flags)) {
+    field.changed = true;
+  }
+  field.active = ImGui::IsItemActive();
+  if (field.active || !field.changed) {
+    return false;
+  }
+  field.changed = false;
+  return ApplyTrackedAttribute(liveApp, trackedElement_, undoLabel, attrName, field.text);
+}
 
 bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
                                 const svg::FontCatalog* fontCatalog) {
@@ -213,31 +226,32 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
       queuedMutation = commitPendingColorEdits(*liveApp) || queuedMutation;
     }
     trackedElement_ = text;
-    syncBuffersFromSelection(*text);
+    resetEdits();
   }
+  refillIdleFields(*text);
 
   ImGui::SeparatorText("Text");
 
   // Content: debounced into one undo entry on focus loss or idle.
-  if (ImGui::InputText("Content", &contentText_)) {
-    contentDirty_ = true;
+  if (ImGui::InputText("Content", &content_.text)) {
+    content_.changed = true;
     contentLastEditSeconds_ = nowSeconds;
   }
+  content_.active = ImGui::IsItemActive();
   const bool idleCommit =
-      contentDirty_ && (nowSeconds - contentLastEditSeconds_) >= kContentCommitIdleSeconds;
+      content_.changed && (nowSeconds - contentLastEditSeconds_) >= kContentCommitIdleSeconds;
   if (ImGui::IsItemDeactivatedAfterEdit() || idleCommit) {
     queuedMutation = commitPendingContent(*liveApp) || queuedMutation;
   }
 
-  queuedMutation =
-      RenderTrackedTextField(*liveApp, trackedElement_, "Font family", &fontFamilyText_, 0,
-                             "Change font family", "font-family") ||
-      queuedMutation;
-  internal::RenderFontAvailability(fontCatalog, fontFamilyText_);
+  queuedMutation = renderAttributeField(*liveApp, "Font family", fontFamily_, 0,
+                                        "Change font family", "font-family") ||
+                   queuedMutation;
+  internal::RenderFontAvailability(fontCatalog, fontFamily_.text);
 
   queuedMutation =
-      RenderTrackedTextField(*liveApp, trackedElement_, "Font size", &fontSizeText_,
-                             ImGuiInputTextFlags_CharsDecimal, "Change font size", "font-size") ||
+      renderAttributeField(*liveApp, "Font size", fontSize_, ImGuiInputTextFlags_CharsDecimal,
+                           "Change font size", "font-size") ||
       queuedMutation;
   queuedMutation = RenderTrackedColorField(*liveApp, trackedElement_, "Fill", fillColor_,
                                            fillDragBeforeSource_, "Change text fill", "fill") ||
@@ -246,10 +260,10 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
       RenderTrackedColorField(*liveApp, trackedElement_, "Stroke", strokeColor_,
                               strokeDragBeforeSource_, "Change text stroke", "stroke") ||
       queuedMutation;
-  queuedMutation = RenderTrackedTextField(*liveApp, trackedElement_, "Stroke width",
-                                          &strokeWidthText_, ImGuiInputTextFlags_CharsDecimal,
-                                          "Change stroke width", "stroke-width") ||
-                   queuedMutation;
+  queuedMutation =
+      renderAttributeField(*liveApp, "Stroke width", strokeWidth_, ImGuiInputTextFlags_CharsDecimal,
+                           "Change stroke width", "stroke-width") ||
+      queuedMutation;
 
   return queuedMutation;
 }

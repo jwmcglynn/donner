@@ -11,6 +11,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "donner/svg/SVGElement.h"
 
@@ -44,25 +45,49 @@ public:
   bool render(EditorApp* liveApp, double nowSeconds, const svg::FontCatalog* fontCatalog = nullptr);
 
 private:
-  /// Re-seed the local edit buffers from the currently-selected element.
-  void syncBuffersFromSelection(const svg::SVGElement& text);
+  /// Text of one field. An edit writes the whole value back, so it is never shortened.
+  struct TextField {
+    std::string text;
+    bool active = false;   ///< The field had the keyboard focus when it was last drawn.
+    bool changed = false;  ///< The user changed the text, and it is not written yet.
+  };
+
+  /// Forget edits in progress, for a newly selected element.
+  void resetEdits();
+
+  /// Fill the text fields from \p text, except a field that has the keyboard focus or a change that
+  /// is not written yet.
+  void refillIdleFields(const svg::SVGElement& text);
 
   /// Commit a pending debounced content edit, if any, as one SetTextContent
   /// command. Returns true if a command was queued.
   bool commitPendingContent(EditorApp& liveApp);
 
+  /**
+   * Draw the text field of an attribute, and write its change once the field has lost the keyboard
+   * focus, also when it lost it in a frame that did not draw the panel.
+   *
+   * @param liveApp Live editor app for queuing mutations.
+   * @param title Label of the field.
+   * @param field Field to draw.
+   * @param flags ImGui flags for the input.
+   * @param undoLabel Label of the undo entry.
+   * @param attrName Name of the attribute.
+   * @return true if a document mutation was queued.
+   */
+  bool renderAttributeField(EditorApp& liveApp, const char* title, TextField& field, int flags,
+                            std::string_view undoLabel, std::string_view attrName);
+
   /// Commit any in-progress color picker drag as a single undo entry.
   bool commitPendingColorEdits(EditorApp& liveApp);
 
-  /// Element the buffers were last synced from, so we re-seed on selection
-  /// change instead of clobbering an in-progress edit.
+  /// Element that the fields show.
   std::optional<svg::SVGElement> trackedElement_;
 
-  /// Text in the fields. An edit writes the whole value back, so these are never shortened.
-  std::string contentText_;
-  std::string fontFamilyText_;
-  std::string fontSizeText_;
-  std::string strokeWidthText_;
+  TextField content_;
+  TextField fontFamily_;
+  TextField fontSize_;
+  TextField strokeWidth_;
 
   std::array<float, 4> fillColor_{0.0f, 0.0f, 0.0f, 1.0f};
   std::array<float, 4> strokeColor_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -71,8 +96,7 @@ private:
   std::optional<std::string> fillDragBeforeSource_;
   std::optional<std::string> strokeDragBeforeSource_;
 
-  /// Pending (uncommitted) content edit state for debouncing.
-  bool contentDirty_ = false;
+  /// Time of the last content keystroke, for debouncing.
   double contentLastEditSeconds_ = 0.0;
 };
 

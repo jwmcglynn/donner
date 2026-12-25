@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/EditorCommand.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGTextElement.h"
@@ -98,7 +99,7 @@ TEST(TextInspectorPanelInternalTest, SingleSelectedTextRequiresExactlyOneTextEle
 }
 
 // Regression for a QA-found SIGABRT: selecting a <text> and opening the Text
-// inspector aborted because `syncBuffersFromSelection` read `textContent()` /
+// inspector aborted because the panel read `textContent()` /
 // attributes (raw ECS access) without a scoped read access, while the live
 // editor keeps the document in ThreadingMode::ConcurrentDom. The panel must
 // guard those reads. At the parent commit this test aborts inside
@@ -153,7 +154,7 @@ protected:
     if (focus.has_value() && *focus != Field::StrokeWidth) {
       ImGui::SetKeyboardFocusHere(static_cast<int>(*focus));
     }
-    panel_.render(&app_, nowSeconds_);
+    panel_.render(rendererBusy_ ? nullptr : &app_, nowSeconds_);
     if (focus == Field::StrokeWidth) {
       ImGui::SetKeyboardFocusHere(-1);  // It is the last field.
     }
@@ -161,10 +162,14 @@ protected:
     ImGui::Render();
   }
 
+  /// Move the keyboard focus to \p field through the fields before it. ImGui counts the distance to
+  /// a field from the item that was used last, so a direct jump can end at another field.
   void focusField(Field field) {
-    frame(field);
-    frame();
-    frame();
+    for (int step = 0; step <= static_cast<int>(field); ++step) {
+      frame(static_cast<Field>(step));
+      frame();
+      frame();
+    }
   }
 
   void press(ImGuiKey key) {
@@ -190,18 +195,16 @@ protected:
 
   std::string source() { return std::string(app_.document().document().source()); }
 
+  svg::SVGElement textElement() { return *app_.document().document().querySelector("#t"); }
+
   std::string elementText() {
-    return app_.document()
-        .document()
-        .querySelector("#t")
-        ->cast<svg::SVGTextElement>()
-        .textContent()
-        .str();
+    return textElement().cast<svg::SVGTextElement>().textContent().str();
   }
 
   EditorApp app_;
   TextInspectorPanel panel_;
   double nowSeconds_ = 0.0;
+  bool rendererBusy_ = false;  ///< The panel gets no app, as while a frame is being rendered.
 };
 
 class TextInspectorPanelContentTest : public TextInspectorPanelEditTest,
@@ -255,6 +258,104 @@ TEST_F(TextInspectorPanelEditTest, UndoRestoresLongContent) {
   app_.flushFrame();
   EXPECT_EQ(source(), TextSource("", content));
   EXPECT_EQ(elementText(), content);
+}
+
+TEST_F(TextInspectorPanelEditTest, EditAfterUndoStartsFromTheRestoredContent) {
+  load(TextSource("", "abc"));
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  commitContent();
+  press(ImGuiKey_Enter);
+  ASSERT_EQ(elementText(), "abc!");
+
+  app_.undo();
+  app_.flushFrame();
+  app_.setSelection(textElement());
+  frame();
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("?");
+  commitContent();
+  EXPECT_EQ(source(), TextSource("", "abc?"));
+}
+
+// The fields follow the element, so an edit starts from the current value and not from an old one.
+TEST_F(TextInspectorPanelEditTest, EditAfterAnotherContentChangeKeepsThatChange) {
+  load(TextSource("", "abc"));
+  app_.applyMutation(EditorCommand::SetTextContentCommand(textElement(), "changed elsewhere"));
+  app_.flushFrame();
+
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("?");
+  commitContent();
+  EXPECT_EQ(source(), TextSource("", "changed elsewhere?"));
+}
+
+TEST_F(TextInspectorPanelEditTest, EditAfterAnotherAttributeChangeKeepsThatChange) {
+  load(TextSource(" font-family=\"1\" font-size=\"1\" stroke-width=\"1\"", "Text"));
+  for (const char* name : {"font-family", "font-size", "stroke-width"}) {
+    app_.applyMutation(EditorCommand::SetAttributeCommand(textElement(), name, "20"));
+  }
+  app_.flushFrame();
+
+  for (const Field field : {Field::FontFamily, Field::FontSize, Field::StrokeWidth}) {
+    focusField(field);
+    press(ImGuiKey_End);
+    type("5");
+    press(ImGuiKey_Enter);
+    app_.flushFrame();
+  }
+  EXPECT_EQ(source(),
+            TextSource(" font-family=\"205\" font-size=\"205\" stroke-width=\"205\"", "Text"));
+}
+
+// A field loses the keyboard focus in a frame that does not draw the panel. The text typed before
+// is still written.
+TEST_F(TextInspectorPanelEditTest, AttributeTypedBeforeABusyFrameIsWritten) {
+  load(TextSource(" font-family=\"1\" font-size=\"1\" stroke-width=\"1\"", "Text"));
+  for (const Field field : {Field::FontFamily, Field::FontSize, Field::StrokeWidth}) {
+    focusField(field);
+    press(ImGuiKey_End);
+    type("5");
+    rendererBusy_ = true;
+    frame();
+    frame();
+    rendererBusy_ = false;
+    frame();
+    app_.flushFrame();
+    frame();
+  }
+  EXPECT_EQ(source(),
+            TextSource(" font-family=\"15\" font-size=\"15\" stroke-width=\"15\"", "Text"));
+}
+
+// A change made elsewhere does not replace the text that the user is typing.
+TEST_F(TextInspectorPanelEditTest, ChangeElsewhereDoesNotReplaceTextBeingTyped) {
+  load(TextSource(" font-size=\"1\"", "abc"));
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  app_.applyMutation(EditorCommand::SetTextContentCommand(textElement(), "changed elsewhere"));
+  app_.flushFrame();
+  frame();
+  type("?");
+  commitContent();
+  EXPECT_EQ(elementText(), "abc!?");
+  press(ImGuiKey_Enter);
+
+  focusField(Field::FontSize);
+  press(ImGuiKey_End);
+  type("5");
+  app_.applyMutation(EditorCommand::SetAttributeCommand(textElement(), "font-size", "20"));
+  app_.flushFrame();
+  frame();
+  type("6");
+  // Moving the focus to an earlier field commits the edit.
+  focusField(Field::Content);
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource(" font-size=\"156\"", "abc!?"));
 }
 
 TEST_F(TextInspectorPanelEditTest, LongAttributesKeepTheirValueWhenEdited) {
