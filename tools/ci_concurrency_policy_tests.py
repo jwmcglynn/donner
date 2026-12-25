@@ -49,6 +49,7 @@ SUPERSEDED_HEAD_WORKFLOWS = {
     "bcr_preflight.yml",
     "cmake.yml",
     "editor_wasm.yml",
+    "gcc_consumer.yml",
     "lint.yml",
     "main.yml",
     "sanitizers-pr.yml",
