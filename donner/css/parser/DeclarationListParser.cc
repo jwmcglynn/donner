@@ -355,4 +355,162 @@ std::vector<Declaration> DeclarationListParser::ParseRuleDeclarations(
   return result;
 }
 
+namespace {
+
+SimpleBlock* AsCurlyBlock(ComponentValue& value) {
+  auto* block = std::get_if<SimpleBlock>(&value.value);
+  return block && block->associatedToken == Token::indexOf<Token::CurlyBracket>() ? block : nullptr;
+}
+
+const SimpleBlock* AsCurlyBlock(const ComponentValue& value) {
+  const auto* block = std::get_if<SimpleBlock>(&value.value);
+  return block && block->associatedToken == Token::indexOf<Token::CurlyBracket>() ? block : nullptr;
+}
+
+/// Checks whether a valid nested declaration starts at \p index in \p components, per CSS Syntax 3
+/// `#consume-declaration` with nested=true. On success, sets \p valueEnd to the index of the
+/// terminating semicolon or components.size().
+bool CanStartNestedDeclaration(std::span<const ComponentValue> components, std::size_t index,
+                               std::size_t& valueEnd) {
+  const auto* ident = components[index].tryGetToken<Token::Ident>();
+  if (!ident) {
+    return false;
+  }
+
+  std::size_t scan = index + 1;
+  while (scan < components.size() && components[scan].isToken<Token::Whitespace>()) {
+    ++scan;
+  }
+  if (scan >= components.size() || !components[scan].isToken<Token::Colon>()) {
+    return false;
+  }
+
+  const bool isCustomProperty = std::string_view(ident->value).starts_with("--");
+  std::size_t end = scan + 1;
+  while (end < components.size() && !components[end].isToken<Token::Semicolon>()) {
+    if (!isCustomProperty && AsCurlyBlock(components[end]) != nullptr) {
+      return false;
+    }
+    ++end;
+  }
+
+  valueEnd = end;
+  return true;
+}
+
+AtRule ConsumeBlockAtRule(std::span<ComponentValue> components, std::size_t& index,
+                          const Token::AtKeyword& keyword) {
+  AtRule rule(keyword.value);
+  rule.sourceOffset = components[index].sourceOffset();
+  ++index;
+  while (index < components.size()) {
+    ComponentValue& component = components[index++];
+    if (component.isToken<Token::Semicolon>()) {
+      break;
+    }
+    if (SimpleBlock* block = AsCurlyBlock(component)) {
+      rule.block = std::move(*block);
+      break;
+    }
+    rule.prelude.push_back(std::move(component));
+  }
+  return rule;
+}
+
+std::optional<QualifiedRule> ConsumeNestedQualifiedRule(std::span<ComponentValue> components,
+                                                        std::size_t& index) {
+  std::vector<ComponentValue> prelude;
+  while (index < components.size()) {
+    ComponentValue& component = components[index++];
+    if (component.isToken<Token::Semicolon>()) {
+      return std::nullopt;
+    }
+    if (SimpleBlock* block = AsCurlyBlock(component)) {
+      return QualifiedRule(std::move(prelude), std::move(*block));
+    }
+    prelude.push_back(std::move(component));
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+std::vector<BlockContentsItem> DeclarationListParser::ParseBlockContents(
+    std::string_view str, SecurityStats* securityStats) {
+  details::Tokenizer tokenizer(str);
+  details::ComponentValueParsingBudget aggregateBudget;
+  std::vector<ComponentValue> components;
+
+  while (!tokenizer.isEOF()) {
+    Token token = tokenizer.next();
+    if (details::isEndOfInput(token)) {
+      break;
+    }
+    details::ComponentValueParsingContext parsingContext(&aggregateBudget);
+    ComponentValue value =
+        consumeComponentValue(tokenizer, std::move(token), ParseMode::Keep, parsingContext);
+    if (aggregateBudget.resourceLimitExceeded()) {
+      RecordDeclarationStats(securityStats, 0, aggregateBudget.componentValues());
+      RejectDeclarationList(securityStats);
+      return {};
+    }
+    components.emplace_back(std::move(value));
+  }
+
+  auto result = ParseBlockContents(components, securityStats);
+  if (securityStats) {
+    securityStats->componentValues = aggregateBudget.componentValues();
+  }
+  return result;
+}
+
+std::vector<BlockContentsItem> DeclarationListParser::ParseBlockContents(
+    std::span<ComponentValue> components, SecurityStats* securityStats) {
+  std::vector<BlockContentsItem> result;
+  if (components.size() > kMaximumComponentValues) {
+    RecordDeclarationStats(securityStats, 0, kMaximumComponentValues);
+    RejectDeclarationList(securityStats);
+    return result;
+  }
+
+  std::size_t index = 0;
+  while (index < components.size()) {
+    if (components[index].isToken<Token::Whitespace>() ||
+        components[index].isToken<Token::Semicolon>()) {
+      ++index;
+      continue;
+    }
+    if (result.size() >= kMaximumDeclarations) {
+      RejectDeclarationList(securityStats);
+      break;
+    }
+    if (const auto* keyword = components[index].tryGetToken<Token::AtKeyword>()) {
+      result.emplace_back(ConsumeBlockAtRule(components, index, *keyword));
+      continue;
+    }
+
+    std::size_t valueEnd = 0;
+    if (CanStartNestedDeclaration(components, index, valueEnd)) {
+      Token& identToken = std::get<Token>(components[index].value);
+      const FileOffset offset = identToken.offset();
+      Token::Ident ident = std::move(identToken.get<Token::Ident>());
+      SubTokenizer<ComponentValue> subTokenizer(
+          components.subspan(index + 1, valueEnd - index - 1));
+      auto maybeDeclaration = consumeDeclaration(subTokenizer, std::move(ident), offset);
+      index = valueEnd < components.size() ? valueEnd + 1 : valueEnd;
+      if (maybeDeclaration.has_value()) {
+        result.emplace_back(std::move(*maybeDeclaration));
+      }
+      continue;
+    }
+
+    if (auto maybeQualifiedRule = ConsumeNestedQualifiedRule(components, index)) {
+      result.emplace_back(std::move(*maybeQualifiedRule));
+    }
+  }
+
+  RecordDeclarationStats(securityStats, result.size(), components.size());
+  return result;
+}
+
 }  // namespace donner::css::parser
