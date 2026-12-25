@@ -119,6 +119,8 @@ exports_files(
         "RELEASE_NOTES.md",
         "codecov.yml",
         "renovate.json",
+        ".bcr/metadata.template.json",
+        ".bcr/source.template.json",
         ".github/actions/apt-install/action.yml",
         ".github/actions/pr-trust/action.yml",
         ".github/actions/pr-trust/classify.sh",

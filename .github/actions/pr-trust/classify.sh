@@ -42,19 +42,23 @@ import os
 
 event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
 pr = event.get("pull_request") or {}
+ids = [((pr.get(side) or {}).get("repo") or {}).get("id") for side in ("head", "base")]
 fields = (
+    # Only integers, and first: no text from the event can take their place.
+    *(str(value) if type(value) is int else "" for value in ids),
     (pr.get("user") or {}).get("login", ""),
     ((pr.get("head") or {}).get("repo") or {}).get("full_name", ""),
-    ((pr.get("base") or {}).get("repo") or {}).get("full_name", ""),
 )
 print("\x1f".join(fields))
 PY
 )"
-IFS=$'\x1f' read -r pr_author pr_head_repo pr_base_repo <<< "$pr_fields"
+IFS=$'\x1f' read -r pr_head_id pr_base_id pr_author pr_head_repo <<< "$pr_fields"
 
+# The numeric ID of jwmcglynn/donner-svg. A rename keeps it, and every fork has its own.
+donner_id=161747980
 same_repository=false
-if [[ "$EVENT_NAME" == "pull_request" && "$REPOSITORY" == "jwmcglynn/donner" &&
-      "$pr_head_repo" == "$REPOSITORY" && "$pr_base_repo" == "$REPOSITORY" ]]; then
+if [[ "$EVENT_NAME" == "pull_request" && "$REPOSITORY_ID" == "$donner_id" &&
+      "$pr_head_id" == "$donner_id" && "$pr_base_id" == "$donner_id" ]]; then
   same_repository=true
 fi
 

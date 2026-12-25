@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5793,
+    "lines": 5792,
     "comment_lines": 579,
     "multiline_runs": 70,
     "longest_run": 225,
@@ -22,7 +22,7 @@
       "multiline_runs": 3,
       "longest_run": 2,
       "run_expressions": 0,
-      "longest_if": 162
+      "longest_if": 158
     },
     ".github/workflows/build_docs.yaml": {
       "lines": 77,
@@ -142,7 +142,7 @@
       "multiline_runs": 8,
       "longest_run": 28,
       "run_expressions": 0,
-      "longest_if": 74
+      "longest_if": 70
     },
     ".github/workflows/publish_signed_release.yml": {
       "lines": 115,
@@ -153,10 +153,10 @@
       "longest_if": 75
     },
     ".github/workflows/release.yml": {
-      "lines": 159,
+      "lines": 158,
       "comment_lines": 8,
       "multiline_runs": 9,
-      "longest_run": 16,
+      "longest_run": 15,
       "run_expressions": 0,
       "longest_if": 0
     },
@@ -166,7 +166,7 @@
       "multiline_runs": 2,
       "longest_run": 9,
       "run_expressions": 0,
-      "longest_if": 74
+      "longest_if": 70
     },
     ".github/workflows/rerun_runner_loss.yml": {
       "lines": 91,

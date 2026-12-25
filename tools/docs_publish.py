@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -23,10 +24,11 @@ from tools import docs_site as site
 from tools import docs_store as store
 from tools import pages_artifact
 from tools import release_candidate as candidate
+from tools import repository_identity
 from tools.ci import github_rate_limit
 
 WORKFLOW = ".github/workflows/deploy_docs.yaml"
-SITE_URL = "https://jwmcglynn.github.io/donner/"
+SITE_URL = repository_identity.PAGES_ORIGIN + repository_identity.site_base()
 # GitHub Pages CDN caches responses with Cache-Control: max-age=600; wait past one full TTL
 # window so back-to-back main publications do not time out behind a warm edge cache.
 LIVE_PROPAGATION_SECONDS = 660
@@ -120,9 +122,12 @@ def download(artifact_id: int, output: Path) -> None:
     site.require(output.stat().st_size <= site.MAX_SITE, "artifact is oversized")
 
 
-def _attestation_command(args: list[str], stdout) -> None:
+def _attestation_command(args: list[str]) -> bytes:
     try:
-        _gh(args, stdout)
+        with tempfile.TemporaryFile() as stream:
+            _gh(args, stream)
+            stream.seek(0)
+            return stream.read()
     except subprocess.CalledProcessError as error:
         diagnostic = error.stderr or b""
         tokens = {os.environ.get(name, "") for name in
@@ -130,17 +135,16 @@ def _attestation_command(args: list[str], stdout) -> None:
         for token in sorted(tokens, key=len, reverse=True):
             if token:
                 diagnostic = diagnostic.replace(token.encode(), b"[REDACTED]")
-        detail = json.dumps(diagnostic[:4096].decode("utf-8", errors="replace"))
+        # One check can fail once for each name of the repository, and both reports are kept.
+        detail = json.dumps(diagnostic[:2048].decode("utf-8", errors="replace"))
         detail = detail.replace("#", "\\u0023")
         raise ValueError(f"GitHub attestation verification failed (exit {error.returncode}): {detail}") from None
 
 
 def attestation(path: Path, workflow: str, commit: str, output: Path) -> None:
-    with output.open("wb") as stream:
-        _attestation_command(["gh", "attestation", "verify", str(path), "--repo", "jwmcglynn/donner",
-                        "--signer-workflow", "jwmcglynn/donner/" + workflow,
-                        "--source-digest", commit, "--source-ref", "refs/heads/main",
-                        "--deny-self-hosted-runners", "--format", "json"], stdout=stream)
+    output.write_bytes(repository_identity.verify_attestation(
+        path, workflow=workflow, commit=commit, ref="refs/heads/main",
+        execute=_attestation_command))
 
 
 def source_file(commit: str, name: str) -> str:
@@ -350,7 +354,7 @@ def fetch_composition(reference: str, expected: str, work: Path) -> dict:
     site.require(site.DIGEST.fullmatch(expected), "invalid composition digest")
     run = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
     site.require(run.get("id") == run_id and run.get("run_attempt") == attempt
-                 and run.get("repository", {}).get("full_name") == "jwmcglynn/donner"
+                 and repository_identity.is_donner(run.get("repository"))
                  and run.get("path") == WORKFLOW and run.get("event") == "workflow_dispatch"
                  and run.get("head_branch") == "main" and site.SHA.fullmatch(run.get("head_sha", ""))
                  and run.get("status") == "completed" and run.get("conclusion") == "success",
@@ -955,10 +959,9 @@ def _offline_attestation(path: Path, raw: bytes, commit: str, work: Path, workfl
     site.require(isinstance(values, list) and bool(values), "stored attestation is missing")
     bundle = work / (path.name + ".bundle.json")
     bundle.write_bytes(site.canonical(values[0]["attestation"]["bundle"]))
-    _attestation_command(["gh", "attestation", "verify", str(path), "--bundle", str(bundle),
-                    "--repo", "jwmcglynn/donner", "--signer-workflow", "jwmcglynn/donner/" + workflow,
-                    "--source-digest", commit, "--source-ref", "refs/heads/main",
-                    "--deny-self-hosted-runners"], stdout=subprocess.DEVNULL)
+    repository_identity.verify_attestation(path, workflow=workflow, commit=commit,
+                                           ref="refs/heads/main", bundle=bundle,
+                                           execute=_attestation_command)
 
 
 def rollback_preflight(target: str, snapshot: str, prior: str, work: Path, api=None) -> None:
@@ -1100,7 +1103,7 @@ def _automatic_trigger() -> dict:
     run = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
     source = run.get("head_sha", "")
     site.require(bool(site.SHA.fullmatch(source))
-                 and run.get("head_repository", {}).get("full_name") == "jwmcglynn/donner",
+                 and repository_identity.is_donner(run.get("head_repository")),
                  "automatic docs source repository differs")
     pages_artifact.verify_source_run(run, {"run_id": run_id, "attempt": attempt,
                                          "source_commit": source})
@@ -1134,7 +1137,7 @@ def _verify_auto_source(value: dict) -> None:
 def _verify_retained_auto_source(value: dict) -> None:
     run = github_json(f"{store.REPO}/actions/runs/{value['run_id']}/attempts/{value['attempt']}")
     pages_artifact.verify_source_run(run, value)
-    site.require(run.get("head_repository", {}).get("full_name") == "jwmcglynn/donner",
+    site.require(repository_identity.is_donner(run.get("head_repository")),
                  "retained automatic source repository differs")
     head = github_json(f"{store.REPO}/git/ref/heads/main")["object"]["sha"]
     site.require(head == value["source_commit"] or _source_order(value["source_commit"], head),
@@ -1167,7 +1170,7 @@ def _pending_origins(record: dict) -> list[tuple[dict, int]]:
                      and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
                      and origin.get("head_branch") == "main"
                      and origin.get("head_sha") == record["workflow_commit"]
-                     and origin.get("repository", {}).get("full_name") == "jwmcglynn/donner"
+                     and repository_identity.is_donner(origin.get("repository"))
                      and origin.get("status") == "completed",
                      "pending publication is not a completed trusted automatic run")
         origins.append((origin, attempt))
@@ -1655,11 +1658,9 @@ def prepare_auto(work: Path, api=None) -> None:
 def _bundle_attestation(path: Path, bundle: Path, commit: str, output: Path) -> None:
     site.require(bundle.is_file() and not bundle.is_symlink() and bundle.stat().st_size <= site.MAX_FILE,
                  "automatic attestation bundle is missing or oversized")
-    with output.open("wb") as stream:
-        _attestation_command(["gh", "attestation", "verify", str(path), "--bundle", str(bundle),
-                        "--repo", "jwmcglynn/donner", "--signer-workflow", "jwmcglynn/donner/" + WORKFLOW,
-                        "--source-digest", commit, "--source-ref", "refs/heads/main",
-                        "--deny-self-hosted-runners", "--format", "json"], stdout=stream)
+    output.write_bytes(repository_identity.verify_attestation(
+        path, workflow=WORKFLOW, commit=commit, ref="refs/heads/main", bundle=bundle,
+        execute=_attestation_command))
 
 
 def _auto_artifact(name: str, work: Path, output: Path,
@@ -1681,7 +1682,7 @@ def _trusted_auto_run_attempt(run: dict, run_id: int, attempt: int, commit: str,
     return (run.get("id") == run_id and run.get("run_attempt") == attempt
             and run.get("path") == WORKFLOW and run.get("event") == "workflow_run"
             and run.get("head_branch") == "main" and run.get("head_sha") == commit
-            and (run.get("repository") or {}).get("full_name") == "jwmcglynn/donner"
+            and repository_identity.is_donner(run.get("repository"))
             and (not require_in_progress or run.get("status") == "in_progress"))
 
 
@@ -1809,7 +1810,7 @@ def workflow_request(mode: str) -> dict:
 
 
 def workflow_context() -> None:
-    site.require(os.environ.get("GITHUB_REPOSITORY") == "jwmcglynn/donner"
+    site.require(repository_identity.runs_in_donner()
                  and os.environ.get("GITHUB_REF") == "refs/heads/main"
                  and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
                  "docs publication runs only through a manual trusted-main workflow")

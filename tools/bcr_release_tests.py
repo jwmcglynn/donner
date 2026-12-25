@@ -23,7 +23,7 @@ FORK_SHA = "b" * 40
 def run_record(**overrides):
     value = {"id": 12, "head_sha": SHA, "path": release.PREFLIGHT_PATH,
              "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
-             "repository": {"full_name": release.REPOSITORY}, "run_attempt": 2}
+             "repository": {"id": release.repository_identity.ID}, "run_attempt": 2}
     value.update(overrides)
     return value
 
@@ -70,7 +70,8 @@ class QualificationTest(unittest.TestCase):
         release.check_run(run_record(), SHA, release.PREFLIGHT_PATH, {"push"})
         for change in [{"head_sha": "c" * 40}, {"path": "other.yml"}, {"event": "pull_request"},
                        {"status": "in_progress"}, {"conclusion": "failure"},
-                       {"repository": {"full_name": "untrusted/fork"}}, {"run_attempt": 0}]:
+                       {"repository": {"id": 1, "full_name": release.REPOSITORY}}, {"repository": {}},
+                       {"run_attempt": 0}]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 release.check_run(run_record(**change), SHA, release.PREFLIGHT_PATH, {"push"})
 
@@ -193,7 +194,7 @@ class PublishedSourceTest(unittest.TestCase):
     def test_published_bytes_are_bound_to_the_successful_exact_attempt(self):
         self.assertEqual(self.check(), self.receipt)
         self.assertEqual(self.download.call_count, 2)
-        self.gh.assert_called_once_with("api", "repos/jwmcglynn/donner/actions/runs/12/attempts/2")
+        self.gh.assert_called_once_with("api", "repos/jwmcglynn/donner-svg/actions/runs/12/attempts/2")
 
     def test_published_checksum_and_archive_must_equal_retained_bytes(self):
         for name in self.files:
@@ -244,7 +245,7 @@ class SubmissionTest(unittest.TestCase):
     def setUp(self):
         self.receipt = {"version": "1.0.0", "sha256": "c" * 64}
         self.source = {
-            "url": "https://github.com/jwmcglynn/donner/releases/download/v1.0.0/donner-1.0.0.tar.gz",
+            "url": "https://github.com/jwmcglynn/donner-svg/releases/download/v1.0.0/donner-1.0.0.tar.gz",
             "strip_prefix": "donner-1.0.0",
             "integrity": "sha256-" + base64.b64encode(bytes.fromhex("c" * 64)).decode(),
         }
@@ -291,8 +292,8 @@ class SubmissionTest(unittest.TestCase):
     @mock.patch.object(release, "fork_contents")
     @mock.patch.object(release, "gh_json")
     def test_stale_registry_metadata_does_not_count_as_identical(self, gh, contents, git):
-        template = {"homepage": "https://github.com/jwmcglynn/donner", "maintainers": [{"github": "jwmcglynn"}],
-                    "repository": ["github:jwmcglynn/donner"], "versions": [], "yanked_versions": {}}
+        template = {"homepage": "https://github.com/jwmcglynn/donner-svg", "maintainers": [{"github": "jwmcglynn"}],
+                    "repository": ["github:jwmcglynn/donner-svg"], "versions": [], "yanked_versions": {}}
         git.side_effect = lambda args: (json.dumps(template).encode()
                                        if args[-1].endswith("metadata.template.json") else b"expected")
         valid = dict(template, versions=["0.9.0", "1.0.0"])
@@ -478,13 +479,11 @@ class PublishedRecordTest(unittest.TestCase):
                                                             timedelta(0))
 
     def test_attestation_names_the_assembly_workflow_and_commit(self):
-        with mock.patch.object(release.subprocess, "run") as execute:
+        with mock.patch.object(release.repository_identity, "verify_attestation") as verify:
             release.verify_record_attestation(Path("record.json"), SHA)
-        execute.assert_called_once_with(
-            ["gh", "attestation", "verify", "record.json", "--repo", "jwmcglynn/donner",
-             "--signer-workflow", "jwmcglynn/donner/.github/workflows/release_candidate.yml",
-             "--source-digest", SHA, "--source-ref", "refs/heads/main"], check=True,
-            stdout=subprocess.DEVNULL)
+        verify.assert_called_once_with(
+            Path("record.json"), workflow=".github/workflows/release_candidate.yml", commit=SHA,
+            ref="refs/heads/main")
 
     def test_missing_ambiguous_or_unapproved_body_stops_before_download(self):
         for body in ("", f"Release-Candidate-Record: 40/1 sha256:{'f' * 64}\n",
@@ -537,9 +536,9 @@ class EntryPromotionTest(unittest.TestCase):
                 release.fetch_entry(tag, digest, Path("this"), self.base)
         gh.assert_not_called()
 
-TEMPLATE = {"homepage": "https://github.com/jwmcglynn/donner",
+TEMPLATE = {"homepage": "https://github.com/jwmcglynn/donner-svg",
             "maintainers": [{"github": "jwmcglynn"}],
-            "repository": ["github:jwmcglynn/donner"],
+            "repository": ["github:jwmcglynn/donner-svg"],
             "versions": [], "yanked_versions": {}}
 
 
@@ -704,10 +703,10 @@ class GeneratedEntryFixture:
         entry.mkdir(parents=True)
         (self.source / "MODULE.bazel").write_text("module(name='donner')\n", encoding="utf-8")
         (self.source / ".bcr/presubmit.yml").write_text("tasks: []\n", encoding="utf-8")
-        template = {"homepage": "https://github.com/jwmcglynn/donner",
+        template = {"homepage": "https://github.com/jwmcglynn/donner-svg",
                     "maintainers": [{"github": "jwmcglynn", "name": "Module Maintainer",
                                      "email": "maintainer@example.com"}],
-                    "repository": ["github:jwmcglynn/donner"],
+                    "repository": ["github:jwmcglynn/donner-svg"],
                     "versions": [], "yanked_versions": {}}
         (self.source / ".bcr/metadata.template.json").write_text(json.dumps(template), encoding="utf-8")
         (self.registry / "modules/donner/metadata.json").write_bytes(

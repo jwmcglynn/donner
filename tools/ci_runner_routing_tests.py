@@ -14,6 +14,8 @@ from python.runfiles import runfiles
 
 from test_executable_fixtures import ExecutableFixtureDirectory
 
+DONNER = {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}
+
 
 def _workflow_text(path):
     resolver = runfiles.Create()
@@ -54,14 +56,14 @@ class CiRunnerRoutingTest(unittest.TestCase):
 
     def _route(self, *, event_name="pull_request", event=None,
                actor="jwmcglynn", triggering_actor="jwmcglynn",
-               linux_enabled="true", unified_enabled="true", trust_value=None):
+               linux_enabled="true", unified_enabled="true", trust_value=None, repository_id="161747980"):
         if event is None:
             event = {
                 "sender": {"login": "jwmcglynn"},
                 "pull_request": {
                     "user": {"login": "jwmcglynn"},
-                    "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                    "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                    "head": {"repo": DONNER},
+                    "base": {"repo": DONNER, "ref": "main"},
                 },
             }
         with tempfile.TemporaryDirectory() as directory:
@@ -71,7 +73,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
             event_path.write_text(json.dumps(event), encoding="utf-8")
             env = dict(os.environ, ACTOR=actor, TRIGGERING_ACTOR=triggering_actor,
                        EVENT_NAME=event_name, REF="refs/heads/main",
-                       REPOSITORY="jwmcglynn/donner", SHA="a" * 40,
+                       REPOSITORY_ID=repository_id, SHA="a" * 40,
                        SELFHOSTED_LINUX_RUNNER=linux_enabled,
                        UNIFIED_RE_SELECTED=unified_enabled,
                        GITHUB_EVENT_PATH=str(event_path), GITHUB_OUTPUT=str(output_path),
@@ -95,16 +97,39 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertEqual(route["use_self_hosted_linux"], "true")
         self.assertEqual(route["unified_macos"], "true")
 
+    def test_trust_follows_the_repository_id_and_not_its_name(self):
+        def event(head, base):
+            return {"sender": {"login": "jwmcglynn"}, "pull_request": {
+                "user": {"login": "jwmcglynn"}, "head": {"repo": head}, "base": {"repo": base}}}
+
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            ours = {"id": 161747980, "full_name": name}
+            self.assertEqual(self._route(event=event(ours, ours))["trusted_pr"], "true", name)
+            # A fork, an API object without a real integer ID, and a deleted head repository.
+            for other in ({"id": 1, "full_name": name}, {"id": None, "full_name": name},
+                          {"id": "161747980"}, {"id": "161747980\x1f161747980"},
+                          {"full_name": name}, None):
+                for case in (event(other, ours), event(ours, other), event(other, other)):
+                    with self.subTest(case=case):
+                        self.assertEqual(self._route(event=case)["trusted_pr"], "false")
+            shifted = event({"id": 1}, {"id": 1})
+            shifted["pull_request"]["user"]["login"] = "jwmcglynn\x1f161747980\x1f161747980"
+            self.assertEqual(self._route(event=shifted)["trusted_pr"], "false")
+            for repository_id in ("", "1", name):
+                with self.subTest(repository_id=repository_id):
+                    self.assertEqual(self._route(event=event(ours, ours),
+                                                 repository_id=repository_id)["trusted_pr"], "false")
+
     def test_opt_in_cannot_replace_the_trusted_actor_or_available_linux_runner(self):
-        def event(author="jwmcglynn", repo="jwmcglynn/donner"):
+        def event(author="jwmcglynn", repo=161747980):
             return {"sender": {"login": author}, "pull_request": {
-                "user": {"login": author}, "head": {"repo": {"full_name": repo}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "user": {"login": author}, "head": {"repo": {"id": repo, "full_name": "jwmcglynn/donner"}},
+                "base": {"repo": DONNER, "ref": "main"},
                 "labels": [{"name": "ci:native-platform-canary"}]}}
         cases = ({"event": event(), "trust_value": ""}, {"event": event(), "trust_value": "false"},
                  {"event": event(), "actor": "other"}, {"event": event(), "triggering_actor": "other"},
                  {"event": event("other")}, {"event": event("renovate[bot]")},
-                 {"event": event(repo="other/donner")}, {"event": event(), "event_name": "push"},
+                 {"event": event(repo=1)}, {"event": event(), "event_name": "push"},
                  {"event": event(), "linux_enabled": ""})
         for case in cases:
             with self.subTest(case=case):
@@ -145,8 +170,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"},
+                "head": {"repo": DONNER},
+                "base": {"repo": DONNER,
                          "ref": "feature/dependency"},
             },
         }
@@ -165,8 +190,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/fork"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": {"id": 1, "full_name": "jwmcglynn/fork"}},
+                "base": {"repo": DONNER, "ref": "main"},
             },
         }
         self.assertEqual(self._route(event=event)["use_self_hosted_linux"], "false")
@@ -176,8 +201,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": DONNER},
+                "base": {"repo": DONNER, "ref": "main"},
             },
         }
         self.assertEqual(self._route(event=event)["use_self_hosted_linux"], "false")
@@ -197,8 +222,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": DONNER},
+                "base": {"repo": DONNER, "ref": "main"},
                 "labels": [{"name": "ci:hosted-macos"}],
             },
         }
@@ -214,18 +239,18 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "jwmcglynn"},
             "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": DONNER},
+                "base": {"repo": DONNER, "ref": "main"},
                 "labels": [{"name": "ci:hosted-macos-extra"}],
             },
         }
         self.assertEqual(self._route(event=event)["unified_macos"], "true")
         event["pull_request"]["labels"] = [{"name": "ci:hosted-macos"}]
-        event["pull_request"]["head"]["repo"]["full_name"] = "jwmcglynn/fork"
+        event["pull_request"]["head"]["repo"] = {"id": 1, "full_name": "jwmcglynn/fork"}
         fork = self._route(event=event)
         self.assertEqual(fork["use_self_hosted_linux"], "false")
         self.assertEqual(fork["unified_macos"], "false")
-        event["pull_request"]["head"]["repo"]["full_name"] = "jwmcglynn/donner"
+        event["pull_request"]["head"]["repo"] = DONNER
         collaborator = self._route(event=event, triggering_actor="collaborator")
         self.assertEqual(collaborator["use_self_hosted_linux"], "false")
         self.assertEqual(collaborator["unified_macos"], "false")
@@ -238,8 +263,8 @@ class CiRunnerRoutingTest(unittest.TestCase):
             "sender": {"login": "renovate[bot]"},
             "pull_request": {
                 "user": {"login": "renovate[bot]"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": DONNER},
+                "base": {"repo": DONNER, "ref": "main"},
             },
         }
         route = self._route(event=renovate, actor="renovate[bot]",
@@ -250,7 +275,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertEqual(("false", "true"), (rerun["trusted_pr"], rerun["renovate_pr"]))
         self.assertEqual("false", rerun["use_self_hosted_linux"])
         fork = dict(renovate, pull_request=dict(
-            renovate["pull_request"], head={"repo": {"full_name": "someone/donner"}}))
+            renovate["pull_request"], head={"repo": {"id": 1, "full_name": "someone/donner"}}))
         route = self._route(event=fork, actor="someone", triggering_actor="someone")
         self.assertEqual(("false", "false"), (route["trusted_pr"], route["renovate_pr"]))
         push = self._route(event_name="push", event={"sender": {"login": "jwmcglynn"}})
@@ -263,6 +288,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertIn("      trusted_pr: ${{ steps.pr_trust.outputs.trusted_pr }}\n", gatekeeper)
         self.assertIn("      renovate_pr: ${{ steps.pr_trust.outputs.renovate_pr }}\n", gatekeeper)
         self.assertIn("TRUSTED_PR: ${{ steps.classify.outputs.trusted_pr }}", self.trust_action)
+        self.assertIn("        REPOSITORY_ID: ${{ github.repository_id }}\n", self.trust_action)
 
     def test_change_size_does_not_override_trusted_runner_routing(self):
         """A trusted run follows the runner gate regardless of changed-file count."""
@@ -320,7 +346,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         job_env = job[:job.index("    steps:\n")].split("    env:\n", 1)[1]
         for name in re.findall(r"^      ([A-Za-z0-9_]+):", job_env, re.MULTILINE):
             self.assertNotRegex(name, r"^(TURNSTILE_|GITHUB_|PYTHON|ACTOR$|EVENT_NAME$|"
-                                      r"REPOSITORY$|TRIGGERING_ACTOR$|PATH$|HOME$)")
+                                      r"REPOSITORY_ID$|TRIGGERING_ACTOR$|PATH$|HOME$)")
         for context in ("needs.", "steps.", "github.event", "github.head_ref", "inputs.",
                         "vars.", "secrets."):
             self.assertNotIn(context, prefix)
@@ -404,12 +430,13 @@ class CiRunnerRoutingTest(unittest.TestCase):
             event_path = Path(temporary) / "event.json"
             event_path.write_text(json.dumps({"sender": {"login": "jwmcglynn"}, "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": DONNER},
+                "base": {"repo": DONNER, "ref": "main"},
             }}), encoding="utf-8")
             env = dict(os.environ, **settings, TURNSTILE_TOKEN="test",
                        GITHUB_ACTOR="jwmcglynn", GITHUB_TRIGGERING_ACTOR=triggering_actor,
                        GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="jwmcglynn/donner",
+                       GITHUB_REPOSITORY_ID="161747980",
                        GITHUB_EVENT_PATH=str(event_path), GITHUB_RUN_ID="7",
                        GITHUB_RUN_ATTEMPT="2", GITHUB_API_URL="http://127.0.0.1:1",
                        PYTHONPATH=str(module_path),

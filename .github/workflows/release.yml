@@ -94,10 +94,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh attestation verify "$RUNNER_TEMP/candidate-work/record/candidate.json" \
-            --repo jwmcglynn/donner \
-            --signer-workflow jwmcglynn/donner/.github/workflows/release_candidate.yml \
-            --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --deny-self-hosted-runners > /dev/null
+          python3 -B -m tools.repository_identity verify-attestation \
+            "$RUNNER_TEMP/candidate-work/record/candidate.json" \
+            --workflow .github/workflows/release_candidate.yml \
+            --commit "$GITHUB_SHA" --ref refs/heads/main
 
       - name: Verify source artifact provenance and contents
         env:
@@ -138,10 +138,9 @@ jobs:
             "$RUNNER_TEMP"/release/editor-macos/donner-editor_darwin_arm64.zip.bazel.lock \
             "$RUNNER_TEMP"/release/editor-macos/donner-editor_darwin_arm64.zip.NOTICE.txt \
             "$RUNNER_TEMP"/release/source/*.tar.gz; do
-            gh attestation verify "$subject" \
-              --repo jwmcglynn/donner \
-              --signer-workflow jwmcglynn/donner/.github/workflows/bcr_preflight.yml \
-              --deny-self-hosted-runners --source-ref refs/heads/main --source-digest "$GITHUB_SHA" > /dev/null
+            python3 -B -m tools.repository_identity verify-attestation "$subject" \
+              --workflow .github/workflows/bcr_preflight.yml \
+              --commit "$GITHUB_SHA" --ref refs/heads/main
           done
 
       - name: Upload verified release artifacts without replacement

@@ -17,9 +17,10 @@ from urllib.parse import urlencode
 from tools import bcr_source
 from tools import release_artifact_publisher
 from tools import release_candidate
+from tools import repository_identity
 
 
-REPOSITORY = "jwmcglynn/donner"
+REPOSITORY = repository_identity.current_name()
 REGISTRY_FORK = "jwmcglynn/bazel-central-registry"
 PREFLIGHT_PATH = ".github/workflows/bcr_preflight.yml"
 RELEASE_PATH = ".github/workflows/release.yml"
@@ -37,7 +38,7 @@ def check_run(run: dict, commit: str, path: str, events: set[str]) -> None:
     if (run.get("head_sha") != commit or run.get("path") != path
             or run.get("event") not in events or run.get("status") != "completed"
             or run.get("conclusion") != "success"
-            or run.get("repository", {}).get("full_name") != REPOSITORY):
+            or not repository_identity.is_donner(run.get("repository"))):
         raise ValueError("workflow run is not a successful build of the approved source")
     if type(run.get("run_attempt")) is not int or run["run_attempt"] < 1:
         raise ValueError("workflow run has an invalid attempt")
@@ -446,10 +447,8 @@ def published_record(tag: str, version: str, record_sha256: str, release: dict,
 
 def verify_record_attestation(path: Path, commit: str) -> None:
     """Require the record to be the one `Assemble release candidate` attested for this commit."""
-    subprocess.run(["gh", "attestation", "verify", str(path), "--repo", REPOSITORY,
-                    "--signer-workflow", f"{REPOSITORY}/{CANDIDATE_PATH}",
-                    "--source-digest", commit, "--source-ref", "refs/heads/main"],
-                   check=True, stdout=subprocess.DEVNULL)
+    repository_identity.verify_attestation(path, workflow=CANDIDATE_PATH, commit=commit,
+                                           ref="refs/heads/main")
 
 
 def record_source(record: dict, commit: str, version: str) -> tuple[str, str, str]:

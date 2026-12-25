@@ -1,5 +1,5 @@
 {
   "integrity": "",
   "strip_prefix": "donner-{VERSION}",
-  "url": "https://github.com/jwmcglynn/donner/releases/download/{TAG}/donner-{VERSION}.tar.gz"
+  "url": "https://github.com/jwmcglynn/donner-svg/releases/download/{TAG}/donner-{VERSION}.tar.gz"
 }

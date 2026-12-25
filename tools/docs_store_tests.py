@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,14 @@ from unittest import mock
 
 from tools import docs_site as site
 from tools import docs_store as store
+
+
+class RepositoryNameTest(unittest.TestCase):
+    def test_the_remote_follows_the_repository_name(self):
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, GITHUB_REPOSITORY=name):
+                fresh = runpy.run_path(store.__file__)
+                self.assertEqual(fresh["REMOTE_URL"], "https://github.com/" + name + ".git")
 
 
 class StoreTest(unittest.TestCase):
@@ -155,14 +164,14 @@ class StoreTest(unittest.TestCase):
             return store.subprocess.CompletedProcess(args, 0, stderr=b"")
         with mock.patch.object(store.subprocess, "run", side_effect=run):
             self.assertEqual(store.GitHub().tip(), "b" * 40)
-        endpoint = ["gh", "api", "repos/jwmcglynn/donner/git/ref/heads/docs-snapshots"]
+        endpoint = ["gh", "api", "repos/jwmcglynn/donner-svg/git/ref/heads/docs-snapshots"]
         self.assertEqual(calls, [endpoint, ["gh", "api", "rate_limit"], endpoint])
 
     def test_actual_subprocess_timeout_becomes_an_unknown_outcome(self):
         import subprocess
         with mock.patch.object(store.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 180)), \
              self.assertRaisesRegex(ValueError, "outcome is unknown"):
-            store.GitHub().call("repos/jwmcglynn/donner/pages/deployments", "POST", {"artifact_id": 1})
+            store.GitHub().call("repos/jwmcglynn/donner-svg/pages/deployments", "POST", {"artifact_id": 1})
 
     def test_api_error_reports_status_and_safe_details_without_tokens_or_commands(self):
         import json
@@ -176,9 +185,9 @@ class StoreTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GH_TOKEN": token}), \
              mock.patch.object(store.subprocess, "run", side_effect=run), \
              self.assertRaises(ValueError) as raised:
-            store.GitHub().call("repos/jwmcglynn/donner/git/trees", "POST", {"secret": "private input"})
+            store.GitHub().call("repos/jwmcglynn/donner-svg/git/trees", "POST", {"secret": "private input"})
         detail = str(raised.exception)
-        self.assertIn("POST repos/jwmcglynn/donner/git/trees", detail)
+        self.assertIn("POST repos/jwmcglynn/donner-svg/git/trees", detail)
         self.assertIn("HTTP 422", detail)
         self.assertIn("base_tree", detail)
         self.assertNotIn(token, detail)
@@ -199,7 +208,7 @@ class StoreTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GH_TOKEN": token}), \
              mock.patch.object(store.subprocess, "run", return_value=result), \
              self.assertRaises(ValueError) as raised:
-            store.GitHub().call("repos/jwmcglynn/donner/git/trees", "POST")
+            store.GitHub().call("repos/jwmcglynn/donner-svg/git/trees", "POST")
         detail = str(raised.exception)
         self.assertIn("TLS handshake failed", detail)
         self.assertNotIn(token, detail)
@@ -256,7 +265,8 @@ class StoreTest(unittest.TestCase):
 
     def test_automatic_environment_has_its_own_exact_main_only_protection(self):
         import os
-        context = {"GITHUB_REPOSITORY": "jwmcglynn/donner", "GITHUB_REF": "refs/heads/main",
+        context = {"GITHUB_REPOSITORY": "jwmcglynn/donner",
+                   "GITHUB_REPOSITORY_ID": "161747980", "GITHUB_REF": "refs/heads/main",
                    "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_SHA": "a" * 40,
                    "GITHUB_WORKFLOW_REF": "jwmcglynn/donner/.github/workflows/deploy_docs.yaml@refs/heads/main"}
         rules = [{"type": "deletion"}, {"type": "non_fast_forward"}]

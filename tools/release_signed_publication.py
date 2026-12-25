@@ -24,6 +24,7 @@ from tools import release_artifact_publisher
 from tools import release_candidate
 from tools import release_macos_editor as native
 from tools import release_macos_signing as signing
+from tools import repository_identity
 
 REPOSITORY = signing.REPOSITORY
 SIGNING_WORKFLOW = ".github/workflows/sign_macos_release.yml"
@@ -69,10 +70,8 @@ def github(path: str, *, method: str = "GET", body: dict | None = None, pages: b
 
 
 def attest(path: Path, workflow: str, commit: str, ref: str) -> None:
-    subprocess.run(["gh", "attestation", "verify", str(path), "--repo", REPOSITORY,
-                    "--signer-workflow", f"{REPOSITORY}/.github/workflows/{workflow}",
-                    "--source-digest", commit, "--source-ref", ref, "--deny-self-hosted-runners"],
-                   check=True, stdout=subprocess.DEVNULL)
+    repository_identity.verify_attestation(path, workflow=".github/workflows/" + workflow,
+                                           commit=commit, ref=ref)
 
 
 def release_tool(root: Path, module: str, *args: str) -> None:

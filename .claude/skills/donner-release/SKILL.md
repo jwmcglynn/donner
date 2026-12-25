@@ -146,8 +146,8 @@ attempt. Do not create another release tag to retry a registry-only error. Usefu
 
 ```sh
 gh pr list --repo bazelbuild/bazel-central-registry --search "donner in:title" --state all
-gh run list --repo jwmcglynn/donner --workflow=publish_bcr.yml
-gh run view <run-id> --repo jwmcglynn/donner --log-failed
+gh run list --repo jwmcglynn/donner-svg --workflow=publish_bcr.yml
+gh run view <run-id> --repo jwmcglynn/donner-svg --log-failed
 ```
 
 ### How the pipeline works

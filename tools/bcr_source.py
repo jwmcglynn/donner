@@ -17,6 +17,8 @@ import subprocess
 import tarfile
 import tempfile
 
+from tools import repository_identity
+
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -78,7 +80,8 @@ def module_values(contents: str) -> dict[str, object]:
 def source_url(version: str) -> str:
     if not VERSION.fullmatch(version):
         raise ValueError("invalid module version")
-    return f"https://github.com/jwmcglynn/donner/releases/download/v{version}/donner-{version}.tar.gz"
+    release = f"https://github.com/{repository_identity.NAME}/releases/download/v{version}"
+    return f"{release}/donner-{version}.tar.gz"
 
 
 def digest(path: Path) -> str:

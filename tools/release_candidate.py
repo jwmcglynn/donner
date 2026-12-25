@@ -19,9 +19,10 @@ import zipfile
 import zlib
 
 from tools import bcr_source, pages_artifact, release_cli, release_macos_editor
+from tools import repository_identity
 
 
-REPOSITORY = "jwmcglynn/donner"
+REPOSITORY = repository_identity.current_name()
 # Schema 2 added the `docs-provenance` role and the editor and docs generated lockfile digests.
 # Schema 3 added the admission-validated registry entry; schema 4 requires the native editor ZIP.
 SCHEMA = 4
@@ -213,7 +214,7 @@ def _github_json(*args: str) -> dict:
 def _verify_run(run: dict, run_id: int, attempt: int, commit: str, workflow: str) -> None:
     paths = pages_artifact.SOURCE_WORKFLOWS if workflow == ARTIFACT_WORKFLOWS["docs"] else (workflow,)
     if (run.get("id") != run_id or run.get("run_attempt") != attempt or
-            run.get("repository", {}).get("full_name") != REPOSITORY or
+            not repository_identity.is_donner(run.get("repository")) or
             run.get("path") not in paths or run.get("head_sha") != commit or
             run.get("head_branch") != "main" or
             run.get("event") not in ("push", "workflow_dispatch", "schedule") or
@@ -1065,9 +1066,10 @@ def _collect_review(kind: str, comment_id: int, path: Path, github_json) -> str:
     """Retain a review report posted by the repository owner as a comment on one of its issues."""
     comment = github_json(f"repos/{REPOSITORY}/issues/comments/{comment_id}")
     issue = comment.get("issue_url") if isinstance(comment, dict) else None
+    names = "|".join(repository_identity.NAMES)
     if (not isinstance(comment, dict) or comment.get("id") != comment_id or
             not isinstance(issue, str) or
-            not re.fullmatch(rf"https://api\.github\.com/repos/{REPOSITORY}/issues/[1-9][0-9]*",
+            not re.fullmatch(rf"https://api\.github\.com/repos/({names})/issues/[1-9][0-9]*",
                              issue) or
             comment.get("author_association") != "OWNER" or
             not isinstance(comment.get("body"), str)):
@@ -1262,7 +1264,7 @@ def _assembly_record_id(run_id: int, attempt: int, github_json) -> tuple[int, st
     run = github_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
     if (not isinstance(run, dict) or run.get("id") != run_id or
             run.get("run_attempt") != attempt or
-            run.get("repository", {}).get("full_name") != REPOSITORY or
+            not repository_identity.is_donner(run.get("repository")) or
             run.get("path") != ASSEMBLY_WORKFLOW or run.get("event") != "workflow_dispatch" or
             run.get("head_branch") != "main" or run.get("status") != "completed" or
             run.get("conclusion") != "success"):

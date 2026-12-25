@@ -1772,14 +1772,14 @@ def _release_asset_paths(assets):
 
 
 def _release_shape_violations(release):
-    signer = "--signer-workflow jwmcglynn/donner/.github/workflows/"
+    signer = "--workflow .github/workflows/"
     return _failed([
         (_triggers(release) == {"release"} and "types: [published]" in release,
          "release runs on an event other than a published release"),
         (not _build_steps(release), "release builds: %s" % _build_steps(release)),
-        (release.count("gh attestation verify") == 2 and
+        (release.count("-m tools.repository_identity verify-attestation") == 2 and
          release.count(signer + "release_candidate.yml") == 1 and
-         release.count('--source-digest "$GITHUB_SHA" --source-ref refs/heads/main') == 1 and
+         release.count('--commit "$GITHUB_SHA" --ref refs/heads/main') == 2 and
          release.count(signer + "bcr_preflight.yml") == 1,
          "release does not verify the record and preflight attestations"),
         (not any("${{" in body for body in _run_bodies(release)),
@@ -1942,7 +1942,7 @@ def _candidate_retention_violations(assemble):
 
 def _candidate_job_violations(jobs):
     assemble, attest = jobs["assemble"], jobs["attest-record"]
-    guard = "    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/main'\n"
+    guard = "    if: github.repository_id == '161747980' && github.ref == 'refs/heads/main'\n"
     check = attest.find("sha256sum --check --strict candidate.json.sha256")
     signer = attest.find("uses: actions/attest@")
     return _failed([
@@ -2701,7 +2701,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "no record attestation": (path, release.replace(
                 "release_candidate.yml", "bcr_preflight.yml", 1), "attestations"),
             "unpinned record ref": (path, release.replace(
-                " --source-ref refs/heads/main", "", 1), "attestations"),
+                " --ref refs/heads/main", "", 1), "attestations"),
             "upload before verification": (path, release.replace(
                 "      - name: Verify preflight build attestations\n",
                 "      - name: Check preflight build attestations\n", 1), "before its final upload"),

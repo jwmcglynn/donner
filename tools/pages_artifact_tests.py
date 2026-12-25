@@ -39,8 +39,8 @@ class PagesArtifactTest(unittest.TestCase):
                 "id": 123,
                 "head_branch": "main",
                 "head_sha": "a" * 40,
-                "repository_id": 321,
-                "head_repository_id": 321,
+                "repository_id": 161747980,
+                "head_repository_id": 161747980,
             },
         }
         self.run = {
@@ -52,7 +52,7 @@ class PagesArtifactTest(unittest.TestCase):
             "head_sha": "a" * 40,
             "status": "completed",
             "conclusion": "success",
-            "repository": {"id": 321, "full_name": "jwmcglynn/donner"},
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner"},
         }
 
     def _write_archive(self, name: str, contents: bytes, *, symlink: bool = False,
@@ -87,6 +87,16 @@ class PagesArtifactTest(unittest.TestCase):
         self.run["path"] = ".github/workflows/unreviewed_docs.yaml"
         with self.assertRaisesRegex(ValueError, "successful main"):
             pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
+
+    def test_source_repository_is_known_by_its_id_under_either_name(self) -> None:
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            self.run["repository"] = {"id": 161747980, "full_name": name}
+            pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
+            for repository in ({"id": 1, "full_name": name}, {"full_name": name}, None):
+                self.run["repository"] = repository
+                with self.subTest(repository=repository), \
+                     self.assertRaisesRegex(ValueError, "another repository"):
+                    pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
 
     def test_rejects_wrong_run_attempt_or_branch(self) -> None:
         self.run["run_attempt"] = 2

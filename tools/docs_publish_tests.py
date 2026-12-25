@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import tempfile
 import unittest
@@ -28,6 +29,42 @@ class DocsPublishTest(unittest.TestCase):
             "GITHUB_SHA": "b" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"})
         execution.start()
         self.addCleanup(execution.stop)
+
+    def test_the_site_address_follows_the_repository_name(self):
+        for name in ("donner", "donner-svg"):
+            with self.subTest(name=name), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/" + name):
+                fresh = runpy.run_path(publish.__file__)
+                self.assertEqual(fresh["SITE_URL"], "https://jwmcglynn.github.io/" + name + "/")
+
+    def test_another_repository_with_our_name_is_refused_everywhere(self):
+        other = {"id": 1, "full_name": "jwmcglynn/donner-svg"}
+        ours = {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}
+        manual = {"id": 123, "run_attempt": 1, "path": publish.WORKFLOW,
+                  "event": "workflow_dispatch", "head_branch": "main", "head_sha": "a" * 40,
+                  "status": "completed", "conclusion": "success", "repository": other}
+        automatic = {**manual, "event": "workflow_run"}
+        source = {"source_commit": "a" * 40, "run_id": 123, "attempt": 1}
+        record = {"run_id": 123, "attempt": 1, "workflow_commit": "a" * 40}
+
+        def refused(run, reason, call):
+            with mock.patch.object(publish, "github_json", return_value=run), \
+                 self.assertRaisesRegex(ValueError, reason):
+                call()
+
+        refused(manual, "not a successful trusted-main manual attempt",
+                lambda: publish.fetch_composition("123/1", "b" * 64, self.root))
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
+            refused(automatic, "not a completed trusted automatic run",
+                    lambda: publish._pending_origins(record))
+        with mock.patch.object(publish.pages_artifact, "verify_source_run"):
+            refused({**automatic, "repository": ours, "head_repository": other},
+                    "retained automatic source repository differs",
+                    lambda: publish._verify_retained_auto_source(source))
+        for repository, trusted in ((ours, True), (other, False)):
+            self.assertIs(publish._trusted_auto_run_attempt(
+                {**automatic, "repository": repository}, 123, 1, "a" * 40,
+                require_in_progress=False), trusted)
 
     def test_attestation_failures_keep_bounded_redacted_diagnostics(self):
         tokens = {"GH_TOKEN": "example-gh-secret", "GITHUB_TOKEN": "example-github-secret",
@@ -58,6 +95,15 @@ class DocsPublishTest(unittest.TestCase):
                 self.assertLess(len(message), 5000)
                 for token in tokens.values():
                     self.assertNotIn(token, message)
+
+    def test_different_failures_for_the_two_names_are_both_reported(self):
+        errors = [publish.subprocess.CalledProcessError(7, ["gh"], stderr=reason + b"x" * 6000)
+                  for reason in (b"first reason ", b"second reason ")]
+        with mock.patch.object(publish.subprocess, "run", side_effect=errors), \
+             self.assertRaisesRegex(ValueError, "first reason .*second reason ") as caught:
+            publish.attestation(self.root / "subject", publish.WORKFLOW,
+                                "b" * 40, self.root / "both.json")
+        self.assertLess(len(str(caught.exception)), 5000)
 
     def test_attestation_diagnostic_redacts_overlapping_tokens_longest_first(self):
         tokens = {"GH_TOKEN": "example-token", "GITHUB_TOKEN": "example-token-extended",
@@ -91,10 +137,13 @@ class DocsPublishTest(unittest.TestCase):
                 publish.workflow_request("publish")
 
     def test_context_requires_exact_repository_manual_main(self):
-        good = {"GITHUB_REPOSITORY": "jwmcglynn/donner", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch"}
-        with mock.patch.dict(os.environ, good):
-            publish.workflow_context()
-        for key, value in (("GITHUB_REF", "refs/heads/feature"), ("GITHUB_EVENT_NAME", "push"), ("GITHUB_REPOSITORY", "fork/donner")):
+        good = {"GITHUB_REPOSITORY_ID": "161747980", "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch"}
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            with mock.patch.dict(os.environ, {**good, "GITHUB_REPOSITORY": name}):
+                publish.workflow_context()
+        for key, value in (("GITHUB_REF", "refs/heads/feature"), ("GITHUB_EVENT_NAME", "push"),
+                           ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REPOSITORY_ID", "")):
             with mock.patch.dict(os.environ, {**good, key: value}), self.assertRaisesRegex(ValueError, "trusted-main"):
                 publish.workflow_context()
 
@@ -222,7 +271,7 @@ class DocsPublishTest(unittest.TestCase):
         download.assert_not_called()
 
     def test_manual_composition_cannot_be_a_push_pr_or_failed_run(self):
-        good = {"id": 123, "run_attempt": 1, "repository": {"full_name": "jwmcglynn/donner"},
+        good = {"id": 123, "run_attempt": 1, "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
                 "path": publish.WORKFLOW, "event": "workflow_dispatch", "head_branch": "main",
                 "head_sha": "a" * 40, "status": "completed", "conclusion": "success"}
         for change in ({"event": "push"}, {"event": "pull_request"}, {"head_branch": "feature"}, {"conclusion": "failure"}):
@@ -796,17 +845,17 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(opener.open.call_args.args[0].full_url, "https://example.test/path?audience=pages")
         self.assertEqual(opener.open.call_args.kwargs, {"timeout": 30})
 
-    def automatic_environment(self):
+    def automatic_environment(self, name="jwmcglynn/donner-svg"):
         event = self.root / "event.json"
         event.write_bytes(site.canonical({"workflow_run": {"id": 123, "run_attempt": 1}}))
-        return {"GITHUB_REPOSITORY": "jwmcglynn/donner", "GITHUB_REF": "refs/heads/main",
+        return {"GITHUB_REPOSITORY": name, "GITHUB_REPOSITORY_ID": "161747980", "GITHUB_REF": "refs/heads/main",
                 "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_SHA": "b" * 40,
-                "GITHUB_WORKFLOW_REF": "jwmcglynn/donner/.github/workflows/deploy_docs.yaml@refs/heads/main",
+                "GITHUB_WORKFLOW_REF": name + "/.github/workflows/deploy_docs.yaml@refs/heads/main",
                 "GITHUB_RUN_ID": "456", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_PATH": str(event)}
 
     def test_automatic_source_is_verified_through_github_not_webhook_claims(self):
-        run = {"id": 123, "run_attempt": 1, "repository": {"full_name": "jwmcglynn/donner"},
-               "head_repository": {"full_name": "jwmcglynn/donner"}, "path": publish.WORKFLOW,
+        run = {"id": 123, "run_attempt": 1, "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
+               "head_repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}, "path": publish.WORKFLOW,
                "event": "push", "head_branch": "main", "head_sha": "c" * 40,
                "status": "completed", "conclusion": "success"}
         with mock.patch.dict(os.environ, self.automatic_environment()), \
@@ -815,18 +864,23 @@ class DocsPublishTest(unittest.TestCase):
             self.assertTrue(fetch.call_args.args[0].endswith("/123/attempts/1"))
         for change in ({"event": "pull_request"}, {"event": "workflow_run"},
                        {"head_branch": "feature"}, {"conclusion": "failure"},
-                       {"head_repository": {"full_name": "fork/donner"}}, {"run_attempt": 2}):
+                       {"head_repository": {"id": 1, "full_name": "jwmcglynn/donner-svg"}},
+                       {"head_repository": None}, {"repository": {"id": 1}}, {"run_attempt": 2}):
             with self.subTest(change=change), mock.patch.dict(os.environ, self.automatic_environment()), \
                  mock.patch.object(publish, "github_json", return_value={**run, **change}), \
                  self.assertRaises(ValueError):
                 publish._automatic_trigger()
 
     def test_automatic_context_cannot_select_an_environment_from_another_workflow(self):
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            with mock.patch.dict(os.environ, self.automatic_environment(name)):
+                self.assertEqual(publish.store.deployment_environment(), "github-pages-main")
         good = self.automatic_environment()
-        with mock.patch.dict(os.environ, good):
-            self.assertEqual(publish.store.deployment_environment(), "github-pages-main")
         for key, value in (("GITHUB_WORKFLOW_REF", "fork/donner/evil.yml@refs/heads/main"),
-                           ("GITHUB_REF", "refs/pull/1/merge"), ("GITHUB_REPOSITORY", "fork/donner")):
+                           ("GITHUB_REF", "refs/pull/1/merge"),
+                           # The workflow ref then names another repository name than the context.
+                           ("GITHUB_REPOSITORY", "jwmcglynn/donner"),
+                           ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REPOSITORY_ID", "")):
             with self.subTest(key=key), mock.patch.dict(os.environ, {**good, key: value}), self.assertRaises(ValueError):
                 publish.store.deployment_environment()
 
@@ -1324,7 +1378,7 @@ class DocsPublishTest(unittest.TestCase):
         manifest = {"versions": {"0.8.0": {"identity": source}, "main": {"identity": source}}}
         origin = {"id": 456, "run_attempt": 1, "path": publish.WORKFLOW, "event": "workflow_run",
                   "head_branch": "main", "head_sha": record["workflow_commit"], "status": "completed",
-                  "conclusion": "success", "repository": {"full_name": "jwmcglynn/donner"}}
+                  "conclusion": "success", "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}}
         marker = site.verify_site(work / "site")
         def restore(api, snapshot, target, output):
             path = output / "site/_docs"
@@ -2274,8 +2328,8 @@ class DocsPublishTest(unittest.TestCase):
     def test_retained_source_verification_does_not_depend_on_the_new_trigger(self):
         source = {"source_commit": "a" * 40, "run_id": 123, "attempt": 1}
         run = {"id": 123, "run_attempt": 1, "head_sha": "a" * 40,
-               "repository": {"full_name": "jwmcglynn/donner"},
-               "head_repository": {"full_name": "jwmcglynn/donner"},
+               "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
+               "head_repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
                "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
                "path": ".github/workflows/build_docs.yaml"}
         with mock.patch.object(publish, "github_json", side_effect=[run, {"object": {"sha": "a" * 40}}]), \
@@ -2615,7 +2669,7 @@ class DocsPublishTest(unittest.TestCase):
             "event": "workflow_run",
             "head_branch": "main",
             "head_sha": commit,
-            "repository": {"full_name": "jwmcglynn/donner"},
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
             "status": "in_progress",
         }
         run_attempt_1 = {**run_attempt_2, "run_attempt": 1, "status": "completed"}
@@ -2718,7 +2772,7 @@ class DocsPublishTest(unittest.TestCase):
             "event": "workflow_run",
             "head_branch": "main",
             "head_sha": commit,
-            "repository": {"full_name": "jwmcglynn/donner"},
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
             "status": "in_progress",
         }
 

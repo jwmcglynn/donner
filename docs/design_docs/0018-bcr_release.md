@@ -163,7 +163,7 @@ consumer, CLI build, verification and explain-missing-cli), whose command sequen
    editor ZIP and their four checksums, without compiling or repackaging. The native editor ZIP includes its licenses.
    Candidate records, provenance, generated locks and NOTICE sidecars remain in Actions artifacts.
    The source URL is:
-   `https://github.com/jwmcglynn/donner/releases/download/vX.Y.Z/donner-X.Y.Z.tar.gz`.
+   `https://github.com/jwmcglynn/donner-svg/releases/download/vX.Y.Z/donner-X.Y.Z.tar.gz`.
 3. Require server-reported SHA-256 confirmation for every uploaded asset. An existing identical asset
    is accepted; a conflicting asset stops publication. `//tools:release_artifact_publisher_tests`
    covers successful uploads, lost responses, retries and conflicts.
@@ -371,10 +371,10 @@ rollback window ends 90 days after that build. To reactivate a previous package 
 1. Set `EDITOR_ARTIFACT_ID`, `EDITOR_ZIP_SHA256` (64 hex digits without the `sha256:` prefix),
    `EDITOR_SOURCE_REVISION`, `EDITOR_PRODUCER_RUN_ID` and `EDITOR_PRODUCER_ATTEMPT` from the
    independently reviewed selection in the release tracking issue. Read the artifact metadata
-   with `gh api "repos/jwmcglynn/donner/actions/artifacts/$EDITOR_ARTIFACT_ID"` and confirm its
+   with `gh api "repos/jwmcglynn/donner-svg/actions/artifacts/$EDITOR_ARTIFACT_ID"` and confirm its
    ID, name, `sha256:` digest, unexpired state, and `workflow_run.id`/`workflow_run.head_sha`
    match that selection. Check the producer with
-   `gh api "repos/jwmcglynn/donner/actions/runs/$EDITOR_PRODUCER_RUN_ID/attempts/$EDITOR_PRODUCER_ATTEMPT"`:
+   `gh api "repos/jwmcglynn/donner-svg/actions/runs/$EDITOR_PRODUCER_RUN_ID/attempts/$EDITOR_PRODUCER_ATTEMPT"`:
    it must be the successful `Editor WASM` attempt for the recorded source revision.
 2. Use a token with read access to Actions in `GH_TOKEN` to download the ZIP. HTTPS redirects are
    followed; credentials are not forwarded to a different host. Save, authenticate and extract
@@ -385,7 +385,7 @@ rollback window ends 90 days after that build. To reactivate a previous package 
    curl --fail --location --proto '=https' --proto-redir '=https' \
      --header "Authorization: Bearer $GH_TOKEN" \
      --output editor.zip \
-     "https://api.github.com/repos/jwmcglynn/donner/actions/artifacts/$EDITOR_ARTIFACT_ID/zip"
+     "https://api.github.com/repos/jwmcglynn/donner-svg/actions/artifacts/$EDITOR_ARTIFACT_ID/zip"
    printf '%s  editor.zip\n' "$EDITOR_ZIP_SHA256" | shasum -a 256 -c -
    unzip -q editor.zip -d editor-rollback
    (cd editor-rollback && shasum -a 256 -c SHA256SUMS)
@@ -447,10 +447,10 @@ site or the upstream registry.
 - **Docs.** The read-only selection rehearsal is recorded in the
   [documentation procedure](../release_checklists/docs_artifact_promotion.md). A live promotion
   and rollback changes the public site and needs its own maintainer approval.
-- **Fork.** **Gap:** `tools/bcr_release.py`, `tools/pages_artifact.py` and
-  `tools/release_candidate.py` name `jwmcglynn/donner`, `Release` verifies attestations against
-  it, and `Prepare BCR submission` runs only in that repository. A fork cannot run the
-  publication workflows end to end without changes.
+- **Fork.** **Gap:** `tools/repository_identity.py` names the repository's numeric ID and names,
+  the release tools and `Release` accept only runs and attestations of that ID, and `Prepare BCR
+  submission` runs only in that repository. A fork cannot run the publication workflows end to end
+  without changes.
 
 Record each rehearsal here.
 

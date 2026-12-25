@@ -199,7 +199,7 @@ class SourceFixtureTest(unittest.TestCase):
         self.write(".gitattributes",
                    Path(runfiles.Create().Rlocation("donner/.gitattributes")).read_text())
         self.write(".bcr/source.template.json", json.dumps({
-            "url": "https://github.com/jwmcglynn/donner/releases/download/{TAG}/donner-{VERSION}.tar.gz",
+            "url": "https://github.com/jwmcglynn/donner-svg/releases/download/{TAG}/donner-{VERSION}.tar.gz",
             "strip_prefix": "donner-{VERSION}", "integrity": "",
         }))
         self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner", version="1.0.0")\n')
@@ -309,13 +309,13 @@ class SourceFixtureTest(unittest.TestCase):
 
     def test_template_url_stale_consumer_and_late_override_fail(self):
         self.write(".bcr/source.template.json", json.dumps({
-            "url": "https://github.com/jwmcglynn/donner/archive/{TAG}.tar.gz",
+            "url": "https://github.com/jwmcglynn/donner-svg/archive/{TAG}.tar.gz",
             "strip_prefix": "donner-{VERSION}",
         }))
         with self.assertRaisesRegex(ValueError, "stable release"):
             source.verify_templates("1.0.0")
         self.write(".bcr/source.template.json", json.dumps({
-            "url": "https://github.com/jwmcglynn/donner/releases/download/{TAG}/donner-{VERSION}.tar.gz",
+            "url": "https://github.com/jwmcglynn/donner-svg/releases/download/{TAG}/donner-{VERSION}.tar.gz",
             "strip_prefix": "donner-{VERSION}",
         }))
         self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner", version="0.9.0")')
@@ -370,9 +370,9 @@ class ValidatedEntryTest(unittest.TestCase):
         (self.root / ".bcr").mkdir(parents=True)
         (self.root / "MODULE.bazel").write_text('module(name="donner", version="1.0.0")\n')
         (self.root / ".bcr/presubmit.yml").write_text("tasks: {}\n")
-        self.template = {"homepage": "https://github.com/jwmcglynn/donner",
+        self.template = {"homepage": "https://github.com/jwmcglynn/donner-svg",
                          "maintainers": [{"github": "jwmcglynn"}],
-                         "repository": ["github:jwmcglynn/donner"],
+                         "repository": ["github:jwmcglynn/donner-svg"],
                          "versions": [], "yanked_versions": {}}
         (self.root / ".bcr/metadata.template.json").write_text(json.dumps(self.template))
         self.entry = base / "entry"
@@ -607,9 +607,9 @@ class RegistryCheckoutTest(unittest.TestCase):
 class RegistryVersionOrderTest(unittest.TestCase):
     """BCR presubmit requires `metadata.json` to list versions in ascending Bazel order."""
 
-    TEMPLATE = {"homepage": "https://github.com/jwmcglynn/donner",
+    TEMPLATE = {"homepage": "https://github.com/jwmcglynn/donner-svg",
                 "maintainers": [{"github": "jwmcglynn"}],
-                "repository": ["github:jwmcglynn/donner"],
+                "repository": ["github:jwmcglynn/donner-svg"],
                 "versions": [], "yanked_versions": {}}
 
     def test_derived_metadata_inserts_the_version_in_order(self):

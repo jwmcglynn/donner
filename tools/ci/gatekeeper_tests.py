@@ -191,7 +191,7 @@ class GatekeeperTest(unittest.TestCase):
         output = self.work / "admission-output"
         env = dict(os.environ, **context, **_GIT_ENV, GITHUB_WORKSPACE=str(trusted),
                    GITHUB_OUTPUT=str(output), EVENT_NAME="pull_request", ACTOR="contributor",
-                   TRIGGERING_ACTOR="contributor", REPOSITORY="jwmcglynn/donner",
+                   TRIGGERING_ACTOR="contributor", REPOSITORY_ID="161747980",
                    PATH=f"{self.executables.path}{os.pathsep}{os.environ.get('PATH', '')}")
         self._run_fixture_shell(self._workflow_body("docs_only"), env, self.repo)
         self.assertFalse((self.repo / "INJECTED").exists(), "PR helper executed before trust")
