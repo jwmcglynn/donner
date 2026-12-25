@@ -39,6 +39,7 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/base/encoding:base64",
+        "//donner/base/encoding:url_decode",
         "//donner/base/parser",
         "//donner/css:core",
     ],

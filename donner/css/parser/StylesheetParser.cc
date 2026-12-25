@@ -12,6 +12,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/VectorMap.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/base/parser/DataUrlParser.h"
 #include "donner/css/FontFace.h"
 #include "donner/css/parser/ConditionParser.h"
@@ -209,12 +210,15 @@ void PopulateSelectorRuleSourceRanges(std::string_view str, const QualifiedRule&
  * Try to parse a `url()` function into either a data URL or an external URL.
  *
  * @param url The URL to parse.
- * @return \ref FontFaceSource if the URL is a data URL, otherwise \c std::nullopt.
+ * @return The decoded data or the external URL, or \c std::nullopt if the URL is empty or invalid.
  */
 std::optional<FontFaceSource> TryParseFontFaceSourceFromUrl(std::string_view url) {
   using donner::parser::DataUrlParser;
   using donner::parser::DataUrlParserError;
 
+  // A data URL is only recognized without the white space in front of it.
+  std::string storage;
+  url = StripUrlWhitespace(url, storage);
   if (url.empty()) {
     return std::nullopt;
   }

@@ -24,6 +24,7 @@
 #include "donner/base/RcStringOrRef.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/Color.h"
@@ -1341,9 +1342,9 @@ double LineWidth(const SVGElement& element) {
   return SplineWidth(element.cast<SVGLineElement>());
 }
 
-std::vector<uint8_t> NotoSansBytes() {
+std::vector<uint8_t> AhemBytes() {
   std::ifstream file(
-      Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf"),
+      Runfiles::instance().Rlocation("third_party/web-platform-tests/fonts/Ahem.ttf"),
       std::ios::binary);
   EXPECT_THAT(file.good(), testing::IsTrue());
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -1402,9 +1403,9 @@ TEST_P(SVGConcurrentFontQueryTest, PendingImagesStayPending) {
 }
 
 TEST_P(SVGConcurrentFontQueryTest, PendingFontIsUsedAfterALaterLoad) {
-  // Without font data an ex is half an em. In Noto Sans it is 0.536 em.
+  // Without font data an ex is half an em. In Ahem it is 0.8 em.
   constexpr double kWidthWithoutFont = 50;
-  constexpr double kWidthWithFont = 53.6;
+  constexpr double kWidthWithFont = 80;
 
   auto ownedLoader = std::make_unique<testing::StrictMock<MockResourceLoader>>();
   MockResourceLoader& loader = *ownedLoader;
@@ -1425,12 +1426,45 @@ TEST_P(SVGConcurrentFontQueryTest, PendingFontIsUsedAfterALaterLoad) {
   EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithoutFont, 1e-6));
 
   EXPECT_CALL(loader, fetchExternalResource(testing::Eq("pending.ttf")))
-      .WillOnce(testing::Return(NotoSansBytes()));
+      .WillOnce(testing::Return(AhemBytes()));
   document.setThreadingMode(ThreadingMode::SingleThreaded);
   EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithFont, 1e-6));
 
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   EXPECT_THAT(Width(document), testing::DoubleNear(kWidthWithFont, 1e-6));
+}
+
+TEST_P(SVGConcurrentFontQueryTest, InlineFontIgnoresWhiteSpaceBeforeItsUrl) {
+  const std::string ahem = "data:font/ttf;base64," + EncodeBase64Data(AhemBytes());
+  const auto widthWith = [](const std::string& url, ThreadingMode mode) {
+    SVGDocument document = Parse("<style>@font-face { font-family: Inline; src: url(\"" + url +
+                                     "\") } svg { font-family: Inline }</style>",
+                                 std::make_unique<testing::StrictMock<MockResourceLoader>>());
+    // The simple text backend uses only fonts that are marked as trusted.
+    document.registry().view<components::StylesheetComponent>().each([](auto& sheet) {
+      sheet.stylesheet.editFontFaces([](css::FontFace& face) {
+        for (css::FontFaceSource& source : face.sources) {
+          source.trusted = true;
+        }
+      });
+    });
+    document.setThreadingMode(mode);
+    return Width(document);
+  };
+  for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    SCOPED_TRACE(mode == ThreadingMode::ConcurrentDom ? "concurrent" : "single threaded");
+    {
+      SCOPED_TRACE("Ahem");
+      EXPECT_THAT(widthWith(ahem, mode), testing::DoubleNear(80, 1e-6));
+      EXPECT_THAT(widthWith(" " + ahem, mode), testing::DoubleNear(80, 1e-6));
+    }
+    {
+      SCOPED_TRACE("short URL of an unusable font");
+      const std::string shortUrl = "data:font/ttf;base64,dGVzdA==";
+      EXPECT_THAT(widthWith(" " + shortUrl, mode),
+                  testing::DoubleNear(widthWith(shortUrl, mode), 1e-6));
+    }
+  }
 }
 
 TEST_P(SVGConcurrentFontQueryTest, FirstQueriesOfTwoThreadsAgree) {

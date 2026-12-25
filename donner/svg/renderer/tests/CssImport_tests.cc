@@ -487,6 +487,22 @@ TEST_F(CssImportTest, RelativeImportsInsideDataUrlsAreUnresolvable) {
   EXPECT_THAT(warningReasons(), ElementsAre(HasSubstr("cannot be resolved")));
 }
 
+TEST_F(CssImportTest, DataUrlImportsIgnoreWhiteSpace) {
+  // The comment makes the URL longer than an external URL may be.
+  const std::string data = "%23r%7Bfill:green%7D/*" + std::string(5000, 'x') + "*/";
+  for (const std::string_view prefix : {"data:text/css,", " data:text/css,", "\\9 data:text/css,",
+                                        "\\a data:text/css,", "da\\a ta:text/css,"}) {
+    for (const std::string_view after : {"", " ", "\\9 ", "\\a "}) {
+      SCOPED_TRACE(testing::Message() << "prefix '" << prefix << "', after '" << after << "'");
+      SVGDocument document = parse("<style>@import url('" + std::string(prefix) + data +
+                                       std::string(after) + "');</style>" + std::string(kRect),
+                                   false);
+      prepare(document);
+      EXPECT_THAT(fill(document), Optional(kGreen));
+    }
+  }
+}
+
 TEST_F(CssImportTest, NonCssTargetsAreRejected) {
   respond("image.png", "#r { fill: green; }");
   SVGDocument document = parse(
