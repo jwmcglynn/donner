@@ -174,7 +174,7 @@ def fork_contents(path: str, commit: str) -> bytes:
 
 
 def verify_submission_metadata(head: str, commit: str, version: str) -> None:
-    metadata = json.loads(fork_contents("modules/donner/metadata.json", head))
+    metadata = json.loads(fork_contents(METADATA_FILE, head))
     template = json.loads(subprocess.check_output(
         ["git", "show", f"{commit}:.bcr/metadata.template.json"]))
     check_metadata(metadata, template, version)
@@ -196,7 +196,7 @@ def existing_submission(tag: str, commit: str, receipt: dict) -> str | None:
     head = matches[0]["object"]["sha"]
     if not bcr_source.COMMIT.fullmatch(head):
         raise ValueError("invalid registry submission commit")
-    root = f"modules/donner/{receipt['version']}"
+    root = f"{bcr_source.REGISTRY_MODULE}/{receipt['version']}"
     source = json.loads(fork_contents(f"{root}/source.json", head))
     if source != bcr_source.expected_source_json(receipt["version"], receipt["sha256"]):
         raise ValueError("existing registry branch has different source metadata; inspect it manually")
@@ -231,7 +231,7 @@ def verify_metadata_history(registry: Path, metadata_file: Path, versions: list[
         raise ValueError("generated registry metadata has unexpected initial history")
 
 
-METADATA_FILE = "modules/donner/metadata.json"
+METADATA_FILE = f"{bcr_source.REGISTRY_MODULE}/metadata.json"
 
 
 def submission_metadata(registry: Path, validated: Path, source: Path, version: str) -> bytes:
@@ -284,7 +284,7 @@ def verify_generated_entry(registry: Path, source: Path, version: str, sha256: s
         raise ValueError("generated entry needs an approved stable version and archive SHA-256")
     if proposed_commit is not None and not bcr_source.COMMIT.fullmatch(proposed_commit):
         raise ValueError("generated entry needs a full proposed commit SHA")
-    root = Path("modules/donner")
+    root = Path(bcr_source.REGISTRY_MODULE)
     entry = root / version
     metadata_file = root / "metadata.json"
     required = {Path(path) for path in bcr_source.entry_paths(version)}
@@ -386,7 +386,7 @@ def bundle_entry(registry: Path, source: Path, tag: str, version: str, approved_
     base = _registry_value(registry, "rev-parse", "HEAD")
     _registry_git(registry, "checkout", "-b", branch)
     subprocess.run(["git", "-C", str(registry), *SUBMISSION_COMMIT_CONFIG, "commit",
-                    "-m", f"Publish donner@{version}"], check=True,
+                    "-m", f"Publish {bcr_source.MODULE_NAME}@{version}"], check=True,
                    env={**os.environ, "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
                         "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email})
     commit = _registry_value(registry, "rev-parse", "HEAD")
@@ -531,9 +531,9 @@ def fetch_entry(tag: str, record_sha256: str, source: Path, work: Path) -> Path:
 
 def stage_entry(entry: Path, registry: Path, source: Path, version: str) -> None:
     """Stage the validated entry's files and the derived metadata in a registry checkout."""
-    target_version = registry / "modules/donner" / version
+    target_version = registry / bcr_source.REGISTRY_MODULE / version
     if target_version.exists() or target_version.is_symlink():
-        raise ValueError("the registry already has this donner version")
+        raise ValueError("the registry already has this donner-svg version")
     paths = bcr_source.entry_paths(version)
     metadata = submission_metadata(registry, entry, source, version)
     for path in paths:

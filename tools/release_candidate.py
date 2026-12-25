@@ -310,11 +310,11 @@ def _fixed_role_files(role: str, version: str) -> set[str] | None:
 
 
 def _previous_registry_versions(names: set[str], version: str) -> set[str]:
-    """Files of earlier donner versions that preflight copied from upstream into its registry."""
+    """Files of earlier donner-svg versions that preflight copied from upstream into its registry."""
     previous = set()
     for name in names:
         parts = PurePosixPath(name).parts
-        if (len(parts) >= 5 and parts[:3] == ("registry", "modules", "donner") and
+        if (len(parts) >= 5 and parts[:3] == ("registry", "modules", bcr_source.MODULE_NAME) and
                 parts[3] != version and bcr_source.VERSION.fullmatch(parts[3])):
             previous.add(name)
     return previous

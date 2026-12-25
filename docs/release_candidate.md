@@ -78,11 +78,11 @@ the binary's embedded identity.
 The `bcr-entry` role is `donner-bcr-entry-<attempt>` from the qualifying BCR Preflight attempt:
 the registry entry that `publish-to-bcr` generated from the candidate source and that the upstream
 BCR validator then checked, with its `admission.json` report. Schema 3 added it. Its inventory is
-`admission.json`, `registry/bazel_registry.json`, `registry/modules/donner/metadata.json` and the
-version's `MODULE.bazel`, `presubmit.yml` and `source.json`, plus any earlier `donner` versions
-that preflight copied from the upstream registry. The verifier requires:
+`admission.json`, `registry/bazel_registry.json`, `registry/modules/donner-svg/metadata.json` and the
+version's `MODULE.bazel`, `presubmit.yml` and `source.json`, plus any earlier
+`donner-svg` versions that preflight copied from the upstream registry. The verifier requires:
 
-- an admission report for `donner@X.Y.Z` with upstream exit code 0, or 42 (a BCR maintainer must
+- an admission report for `donner-svg@X.Y.Z` with upstream exit code 0, or 42 (a BCR maintainer must
   review the entry), a full validator revision and no `FAILED` result;
 - a `source.json` that names the stable release URL and the record's source archive digest;
 - `MODULE.bazel` and `presubmit.yml` byte-identical to the candidate's `MODULE.bazel` and

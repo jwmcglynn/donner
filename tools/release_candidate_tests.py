@@ -83,17 +83,17 @@ class ZipValidationTest(unittest.TestCase):
         required = candidate._fixed_role_files("bcr-entry", "0.8.0")
         self.assertEqual(required, {
             "admission.json", "registry/bazel_registry.json",
-            "registry/modules/donner/metadata.json",
-            "registry/modules/donner/0.8.0/MODULE.bazel",
-            "registry/modules/donner/0.8.0/presubmit.yml",
-            "registry/modules/donner/0.8.0/source.json"})
-        previous = {"registry/modules/donner/0.7.0/MODULE.bazel",
-                    "registry/modules/donner/0.7.0/source.json"}
+            "registry/modules/donner-svg/metadata.json",
+            "registry/modules/donner-svg/0.8.0/MODULE.bazel",
+            "registry/modules/donner-svg/0.8.0/presubmit.yml",
+            "registry/modules/donner-svg/0.8.0/source.json"})
+        previous = {"registry/modules/donner-svg/0.7.0/MODULE.bazel",
+                    "registry/modules/donner-svg/0.7.0/source.json"}
         candidate._verify_role_files("bcr-entry", required | previous, "0.8.0")
-        for name in ("registry/modules/donner/0.8.0/patches/fix.patch",
+        for name in ("registry/modules/donner-svg/0.8.0/patches/fix.patch",
                      "registry/modules/other/1.0.0/MODULE.bazel",
-                     "registry/modules/donner/notes.txt",
-                     "registry/modules/donner/latest/MODULE.bazel", "extra.json"):
+                     "registry/modules/donner-svg/notes.txt",
+                     "registry/modules/donner-svg/latest/MODULE.bazel", "extra.json"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "publishable role"):
                 candidate._verify_role_files("bcr-entry", required | {name}, "0.8.0")
         with self.assertRaisesRegex(ValueError, "publishable role"):
@@ -529,7 +529,7 @@ class SourceAndEditorTest(unittest.TestCase):
     def test_source_metadata_binds_a_clean_commit_and_tree(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
+            'module(name="donner-svg", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
                        check=True)
@@ -551,7 +551,7 @@ class SourceAndEditorTest(unittest.TestCase):
     def test_source_metadata_defaults_omitted_compatibility_level_to_zero(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner", version="0.8.0")\n', encoding="utf-8")
+            'module(name="donner-svg", version="0.8.0")\n', encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
                        check=True)
@@ -602,7 +602,7 @@ class SourceAndEditorTest(unittest.TestCase):
         for version in ("0.8.0-pre", "0.8.0-rc.1", "1.0.0-alpha"):
             with self.subTest(version=version):
                 (self.root / "MODULE.bazel").write_text(
-                    f'module(name="donner", version="{version}", compatibility_level=1)\n',
+                    f'module(name="donner-svg", version="{version}", compatibility_level=1)\n',
                     encoding="utf-8")
                 subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel",
                                 ".bazelversion"], check=True)
@@ -641,7 +641,7 @@ class SourceAndEditorTest(unittest.TestCase):
         self.editor_commit = self._commit_dialog_source()
         module_lock = b'{"registryFileHashes": {"https://bcr.bazel.build/x": "0"}}\n'
         (directory / "MODULE.bazel.lock").write_bytes(module_lock)
-        (self.root / "MODULE.bazel").write_text('module(name="donner", version="0.8.0", compatibility_level=0)\n')
+        (self.root / "MODULE.bazel").write_text('module(name="donner-svg", version="0.8.0", compatibility_level=0)\n')
         wasm = b"\0asm\1\0\0\0" + b"0.8.0\n" + self.editor_commit.encode() + b"\n"
         files = {"site/index.html": b"site", "site/editor.wasm": wasm,
                  "site/catalog-fonts.json": b"{}", "deploy/index.html": b"deploy",
@@ -959,7 +959,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         self.root = self.base / "source"
         self.root.mkdir()
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
+            'module(name="donner-svg", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],

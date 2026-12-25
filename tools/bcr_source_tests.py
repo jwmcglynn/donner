@@ -20,7 +20,11 @@ from tools import bcr_source as source
 class RootModuleTest(unittest.TestCase):
     def test_first_bcr_version_omits_the_explicit_default_compatibility_level(self):
         module = Path(runfiles.Create().Rlocation("donner/MODULE.bazel"))
-        self.assertNotIn("compatibility_level", source.module_values(module.read_text()))
+        values = source.module_values(module.read_text())
+        self.assertNotIn("compatibility_level", values)
+        # publish-to-bcr takes the first `name = ` in the declaration, also from `repo_name`.
+        self.assertEqual(list(values)[0], "name")
+        self.assertEqual((values["name"], values["repo_name"]), (source.MODULE_NAME, "donner"))
 
 
 def excluded_paths(attributes):
@@ -166,10 +170,15 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.assertIn("examples/bazel_consumer/MODULE.bazel", members)
 
     def test_module_identity_and_version_are_literal_and_safe(self):
-        self.assertEqual(source.module_values('module(name="donner", version="0.8.0-pre")')["version"],
+        self.assertEqual(source.module_values('module(name="donner-svg", version="0.8.0-pre")')["version"],
                          "0.8.0-pre")
-        for value in ['module(name="other", version="1.0.0")',
-                      'module(name="donner", version="../../bad")', 'x = 1']:
+        for version in ("0.7.0", "0.8.0-pre", "0.8.0"):
+            old = f'module(name="donner", version="{version}")'
+            self.assertEqual(source.module_values(old)["version"], version)
+        for value in ['module(name="other", version="0.8.0")', 'module(version="0.8.0")',
+                      'module(name="donner", version="0.8.1-pre")',
+                      'module(name="donner", version="0.8.1")',
+                      'module(name="donner-svg", version="../../bad")', 'x = 1']:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 source.module_values(value)
 
@@ -193,7 +202,7 @@ class SourceFixtureTest(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
-        self.write("MODULE.bazel", 'module(name="donner", version="1.0.0")\n')
+        self.write("MODULE.bazel", 'module(name="donner-svg", version="1.0.0")\n')
         self.write("LICENSE", "fixture license\n")
         self.write("NOTICE", "fixture notice\n")
         self.write(".gitattributes",
@@ -202,7 +211,7 @@ class SourceFixtureTest(unittest.TestCase):
             "url": "https://github.com/jwmcglynn/donner-svg/releases/download/{TAG}/donner-{VERSION}.tar.gz",
             "strip_prefix": "donner-{VERSION}", "integrity": "",
         }))
-        self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner", version="1.0.0")\n')
+        self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner-svg", version="1.0.0")\n')
         for name in ["BUILD.bazel", "main.cc", ".bazelrc"]:
             self.write(f"examples/bazel_consumer/{name}", "fixture\n")
         self.git("add", "--", "MODULE.bazel", "LICENSE", "NOTICE", ".gitattributes",
@@ -218,6 +227,13 @@ class SourceFixtureTest(unittest.TestCase):
         path = self.repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value)
+
+    def test_a_new_archive_needs_the_new_module_name(self):
+        self.write("MODULE.bazel", 'module(name="donner", version="0.8.0")\n')
+        self.git("add", "--", "MODULE.bazel")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "old name")
+        with self.assertRaisesRegex(ValueError, "must declare the module donner-svg"):
+            source.create_archive(self.artifacts)
 
     def test_archive_round_trip_and_retry_qualification_preserve_bytes(self):
         receipt = source.create_archive(self.artifacts)
@@ -318,42 +334,45 @@ class SourceFixtureTest(unittest.TestCase):
             "url": "https://github.com/jwmcglynn/donner-svg/releases/download/{TAG}/donner-{VERSION}.tar.gz",
             "strip_prefix": "donner-{VERSION}",
         }))
-        self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner", version="0.9.0")')
+        self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner-svg", version="0.9.0")')
         with self.assertRaisesRegex(ValueError, "version does not match"):
+            source.verify_templates("1.0.0")
+        self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner", version="1.0.0")')
+        with self.assertRaisesRegex(ValueError, "must declare the donner-svg version"):
             source.verify_templates("1.0.0")
         for override in ["local_path_override", "git_override", "archive_override", "single_version_override"]:
             self.write("examples/bazel_consumer/MODULE.bazel",
-                       f'bazel_dep(name="donner", version="1.0.0")\n{override}(module_name="donner")')
+                       f'bazel_dep(name="donner-svg", version="1.0.0")\n{override}(module_name="donner-svg")')
             with self.subTest(override=override), self.assertRaisesRegex(ValueError, "must not override"):
                 source.verify_templates("1.0.0")
 
     def test_registry_regeneration_preserves_other_versions_and_upstream(self):
         upstream = self.base / "upstream"
         (upstream / "modules/rules_cc").mkdir(parents=True)
-        (upstream / "modules/donner/0.9.0").mkdir(parents=True)
-        (upstream / "modules/donner/1.0.0").mkdir()
+        (upstream / "modules/donner-svg/0.9.0").mkdir(parents=True)
+        (upstream / "modules/donner-svg/1.0.0").mkdir()
         (upstream / "bazel_registry.json").write_text("{}")
         metadata = {"versions": ["0.9.0", "1.0.0"], "yanked_versions": {"0.9.0": "old", "1.0.0": "candidate"}}
         original = json.dumps(metadata)
-        (upstream / "modules/donner/metadata.json").write_text(original)
+        (upstream / "modules/donner-svg/metadata.json").write_text(original)
         output = self.base / "registry"
         source.prepare_registry(upstream, output, "1.0.0")
-        result = json.loads((output / "modules/donner/metadata.json").read_text())
+        result = json.loads((output / "modules/donner-svg/metadata.json").read_text())
         self.assertEqual(result, {"versions": ["0.9.0"], "yanked_versions": {"0.9.0": "old"}})
-        self.assertFalse((output / "modules/donner/1.0.0").exists())
+        self.assertFalse((output / "modules/donner-svg/1.0.0").exists())
         self.assertTrue((output / "modules/rules_cc").is_dir())
-        self.assertEqual((upstream / "modules/donner/metadata.json").read_text(), original)
+        self.assertEqual((upstream / "modules/donner-svg/metadata.json").read_text(), original)
 
     def test_consumer_uses_archive_and_disposable_registry(self):
         receipt = source.create_archive(self.artifacts)
         registry = self.base / "registry"
-        entry = registry / "modules/donner/1.0.0"
+        entry = registry / "modules/donner-svg/1.0.0"
         entry.mkdir(parents=True)
         original = {"url": source.source_url("1.0.0"), "integrity": "unchanged"}
         (entry / "source.json").write_text(json.dumps(original))
         output = self.base / "consumer-test"
         source.prepare_consumer(self.artifacts, registry, output, self.commit)
-        rewritten = json.loads((output / "registry/modules/donner/1.0.0/source.json").read_text())
+        rewritten = json.loads((output / "registry/modules/donner-svg/1.0.0/source.json").read_text())
         self.assertEqual(rewritten["url"], (self.artifacts / receipt["archive"]).resolve().as_uri())
         self.assertEqual((output / "consumer/main.cc").read_text(), "fixture\n")
         self.assertEqual(json.loads((entry / "source.json").read_text()), original)
@@ -368,7 +387,7 @@ class ValidatedEntryTest(unittest.TestCase):
         base = Path(self.temp.name)
         self.root = base / "source"
         (self.root / ".bcr").mkdir(parents=True)
-        (self.root / "MODULE.bazel").write_text('module(name="donner", version="1.0.0")\n')
+        (self.root / "MODULE.bazel").write_text('module(name="donner-svg", version="1.0.0")\n')
         (self.root / ".bcr/presubmit.yml").write_text("tasks: {}\n")
         self.template = {"homepage": "https://github.com/jwmcglynn/donner-svg",
                          "maintainers": [{"github": "jwmcglynn"}],
@@ -385,7 +404,7 @@ class ValidatedEntryTest(unittest.TestCase):
                                           indent=4))
         self.metadata = metadata
         self.write_metadata(dict(self.template, versions=["0.9.0", "1.0.0"]))
-        self.report = {"validator_revision": "f" * 40, "module": "donner@1.0.0",
+        self.report = {"validator_revision": "f" * 40, "module": "donner-svg@1.0.0",
                        "upstream_exit_code": 42,
                        "results": [{"result": "GOOD", "message": "ok"},
                                    {"result": "NEED_BCR_MAINTAINER_REVIEW", "message": "new"}]}
@@ -402,8 +421,8 @@ class ValidatedEntryTest(unittest.TestCase):
 
     def test_retained_preflight_entry_is_accepted(self):
         self.assertEqual([path.as_posix() for path in source.entry_paths("1.0.0")], [
-            "modules/donner/1.0.0/MODULE.bazel", "modules/donner/1.0.0/presubmit.yml",
-            "modules/donner/1.0.0/source.json", "modules/donner/metadata.json"])
+            "modules/donner-svg/1.0.0/MODULE.bazel", "modules/donner-svg/1.0.0/presubmit.yml",
+            "modules/donner-svg/1.0.0/source.json", "modules/donner-svg/metadata.json"])
         self.verify()
         self.write_report(dict(self.report, upstream_exit_code=0))
         self.verify()
@@ -412,7 +431,7 @@ class ValidatedEntryTest(unittest.TestCase):
         cases = {
             "failed": {"upstream_exit_code": 1},
             "boolean code": {"upstream_exit_code": False},
-            "other version": {"module": "donner@0.9.0"},
+            "other version": {"module": "donner-svg@0.9.0"},
             "other module": {"module": "other@1.0.0"},
             "short revision": {"validator_revision": "f" * 12},
             "no results": {"results": []},
@@ -431,7 +450,7 @@ class ValidatedEntryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approved source archive"):
             self.verify("d" * 64)
         module = self.entry / "registry" / source.entry_paths("1.0.0")[0]
-        module.write_text("module(name='donner')\n")
+        module.write_text("module(name='donner-svg')\n")
         with self.assertRaisesRegex(ValueError, "approved module files"):
             self.verify()
         module.unlink()
@@ -478,8 +497,8 @@ def upstream_review(registry):
 class RegistryCheckoutTest(unittest.TestCase):
     """The disposable registry presents the candidate entry as a submission's proposed change."""
 
-    ENTRY = ["modules/donner/1.0.0/MODULE.bazel", "modules/donner/1.0.0/presubmit.yml",
-             "modules/donner/1.0.0/source.json", "modules/donner/metadata.json"]
+    ENTRY = ["modules/donner-svg/1.0.0/MODULE.bazel", "modules/donner-svg/1.0.0/presubmit.yml",
+             "modules/donner-svg/1.0.0/source.json", "modules/donner-svg/metadata.json"]
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -491,10 +510,10 @@ class RegistryCheckoutTest(unittest.TestCase):
         self.addCleanup(env.stop)
         self.upstream = self.base / "upstream"
         (self.upstream / "modules/rules_cc").mkdir(parents=True)
-        (self.upstream / "modules/donner/0.9.0").mkdir(parents=True)
-        (self.upstream / "modules/donner/0.9.0/MODULE.bazel").write_text(
-            'module(name="donner", version="0.9.0")\n')
-        (self.upstream / "modules/donner/metadata.json").write_text(
+        (self.upstream / "modules/donner-svg/0.9.0").mkdir(parents=True)
+        (self.upstream / "modules/donner-svg/0.9.0/MODULE.bazel").write_text(
+            'module(name="donner-svg", version="0.9.0")\n')
+        (self.upstream / "modules/donner-svg/metadata.json").write_text(
             json.dumps({"versions": ["0.9.0"], "yanked_versions": {}}))
         (self.upstream / "bazel_registry.json").write_text("{}")
 
@@ -503,13 +522,13 @@ class RegistryCheckoutTest(unittest.TestCase):
         source.prepare_registry(self.upstream, registry, "1.0.0")
         return registry
 
-    def write_entry(self, registry, module=b'module(name="donner", version="1.0.0")\n'):
-        entry = registry / "modules/donner/1.0.0"
+    def write_entry(self, registry, module=b'module(name="donner-svg", version="1.0.0")\n'):
+        entry = registry / "modules/donner-svg/1.0.0"
         entry.mkdir()
         (entry / "MODULE.bazel").write_bytes(module)
         (entry / "presubmit.yml").write_text("tasks: {}\n")
         (entry / "source.json").write_text(json.dumps(source.expected_source_json("1.0.0", "c" * 64)))
-        (registry / "modules/donner/metadata.json").write_text(
+        (registry / "modules/donner-svg/metadata.json").write_text(
             json.dumps({"versions": ["0.9.0", "1.0.0"], "yanked_versions": {}}))
 
     def git(self, registry, *args):
@@ -520,8 +539,8 @@ class RegistryCheckoutTest(unittest.TestCase):
         self.assertEqual(upstream_review(registry), [],
                          "the upstream check must find a base ref with no change on top yet")
         self.assertEqual(self.git(registry, "ls-tree", "-r", "--name-only", "refs/heads/main"),
-                         "\n".join(["bazel_registry.json", "modules/donner/0.9.0/MODULE.bazel",
-                                    "modules/donner/metadata.json"]))
+                         "\n".join(["bazel_registry.json", "modules/donner-svg/0.9.0/MODULE.bazel",
+                                    "modules/donner-svg/metadata.json"]))
         self.assertEqual(self.git(registry, "symbolic-ref", "--short", "HEAD"), "donner-1.0.0")
         self.assertEqual(self.git(registry, "status", "--porcelain", "--untracked-files=all"), "")
 
@@ -538,7 +557,7 @@ class RegistryCheckoutTest(unittest.TestCase):
         registry = self.registry()
         self.write_entry(registry, module=b"module(\0)\n")
         source.propose_entry(registry, "1.0.0")
-        self.assertIn(("modules/donner/1.0.0/MODULE.bazel", True), upstream_review(registry))
+        self.assertIn(("modules/donner-svg/1.0.0/MODULE.bazel", True), upstream_review(registry))
 
     def test_global_ignore_and_attribute_rules_do_not_change_what_is_committed(self):
         config = self.base / "global"
@@ -555,24 +574,24 @@ class RegistryCheckoutTest(unittest.TestCase):
                                           "XDG_CONFIG_HOME": str(config)}):
             registry = self.registry()
             self.write_entry(registry)
-            presubmit = registry / "modules/donner/1.0.0/presubmit.yml"
+            presubmit = registry / "modules/donner-svg/1.0.0/presubmit.yml"
             presubmit.write_bytes(b"tasks: {}\r\n")
             source.propose_entry(registry, "1.0.0")
         self.assertEqual(upstream_review(registry), [(path, False) for path in self.ENTRY])
         self.assertEqual(self.git(registry, "ls-tree", "-r", "--name-only", "refs/heads/main"),
-                         "\n".join(["bazel_registry.json", "modules/donner/0.9.0/MODULE.bazel",
-                                     "modules/donner/metadata.json"]))
+                         "\n".join(["bazel_registry.json", "modules/donner-svg/0.9.0/MODULE.bazel",
+                                     "modules/donner-svg/metadata.json"]))
         committed = subprocess.check_output(
-            ["git", "-C", str(registry), "show", "HEAD:modules/donner/1.0.0/presubmit.yml"])
+            ["git", "-C", str(registry), "show", "HEAD:modules/donner-svg/1.0.0/presubmit.yml"])
         self.assertEqual(committed, b"tasks: {}\r\n")
 
     def test_entry_with_other_changes_or_on_another_commit_is_refused(self):
         def extra_file(registry):
-            (registry / "modules/donner/1.0.0/patches").mkdir()
-            (registry / "modules/donner/1.0.0/patches/a.patch").write_text("x")
+            (registry / "modules/donner-svg/1.0.0/patches").mkdir()
+            (registry / "modules/donner-svg/1.0.0/patches/a.patch").write_text("x")
 
         def missing_file(registry):
-            (registry / "modules/donner/1.0.0/presubmit.yml").unlink()
+            (registry / "modules/donner-svg/1.0.0/presubmit.yml").unlink()
 
         def changed_base_file(registry):
             (registry / "bazel_registry.json").write_text('{"mirrors": []}')
@@ -587,7 +606,7 @@ class RegistryCheckoutTest(unittest.TestCase):
         # (change, expected error, commits the change itself leaves on the candidate branch)
         cases = {
             "extra file": (extra_file,
-                           changes(*self.ENTRY, "modules/donner/1.0.0/patches/a.patch"), 0),
+                           changes(*self.ENTRY, "modules/donner-svg/1.0.0/patches/a.patch"), 0),
             "missing file": (missing_file, changes(*(path for path in self.ENTRY
                                                      if not path.endswith("presubmit.yml"))), 0),
             "changed base file": (changed_base_file, changes("bazel_registry.json", *self.ENTRY), 0),
