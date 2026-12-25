@@ -5,7 +5,8 @@
 _Date: <unreleased>_
 
 v0.8.1 is v0.8.0 plus seven memory-safety fixes, a fix for a crash on embedded SVG images in the
-editor, and a fix for the lock that lets several threads share a document. If you render SVG files
+editor, a fix for the lock that lets several threads share a document, limits on the work that a
+small file can cause, and a fix for shapes that vanished after an edit. If you render SVG files
 you do not trust, use the Donner SVG Editor, change documents through the API, or use
 `ThreadingMode::ConcurrentDom`, update to it.
 
@@ -68,6 +69,26 @@ you do not trust, use the Donner SVG Editor, change documents through the API, o
   now orders these steps so that at least one side sees the other. In builds with assertions,
   turning a write lock into a read lock could also stop the program while another reader was backing
   off, although the lock was in a valid state. That assertion is gone.
+- **Limits on strokes, dashes and nested clip paths.** A small file with curves at an extreme scale,
+  or with clip paths that refer to each other many times, could take very long to draw and use very
+  much memory. The CPU renderer now limits the size of an expanded stroke outline, for one stroke
+  and for a whole frame, and the work of placing the dashes of a frame. Past a limit, it does not
+  draw that stroke or anything after it in the frame, and `RendererResourceStats` reports
+  `drawBudgetRejected`, as for the limits it already had. The clip path of one element may now nest
+  64 references and use 4096 in total. An element whose clip path needs more is not drawn. Files
+  within the limits draw as before.
+- **Crash when a draw is refused inside a group.** The CPU renderer refuses a draw that would take
+  too much work. If the refused draw was inside an element with a filter, a mask, a blend mode or an
+  opacity below 1, Donner stopped the program. Opening or drawing a file was enough to reach this.
+  Donner now leaves that element out, keeps what it drew before it, and reports the refusal in
+  `RendererResourceStats`.
+- **Arithmetic on extreme coordinates.** Rounding a very large rectangle in the CPU renderer could
+  overflow an integer, and `Renderer::renderElement()` could compute an image size from bounds that
+  are not finite. Such a rectangle is now rejected, and `renderElement()` returns an empty image.
+- **Shapes that vanished after a setter call.** After a document was drawn, calling a typed geometry
+  setter such as `SVGRectElement::setX` or `SVGPolygonElement::setPoints` made the shape disappear
+  from the next drawing. This affected `rect`, `circle`, `ellipse`, `line`, `polygon` and
+  `polyline`. The shape is now drawn with its new geometry.
 
 Of the seven memory-safety problems, opening or drawing a file reaches only the first two. The next
 four also need a change to the document, and the dash pattern problem needs the steps in the editor
@@ -78,6 +99,10 @@ The lock problem is separate. It needs a document in `ThreadingMode::ConcurrentD
 threads use at once, for example when one thread draws it while another changes it. The Donner SVG
 Editor turns that mode on, and code that uses the library can. The default,
 `ThreadingMode::SingleThreaded`, does not use the lock.
+
+The limits, the crash on a refused draw, the arithmetic fixes and the setter fix are not
+memory-safety fixes. Opening or drawing a file is enough to reach the work limits, that crash and
+the rectangle rounding.
 
 Every earlier release, back to v0.1.0, contains the `:defined` problem and the same image decoder
 code. For `:defined`, only v0.8.0 was run, and it crashed in most runs but not all, because an
@@ -95,8 +120,10 @@ Fixes are made only for v0.8, so users of older versions should move to v0.8.1.
 
 ### Upgrading
 
-There are no API changes. `MODULE.bazel` no longer sets `compatibility_level = 0`, which is the
-default, so dependency resolution is unchanged.
+There are no breaking API changes. New public names include `Path::kMaximumStrokeOutputPoints`, the
+fields `strokeOutputPoints` and `dashMeasureSteps` of `RendererResourceStats`, and the matching
+limits and counters of `RendererDrawBudget`. `MODULE.bazel` no longer sets
+`compatibility_level = 0`, which is the default, so dependency resolution is unchanged.
 
 As before, Donner stops the program if it has to call your own SVG parse callback or resource loader
 while the document is locked for writing. In `ThreadingMode::ConcurrentDom`, Donner holds that lock
