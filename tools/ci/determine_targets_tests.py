@@ -6,10 +6,12 @@ records its call and answers from the case's configuration, then checks the step
 script wrote to $GITHUB_OUTPUT.
 """
 
+import ast
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -472,6 +474,79 @@ class DetermineTest(_ScriptTest):
                 self.assertFalse(Path(java[0][-1]).exists())
                 self.assertNotIn(["git", "worktree", "add"], [call[:3] for call in calls])
 
+    def test_vendored_repository_changes_fall_back_after_a_hashing_self_check(self):
+        # Vendored local repositories are separate Bazel repos that bazel-diff does not hash.
+        for changed in ("third_party/stb/stb_image.h",
+                        "third_party/entt/src/entt.hpp",
+                        "third_party/tiny-skia-cpp/src/lib.cc",
+                        "third_party/css-parsing-tests/one_rule.json",
+                        ".bazelversion\nthird_party/stb/stb_image.h"):
+            with self.subTest(changed=changed):
+                expected_path = changed.splitlines()[-1]
+                result, calls, outputs = self.determine(changed="docs/a.md\n" + changed + "\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_outputs(outputs, "full_test=false", "wgpu_reference_changed=false",
+                                    "fallback=true", "affected=", "wgpu_reference_unknown=true")
+                self.assertIn("Vendored repository change requires full //... coverage: "
+                              + expected_path, result.stdout)
+                java = [call for call in calls if call[0] == "java"]
+                self.assertEqual(len(java), 1, java)
+                self.assertEqual(java[0], _hashing(self.runner_temp, self.workspace.resolve(),
+                                                   java[0][-1]))
+                self.assertFalse(Path(java[0][-1]).exists())
+                self.assertNotIn(["git", "worktree", "add"], [call[:3] for call in calls])
+
+    def test_vendored_repository_change_keeps_full_hosted_editor_coverage(self):
+        result, calls, outputs = self.determine(mode="determine-hosted-editor",
+                                                changed="third_party/stb/stb_image.h\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Vendored repository change requires full //... coverage: "
+                      "third_party/stb/stb_image.h", result.stdout)
+        self.assertEqual([call for call in calls if call[0] == "java"], [])
+        self.assertNotIn(["git", "worktree", "add"], [call[:3] for call in calls])
+        self.assertNotIn("hosted_editor_mode=", outputs)
+
+    def test_vendored_repository_paths_match_module_bazel(self):
+        resolver = runfiles.Create()
+        module_text = Path(resolver.Rlocation("donner/MODULE.bazel")).read_text(encoding="utf-8")
+        tree = ast.parse(module_text)
+        module_paths = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in ("local_repository", "new_local_repository")):
+                path_values = [kw.value for kw in node.keywords if kw.arg == "path"]
+                self.assertEqual(len(path_values), 1, ast.dump(node))
+                raw_path = ast.literal_eval(path_values[0])
+                self.assertIsInstance(raw_path, str)
+                normalized = raw_path
+                while normalized.startswith("./"):
+                    normalized = normalized[2:]
+                normalized = normalized.rstrip("/")
+                self.assertTrue(normalized, raw_path)
+                module_paths.append(normalized)
+        self.assertTrue(module_paths, "MODULE.bazel declared no local repositories")
+
+        script_text = self.script.read_text(encoding="utf-8")
+        match = re.search(
+            r'^\s+([^\n]+)\)\s*\n\s+if \[\[ "\$vendored_repo_changed" != "true" \]\]; then',
+            script_text, re.MULTILINE)
+        self.assertIsNotNone(match, "missing vendored repository case arm in determine_targets.sh")
+        patterns = match.group(1).split("|")
+        listed = []
+        for pattern in patterns:
+            self.assertTrue(pattern.endswith("/*"), pattern)
+            listed.append(pattern[:-2])
+        self.assertEqual(len(listed), len(set(listed)), listed)
+        self.assertEqual(sorted(listed), sorted(module_paths))
+
+    def test_non_vendored_third_party_prefix_does_not_trigger_vendored_fallback(self):
+        result, calls, outputs = self.determine(changed="third_party/stb_extra/helper.h\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Vendored repository change", result.stdout)
+        self.assertIn("get-impacted-targets", [arg for call in calls for arg in call])
+        self.assertTrue(outputs.endswith("fallback=false\naffected=//a:b\n"), outputs)
+
     def test_a_broken_hashing_fails_a_change_that_selects_full_coverage(self):
         # A change to the selection itself selects full coverage, so it must not skip the
         # hashing that every later pull request runs.
@@ -554,12 +629,12 @@ class DetermineTest(_ScriptTest):
 
     def test_no_affected_targets_falls_back_for_inputs_bazel_diff_cannot_see(self):
         # Each reaches Bazel outside the hashed build graph: module extension manifests, build
-        # and rule definitions, and source trees of local repositories under third_party.
+        # and rule definitions, non-vendored files under third_party, and native Metal inputs.
         for changed in ("donner/editor/wasm/tests/pnpm-lock.yaml\n",
                         "donner/editor/wasm/tests/package.json\n", "MODULE.bazel.lock\n",
                         ".bazelignore\n", "donner/base/BUILD.bazel\n", "donner/BUILD\n",
                         "tools/defs.bzl\n", "third_party/BUILD.stb\n",
-                        "third_party/entt/src/entt.hpp\n", "package.json\nexamples/x.BUILD\n",
+                        "third_party/other/file.txt\n", "package.json\nexamples/x.BUILD\n",
                         "tools/ci_metal_toolchain.py\n", "tools/ci_macos_xcode.txt\n"):
             with self.subTest(changed=changed):
                 result, _, outputs = self.determine(changed=changed, affected="\n")

@@ -171,12 +171,12 @@ PULL_REQUEST_SCENARIOS = ("trusted-pr", "untrusted-pr", "renovate-pr")
 _SHARED_STEP_DIGESTS = {
     # Both entry points include the complete determine_targets.sh in their rendered view.
     ("main.yml", "determine-targets",
-     "Determine affected Bazel targets"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "354370c98c52adfe"),
+     "Determine affected Bazel targets"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "765aa9f94c0e20a7"),
     ("main.yml", "determine-targets",
-     "Extract SHA for hash caching"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "cd63507b94cc58f2"),
+     "Extract SHA for hash caching"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "6917c8c368a25a69"),
     ("main.yml", "determine-targets",
      "Skip the test jobs of a docs-only change that selects nothing"): dict.fromkeys(
-         PULL_REQUEST_SCENARIOS, "a2108ffd9e27be37"),
+         PULL_REQUEST_SCENARIOS, "09be7141f51c1a76"),
 }
 
 SHARED_STEP_ALLOWLIST = {
