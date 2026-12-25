@@ -1367,6 +1367,178 @@ class DocsPublishTest(unittest.TestCase):
             publish._verify_live("a" * 64, marker)
 
 
+    def composed_for(self, base, name="composed"):
+        """A folder with a site manifest for the address `base`."""
+        folder = self.root / name
+        (folder / "_docs").mkdir(parents=True)
+        (folder / "_docs/versions.json").write_bytes(site.canonical({"base": base}))
+        return folder
+
+    def test_only_an_empty_new_address_replaces_the_live_prior(self):
+        empty = {}
+        rows = (("/donner/", empty, True), ("/donner/", {"index.html": b"other site"}, False),
+                ("/donner/", {"docs-site.json": b"{}"}, False),
+                ("/donner-svg/", empty, False), ("/elsewhere/", empty, False))
+        for number, (base, served, expected) in enumerate(rows):
+            def read(url, limit, *, deadline, allow_not_found, check_prefix):
+                self.assertTrue(allow_not_found)
+                return served.get(url.removeprefix("https://jwmcglynn.github.io/donner-svg/"))
+            prior = self.composed_for(base, f"prior-{number}")
+            with self.subTest(base=base, served=served), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+                 mock.patch.object(publish, "SITE_URL",
+                                   "https://jwmcglynn.github.io/donner-svg/"), \
+                 mock.patch.object(publish, "_read_site_url", side_effect=read):
+                self.assertIs(publish._awaits_first_publication(prior), expected)
+
+    def test_the_empty_address_is_no_reason_before_the_rename_or_after_an_error(self):
+        prior = self.composed_for("/donner/")
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner"), \
+             mock.patch.object(publish, "_read_site_url", return_value=None):
+            self.assertFalse(publish._awaits_first_publication(prior))
+            self.assertFalse(publish._awaits_first_publication(self.root / "missing"))
+        unavailable = publish.urllib.error.HTTPError("", 503, "Service Unavailable", {}, None)
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish, "_site_pause"), \
+             mock.patch.object(publish, "_https_response", side_effect=unavailable), \
+             self.assertRaises(publish.urllib.error.HTTPError):
+            publish._awaits_first_publication(prior)
+
+    def renamed_preflights(self, name):
+        """Run both preflights against a prior composed for the old address; return their plans."""
+        current, selected, record, manifest = self.automatic_selection()
+        record.update(archive_sha256="e" * 64, manifest_sha256="9" * 64,
+                      previous_composition=current["current"])
+        selected["previous_composition"] = current["current"]
+
+        def fetch(expected, output):
+            (output / "payload").mkdir()
+            (output / "payload/selection.json").write_bytes(site.canonical(selected))
+            (output / "site").mkdir()
+            (output / "site/docs-site.json").write_bytes(
+                site.canonical({"manifest_sha256": "9" * 64}))
+            return record
+
+        def previous(api, snapshot, prior, output):
+            (output / "previous-pages").mkdir()
+            (output / "previous-pages/artifact.tar").write_bytes(b"prior")
+            path = output / "prior-proof/site/_docs"
+            path.mkdir(parents=True)
+            (path / "versions.json").write_bytes(site.canonical({**manifest, "base": "/donner/"}))
+            return {}, self.prior
+
+        automatic, manual = self.root / (name + "-automatic"), self.root / (name + "-manual")
+        manual.mkdir()
+        self.api.tip.return_value = "b" * 40
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_live_identity", return_value=False):
+            publish.preflight_auto("c" * 64, automatic, self.api)
+            publish._preflight_record(record, current["current"], manual, self.api)
+        return current, [automatic, manual]
+
+    def test_the_first_publication_after_a_rename_passes_every_step(self):
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg",
+                             VERIFIED_CANDIDATE_ARTIFACT_ID="11"), \
+             mock.patch.object(publish, "_read_site_url", return_value=None) as read:
+            current, folders = self.renamed_preflights("empty")
+            for work in folders:
+                self.assertNotIn("candidate_live", publish._read_preflight_plan(work))
+
+                def promote():
+                    with mock.patch.object(publish.store, "index", return_value=current), \
+                         mock.patch.object(publish, "_live_identity", return_value=False), \
+                         mock.patch.object(publish, "_verified_previous"), \
+                         mock.patch.object(publish, "_verified_candidate"), \
+                         mock.patch.object(publish.site, "verify_site"), \
+                         mock.patch.object(publish.bcr_source, "digest", return_value="e" * 64), \
+                         mock.patch.object(publish, "_retain_and_deploy") as deploy:
+                        try:
+                            publish.promote(work, 9, self.api)
+                        finally:
+                            self.assertEqual(deploy.called, read.return_value is None)
+
+                promote()
+                read.return_value = b"something else"
+                with self.assertRaisesRegex(ValueError, "live site changed after preflight"):
+                    promote()
+                read.return_value = None
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish, "_read_site_url", return_value=b"something else"), \
+             self.assertRaisesRegex(ValueError, "current durable composition is not the live site"):
+            self.renamed_preflights("occupied")
+
+    def test_rollback_still_needs_the_live_prior_after_a_rename(self):
+        prior = self.composed_for("/donner/", "rollback/prior-proof/site").parents[1]
+        plan = {"rollback": True, "snapshot": "a" * 40, "current": {}, "record":
+                {"archive_sha256": "e" * 64}, "prior": "f" * 64, "prior_identity": self.prior}
+        publish._write_preflight_plan(prior, plan)
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish, "_read_site_url", return_value=None), \
+             mock.patch.object(publish.store, "index", return_value={}), \
+             mock.patch.object(publish, "_verified_previous"), \
+             mock.patch.object(publish, "_verified_candidate"), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "deploy") as deploy, \
+             self.assertRaisesRegex(ValueError, "live site changed after preflight"):
+            publish.rollback(prior, 11, 9, self.api)
+        deploy.assert_not_called()
+
+    def test_an_abandoned_publication_is_cleared_while_the_new_address_is_empty(self):
+        for served in (None, b"something else"):
+            work = self.root / ("cleared" if served is None else "occupied")
+            self.composed_for("/donner/", work.name + "/prior/site")
+            current = {"current": "f" * 64, "pending": "a" * 64}
+            with self.subTest(served=served), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+                 mock.patch.object(publish, "_read_site_url", return_value=served), \
+                 mock.patch.object(publish, "_pending_attempt_blocks", return_value=[]), \
+                 mock.patch.object(publish.site, "verify_site", return_value={}), \
+                 mock.patch.object(publish, "_verify_live",
+                                   side_effect=ValueError("live composition differs")), \
+                 mock.patch.object(publish.store, "index", return_value=current), \
+                 mock.patch.object(publish, "_activate", return_value="b" * 40) as activate:
+                def clear():
+                    return publish._reconcile_abandoned_pending(
+                        self.api, "a" * 40, current, "a" * 64, {}, self.record, [], work)
+                if served is None:
+                    self.assertEqual(clear(), ("b" * 40, {"current": "f" * 64}))
+                else:
+                    with self.assertRaisesRegex(ValueError, "live composition differs"):
+                        clear()
+                    activate.assert_not_called()
+
+    def test_publication_needs_a_site_composed_for_the_current_address(self):
+        record = {"artifact_id": 7, "artifact_digest": "sha256:" + "1" * 64, "run_id": 123,
+                  "workflow_commit": "b" * 40, "archive_sha256": "2" * 64,
+                  "manifest_sha256": "3" * 64}
+        meta = {"name": "github-pages", "expired": False, "digest": record["artifact_digest"],
+                "workflow_run": {"id": 123, "head_sha": "b" * 40}}
+        for number, (base, name) in enumerate((
+                ("/donner-svg/", "donner-svg"), ("/donner/", "donner"),
+                ("/donner/", "donner-svg"), ("/donner-svg/", "donner"))):
+            work = self.root / f"fetched-{number}"
+
+            def unpack(archive, output):
+                self.composed_for(base, work.name + "/site")
+
+            with self.subTest(base=base, name=name), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/" + name), \
+                 mock.patch.object(publish, "github_json", return_value=meta), \
+                 mock.patch.object(publish.candidate, "_download_checked"), \
+                 mock.patch.object(publish.candidate, "_extract_verified"), \
+                 mock.patch.object(publish, "attestation"), \
+                 mock.patch.object(publish.site, "unpack", side_effect=unpack), \
+                 mock.patch.object(publish.site, "verify_site"):
+                if base == "/" + name + "/":
+                    publish._fetch_pages(record, work)
+                else:
+                    with self.assertRaisesRegex(ValueError, "composed for another address"):
+                        publish._fetch_pages(record, work)
+
     def pending_fixture(self):
         work, record, selected, durable, approved, api, current = self.recovery_fixture()
         candidate = record["archive_sha256"]

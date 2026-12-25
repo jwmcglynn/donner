@@ -415,6 +415,14 @@ def _fetch_pages(record: dict, work: Path, bundle: Path | None = None) -> None:
         _bundle_attestation(archive, bundle, record["workflow_commit"], work / "pages-attestation.json")
     site.unpack(archive, work / "site")
     site.verify_site(work / "site", record["manifest_sha256"])
+    # A site's selector, styles and version links name the address that it was composed for.
+    site.require(_composed_base(work / "site") == repository_identity.site_base(),
+                 "the site was composed for another address; compose it again")
+
+
+def _composed_base(root: Path) -> str | None:
+    manifest = root / "_docs/versions.json"
+    return site.read_json(manifest).get("base") if manifest.is_file() else None
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -617,6 +625,28 @@ def _live_identity(expected: dict, *, deadline: float | None = None) -> bool:
     return site.digest(data) == expected["index_sha256"] and live_marker(deadline=deadline) is None
 
 
+def _awaits_first_publication(prior: Path) -> bool:
+    """Whether the repository was renamed and nothing is published at its new address yet.
+
+    GitHub does not say whether a deployed site moves along with a rename. If it does not, no
+    prior site can be live, and requiring one would block every publication. `prior` is the
+    verified current composition. Only one composed for a former address counts, and only while
+    the new address has neither a marker nor an index page, so nothing unknown is replaced. The
+    first publication at the new address ends this state.
+    """
+    base = _composed_base(prior)
+    if base == repository_identity.site_base() or base not in repository_identity.SITE_BASES:
+        return False
+    deadline = time.monotonic() + 120
+    return all(_read_site_url(SITE_URL + name, site.MAX_FILE, deadline=deadline,
+                              allow_not_found=True, check_prefix=SITE_URL) is None
+               for name in ("docs-site.json", "index.html"))
+
+
+def _prior_allows_publication(identity: dict, work: Path) -> bool:
+    return _live_identity(identity) or _awaits_first_publication(work / "prior-proof/site")
+
+
 def _candidate_identity(record: dict, work: Path) -> dict:
     marker = site.read_json(work / "site/docs-site.json")
     site.require(marker.get("manifest_sha256") == record.get("manifest_sha256"),
@@ -703,7 +733,8 @@ def _preflight_record(record, prior, work, api, bootstrap=None):
                      "initial candidate must differ from its recovery selection")
         shutil.copytree(work / "bootstrap/pages", work / "previous-pages")
         prior_identity = {"kind": "legacy", "index_sha256": bootstrap["observed_index_sha256"]}
-    site.require(_live_identity(prior_identity), "live site differs from the approved prior")
+    site.require(_prior_allows_publication(prior_identity, work),
+                 "live site differs from the approved prior")
     plan = {"record": record, "current": current, "prior": prior,
             "prior_identity": prior_identity,
             "previous_archive_sha256": bcr_source.digest(work / "previous-pages/artifact.tar")}
@@ -732,7 +763,7 @@ def promote(work: Path, previous_id: int, api=None) -> dict:
     record = plan["record"]
     site.require(store.index(api, plan.get("snapshot", record["base_snapshot_commit"])) == plan["current"],
                  "snapshot index changed after preflight")
-    prior_live = _live_identity(plan["prior_identity"])
+    prior_live = _prior_allows_publication(plan["prior_identity"], work)
     candidate_live = (
         plan.get("candidate_live") is True
         and plan.get("automatic") is True
@@ -1557,7 +1588,8 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
                 error.closes if isinstance(error, _RequestWindowOpen) else None)
             raise failure from None
     prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
-    _verify_live(prior_record["manifest_sha256"], prior_marker)
+    if not _awaits_first_publication(work / "prior/site"):
+        _verify_live(prior_record["manifest_sha256"], prior_marker)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
     desired = dict(current)
     desired.pop("pending")
@@ -1765,7 +1797,7 @@ def preflight_auto(expected: str, work: Path, api=None) -> None:
     manifest = site.read_json(work / "prior-proof/site/_docs/versions.json")
     _automatic_scope(record, selected, current, manifest)
     _verify_auto_source(selected["source_inputs"]["main"])
-    prior_live = _live_identity(prior_identity)
+    prior_live = _prior_allows_publication(prior_identity, work)
     if not _source_order(manifest["versions"]["main"]["identity"]["source_commit"],
                          selected["source_inputs"]["main"]["source_commit"]):
         site.require(prior_live, "stale automatic candidate cannot reconcile a live mismatch")
