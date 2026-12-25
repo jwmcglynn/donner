@@ -3498,6 +3498,27 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "query_after_font_size_edit_tests",
+    srcs = ["QueryAfterFontSizeEdit_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Game-like sprite field: the correctness half pins the per-frame work counters on the PR gate;
 # the wall-clock half reports main-document prepare time with and without retained updates in the
 # manual perf lane.

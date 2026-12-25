@@ -49,6 +49,7 @@
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/RootSizeResolution.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
@@ -5120,6 +5121,10 @@ void StyleSystem::markEditedStyleTargets(Registry& registry, std::span<const Ent
   const bool retainable = applyRetained && oldOrder.size() == affected.size();
   if (retainable) {
     state.applyLiveStyleUpdate = applyRetained;
+  } else {
+    // Sizes and transforms in em follow the font size, also those of descendants. A query before
+    // the next frame must not answer from the last one.
+    state.preRenderLayoutCurrent = false;
   }
   constexpr uint16_t kNarrowed = DirtyFlagsComponent::Style | DirtyFlagsComponent::RenderInstance |
                                  DirtyFlagsComponent::NarrowedStyle;
@@ -5128,6 +5133,10 @@ void StyleSystem::markEditedStyleTargets(Registry& registry, std::span<const Ent
     const EntityHandle node(registry, affected[i]);
     StyleSystem().invalidateComputed(node);
     node.remove<ComputedStopComponent>();
+    if (retainable) {
+      // The other layout stays. The retained frame computes these again, a query before it too.
+      node.remove<ComputedAbsoluteTransformComponent, ComputedSizedElementComponent>();
+    }
     auto& dirty = node.get_or_emplace<DirtyFlagsComponent>();
     // A computed-style read between edits can materialize the intermediate style.
     // Compare against the last prepared frame's order, recorded by the first edit.
