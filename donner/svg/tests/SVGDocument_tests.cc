@@ -5885,4 +5885,160 @@ TEST(SVGDocument, RenamedElementDoesNotCountForTheTreeNodeLimit) {
   }
 }
 
+/// Replace the bytes from \p start to \p end of the text of `#e`, which has no other content.
+xml::ApplySourceEditResult ReplaceSpan(SVGDocument& document, std::size_t start, std::size_t end,
+                                       std::string_view replacement) {
+  const std::array edits{xml::XMLTextSpanEdit{.childIndex = std::nullopt,
+                                              .startOffset = start,
+                                              .endOffset = end,
+                                              .replacement = std::string(replacement)}};
+  return document.replaceElementTextSpans(ElementById(document, "e"), edits);
+}
+
+/// An edit of a document with `<text id='e'>old</text><g id='to'/>`.
+struct RevisionCase {
+  std::string_view name;                   ///< Name for failure messages.
+  std::function<void(SVGDocument&)> edit;  ///< Edits the document.
+  std::uint64_t revisions;                 ///< Expected number of new revisions.
+  std::string_view expectedText = "old";   ///< Expected text of `#e` after the edit.
+};
+
+/// Expect each of \p cases to raise the revision as often as it says, on a document that
+/// \p prepare changed first.
+void ExpectRevisions(const std::vector<RevisionCase>& cases,
+                     const std::function<void(SVGDocument&)>& prepare) {
+  for (const RevisionCase& test : cases) {
+    SCOPED_TRACE(test.name);
+    auto document = ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg'><text id='e'>old</text><g id='to'/></svg>");
+    prepare(document);
+    const std::uint64_t revision = document.handle()->revision();
+    test.edit(document);
+    EXPECT_THAT(document.handle()->revision(), testing::Eq(revision + test.revisions));
+    EXPECT_THAT(ElementById(document, "e").textContent(), testing::Eq(test.expectedText));
+  }
+}
+
+/// Edits of the text of `#e` through the source.
+std::vector<RevisionCase> TextEditCases() {
+  return {
+      {"source",
+       [](SVGDocument& document) {
+         EXPECT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
+       },
+       1, "new"},
+      {"span",
+       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "x"), WasApplied()); },
+       1, "xld"},
+      {"two spans",
+       [](SVGDocument& document) {
+         const std::array edits{
+             xml::XMLTextSpanEdit{
+                 .childIndex = std::nullopt, .startOffset = 0, .endOffset = 1, .replacement = "x"},
+             xml::XMLTextSpanEdit{
+                 .childIndex = std::nullopt, .startOffset = 2, .endOffset = 3, .replacement = "yz"},
+         };
+         EXPECT_THAT(document.replaceElementTextSpans(ElementById(document, "e"), edits),
+                     WasApplied());
+       },
+       1, "xlyz"},
+      {"same source",
+       [](SVGDocument& document) {
+         EXPECT_THAT(ReplaceInSource(document, "old", "old"), WasApplied());
+       },
+       0},
+      {"same span",
+       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "o"), WasApplied()); },
+       0},
+      {"empty span",
+       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 1, 1, ""), WasApplied()); },
+       0},
+      {"refused source version",
+       [](SVGDocument& document) {
+         const std::string source(document.source());
+         const std::size_t start = source.find("old");
+         EXPECT_THAT(
+             document.applySourceEdit(xml::XMLEditIntent{
+                 .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + 3)},
+                 .replacement = "new",
+                 .sourceVersion = document.sourceVersion() + 1,
+             }),
+             testing::Not(WasApplied()));
+         EXPECT_THAT(document.source(), testing::Eq(source));
+       },
+       0},
+      {"refused span",
+       [](SVGDocument& document) {
+         const std::string source(document.source());
+         EXPECT_THAT(ReplaceSpan(document, 0, 100, "x"), testing::Not(WasApplied()));
+         EXPECT_THAT(document.source(), testing::Eq(source));
+       },
+       0},
+  };
+}
+
+TEST(SVGDocument, TextEditsRaiseTheRevisionOnce) {
+  ExpectRevisions(TextEditCases(), [](SVGDocument&) {});
+}
+
+// The text is a node of its own after the element was read again, and writing it raises the
+// revision too.
+TEST(SVGDocument, TextNodeEditsRaiseTheRevisionOnce) {
+  ExpectRevisions(TextEditCases(), [](SVGDocument& document) {
+    ASSERT_THAT(ReplaceInSource(document, "</text>", "</text><g/>"), WasApplied());
+    ASSERT_THAT(XmlElement(document).firstChild(), testing::Ne(std::nullopt));
+  });
+}
+
+TEST(SVGDocument, OtherSourceEditsRaiseTheRevisionOnce) {
+  const std::vector<RevisionCase> cases = {
+      {"attribute in the source",
+       [](SVGDocument& document) {
+         EXPECT_THAT(ReplaceInSource(document, "<g id='to'", "<g id='to' fill='red'"),
+                     WasApplied());
+       },
+       1},
+      {"element in the source",
+       [](SVGDocument& document) {
+         EXPECT_THAT(ReplaceInSource(document, "<g id='to'/>", "<g id='to'><g/></g>"),
+                     WasApplied());
+       },
+       1},
+      // The source changes although the text cannot be read again.
+      {"source that does not parse",
+       [](SVGDocument& document) {
+         const xml::ApplySourceEditResult result = ReplaceInSource(document, "old", "one<tspan");
+         EXPECT_THAT(result, WasApplied());
+         EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
+         EXPECT_THAT(document.source(), testing::HasSubstr("one<tspan"));
+       },
+       1},
+  };
+  ExpectRevisions(cases, [](SVGDocument&) {});
+}
+
+// Appended text is not in the source, so reading the same source again removes it.
+TEST(SVGDocument, SameSourceRaisesTheRevisionIfItRemovesAppendedText) {
+  const std::vector<RevisionCase> cases = {
+      {"source",
+       [](SVGDocument& document) {
+         EXPECT_THAT(ReplaceInSource(document, "old", "old"), WasApplied());
+       },
+       1},
+      {"span",
+       [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "o"), WasApplied()); },
+       1},
+  };
+  for (const bool textNode : {false, true}) {
+    SCOPED_TRACE(textNode ? "text node" : "text of the element");
+    ExpectRevisions(cases, [textNode](SVGDocument& document) {
+      if (textNode) {
+        ASSERT_THAT(ReplaceInSource(document, "</text>", "</text><g/>"), WasApplied());
+      }
+      ElementById(document, "e").cast<SVGTextElement>().appendText("!");
+      ASSERT_THAT(ElementById(document, "e").textContent(), testing::Eq("old!"));
+    });
+  }
+}
+
 }  // namespace donner::svg

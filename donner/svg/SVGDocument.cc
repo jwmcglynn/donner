@@ -553,6 +553,44 @@ void MarkTextInTree(const xml::XMLNode& node) {
   }
 }
 
+/// The source and the text of an element before an edit that may leave both as they are.
+struct ContentsBeforeEdit {
+  std::string source;    ///< Source of the document.
+  RcString textContent;  ///< Text of the element, which can differ from the source.
+
+  /// Read the source \p documentSource and the text of \p element.
+  ContentsBeforeEdit(std::string_view documentSource, const SVGElement& element)
+      : source(documentSource), textContent(element.textContent()) {}
+};
+
+/// Whether \p intent replaces a part of \p source with the same bytes.
+bool KeepsSource(std::string_view source, const xml::XMLEditIntent& intent) {
+  const std::optional<std::size_t> start = intent.range.start.offset;
+  const std::optional<std::size_t> end = intent.range.end.offset;
+  return start && end && *start <= *end && *end <= source.size() &&
+         source.substr(*start, *end - *start) == intent.replacement;
+}
+
+/// Whether no edit in \p edits changes the length of the text.
+bool KeepLength(std::span<const xml::XMLTextSpanEdit> edits) {
+  return std::ranges::all_of(edits, [](const xml::XMLTextSpanEdit& edit) {
+    return edit.startOffset <= edit.endOffset &&
+           edit.endOffset - edit.startOffset == edit.replacement.size();
+  });
+}
+
+/// Whether a source edit inside \p element with \p result changed the document, which has the
+/// source \p source now, also if the edit stopped halfway. An edit that keeps the source can still
+/// replace text that is only in the document.
+bool HasChangedContents(std::string_view source, const SVGElement& element,
+                        const xml::ApplySourceEditResult& result,
+                        const std::optional<ContentsBeforeEdit>& before) {
+  if (result.sourceDeltas.empty()) {
+    return false;
+  }
+  return !before || before->source != source || before->textContent != element.textContent();
+}
+
 /// In a document with entities or at a limit, deleting the last piece of text of an element in
 /// the source is refused, so the element still stores its text. Record that the tree of \p node,
 /// which has no text either, is newer.
@@ -2370,7 +2408,7 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
   // §concurrent-dom: applySourceEdit drives a tree-shaped mutation (insertions, removes, attribute
   // changes) through `xmlDocument().applySourceEdit` and `applyXMLMutation`; acquire write access
   // up front so all of that runs under one guard under ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_);
 
   xml::ApplySourceEditResult result;
   {
@@ -2383,6 +2421,10 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     // Collect below once the deferral ends.
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    std::optional<ContentsBeforeEdit> before;
+    if (KeepsSource(source(), intent)) {
+      before.emplace(source(), svgElement());
+    }
     xml::XMLDocument document = xmlDocument();
     result = document.applySourceEdit(intent);
     if (const std::optional<std::size_t> offset = intent.range.start.offset;
@@ -2394,6 +2436,9 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
       }
     }
     applyXMLMutations(result, true);
+    if (HasChangedContents(source(), svgElement(), result, before)) {
+      mutation.access().bumpMutationRevision();
+    }
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
 
@@ -2911,7 +2956,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
 
 xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
     const SVGElement& element, std::span<const xml::XMLTextSpanEdit> edits) {
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
   result.scope = xml::ReparseScope::TextNode;
   if (!hasSourceStore() || edits.empty()) {
@@ -2928,9 +2973,16 @@ xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
   {
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    std::optional<ContentsBeforeEdit> before;
+    if (KeepLength(edits)) {
+      before.emplace(source(), element);
+    }
     result = xmlDocument().replaceElementTextSpans(*elementNode, edits);
     MarkTextDeletedInSource(result, elementNode);
     applyXMLMutations(result, /*sourceEdit=*/true);
+    if (HasChangedContents(source(), element, result, before)) {
+      mutation.access().bumpMutationRevision();
+    }
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;

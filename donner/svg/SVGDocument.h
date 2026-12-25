@@ -380,6 +380,10 @@ public:
    * so they get the element type a fresh parse of the new source would give them, at the edit's
    * incremental scope.
    *
+   * An edit that changes the document raises its revision once. A refused edit and an edit that
+   * writes the same text again do not raise it. Writing the same markup again can raise it, and so
+   * does writing text again that was changed only in the document.
+   *
    * @param intent Source edit request.
    */
   xml::ApplySourceEditResult applySourceEdit(const xml::XMLEditIntent& intent);
@@ -491,6 +495,9 @@ public:
    * typed SVG components (such as `<style>` and
    * `<text>`). If the document has no source store or \p edits is empty, nothing changes and the
    * result is unapplied without a diagnostic.
+   *
+   * All spans together raise the revision of the document once. They do not raise it if none of
+   * them is applied, or if each of them writes the same text again.
    *
    * @param element Element whose text/CDATA content spans to replace.
    * @param edits Ascending non-overlapping span replacements relative to the target text/CDATA
