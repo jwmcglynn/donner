@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -1009,19 +1010,14 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
   viewport.size = Vector2d(atlasSizePx.x, atlasSizePx.y);
   viewport.devicePixelRatio = 1.0;
 
-  // Access guards are held for the whole pass so the draw loop can stay inside
-  // one begin/end frame window.
-  std::vector<DocumentWriteAccess> accessGuards;
   std::vector<SVGDocument*> tileDocuments;
   std::vector<Transform2d> tileTransforms;
-  accessGuards.reserve(placements.size());
   tileDocuments.reserve(placements.size());
   tileTransforms.reserve(placements.size());
   for (const AtlasDocumentPlacement& placement : placements) {
     if (placement.document == nullptr) {
       continue;
     }
-    accessGuards.emplace_back(placement.document->writeAccess());
     tileDocuments.push_back(placement.document);
     tileTransforms.push_back(
         Transform2d::Translate(Vector2d(placement.originPx.x, placement.originPx.y)));
@@ -1029,6 +1025,26 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
 
   if (tileDocuments.empty()) {
     return RendererImage{};
+  }
+
+  // Acquire write access for every unique placed document in canonical DocumentState
+  // address order and hold all guards through endFrame()/snapshot so concurrent atlas
+  // passes cannot deadlock and GPU backends retain document-owned buffers until submission.
+  std::vector<SVGDocument*> lockOrder = tileDocuments;
+  const auto byDocumentState = [](const SVGDocument* lhs, const SVGDocument* rhs) {
+    return std::less<const DocumentState*>{}(lhs->handle().get(), rhs->handle().get());
+  };
+  std::sort(lockOrder.begin(), lockOrder.end(), byDocumentState);
+  lockOrder.erase(std::unique(lockOrder.begin(), lockOrder.end(),
+                              [](const SVGDocument* lhs, const SVGDocument* rhs) {
+                                return lhs->handle().get() == rhs->handle().get();
+                              }),
+                  lockOrder.end());
+
+  std::vector<DocumentWriteAccess> accessGuards;
+  accessGuards.reserve(lockOrder.size());
+  for (SVGDocument* document : lockOrder) {
+    accessGuards.emplace_back(document->writeAccess());
   }
 
   renderer.beginFrame(viewport);
