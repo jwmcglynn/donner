@@ -67,76 +67,155 @@ donner_cc_test(
     ],
 )
 
+# Pure DOM / non-rendering unit tests (no renderer backend or GPU device).
 donner_cc_test(
-    name = "svg_tests",
+    name = "svg_filter_dom_tests",
     size = "small",
     srcs = [
-        "CssConditionalRules_tests.cc",
+        "SVGFilterElement_tests.cc",
+        "SVGFilterPrimitiveWrapper_tests.cc",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_animation_dom_tests",
+    size = "small",
+    srcs = [
+        "SVGAnimationElement_tests.cc",
+    ],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/components/animation:animation_system",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_text_dom_tests",
+    size = "small",
+    srcs = [
+        "SVGTSpanElement_tests.cc",
+        "SVGTextPathElement_tests.cc",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_paint_mask_dom_tests",
+    size = "small",
+    srcs = [
+        "SVGStopElement_tests.cc",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/properties:property_parsing",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_shape_geometry_dom_tests",
+    size = "small",
+    srcs = [
+        "SVGBoundingBox_tests.cc",
+        "SVGGeometryElement_tests.cc",
+        "SVGGraphicsElement_tests.cc",
+        "SVGImageElement_tests.cc",
+        "SVGLength_tests.cc",
+        "SVGLineElement_tests.cc",
+        "SVGPathElement_tests.cc",
+        "SVGPolygonPolylineElement_tests.cc",
+    ],
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    # SVGBoundingBox_tests exercises getBBox on text elements across text tiers.
+    variants = [
+        "tiny",
+        "text_full",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/core/tests:core_test_utils",
+        "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer:renderer_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_core_dom_tests",
+    size = "small",
+    srcs = [
         "DomErrors_tests.cc",
-        "DonnerController_tests.cc",
         "ElementStyle_tests.cc",
         "ElementType_tests.cc",
         "SVGAElement_tests.cc",
-        "SVGAnimationElement_tests.cc",
-        "SVGBoundingBox_tests.cc",
-        "SVGCircleElement_tests.cc",
-        "SVGClipPathElement_tests.cc",
-        "SVGComputedGeometry_tests.cc",
-        "SVGDefsElement_tests.cc",
-        "SVGDescElement_tests.cc",
-        "SVGDocument_tests.cc",
-        "SVGElementClassList_tests.cc",
         "SVGElementCreate_tests.cc",
         "SVGElementHeader_tests.cc",
         "SVGElementPublicApi_tests.cc",
         "SVGElementStyleHeader_tests.cc",
         "SVGElement_tests.cc",
-        "SVGEllipseElement_tests.cc",
-        "SVGFilterElement_tests.cc",
-        "SVGFilterPrimitiveWrapper_tests.cc",
         "SVGForeignObjectElement_tests.cc",
-        "SVGGeometryElement_tests.cc",
-        "SVGGraphicsElement_tests.cc",
         "SVGHeader_tests.cc",
-        "SVGImageElement_tests.cc",
-        "SVGInsertedXmlElement_tests.cc",
         "SVGInvalidation_tests.cc",
-        "SVGLength_tests.cc",
-        "SVGLineElement_tests.cc",
-        "SVGLinearGradientElement_tests.cc",
-        "SVGMarkerElement_tests.cc",
-        "SVGMaskElement_tests.cc",
-        "SVGMetadataElement_tests.cc",
-        "SVGPathElement_tests.cc",
-        "SVGPatternElement_tests.cc",
-        "SVGPolygonPolylineElement_tests.cc",
-        "SVGQuerySelector_tests.cc",
-        "SVGRadialGradientElement_tests.cc",
-        "SVGRectElement_tests.cc",
-        "SVGSVGElement_tests.cc",
-        "SVGStopElement_tests.cc",
-        "SVGStyleCascade_tests.cc",
         "SVGStyleElement_tests.cc",
-        "SVGSwitchElement_tests.cc",
-        "SVGSymbolElement_tests.cc",
-        "SVGTSpanElement_tests.cc",
-        "SVGTextElement_tests.cc",
-        "SVGTextPathElement_tests.cc",
-        "SVGTitleElement_tests.cc",
-        "SVGTransformList_tests.cc",
         "SVGUnknownElement_tests.cc",
-        "SVGUseElement_tests.cc",
-        "SVGViewElement_tests.cc",
     ],
     data = [
         "//donner/svg:public_headers",
         "//third_party/public-sans:public-sans_resource_files",
-        "//third_party/resvg-test-suite:fonts",
+        "//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf",
+    ],
+    # SVGInvalidation_tests exercises pinned-font text queries across text tiers.
+    variants = [
+        "tiny",
+        "text_full",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/base:runfiles",
+        "//donner/css:core",
+        "//donner/svg",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer:renderer_image",
+        "//donner/svg/renderer:rendering_context",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Rendering tests (require renderer backends and acquire the local GPU resource under Geode).
+donner_cc_test(
+    name = "svg_text_render_tests",
+    size = "small",
+    srcs = [
+        "SVGTextElement_tests.cc",
+    ],
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+        "//third_party/resvg-test-suite:fonts/MPLUS1p-Regular.ttf",
+        "//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf",
     ],
     opens_gpu_device = True,
-    shard_count = 10,
-    # Run these wrappers with the ordinary suite so `bazel test //...` exercises
-    # every renderer and text configuration on every push.
     variants = [
         "tiny",
         "text_full",
@@ -148,20 +227,133 @@ donner_cc_test(
         "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
         "//donner/css:core",
-        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
-        "//donner/base/encoding:base64",
-        "//donner/svg/components/animation:animation_system",
-        "//donner/svg/components/resources:resource_manager_context",
-        "//donner/svg/core/tests:core_test_utils",
-        "//donner/svg/internal:rendering_diagnostics",
-        "//donner/svg/properties:property_parsing",
-        "//donner/svg/renderer",
-        "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer/tests:renderer_test_utils",
         "//donner/svg/resources:font_manager",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_paint_mask_render_tests",
+    size = "small",
+    srcs = [
+        "SVGClipPathElement_tests.cc",
+        "SVGLinearGradientElement_tests.cc",
+        "SVGMarkerElement_tests.cc",
+        "SVGMaskElement_tests.cc",
+        "SVGPatternElement_tests.cc",
+        "SVGRadialGradientElement_tests.cc",
+    ],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_shape_geometry_render_tests",
+    size = "small",
+    srcs = [
+        "SVGCircleElement_tests.cc",
+        "SVGComputedGeometry_tests.cc",
+        "SVGEllipseElement_tests.cc",
+        "SVGRectElement_tests.cc",
+        "SVGTransformList_tests.cc",
+    ],
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/core/tests:core_test_utils",
+        "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "svg_core_render_tests",
+    size = "small",
+    srcs = [
+        "CssConditionalRules_tests.cc",
+        "DonnerController_tests.cc",
+        "SVGDefsElement_tests.cc",
+        "SVGDescElement_tests.cc",
+        "SVGDocument_tests.cc",
+        "SVGElementClassList_tests.cc",
+        "SVGInsertedXmlElement_tests.cc",
+        "SVGMetadataElement_tests.cc",
+        "SVGQuerySelector_tests.cc",
+        "SVGSVGElement_tests.cc",
+        "SVGStyleCascade_tests.cc",
+        "SVGSwitchElement_tests.cc",
+        "SVGSymbolElement_tests.cc",
+        "SVGTitleElement_tests.cc",
+        "SVGUseElement_tests.cc",
+        "SVGViewElement_tests.cc",
+    ],
+    opens_gpu_device = True,
+    shard_count = 4,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
+        "//donner/css:core",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components/animation:animation_system",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/internal:rendering_diagnostics",
+        "//donner/svg/properties:property_parsing",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_utils",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+test_suite(
+    name = "svg_tests",
+    tests = [
+        ":svg_animation_dom_tests",
+        ":svg_core_dom_tests",
+        ":svg_core_render_tests",
+        ":svg_filter_dom_tests",
+        ":svg_paint_mask_dom_tests",
+        ":svg_paint_mask_render_tests",
+        ":svg_shape_geometry_dom_tests",
+        ":svg_shape_geometry_render_tests",
+        ":svg_text_dom_tests",
+        ":svg_text_render_tests",
     ],
 )
 
