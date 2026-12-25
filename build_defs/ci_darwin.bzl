@@ -8,19 +8,11 @@ LINUX_ONLY_TAG = "ci-linux-only"
 # device setup, and the Darwin GPU executors are too few to run the shards side by side.
 DARWIN_UNSHARDED_TAG = "ci-darwin-unsharded"
 
-# Fixed suites that need another profile or fresh execution in the mixed graph.
+# Fixed suites that need another profile or fresh execution in the mixed graph. A `_geode` test
+# variant selects Geode itself, so its ordinary variant already covers it.
 _SPECIAL = {
     "donner/base": {
         "qualification": ["base_tests"],
-    },
-    "donner/editor/tests": {
-        "geode": [
-            "render_worker_tests_geode",
-            "editor_window_tests_geode",
-            "gl_rnr_replay_tests_geode",
-            "layer_thumbnail_golden_tests_geode",
-            "rnr_replay_tests_geode",
-        ],
     },
     "donner/editor/wasm/tests": {
         "diagnostics": ["chromium_context_lifecycle_diagnostic"],
