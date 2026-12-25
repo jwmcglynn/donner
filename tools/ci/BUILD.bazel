@@ -757,6 +757,48 @@ py_test(
     ],
 )
 
+# Which pull requests run the hosted Editor WASM build even where the mixed-platform graph runs its
+# tests.
+py_library(
+    name = "editor_wasm_lane_paths",
+    srcs = ["editor_wasm_lane_paths.py"],
+    imports = ["."],
+)
+
+# The packages of the hosted job's targets; editor_wasm_lane_paths_tests holds them to its suites.
+_HOSTED_EDITOR_WASM_PACKAGES = [
+    "//donner/editor/wasm:BUILD.bazel",
+    "//donner/editor/wasm/tests:BUILD.bazel",
+    "//donner/svg/renderer:BUILD.bazel",
+    "//donner/svg/renderer/wasm:BUILD.bazel",
+    "//tools/ci:BUILD.bazel",
+]
+
+# Every BUILD and .bzl file those packages load. A BUILD file has no dependencies, so this loads
+# nothing else.
+genquery(
+    name = "hosted_editor_wasm_build_files",
+    testonly = True,
+    expression = "buildfiles(set(%s))" % " ".join(_HOSTED_EDITOR_WASM_PACKAGES),
+    scope = _HOSTED_EDITOR_WASM_PACKAGES,
+)
+
+py_test(
+    name = "editor_wasm_lane_paths_tests",
+    size = "small",
+    srcs = ["editor_wasm_lane_paths_tests.py"],
+    data = [
+        "BUILD.bazel",
+        ":hosted_editor_wasm_build_files",
+        "//:MODULE.bazel",
+    ],
+    deps = [
+        ":editor_wasm_lane_paths",
+        "//tools:test_timing",
+        "@rules_python//python/runfiles",
+    ],
+)
+
 # The Editor WASM workflow's Bazel phases: prefetch, build, lockfile proof and bridge link.
 py_test(
     name = "editor_wasm_lane_tests",

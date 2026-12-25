@@ -201,7 +201,7 @@ MACOS_TEST = {lane: ("--config=lane-%s" % config,) for lane, config in (
     ("macos-self-hosted", "macos-vm"), ("macos-vm-qualification", "macos-vm-qualification"),
     ("macos-metal", "macos-metal"))}
 # Enables the browser tests' timeout recorder (browser-stall-diagnostics.mjs). It records host
-# load, memory and process call graphs, so only the ephemeral hosted job sets it; a persistent
+# load, memory and process call graphs, so only ephemeral hosted jobs set it; a persistent
 # self-hosted runner never publishes them.
 BROWSER_STALL = ("--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=1",)
 # Exercises the Geode editor configuration through transitioned wrappers, which locate declared
