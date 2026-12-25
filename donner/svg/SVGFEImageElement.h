@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
+#include "donner/base/RcString.h"
+#include "donner/base/RcStringOrRef.h"
 #include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/core/PreserveAspectRatio.h"
 
 namespace donner::svg {
 
@@ -237,6 +240,36 @@ public:
   static constexpr ElementType Type = ElementType::FeImage;
   /// XML tag name, \ref xml_feImage.
   static constexpr std::string_view Tag{"feImage"};
+
+  /**
+   * Get the image to render, the authored value of the `href` attribute, or of `xlink:href` if
+   * there is no `href`. This is an image URL, or a fragment such as `#id` for an element in this
+   * document. Returns an empty string if both attributes are missing.
+   */
+  RcString href() const;
+
+  /**
+   * Set the image to render. This writes the `href` attribute, which takes precedence over
+   * `xlink:href`, and does not edit the document's source text.
+   *
+   * @param value Image URL or fragment. An empty string renders no image.
+   */
+  void setHref(const RcStringOrRef& value);
+
+  /**
+   * Get how the image fits into the primitive subregion, the authored value of the
+   * `preserveAspectRatio` attribute. Returns the initial value, `xMidYMid meet`, if the attribute
+   * is missing or is invalid.
+   */
+  PreserveAspectRatio preserveAspectRatio() const;
+
+  /**
+   * Set how the image fits into the primitive subregion. This writes the `preserveAspectRatio`
+   * attribute, and does not edit the document's source text.
+   *
+   * @param value Alignment and scaling.
+   */
+  void setPreserveAspectRatio(const PreserveAspectRatio& value);
 };
 
 }  // namespace donner::svg

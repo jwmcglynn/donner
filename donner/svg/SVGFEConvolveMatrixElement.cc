@@ -27,14 +27,15 @@ void SVGFEConvolveMatrixElement::setOrder(int valueX, int valueY) {
                                                                       valueY);
 }
 
-std::vector<double> SVGFEConvolveMatrixElement::kernelMatrix() const {
-  return details::ParseAuthoredAttribute<components::FEConvolveMatrixComponent>(*this,
-                                                                                "kernelMatrix")
-      .kernelMatrix;
+Expected<std::vector<double>, DomError> SVGFEConvolveMatrixElement::kernelMatrix() const {
+  return details::GetFilterNumberList(*this, "kernelMatrix",
+                                      &components::FEConvolveMatrixComponent::kernelMatrix);
 }
 
-void SVGFEConvolveMatrixElement::setKernelMatrix(const std::vector<double>& value) {
-  details::SetFilterNumberList<components::FEConvolveMatrixComponent>(*this, "kernelMatrix", value);
+Expected<void, DomError> SVGFEConvolveMatrixElement::setKernelMatrix(
+    const std::vector<double>& value) {
+  return details::SetFilterNumberList<components::FEConvolveMatrixComponent>(*this, "kernelMatrix",
+                                                                             value);
 }
 
 std::optional<double> SVGFEConvolveMatrixElement::divisor() const {

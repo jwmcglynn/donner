@@ -2,6 +2,7 @@
 /// @file
 
 #include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/ChannelSelector.h"
 
 namespace donner::svg {
 
@@ -78,6 +79,52 @@ public:
   static constexpr ElementType Type = ElementType::FeDisplacementMap;
   /// XML tag name, \ref xml_feDisplacementMap.
   static constexpr std::string_view Tag{"feDisplacementMap"};
+
+  /**
+   * Get the displacement range, in the coordinate system of the filter's `primitiveUnits`, the
+   * authored value of the `scale` attribute. Returns the initial value 0 if the attribute is
+   * missing or is not a number.
+   */
+  double scale() const;
+
+  /**
+   * Set the displacement range, in the coordinate system of the filter's `primitiveUnits`. This
+   * writes the `scale` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setScale(double value);
+
+  /**
+   * Get the channel of the second input that displaces pixels along the X-axis, the authored value
+   * of the `xChannelSelector` attribute. Returns the initial value, \ref ChannelSelector::A, if the
+   * attribute is missing or is not one of the keywords.
+   */
+  ChannelSelector xChannelSelector() const;
+
+  /**
+   * Set the channel of the second input that displaces pixels along the X-axis. This writes the
+   * `xChannelSelector` attribute, and does not edit the document's source text.
+   *
+   * @param value New value.
+   */
+  void setXChannelSelector(ChannelSelector value);
+
+  /**
+   * Get the channel of the second input that displaces pixels along the Y-axis, the authored value
+   * of the `yChannelSelector` attribute. Returns the initial value, \ref ChannelSelector::A, if the
+   * attribute is missing or is not one of the keywords.
+   */
+  ChannelSelector yChannelSelector() const;
+
+  /**
+   * Set the channel of the second input that displaces pixels along the Y-axis. This writes the
+   * `yChannelSelector` attribute, and does not edit the document's source text.
+   *
+   * @param value New value.
+   */
+  void setYChannelSelector(ChannelSelector value);
 };
 
 }  // namespace donner::svg

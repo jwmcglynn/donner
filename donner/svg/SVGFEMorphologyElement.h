@@ -2,6 +2,7 @@
 /// @file
 
 #include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/MorphologyOperator.h"
 
 namespace donner::svg {
 
@@ -77,6 +78,43 @@ public:
   static constexpr ElementType Type = ElementType::FeMorphology;
   /// XML tag name, \ref xml_feMorphology.
   static constexpr std::string_view Tag{"feMorphology"};
+
+  /**
+   * Get whether the primitive erodes or dilates its input, the authored value of the `operator`
+   * attribute. Returns the initial value, \ref MorphologyOperator::Erode, if the attribute is
+   * missing or is not one of the keywords.
+   */
+  MorphologyOperator morphologyOperator() const;
+
+  /**
+   * Set whether the primitive erodes or dilates its input. This writes the `operator` attribute,
+   * and does not edit the document's source text.
+   *
+   * @param value New value.
+   */
+  void setMorphologyOperator(MorphologyOperator value);
+
+  /**
+   * Get the radius of the window along the X-axis, the first number in the authored value of the
+   * `radius` attribute. Returns the initial value 0 if the attribute is missing or is invalid.
+   */
+  double radiusX() const;
+
+  /**
+   * Get the radius of the window along the Y-axis, the second number in the authored value of the
+   * `radius` attribute. This is the same as \ref radiusX if there is no valid second number.
+   */
+  double radiusY() const;
+
+  /**
+   * Set the radius of the window. This writes the `radius` attribute, and does not edit the
+   * document's source text. The call is ignored if a value is NaN or infinite, since an attribute
+   * cannot represent it.
+   *
+   * @param valueX Value along the X-axis, which must be finite.
+   * @param valueY Value along the Y-axis, which must be finite.
+   */
+  void setRadius(double valueX, double valueY);
 };
 
 }  // namespace donner::svg

@@ -2,6 +2,8 @@
 
 #include <optional>
 
+#include "donner/svg/core/EnumKeywords.h"
+
 namespace donner::svg {
 
 Transform2d PreserveAspectRatio::elementContentFromViewBoxTransform(
@@ -25,6 +27,13 @@ Transform2d PreserveAspectRatio::elementContentFromViewBoxTransform(
 
   return Transform2d::Scale(scale) *
          Transform2d::Translate(translation + alignMaxOffset * alignMultiplier);
+}
+
+std::string PreserveAspectRatio::toAttributeValue() const {
+  std::string result(KeywordFromEnum(kAlignKeywords, align));
+  result += ' ';
+  result += KeywordFromEnum(kMeetOrSliceKeywords, meetOrSlice);
+  return result;
 }
 
 std::ostream& operator<<(std::ostream& os, const PreserveAspectRatio& value) {

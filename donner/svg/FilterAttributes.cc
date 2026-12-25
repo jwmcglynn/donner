@@ -1,10 +1,10 @@
 #include "donner/svg/FilterAttributes.h"
 
-#include <algorithm>
 #include <cmath>
 #include <string>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -34,6 +34,39 @@ public:
   }
 };
 
+/// Whether an attribute with a value of \p valueSize bytes can fit the document's limit for parsed
+/// values. The estimate allows for more memory than building a list of the entries takes. It does
+/// not depend on what else the document holds, so a value that a setter wrote can be read again.
+bool ListAttributeFits(const SVGElement& element, std::string_view name, std::size_t valueSize) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  return element.withReadAccess([&](DocumentReadAccess& /*access*/, EntityHandle handle) {
+    const std::optional<std::size_t> bytes =
+        Budget::estimateAttributeBytes(name.size() + valueSize, /*attributeCount=*/1);
+    return bytes && *bytes <= handle.registry()->ctx().get<Budget>().maximumRetainedBytes();
+  });
+}
+
+DomError ListTooLargeError() {
+  return DomError{DomErrorType::OperationError,
+                  "The list exceeds the document's limit for parsed values"};
+}
+
+/// Text of an attribute that takes numbers, separated by spaces, or \c std::nullopt if one of them
+/// is NaN or infinite.
+std::optional<std::string> FormatFilterNumbers(std::span<const double> values) {
+  std::string text;
+  for (const double value : values) {
+    if (!std::isfinite(value)) {
+      return std::nullopt;
+    }
+    if (!text.empty()) {
+      text += ' ';
+    }
+    text += donner::detail::FormatNumberForSVG(value);
+  }
+  return text;
+}
+
 }  // namespace
 
 void InvalidateComputedFilters(const ElementAnchor& handle) {
@@ -46,6 +79,15 @@ void InvalidateComputedFilters(const ElementAnchor& handle) {
 double GetNumberAttribute(const SVGElement& element, std::string_view name, double initialValue) {
   const std::optional<RcString> value = element.getAttribute(xml::XMLQualifiedNameRef(name));
   return value ? components::ParseFilterNumber(*value).value_or(initialValue) : initialValue;
+}
+
+Expected<std::optional<RcString>, DomError> GetListAttribute(const SVGElement& element,
+                                                             std::string_view name) {
+  std::optional<RcString> value = element.getAttribute(xml::XMLQualifiedNameRef(name));
+  if (value && !ListAttributeFits(element, name, value->size())) {
+    return Unexpected(ListTooLargeError());
+  }
+  return value;
 }
 
 components::LightSourceComponent ParseAuthoredLight(const SVGElement& element,
@@ -66,18 +108,23 @@ void RemoveFilterAttribute(const SVGElement& element, std::string_view name,
 
 void WriteFilterNumbers(const SVGElement& element, std::string_view name,
                         std::span<const double> values, FilterAttributeApplier apply) {
-  if (!std::ranges::all_of(values, [](double value) { return std::isfinite(value); })) {
-    return;
+  if (const std::optional<std::string> text = FormatFilterNumbers(values)) {
+    WriteFilterAttribute(element, name, *text, apply);
   }
+}
 
-  std::string text;
-  for (const double value : values) {
-    if (!text.empty()) {
-      text += ' ';
-    }
-    text += donner::detail::FormatNumberForSVG(value);
+Expected<void, DomError> WriteFilterNumberList(const SVGElement& element, std::string_view name,
+                                               std::span<const double> values,
+                                               FilterAttributeApplier apply) {
+  const std::optional<std::string> text = FormatFilterNumbers(values);
+  if (!text) {
+    return Unexpected(DomError{DomErrorType::TypeError, "A number in the list is not finite"});
   }
-  WriteFilterAttribute(element, name, text, apply);
+  if (!ListAttributeFits(element, name, text->size())) {
+    return Unexpected(ListTooLargeError());
+  }
+  WriteFilterAttribute(element, name, *text, apply);
+  return {};
 }
 
 void WriteFilterNumberPair(const SVGElement& element, std::string_view name, double x, double y,

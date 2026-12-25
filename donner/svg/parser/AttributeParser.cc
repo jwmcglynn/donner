@@ -97,14 +97,6 @@ std::optional<double> ParseNumberNoSuffix(std::string_view str) {
   }
 }
 
-std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
-  if (!std::isfinite(value) || value < static_cast<double>(minimum) ||
-      value > static_cast<double>(maximum)) {
-    return std::nullopt;
-  }
-  return static_cast<int>(value);
-}
-
 /// Parses a length attribute, or adds a warning and returns \c std::nullopt. See
 /// \ref ParseLengthAttributeValue for \p minClamp.
 std::optional<Lengthd> ParseLengthAttribute(
@@ -972,47 +964,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEMorphologyElement>(
     return std::nullopt;
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
-  } else if (name == XMLQualifiedNameRef("operator")) {
-    auto& comp = element.entityHandle().get<components::FEMorphologyComponent>();
-    comp.op = components::FEMorphologyComponent().op;
-    if (value == "erode") {
-      comp.op = components::FEMorphologyComponent::Operator::Erode;
-    } else if (value == "dilate") {
-      comp.op = components::FEMorphologyComponent::Operator::Dilate;
-    }
-  } else if (name == XMLQualifiedNameRef("radius")) {
-    auto& comp = element.entityHandle().get<components::FEMorphologyComponent>();
-    comp.radiusX = components::FEMorphologyComponent().radiusX;
-    comp.radiusY = components::FEMorphologyComponent().radiusY;
-    // Parse one or two numbers: "r" or "rX rY". Extra values invalidate the attribute.
-    const auto firstNumber = donner::parser::NumberParser::Parse(value);
-    if (firstNumber.hasResult()) {
-      double rx = firstNumber.result().number;
-      double ry = rx;
-      bool valid = true;
-      std::string_view remaining = value.substr(firstNumber.result().consumedChars);
-      while (!remaining.empty() && (remaining.front() == ' ' || remaining.front() == ',')) {
-        remaining.remove_prefix(1);
-      }
-      if (!remaining.empty()) {
-        const auto secondNumber = donner::parser::NumberParser::Parse(remaining);
-        if (secondNumber.hasResult()) {
-          ry = secondNumber.result().number;
-          // Check for trailing data (too many values).
-          remaining = remaining.substr(secondNumber.result().consumedChars);
-          while (!remaining.empty() && (remaining.front() == ' ' || remaining.front() == ',')) {
-            remaining.remove_prefix(1);
-          }
-          if (!remaining.empty()) {
-            valid = false;
-          }
-        }
-      }
-      if (valid) {
-        comp.radiusX = rx;
-        comp.radiusY = ry;
-      }
-    }
+  } else if (ParseFilterElementAttribute<components::FEMorphologyComponent>(element, name, value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1028,34 +981,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEDisplacementMapElement>(
     return std::nullopt;
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
-  } else if (name == XMLQualifiedNameRef("scale")) {
-    auto& comp = element.entityHandle().get<components::FEDisplacementMapComponent>();
-    comp.scale =
-        ParseNumberNoSuffix(value).value_or(components::FEDisplacementMapComponent().scale);
-  } else if (name == XMLQualifiedNameRef("xChannelSelector")) {
-    auto& comp = element.entityHandle().get<components::FEDisplacementMapComponent>();
-    comp.xChannelSelector = components::FEDisplacementMapComponent().xChannelSelector;
-    if (value == "R") {
-      comp.xChannelSelector = components::FEDisplacementMapComponent::Channel::R;
-    } else if (value == "G") {
-      comp.xChannelSelector = components::FEDisplacementMapComponent::Channel::G;
-    } else if (value == "B") {
-      comp.xChannelSelector = components::FEDisplacementMapComponent::Channel::B;
-    } else if (value == "A") {
-      comp.xChannelSelector = components::FEDisplacementMapComponent::Channel::A;
-    }
-  } else if (name == XMLQualifiedNameRef("yChannelSelector")) {
-    auto& comp = element.entityHandle().get<components::FEDisplacementMapComponent>();
-    comp.yChannelSelector = components::FEDisplacementMapComponent().yChannelSelector;
-    if (value == "R") {
-      comp.yChannelSelector = components::FEDisplacementMapComponent::Channel::R;
-    } else if (value == "G") {
-      comp.yChannelSelector = components::FEDisplacementMapComponent::Channel::G;
-    } else if (value == "B") {
-      comp.yChannelSelector = components::FEDisplacementMapComponent::Channel::B;
-    } else if (value == "A") {
-      comp.yChannelSelector = components::FEDisplacementMapComponent::Channel::A;
-    }
+  } else if (ParseFilterElementAttribute<components::FEDisplacementMapComponent>(element, name,
+                                                                                 value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1083,13 +1011,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEImageElement>(SVGParserContex
         element.entityHandle().get_or_emplace<components::ImageComponent>().href = RcString(value);
       }
     }
-  } else if (name == XMLQualifiedNameRef("preserveAspectRatio")) {
-    auto& comp = element.entityHandle().get<components::FEImageComponent>();
-    comp.preserveAspectRatio = components::FEImageComponent().preserveAspectRatio;
-    auto maybeResult = parser::PreserveAspectRatioParser::Parse(value);
-    if (maybeResult.hasResult()) {
-      comp.preserveAspectRatio = maybeResult.result();
-    }
+  } else if (ParseFilterElementAttribute<components::FEImageComponent>(element, name, value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1189,48 +1112,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFETurbulenceElement>(
     return std::nullopt;
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
-  } else if (name == XMLQualifiedNameRef("baseFrequency")) {
-    auto& comp = element.entityHandle().get<components::FETurbulenceComponent>();
-    comp.baseFrequencyX = components::FETurbulenceComponent().baseFrequencyX;
-    comp.baseFrequencyY = components::FETurbulenceComponent().baseFrequencyY;
-    const auto firstNumber = donner::parser::NumberParser::Parse(value);
-    if (firstNumber.hasResult()) {
-      comp.baseFrequencyX = firstNumber.result().number;
-      comp.baseFrequencyY = comp.baseFrequencyX;
-      std::string_view remaining = value.substr(firstNumber.result().consumedChars);
-      while (!remaining.empty() && (remaining.front() == ' ' || remaining.front() == ',')) {
-        remaining.remove_prefix(1);
-      }
-      if (!remaining.empty()) {
-        const auto secondNumber = donner::parser::NumberParser::Parse(remaining);
-        if (secondNumber.hasResult()) {
-          comp.baseFrequencyY = secondNumber.result().number;
-        }
-      }
-    }
-  } else if (name == XMLQualifiedNameRef("numOctaves")) {
-    auto& comp = element.entityHandle().get<components::FETurbulenceComponent>();
-    comp.numOctaves = components::FETurbulenceComponent().numOctaves;
-    if (auto maybeNumber = ParseNumberNoSuffix(value)) {
-      comp.numOctaves = CheckedInteger(*maybeNumber, std::numeric_limits<int>::min(),
-                                       std::numeric_limits<int>::max())
-                            .value_or(comp.numOctaves);
-    }
-  } else if (name == XMLQualifiedNameRef("seed")) {
-    auto& comp = element.entityHandle().get<components::FETurbulenceComponent>();
-    comp.seed = ParseNumberNoSuffix(value).value_or(components::FETurbulenceComponent().seed);
-  } else if (name == XMLQualifiedNameRef("type")) {
-    auto& comp = element.entityHandle().get<components::FETurbulenceComponent>();
-    comp.type = components::FETurbulenceComponent().type;
-    if (value == "fractalNoise") {
-      comp.type = components::FETurbulenceComponent::Type::FractalNoise;
-    } else if (value == "turbulence") {
-      comp.type = components::FETurbulenceComponent::Type::Turbulence;
-    }
-    // Invalid values: keep default (turbulence).
-  } else if (name == XMLQualifiedNameRef("stitchTiles")) {
-    auto& comp = element.entityHandle().get<components::FETurbulenceComponent>();
-    comp.stitchTiles = (value == "stitch");
+  } else if (ParseFilterElementAttribute<components::FETurbulenceComponent>(element, name, value)) {
+    return std::nullopt;
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }

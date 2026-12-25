@@ -26,12 +26,15 @@
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/animation/ContextualLengthRecipe.h"
 #include "donner/svg/components/filter/FilterUnits.h"
+#include "donner/svg/core/ChannelSelector.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
 #include "donner/svg/core/ColorMatrixType.h"
 #include "donner/svg/core/FilterEdgeMode.h"
 #include "donner/svg/core/ImageRendering.h"
+#include "donner/svg/core/MorphologyOperator.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/core/TransferFunctionType.h"
+#include "donner/svg/core/TurbulenceType.h"
 
 namespace donner::svg {
 class RendererTextureSnapshot;
@@ -475,10 +478,7 @@ inline double ConvolveKernelDefaultDivisor(std::span<const double> kernel) {
 /// Parameters for \c feMorphology.
 struct Morphology {
   /// Morphology operator.
-  enum class Operator : std::uint8_t {
-    Erode,
-    Dilate,
-  };
+  using Operator = MorphologyOperator;
 
   Operator op = Operator::Erode;  ///< Erode or dilate.
   double radiusX = 0.0;           ///< Horizontal radius.
@@ -491,10 +491,7 @@ struct Tile {};
 /// Parameters for \c feTurbulence.
 struct Turbulence {
   /// Noise type.
-  enum class Type : std::uint8_t {
-    FractalNoise,
-    Turbulence,
-  };
+  using Type = TurbulenceType;
 
   Type type = Type::Turbulence;  ///< Noise type.
   double baseFrequencyX = 0.0;   ///< Base frequency X.
@@ -584,7 +581,7 @@ struct Image {
 /// Parameters for \c feDisplacementMap.
 struct DisplacementMap {
   /// Channel selector.
-  enum class Channel : std::uint8_t { R, G, B, A };
+  using Channel = ChannelSelector;
 
   double scale = 0.0;                     ///< Displacement scale factor.
   Channel xChannelSelector = Channel::A;  ///< Channel to use for X displacement.

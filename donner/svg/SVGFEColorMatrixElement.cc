@@ -21,13 +21,12 @@ void SVGFEColorMatrixElement::setMatrixType(ColorMatrixType value) {
       *this, "type", KeywordFromEnum(kColorMatrixTypeKeywords, value));
 }
 
-std::vector<double> SVGFEColorMatrixElement::values() const {
-  return details::ParseAuthoredAttribute<components::FEColorMatrixComponent>(*this, "values")
-      .values;
+Expected<std::vector<double>, DomError> SVGFEColorMatrixElement::values() const {
+  return details::GetFilterNumberList(*this, "values", &components::FEColorMatrixComponent::values);
 }
 
-void SVGFEColorMatrixElement::setValues(const std::vector<double>& values) {
-  details::SetFilterNumberList<components::FEColorMatrixComponent>(*this, "values", values);
+Expected<void, DomError> SVGFEColorMatrixElement::setValues(const std::vector<double>& values) {
+  return details::SetFilterNumberList<components::FEColorMatrixComponent>(*this, "values", values);
 }
 
 }  // namespace donner::svg

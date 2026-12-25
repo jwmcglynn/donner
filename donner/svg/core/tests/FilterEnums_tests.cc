@@ -7,9 +7,12 @@
 #include <gtest/gtest.h>
 
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/svg/core/ChannelSelector.h"
 #include "donner/svg/core/ColorMatrixType.h"
 #include "donner/svg/core/FilterEdgeMode.h"
+#include "donner/svg/core/MorphologyOperator.h"
 #include "donner/svg/core/TransferFunctionType.h"
+#include "donner/svg/core/TurbulenceType.h"
 
 namespace donner::svg {
 
@@ -35,6 +38,26 @@ TEST(FilterEnumsTest, TransferFunctionTypeOstreamOutput) {
   EXPECT_THAT(TransferFunctionType::Discrete, ToStringIs("discrete"));
   EXPECT_THAT(TransferFunctionType::Linear, ToStringIs("linear"));
   EXPECT_THAT(TransferFunctionType::Gamma, ToStringIs("gamma"));
+}
+
+/// @test Ostream output \c operator<< for all \ref MorphologyOperator values.
+TEST(FilterEnumsTest, MorphologyOperatorOstreamOutput) {
+  EXPECT_THAT(MorphologyOperator::Erode, ToStringIs("erode"));
+  EXPECT_THAT(MorphologyOperator::Dilate, ToStringIs("dilate"));
+}
+
+/// @test Ostream output \c operator<< for all \ref TurbulenceType values.
+TEST(FilterEnumsTest, TurbulenceTypeOstreamOutput) {
+  EXPECT_THAT(TurbulenceType::FractalNoise, ToStringIs("fractalNoise"));
+  EXPECT_THAT(TurbulenceType::Turbulence, ToStringIs("turbulence"));
+}
+
+/// @test Ostream output \c operator<< for all \ref ChannelSelector values.
+TEST(FilterEnumsTest, ChannelSelectorOstreamOutput) {
+  EXPECT_THAT(ChannelSelector::R, ToStringIs("R"));
+  EXPECT_THAT(ChannelSelector::G, ToStringIs("G"));
+  EXPECT_THAT(ChannelSelector::B, ToStringIs("B"));
+  EXPECT_THAT(ChannelSelector::A, ToStringIs("A"));
 }
 
 /// @test Keywords parse to their value, and anything else to the initial value.

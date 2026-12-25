@@ -2,15 +2,20 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <optional>
+#include <ostream>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGComponentTransferFunctionElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGFEBlendElement.h"
@@ -459,21 +464,23 @@ TEST(SVGFilterPrimitiveWrapperTests, FeColorMatrixValuesReflectTheAttribute) {
     SVGDocument document = DocumentWith<SVGFEColorMatrixElement>(attributes);
     return ElementP<SVGFEColorMatrixElement>(document).values();
   };
-  EXPECT_THAT(valuesOf(""), IsEmpty());
-  EXPECT_THAT(valuesOf("values=''"), IsEmpty());
-  EXPECT_THAT(valuesOf("values=' 1,.5\t-2e1 '"), ElementsAre(1.0, 0.5, -20.0));
-  EXPECT_THAT(valuesOf("values='1 2 x 3'"), ElementsAre(1.0, 2.0));
-  EXPECT_THAT(valuesOf("values='/**/1/* 5 */2,/**/3/* open'"), ElementsAre(1.0, 2.0, 3.0));
+  EXPECT_THAT(valuesOf(""), HoldsValue(IsEmpty()));
+  EXPECT_THAT(valuesOf("values=''"), HoldsValue(IsEmpty()));
+  EXPECT_THAT(valuesOf("values=' 1,.5\t-2e1 '"), HoldsValue(ElementsAre(1.0, 0.5, -20.0)));
+  EXPECT_THAT(valuesOf("values='1 2 x 3'"), HoldsValue(ElementsAre(1.0, 2.0)));
+  EXPECT_THAT(valuesOf("values='/**/1/* 5 */2,/**/3/* open'"),
+              HoldsValue(ElementsAre(1.0, 2.0, 3.0)));
 
   SVGDocument document = DocumentWith<SVGFEColorMatrixElement>("type='saturate' values='.5'");
   SVGFEColorMatrixElement matrix = ElementP<SVGFEColorMatrixElement>(document);
-  matrix.setValues({1.0, -0.25, 1.0 / 3.0});
-  EXPECT_THAT(matrix.values(), ElementsAre(1.0, -0.25, 1.0 / 3.0));
+  EXPECT_THAT(matrix.setValues({1.0, -0.25, 1.0 / 3.0}), Succeeds());
+  EXPECT_THAT(matrix.values(), HoldsValue(ElementsAre(1.0, -0.25, 1.0 / 3.0)));
   EXPECT_THAT(matrix.getAttribute("values"), Optional(RcString("1 -0.25 0.3333333333333333")));
-  matrix.setValues({1.0, std::numeric_limits<double>::infinity()});
-  EXPECT_THAT(matrix.values(), ElementsAre(1.0, -0.25, 1.0 / 3.0));
-  matrix.setValues({});
-  EXPECT_THAT(matrix.values(), IsEmpty());
+  EXPECT_THAT(matrix.setValues({1.0, std::numeric_limits<double>::infinity()}),
+              IsDomError(DomErrorType::TypeError));
+  EXPECT_THAT(matrix.values(), HoldsValue(ElementsAre(1.0, -0.25, 1.0 / 3.0)));
+  EXPECT_THAT(matrix.setValues({}), Succeeds());
+  EXPECT_THAT(matrix.values(), HoldsValue(IsEmpty()));
   EXPECT_THAT(matrix.getAttribute("values"), Optional(RcString("")));
 }
 
@@ -542,16 +549,17 @@ void ExpectTransferFunctionReflects() {
   SVGElement element = *document.querySelector("#p");
   ASSERT_THAT(element.tryCast<Base>(), testing::Ne(std::nullopt));
   Base function = element.cast<Base>();
-  EXPECT_THAT(function.tableValues(), ElementsAre(0.0, 0.5, 1.0));
-  function.setTableValues({1.0, 0.25});
-  EXPECT_THAT(function.tableValues(), ElementsAre(1.0, 0.25));
+  EXPECT_THAT(function.tableValues(), HoldsValue(ElementsAre(0.0, 0.5, 1.0)));
+  EXPECT_THAT(function.setTableValues({1.0, 0.25}), Succeeds());
+  EXPECT_THAT(function.tableValues(), HoldsValue(ElementsAre(1.0, 0.25)));
   EXPECT_THAT(function.getAttribute("tableValues"), Optional(RcString("1 0.25")));
-  function.setTableValues({std::numeric_limits<double>::infinity()});
-  EXPECT_THAT(function.tableValues(), ElementsAre(1.0, 0.25));
+  EXPECT_THAT(function.setTableValues({std::numeric_limits<double>::infinity()}),
+              IsDomError(DomErrorType::TypeError));
+  EXPECT_THAT(function.tableValues(), HoldsValue(ElementsAre(1.0, 0.25)));
   function.setAttribute("tableValues", "/**/0/**/1/**/");
-  EXPECT_THAT(function.tableValues(), ElementsAre(0.0, 1.0));
+  EXPECT_THAT(function.tableValues(), HoldsValue(ElementsAre(0.0, 1.0)));
   function.setAttribute("tableValues", "0 1 x");
-  EXPECT_THAT(function.tableValues(), IsEmpty());
+  EXPECT_THAT(function.tableValues(), HoldsValue(IsEmpty()));
 }
 
 TEST(SVGFilterPrimitiveWrapperTests, TransferFunctionsReflectTheAttributes) {
@@ -616,16 +624,17 @@ TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixOrderReflectsTheAttribute) 
 TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixKernelReflectsTheAttribute) {
   SVGDocument document = DocumentWith<SVGFEConvolveMatrixElement>("");
   SVGFEConvolveMatrixElement matrix = ElementP<SVGFEConvolveMatrixElement>(document);
-  EXPECT_THAT(matrix.kernelMatrix(), IsEmpty());
+  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(IsEmpty()));
   matrix.setAttribute("kernelMatrix", " 1 -2,\n.5 x 4");
-  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(1.0, -2.0, 0.5));
+  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(ElementsAre(1.0, -2.0, 0.5)));
   matrix.setAttribute("kernelMatrix", "/* 9 */1/**/2/**/");
-  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(1.0, 2.0));
-  matrix.setKernelMatrix({0.0, 1.5});
-  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(0.0, 1.5));
+  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(ElementsAre(1.0, 2.0)));
+  EXPECT_THAT(matrix.setKernelMatrix({0.0, 1.5}), Succeeds());
+  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(ElementsAre(0.0, 1.5)));
   EXPECT_THAT(matrix.getAttribute("kernelMatrix"), Optional(RcString("0 1.5")));
-  matrix.setKernelMatrix({std::numeric_limits<double>::quiet_NaN()});
-  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(0.0, 1.5));
+  EXPECT_THAT(matrix.setKernelMatrix({std::numeric_limits<double>::quiet_NaN()}),
+              IsDomError(DomErrorType::TypeError));
+  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(ElementsAre(0.0, 1.5)));
 }
 
 TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixOptionalNumbersReflectTheAttributes) {
@@ -674,7 +683,7 @@ void ExpectKernelUnitLengthReflects() {
   EXPECT_THAT(lengthOf(" 2, .5 "), ElementsAre(Optional(2.0), Optional(0.5)));
   EXPECT_THAT(lengthOf("2\t.5"), ElementsAre(Optional(2.0), Optional(0.5)));
   EXPECT_THAT(lengthOf("/**/2/**/.5/**/"), ElementsAre(Optional(2.0), Optional(0.5)));
-  for (const std::string_view value : {"", "0", "2 0", "-1 2", "1 x", "1 2 3"}) {
+  for (const std::string_view value : {"", "0", "2 0", "-1 2", "1 x", "1 2 3", "1 2 3 x"}) {
     SCOPED_TRACE(value);
     EXPECT_THAT(lengthOf(value), ElementsAre(std::nullopt, std::nullopt));
   }
@@ -747,10 +756,236 @@ TEST(SVGFilterPrimitiveWrapperTests, LightSourcesReflectTheAttributes) {
                                &Spot::setLimitingConeAngle);
 }
 
+/// Checks an accessor of \p ElementT for one or two numbers in \p attribute.
+template <typename ElementT>
+void ExpectNumberPairReflects(std::string_view attribute, double (ElementT::*getX)() const,
+                              double (ElementT::*getY)() const,
+                              void (ElementT::*set)(double, double)) {
+  SCOPED_TRACE(attribute);
+  const xml::XMLQualifiedNameRef name(attribute);
+  SVGDocument document = DocumentWith<ElementT>("");
+  ElementT element = ElementP<ElementT>(document);
+  const auto read = [&] { return std::array{(element.*getX)(), (element.*getY)()}; };
+  EXPECT_THAT(read(), ElementsAre(0.0, 0.0));
+  element.setAttribute(name, ".5");
+  EXPECT_THAT(read(), ElementsAre(0.5, 0.5));
+  element.setAttribute(name, "1, 2");
+  EXPECT_THAT(read(), ElementsAre(1.0, 2.0));
+  element.setAttribute(name, "5\t6");
+  EXPECT_THAT(read(), ElementsAre(5.0, 6.0));
+  element.setAttribute(name, "/**/3/**/4/* open");
+  EXPECT_THAT(read(), ElementsAre(3.0, 4.0));
+  element.setAttribute(name, "x");
+  EXPECT_THAT(read(), ElementsAre(0.0, 0.0));
+  (element.*set)(0.25, 3.0);
+  EXPECT_THAT(read(), ElementsAre(0.25, 3.0));
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("0.25 3")));
+  (element.*set)(3.0, 3.0);
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("3")));
+  (element.*set)(std::numeric_limits<double>::quiet_NaN(), 1.0);
+  EXPECT_THAT(read(), ElementsAre(3.0, 3.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeDisplacementMapReflectsTheAttributes) {
+  using Map = SVGFEDisplacementMapElement;
+  ExpectNumberReflects<Map>("scale", &Map::scale, &Map::setScale, 0.0);
+  const std::pair<ChannelSelector, std::string_view> keywords[] = {{ChannelSelector::R, "R"},
+                                                                   {ChannelSelector::G, "G"},
+                                                                   {ChannelSelector::B, "B"},
+                                                                   {ChannelSelector::A, "A"}};
+  ExpectKeywordsReflect<Map>("xChannelSelector", &Map::xChannelSelector, &Map::setXChannelSelector,
+                             ChannelSelector::A, keywords);
+  ExpectKeywordsReflect<Map>("yChannelSelector", &Map::yChannelSelector, &Map::setYChannelSelector,
+                             ChannelSelector::A, keywords);
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeMorphologyReflectsTheAttributes) {
+  using Morphology = SVGFEMorphologyElement;
+  ExpectKeywordsReflect<Morphology>(
+      "operator", &Morphology::morphologyOperator, &Morphology::setMorphologyOperator,
+      MorphologyOperator::Erode,
+      {{MorphologyOperator::Erode, "erode"}, {MorphologyOperator::Dilate, "dilate"}});
+  ExpectNumberPairReflects("radius", &Morphology::radiusX, &Morphology::radiusY,
+                           &Morphology::setRadius);
+
+  SVGDocument document = DocumentWith<Morphology>("radius='1 2 3'");
+  EXPECT_THAT(ElementP<Morphology>(document).radiusX(), Eq(0.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeTurbulenceReflectsTheAttributes) {
+  using Turbulence = SVGFETurbulenceElement;
+  ExpectNumberPairReflects("baseFrequency", &Turbulence::baseFrequencyX,
+                           &Turbulence::baseFrequencyY, &Turbulence::setBaseFrequency);
+  ExpectNumberReflects<Turbulence>("seed", &Turbulence::seed, &Turbulence::setSeed, 0.0);
+  ExpectKeywordsReflect<Turbulence>(
+      "type", &Turbulence::turbulenceType, &Turbulence::setTurbulenceType,
+      TurbulenceType::Turbulence,
+      {{TurbulenceType::FractalNoise, "fractalNoise"}, {TurbulenceType::Turbulence, "turbulence"}});
+  ExpectKeywordsReflect<Turbulence>("stitchTiles", &Turbulence::stitchTiles,
+                                    &Turbulence::setStitchTiles, false,
+                                    {{true, "stitch"}, {false, "noStitch"}});
+
+  SVGDocument document = DocumentWith<Turbulence>("");
+  Turbulence turbulence = ElementP<Turbulence>(document);
+  EXPECT_THAT(turbulence.numOctaves(), Eq(1));
+  turbulence.setNumOctaves(4);
+  EXPECT_THAT(turbulence.numOctaves(), Eq(4));
+  EXPECT_THAT(turbulence.getAttribute("numOctaves"), Optional(RcString("4")));
+  turbulence.setAttribute("numOctaves", "/**/3/**/");
+  EXPECT_THAT(turbulence.numOctaves(), Eq(3));
+  turbulence.setAttribute("numOctaves", "2x");
+  EXPECT_THAT(turbulence.numOctaves(), Eq(1));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeImageHrefReflectsTheAttributes) {
+  SVGDocument document = DocumentWith<SVGFEImageElement>("xlink:href='#old'");
+  SVGFEImageElement image = ElementP<SVGFEImageElement>(document);
+  EXPECT_THAT(image.href(), Eq("#old"));
+  image.setHref("#new");
+  EXPECT_THAT(image.href(), Eq("#new"));
+  EXPECT_THAT(image.getAttribute("href"), Optional(RcString("#new")));
+  image.setHref("");
+  EXPECT_THAT(image.href(), Eq(""));
+  image.removeAttribute("href");
+  EXPECT_THAT(image.href(), Eq("#old"));
+  image.removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  EXPECT_THAT(image.href(), Eq(""));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeImagePreserveAspectRatioReflectsTheAttribute) {
+  SVGDocument document = DocumentWith<SVGFEImageElement>("");
+  SVGFEImageElement image = ElementP<SVGFEImageElement>(document);
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::Default()));
+  image.setAttribute("preserveAspectRatio", "xMinYMax slice");
+  const PreserveAspectRatio sliced{PreserveAspectRatio::Align::XMinYMax,
+                                   PreserveAspectRatio::MeetOrSlice::Slice};
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(sliced));
+  image.setPreserveAspectRatio(PreserveAspectRatio::None());
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::None()));
+  EXPECT_THAT(image.getAttribute("preserveAspectRatio"), Optional(RcString("none meet")));
+  image.setPreserveAspectRatio(sliced);
+  EXPECT_THAT(image.getAttribute("preserveAspectRatio"), Optional(RcString("xMinYMax slice")));
+  image.setAttribute("preserveAspectRatio", "/**/n\\6f ne/**/slice");
+  EXPECT_THAT(image.preserveAspectRatio(),
+              Eq(PreserveAspectRatio{PreserveAspectRatio::Align::None,
+                                     PreserveAspectRatio::MeetOrSlice::Slice}));
+  image.setAttribute("preserveAspectRatio", "bogus");
+  EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::Default()));
+}
+
 TEST(SVGFilterPrimitiveWrapperTests, OnlyTransferFunctionsCastToTheirBase) {
   SVGDocument document = DocumentWith<SVGFEComponentTransferElement>("");
   EXPECT_THAT(document.querySelector("#p")->tryCast<SVGComponentTransferFunctionElement>(),
               Eq(std::nullopt));
+}
+
+/// An attribute with a list of numbers and its accessors.
+struct ListAttribute {
+  std::string_view tag;   // Refers to a string literal.
+  std::string_view name;  // Refers to a string literal.
+  Expected<std::vector<double>, DomError> (*get)(const SVGElement& element);
+  Expected<void, DomError> (*set)(const SVGElement& element, const std::vector<double>& values);
+};
+
+std::ostream& operator<<(std::ostream& os, const ListAttribute& attribute) {
+  return os << attribute.name;
+}
+
+constexpr std::size_t kSmallPayloadLimit = 64 * 1024;
+
+/// The longest value of \p name that fits \ref kSmallPayloadLimit: 64 bytes for each byte of the
+/// name and the value, and 128 bytes for the attribute.
+std::size_t LongestValue(std::string_view name) {
+  return (kSmallPayloadLimit - 128) / 64 - name.size();
+}
+
+/// A list of ones with a text of \p size bytes.
+std::string OnesText(std::size_t size) {
+  std::string text;
+  while (text.size() < size) {
+    text += text.size() % 2 == 0 ? '1' : ' ';
+  }
+  return text;
+}
+
+class FilterListAttributeLimitTest : public testing::TestWithParam<ListAttribute> {
+protected:
+  /// A document with the element as `#p`, whose limit is \ref kSmallPayloadLimit.
+  static SVGDocument Parse(std::string_view value) {
+    parser::SVGParser::Options options;
+    options.maximumParsedPayloadSize = kSmallPayloadLimit;
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    auto result = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg'><" + std::string(GetParam().tag) + " id='p' " +
+            std::string(GetParam().name) + "='" + std::string(value) + "'/></svg>",
+        disabled, options);
+    EXPECT_THAT(result, NoParseError());
+    return std::move(result).result();
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    Attributes, FilterListAttributeLimitTest,
+    testing::Values(
+        ListAttribute{
+            "feColorMatrix", "values",
+            [](const SVGElement& e) { return e.cast<SVGFEColorMatrixElement>().values(); },
+            [](const SVGElement& e, const std::vector<double>& values) {
+              return e.cast<SVGFEColorMatrixElement>().setValues(values);
+            }},
+        ListAttribute{
+            "feConvolveMatrix", "kernelMatrix",
+            [](const SVGElement& e) { return e.cast<SVGFEConvolveMatrixElement>().kernelMatrix(); },
+            [](const SVGElement& e, const std::vector<double>& values) {
+              return e.cast<SVGFEConvolveMatrixElement>().setKernelMatrix(values);
+            }},
+        ListAttribute{"feFuncR", "tableValues",
+                      [](const SVGElement& e) {
+                        return e.cast<SVGComponentTransferFunctionElement>().tableValues();
+                      },
+                      [](const SVGElement& e, const std::vector<double>& values) {
+                        return e.cast<SVGComponentTransferFunctionElement>().setTableValues(values);
+                      }}),
+    testing::PrintToStringParamName());
+
+/// The parser refuses both values, since the other attributes take a part of the limit. The getter
+/// only looks at the size of its own value.
+TEST_P(FilterListAttributeLimitTest, GetterRefusesAValueOverTheLimit) {
+  const std::size_t longest = LongestValue(GetParam().name);
+
+  // The parser refuses all attributes of the element, also the ID, so this looks for its tag.
+  SVGDocument fits = Parse(OnesText(longest));
+  const std::optional<SVGElement> longestElement = fits.querySelector(GetParam().tag);
+  ASSERT_THAT(longestElement, testing::Ne(std::nullopt));
+  EXPECT_THAT(GetParam().get(*longestElement),
+              HoldsValue(testing::AllOf(testing::SizeIs((longest + 1) / 2), testing::Each(1.0))));
+
+  const std::string tooLong = OnesText(longest + 1);
+  SVGDocument exceeds = Parse(tooLong);
+  const std::optional<SVGElement> element = exceeds.querySelector(GetParam().tag);
+  ASSERT_THAT(element, testing::Ne(std::nullopt));
+  EXPECT_THAT(GetParam().get(*element), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(element->getAttribute(GetParam().name), Optional(Eq(tooLong)));
+}
+
+TEST_P(FilterListAttributeLimitTest, SetterRefusesWhatTheGetterWouldRefuse) {
+  const std::size_t longest = LongestValue(GetParam().name);
+  SVGDocument document = Parse("5");
+  const SVGElement element = *document.querySelector("#p");
+
+  // Ones take two bytes with the separator, and the last number fills the rest.
+  std::vector<double> values(longest / 2, 1.0);
+  values.back() = longest % 2 == 0 ? 12.0 : 123.0;
+  const auto textSize = [&] { return element.getAttribute(GetParam().name)->size(); };
+  EXPECT_THAT(GetParam().set(element, values), Succeeds());
+  EXPECT_THAT(textSize(), Eq(longest));
+  EXPECT_THAT(GetParam().get(element), HoldsValue(Eq(values)));
+
+  std::vector<double> tooLong = values;
+  tooLong.back() = tooLong.back() * 10;
+  EXPECT_THAT(GetParam().set(element, tooLong), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(textSize(), Eq(longest));
+  EXPECT_THAT(GetParam().get(element), HoldsValue(Eq(values)));
 }
 
 }  // namespace

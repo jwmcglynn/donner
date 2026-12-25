@@ -63,5 +63,18 @@ bool ParseFilterAttribute(FESpecularLightingComponent& component, std::string_vi
 /// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
 bool ParseFilterAttribute(LightSourceComponent& component, std::string_view name,
                           std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEDisplacementMapComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FEMorphologyComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+bool ParseFilterAttribute(FETurbulenceComponent& component, std::string_view name,
+                          std::string_view value);
+/// \copydoc ParseFilterAttribute(FEGaussianBlurComponent&, std::string_view, std::string_view)
+/// Returns false for `href`, which also depends on `xlink:href`.
+bool ParseFilterAttribute(FEImageComponent& component, std::string_view name,
+                          std::string_view value);
 
 }  // namespace donner::svg::components

@@ -40,6 +40,9 @@
 #include "donner/svg/SVGClipPathElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGEllipseElement.h"
+#include "donner/svg/SVGFEColorMatrixElement.h"
+#include "donner/svg/SVGFEConvolveMatrixElement.h"
+#include "donner/svg/SVGFEFuncRElement.h"
 #include "donner/svg/SVGFEGaussianBlurElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFilterElement.h"
@@ -824,6 +827,41 @@ TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesGradientAndStopSetters)
   EXPECT_TRUE(ReadElement(linear, [](auto linear) { return linear.x1().has_value(); }));
   EXPECT_TRUE(ReadElement(radial, [](auto radial) { return radial.r().has_value(); }));
   EXPECT_GE(ReadElement(stop, [](auto stop) { return stop.stopOpacity(); }), 0.0);
+}
+
+/// Under ThreadSanitizer this finds a write in the getters, which only hold read access.
+TEST(SVGDocumentConcurrencyTests, FilterNumberListsAllowConcurrentReaders) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">
+    <filter>
+      <feColorMatrix values="1 2"/>
+      <feConvolveMatrix kernelMatrix="3 4"/>
+      <feComponentTransfer><feFuncR tableValues="5 6"/></feComponentTransfer>
+    </filter></svg>)",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  const auto matrix = document.querySelector("feColorMatrix")->cast<SVGFEColorMatrixElement>();
+  const auto convolve =
+      document.querySelector("feConvolveMatrix")->cast<SVGFEConvolveMatrixElement>();
+  const auto function = document.querySelector("feFuncR")->cast<SVGFEFuncRElement>();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::latch start(2);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 2; ++i) {
+    threads.emplace_back([&] {
+      start.arrive_and_wait();
+      for (int iteration = 0; iteration < 100; ++iteration) {
+        EXPECT_THAT(matrix.values().value(), testing::ElementsAre(1.0, 2.0));
+        EXPECT_THAT(convolve.kernelMatrix().value(), testing::ElementsAre(3.0, 4.0));
+        EXPECT_THAT(function.tableValues().value(), testing::ElementsAre(5.0, 6.0));
+      }
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
 }
 
 TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesFilterAndPrimitiveSetters) {

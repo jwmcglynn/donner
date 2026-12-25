@@ -3,6 +3,8 @@
 
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/core/TransferFunctionType.h"
 
@@ -53,17 +55,26 @@ public:
    * Get the lookup table for \ref TransferFunctionType::Table and \ref
    * TransferFunctionType::Discrete, from the `tableValues` attribute. The table is empty, which
    * leaves the channel unchanged, if the attribute is missing or has an item that is not a number.
+   *
+   * A value that alone exceeds the document's limit for parsed values, \ref
+   * parser::SVGParser::Options::maximumParsedPayloadSize, is not parsed. By default that is about 1
+   * MiB of text. \ref getAttribute still returns the text.
+   *
+   * @return The numbers. `OperationError` if the value exceeds the document's limit, never a
+   *   shortened list.
    */
-  std::vector<double> tableValues() const;
+  [[nodiscard]] Expected<std::vector<double>, DomError> tableValues() const;
 
   /**
    * Set the lookup table for \ref TransferFunctionType::Table and \ref
-   * TransferFunctionType::Discrete. A list with a NaN or infinite value is ignored, since an
-   * attribute cannot represent it.
+   * TransferFunctionType::Discrete.
    *
    * @param values Values of the table.
+   * @return `TypeError` if a number is NaN or infinite, since an attribute cannot represent it, or
+   *   `OperationError` if the written value exceeds the document's limit, see \ref tableValues. The
+   *   attribute is then unchanged.
    */
-  void setTableValues(const std::vector<double>& values);
+  Expected<void, DomError> setTableValues(const std::vector<double>& values);
 
   /**
    * Get the slope of the function for \ref TransferFunctionType::Linear, from the `slope`
