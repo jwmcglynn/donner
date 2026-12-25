@@ -1522,6 +1522,37 @@ void intersectMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
   }
 }
 
+const tiny_skia::Mask* mergeMaskBoundsWithOuterClip(tiny_skia::Mask& maskAlpha,
+                                                    tiny_skia::Mask& boundsMask,
+                                                    const tiny_skia::Mask* outerClip) {
+  if (outerClip == nullptr) {
+    // No outer clip: intersect mask artwork and mask region with min so a shared edge
+    // between mask artwork and maskBounds counts once.
+    intersectMaskInPlace(maskAlpha, boundsMask);
+    return nullptr;
+  }
+  if (boundsMask.size() != maskAlpha.size() || boundsMask.size() != outerClip->size()) {
+    intersectMaskInPlace(maskAlpha, boundsMask);
+    return outerClip;
+  }
+  auto maskData = maskAlpha.data();
+  auto boundsData = boundsMask.data();
+  const auto clipData = outerClip->data();
+  for (std::size_t i = 0; i < boundsData.size(); ++i) {
+    if (clipData[i] == 255u) {
+      // Strictly inside the outer clip: intersect mask artwork and mask region with min
+      // so a shared artwork/region edge counts once.
+      maskData[i] = std::min(maskData[i], boundsData[i]);
+      boundsData[i] = 255u;
+    } else {
+      // On or outside an outer clip edge: combine the two geometric clips with min so a
+      // shared clip edge counts once, then multiply by maskAlpha below.
+      boundsData[i] = std::min(boundsData[i], clipData[i]);
+    }
+  }
+  return &boundsMask;
+}
+
 void unionMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
   if (dst.size() != src.size()) {
     return;
@@ -2967,31 +2998,7 @@ void RendererTinySkia::restoreMaskClipAndApplyCoverage(SurfaceFrame& frame) {
     if (combinedClip.has_value()) {
       drawRectIntoMask(*combinedClip, *frame.maskBounds, frame.maskBoundsTransform, antialias_,
                        *polygonBudget_);
-      if (clipCoverage == nullptr) {
-        // No outer clip: intersect mask artwork and mask region with min so a shared edge
-        // between mask artwork and maskBounds counts once.
-        intersectMaskInPlace(*frame.maskAlpha, *combinedClip);
-      } else if (combinedClip->size() == frame.maskAlpha->size() &&
-                 combinedClip->size() == clipCoverage->size()) {
-        auto maskData = frame.maskAlpha->data();
-        auto boundsData = combinedClip->data();
-        const auto clipData = clipCoverage->data();
-        for (std::size_t i = 0; i < boundsData.size(); ++i) {
-          if (clipData[i] == 255u) {
-            // Strictly inside the outer clip: intersect mask artwork and mask region with min
-            // so a shared artwork/region edge counts once.
-            maskData[i] = std::min(maskData[i], boundsData[i]);
-            boundsData[i] = 255u;
-          } else {
-            // On or outside an outer clip edge: combine the two geometric clips with min so a
-            // shared clip edge counts once, then multiply by maskAlpha below.
-            boundsData[i] = std::min(boundsData[i], clipData[i]);
-          }
-        }
-        clipCoverage = &*combinedClip;
-      } else {
-        intersectMaskInPlace(*frame.maskAlpha, *combinedClip);
-      }
+      clipCoverage = mergeMaskBoundsWithOuterClip(*frame.maskAlpha, *combinedClip, clipCoverage);
     }
   }
   if (!frame.maskAlpha.has_value() && clipCoverage == nullptr) {
