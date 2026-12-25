@@ -3184,6 +3184,52 @@ ApplySourceEditResult ApplyRawTextSourceEdit(XMLDocument& document, const XMLEdi
   return result;
 }
 
+/**
+ * End the source range of \p sibling at \p text, the range of a text node next to it.
+ *
+ * @param sibling Sibling of the text node.
+ * @param text Source range of the text node.
+ * @param before Whether \p sibling comes before the text node.
+ * @return Whether the text of the next sibling can touch \p text too.
+ */
+bool TrimAdjacentText(XMLNode& sibling, SourceEditRange text, bool before) {
+  const std::optional<SourceEditRange> range = NodeSpanInCurrentCoords(sibling);
+  if (!range.has_value()) {
+    return true;
+  }
+  // Siblings that were reordered only in the tree can be on the wrong side.
+  const SourceEditRange& first = before ? *range : text;
+  const SourceEditRange& second = before ? text : *range;
+  if (sibling.type() != XMLNode::Type::Data || first.start > second.start ||
+      first.end > second.end) {
+    return false;
+  }
+
+  if (first.end > second.start) {
+    const SourceRange trimmed =
+        ToSourceRange(before ? SourceEditRange{.start = range->start, .end = text.start}
+                             : SourceEditRange{.start = text.end, .end = range->end});
+    sibling.setSourceStartOffset(trimmed.start);
+    sibling.setSourceEndOffset(trimmed.end);
+    sibling.setValueLocation(trimmed);
+    return trimmed.start.offset == trimmed.end.offset;
+  }
+  return range->start == range->end;
+}
+
+/// An edit at the border of two text nodes extends the source ranges of both. Keep the text nodes
+/// next to \p text, which was edited, out of its range \p range.
+void KeepAdjacentTextOutOfRange(const XMLNode& text, SourceEditRange range) {
+  auto previous = text.previousSibling();
+  while (previous && TrimAdjacentText(*previous, range, true)) {
+    previous = previous->previousSibling();
+  }
+  auto next = text.nextSibling();
+  while (next && TrimAdjacentText(*next, range, false)) {
+    next = next->nextSibling();
+  }
+}
+
 ApplySourceEditResult ApplyParsedTextSourceEdit(XMLDocument& document, const XMLEditIntent& intent,
                                                 const TextNodeEdit& edit,
                                                 ApplySourceEditResult result) {
@@ -3192,6 +3238,11 @@ ApplySourceEditResult ApplyParsedTextSourceEdit(XMLDocument& document, const XML
     result.diagnostic =
         MakeEditDiagnostic("Text node edit left the node source range unavailable", intent.range);
     return result;
+  }
+
+  // Also if the text does not parse, so that the edit that repairs it finds the same node.
+  if (!edit.elementTextContent) {
+    KeepAdjacentTextOutOfRange(edit.node, *updatedRange);
   }
 
   const std::string_view textFragment =
