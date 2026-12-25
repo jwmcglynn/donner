@@ -115,22 +115,27 @@ private:
 
 enum class EngineBuild { BeforeTheFrame, ByTheFirstFilter };
 
-/// How a frame with one filter, and a frame without one after it, ended.
+/// How a frame with one filter, a frame without one, and another frame with the filter ended.
 struct Outcome {
   bool lostAfterFilterFrame = false;
   bool lostAfterPlainFrame = false;
+  bool lostAfterSecondFilterFrame = false;
   uint64_t filterExecutions = 0;
+  uint64_t secondFilterExecutions = 0;
   bool filterBudgetRejected = false;
   size_t refusedComputePipelines = 0;
+  size_t refusedAfterSecondFilterFrame = 0;
   std::vector<std::vector<size_t>> submitted;
 
   bool operator==(const Outcome&) const = default;
 
   friend std::ostream& operator<<(std::ostream& os, const Outcome& outcome) {
     return os << "lost " << outcome.lostAfterFilterFrame << "/" << outcome.lostAfterPlainFrame
-              << ", executions " << outcome.filterExecutions << ", rejected "
+              << "/" << outcome.lostAfterSecondFilterFrame << ", executions "
+              << outcome.filterExecutions << "/" << outcome.secondFilterExecutions << ", rejected "
               << outcome.filterBudgetRejected << ", refused " << outcome.refusedComputePipelines
-              << ", submitted " << testing::PrintToString(outcome.submitted);
+              << "/" << outcome.refusedAfterSecondFilterFrame << ", submitted "
+              << testing::PrintToString(outcome.submitted);
   }
 };
 
@@ -161,20 +166,21 @@ Outcome DrawWithRefusedPrograms(EngineBuild build) {
       svg::components::FilterNode{.primitive = svg::components::filter_primitive::GaussianBlur{
                                       .stdDeviationX = 3, .stdDeviationY = 3}});
 
-  renderer.beginFrame(viewport);
-  renderer.setPaint(paint);
-  renderer.drawRect(Box2d({0, 0}, {8, 8}), svg::StrokeParams{});
-  if (build == EngineBuild::ByTheFirstFilter) {
-    EXPECT_EQ(device->filterEngineIfBuilt(), nullptr)
-        << "Premise: the filter must build the engine inside the frame";
-  }
-  renderer.pushFilterLayer(graph, Box2d({0, 0}, {64, 64}));
-  renderer.setPaint(paint);
-  renderer.drawRect(Box2d({16, 16}, {48, 48}), svg::StrokeParams{});
-  renderer.popFilterLayer();
-  EXPECT_NE(device->filterEngineIfBuilt(), nullptr);
-  renderer.drawRect(Box2d({50, 50}, {60, 60}), svg::StrokeParams{});
-  renderer.endFrame();
+  const auto drawFilterFrame = [&](bool engineExists) {
+    renderer.beginFrame(viewport);
+    renderer.setPaint(paint);
+    renderer.drawRect(Box2d({0, 0}, {8, 8}), svg::StrokeParams{});
+    EXPECT_EQ(device->filterEngineIfBuilt() != nullptr, engineExists)
+        << "Premise: whether the filter must build the engine inside the frame";
+    renderer.pushFilterLayer(graph, Box2d({0, 0}, {64, 64}));
+    renderer.setPaint(paint);
+    renderer.drawRect(Box2d({16, 16}, {48, 48}), svg::StrokeParams{});
+    renderer.popFilterLayer();
+    EXPECT_NE(device->filterEngineIfBuilt(), nullptr);
+    renderer.drawRect(Box2d({50, 50}, {60, 60}), svg::StrokeParams{});
+    renderer.endFrame();
+  };
+  drawFilterFrame(build == EngineBuild::BeforeTheFrame);
   outcome.lostAfterFilterFrame = renderer.deviceLost();
   outcome.filterExecutions = renderer.resourceStats().filterExecutions;
   outcome.filterBudgetRejected = renderer.resourceStats().filterBudgetRejected;
@@ -185,13 +191,19 @@ Outcome DrawWithRefusedPrograms(EngineBuild build) {
   renderer.endFrame();
   outcome.lostAfterPlainFrame = renderer.deviceLost();
   outcome.refusedComputePipelines = log->refusedComputePipelines;
+
+  drawFilterFrame(true);
+  outcome.lostAfterSecondFilterFrame = renderer.deviceLost();
+  outcome.secondFilterExecutions = renderer.resourceStats().filterExecutions;
+  outcome.refusedAfterSecondFilterFrame = log->refusedComputePipelines;
   outcome.submitted = log->submitted;
   return outcome;
 }
 
 /// The runtime can refuse the filter programs in the middle of the frame that first needs them. The
 /// frame must then end exactly as it does when the engine was already there without its programs:
-/// the same commands reach the queue, and the device's state is the same afterwards.
+/// the same commands reach the queue, and the device's state is the same afterwards. A later filter
+/// finds the same engine and does not ask the runtime for the refused programs again.
 TEST(GeodeFilterEngineFailure, RefusedProgramsEndTheFrameAlikeWheneverTheEngineIsBuilt) {
   const Outcome early = DrawWithRefusedPrograms(EngineBuild::BeforeTheFrame);
   const Outcome midFrame = DrawWithRefusedPrograms(EngineBuild::ByTheFirstFilter);
@@ -199,6 +211,10 @@ TEST(GeodeFilterEngineFailure, RefusedProgramsEndTheFrameAlikeWheneverTheEngineI
   ASSERT_THAT(early.refusedComputePipelines, testing::Gt(0u));
   EXPECT_THAT(early.submitted, testing::Not(testing::IsEmpty()));
   EXPECT_EQ(midFrame, early);
+  EXPECT_EQ(midFrame.secondFilterExecutions, midFrame.filterExecutions)
+      << "Premise: the second filter must get as far as the first";
+  EXPECT_EQ(midFrame.refusedAfterSecondFilterFrame, midFrame.refusedComputePipelines)
+      << "the second filter must not build a program again";
 }
 
 }  // namespace

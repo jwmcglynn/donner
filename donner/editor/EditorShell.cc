@@ -1803,8 +1803,6 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   if (options_.prepareFilterPrograms) {
     (void)UiGeodeDevice(window_)->filterEngine();
   }
-#endif
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
   // Native OS cursor objects require CPU pixels. Keep the standard platform cursor through the
   // first completed document presentation, then perform the one explicit cursor-atlas readback.
   nativeCursorInitializationPending_ = window_.rawHandle() != nullptr;

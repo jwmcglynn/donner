@@ -956,7 +956,7 @@ public:
   /// lazy path - most documents don't use `<clipPath>` and the
   /// production WASM path avoids the cost.
   GeodeMaskPipeline& maskPipeline() const;
-  /// GPU filter-graph executor. Owns ~18 compute pipelines for SVG
+  /// GPU filter-graph executor. Owns 21 compute pipelines for SVG
   /// filter primitives. Built lazily on first access so contexts that
   /// never execute SVG filters avoid compiling filter shaders at startup.
   /// A filter program the runtime refuses stays null, and a filter that needs it fails when it

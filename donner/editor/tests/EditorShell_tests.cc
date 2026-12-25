@@ -9670,12 +9670,28 @@ TEST(EditorShellTest, ClosingWhileFilterProgramsAreBuiltIsClean) {
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
+  std::atomic<bool> stepStarted{false};
+  std::promise<void> closing;
+  std::shared_future<void> closingStarted = closing.get_future().share();
   {
     EditorShellOptions options = OptionsWithSource(kInitialSvg);
     options.prepareFilterPrograms = true;
     EditorShell shell(window, std::move(options));
     ASSERT_TRUE(shell.valid());
-    RunShellFrame(window, shell);
+    // The step the option installs, held until the shell is about to close.
+    EditorShellTestAccess::Coordinator(shell).renderWorker().setIdleWarmup(
+        [context = window.geodeDevice(), &stepStarted, closingStarted] {
+          stepStarted.store(true, std::memory_order_release);
+          closingStarted.wait();
+          return context->buildFilterEngineStep();
+        });
+    for (const tests::HangGuard guard;
+         !stepStarted.load(std::memory_order_acquire) && guard.active();) {
+      RunShellFrame(window, shell);
+    }
+    EXPECT_TRUE(stepStarted.load(std::memory_order_acquire))
+        << "Premise: the worker must be building a program when the shell closes";
+    closing.set_value();
   }
   EXPECT_FALSE(window.geodeDevice()->isDeviceLost());
 

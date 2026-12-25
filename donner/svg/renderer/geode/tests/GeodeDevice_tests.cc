@@ -23,6 +23,7 @@
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/RecordingDevice.h"
+#include "donner/gpu/shader/ProductionShaderFamilies.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/gpu/tests/SharingTestDevice.h"
 #include "donner/svg/renderer/geode/GeodeCheckerboardPipeline.h"
@@ -1389,6 +1390,40 @@ TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIsBuiltLazilyOnFirstAccess) {
   EXPECT_EQ(&second, &first);
   EXPECT_THAT(recording.serialize(), Eq(afterFirst))
       << "subsequent filterEngine() calls must reuse the cached instance";
+}
+
+/// The complete engine has the program of every filter shader family a production library links. A
+/// family without an entry in the engine's table of programs would leave its filter without one.
+TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineHasAProgramForEveryFilterShaderFamily) {
+  std::vector<std::string> families = {
+#define DONNER_SHADER_FAMILY_NAME(name) #name,
+      DONNER_FOR_EACH_PRODUCTION_SHADER_FAMILY(DONNER_SHADER_FAMILY_NAME)
+#undef DONNER_SHADER_FAMILY_NAME
+  };
+  for (const std::string_view drawing : {"Checkerboard", "ImageBlit", "SlugFill", "SlugGradient",
+                                         "SlugMask", "SnapshotUnpremultiply", "UiDraw"}) {
+    EXPECT_THAT(std::erase(families, drawing), Eq(1u)) << drawing << " is not a family";
+  }
+
+  auto context = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                             gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(context, NotNull());
+  (void)context->filterEngine();
+
+  // The runtime creates a pipeline last, once the rest of its program is valid, and a program that
+  // is dropped destroys its pipeline.
+  std::istringstream capture(
+      static_cast<const gpu::RecordingDevice&>(context->runtimeDevice()).serialize());
+  std::vector<std::string> programs;
+  for (std::string line; std::getline(capture, line);) {
+    EXPECT_THAT(line, testing::Not(testing::StartsWith("destroy computePipeline")));
+    if (line.starts_with("createComputePipeline ")) {
+      const std::string_view label = "label=\"";
+      const std::size_t begin = line.find(label) + label.size();
+      programs.push_back(line.substr(begin, line.find('"', begin) - begin));
+    }
+  }
+  EXPECT_THAT(programs, testing::UnorderedElementsAreArray(families));
 }
 
 /// Asking whether the engine exists must not build it, or cache upkeep would compile every filter
