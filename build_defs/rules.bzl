@@ -16,7 +16,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("//build_defs:performance.bzl", "native_speed_copts")
 load("//build_defs:sanitizer_variants.bzl", "SANITIZER_VARIANTS", "SANITIZER_VARIANT_PACKAGES")
 load("//build_defs:threading_variants.bzl", "THREADING_DISABLED_VARIANT_TESTS")
-load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs")
+load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs", "variant_neutral_test_lib")
 load("//build_defs:variant_settings.bzl", "variant_neutral_default", "variant_transition")
 load(
     "//tools/format:clang_format_check.bzl",
@@ -1033,6 +1033,13 @@ _VARIANT_FORWARDED_ATTRS = (
     "target_compatible_with",
 )
 
+def _variant_neutral_mode(variant_neutral):
+    if variant_neutral == True:
+        return "default"
+    if variant_neutral == "text_full":
+        return "text_full"
+    fail("Invalid variant_neutral value (expected True, False, None, or 'text_full'): " + repr(variant_neutral))
+
 def donner_cc_test(
         name,
         srcs = [],
@@ -1042,6 +1049,7 @@ def donner_cc_test(
         variants = None,
         opens_gpu_device = False,
         remote_parallel_ci = False,
+        variant_neutral = None,
         **kwargs):
     """
     Create a cc_test with donner-specific defaults.
@@ -1065,17 +1073,48 @@ def donner_cc_test(
         opt-in rather than implied by the geode backend.
       remote_parallel_ci: Forwarded to donner_multi_transitioned_test for
         opted-in Geode variants.
+      variant_neutral: Compile the test's own sources once per platform rather
+        than once per product variant (see build_defs/variant_neutral.bzl).
+        Unset, uses `variant_neutral_default(native.package_name())` (`True`
+        by default, `"text_full"` under `//donner/editor`, `False` under
+        `//donner/svg/renderer/geode`). Set `variant_neutral = False` with a
+        comment naming the variant if the test's compile depends on a product
+        variant.
       **kwargs: Additional arguments, matching the implementation of cc_test.
     """
     ci_darwin_targets()
     if "size" not in kwargs and "timeout" not in kwargs:
         kwargs["size"] = "small"
 
+    test_srcs = srcs
+    test_deps = deps + libc_compat_deps() + test_crash_handler_deps()
+    if variant_neutral == None:
+        variant_neutral = variant_neutral_default(native.package_name())
+    if variant_neutral:
+        neutral_test_lib = variant_neutral_test_lib(
+            name = name,
+            srcs = srcs,
+            deps = test_deps,
+            mode = _variant_neutral_mode(variant_neutral),
+            **kwargs
+        )
+        if neutral_test_lib != None:
+            test_srcs = select({
+                Label("//build_defs:share_variant_neutral_compiles_linux"): [],
+                Label("//build_defs:share_variant_neutral_compiles_macos"): [],
+                "//conditions:default": srcs,
+            })
+            test_deps = test_deps + select({
+                Label("//build_defs:share_variant_neutral_compiles_linux"): [neutral_test_lib],
+                Label("//build_defs:share_variant_neutral_compiles_macos"): [neutral_test_lib],
+                "//conditions:default": [],
+            })
+
     cc_test(
         name = name,
-        srcs = srcs,
+        srcs = test_srcs,
         linkopts = linkopts,
-        deps = deps + libc_compat_deps() + test_crash_handler_deps(),
+        deps = test_deps,
         tags = tags,
         **kwargs
     )
@@ -1244,6 +1283,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
             hdrs = hdrs,
             include_prefix = include_prefix,
             copts = copts + ["-I."] + threading_copts,
+            mode = _variant_neutral_mode(variant_neutral),
             **kwargs
         )
 
