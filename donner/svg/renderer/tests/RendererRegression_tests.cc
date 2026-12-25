@@ -661,6 +661,84 @@ TEST_F(RendererRegressionTests, RootBackgroundColorIsBelowADefaultRegionRootFilt
   }
 }
 
+TEST_F(RendererRegressionTests, RootSvgFilterUserSpaceFloodOnEmptyDocument) {
+  SVGDocument document = instantiateSubtree(
+      R"svg(<defs>
+        <filter id="flood" filterUnits="userSpaceOnUse" x="10" y="10" width="40" height="40">
+          <feFlood flood-color="#2e8b57"/>
+        </filter>
+      </defs>)svg",
+      {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("filter", "url(#flood)");
+  const auto actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+  EXPECT_THAT(PixelAt(actual, 25, 25), testing::ElementsAre(46, 139, 87, 255));
+  EXPECT_THAT(PixelAt(actual, 4, 4), testing::ElementsAre(0, 0, 0, 0));
+
+  SVGDocument expectedDocument = instantiateSubtree(
+      R"svg(<rect x="10" y="10" width="40" height="40" fill="#2e8b57"/>)svg", {},
+      Vector2i(64, 64));
+  const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(actual, expected, "root_svg_filter_user_space_flood",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, RootSvgFilterFunctionAndReferenceFilterChildren) {
+  {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<rect x="8" y="8" width="48" height="48" fill="#00ff00"/>)svg", {}, Vector2i(64, 64));
+    document.svgElement().setAttribute("style", "filter: invert(1)");
+    const auto actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(255, 0, 255, 255));
+    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+  }
+  {
+    constexpr std::string_view kFilterDefs = R"svg(<defs>
+        <filter id="blur">
+          <feGaussianBlur stdDeviation="3"/>
+        </filter>
+      </defs>)svg";
+    SVGDocument document = instantiateSubtree(
+        std::string(kFilterDefs) +
+            R"svg(<rect x="16" y="16" width="32" height="32" fill="#ff0000"/>)svg",
+        {}, Vector2i(64, 64));
+    document.svgElement().setAttribute("filter", "url(#blur)");
+    const auto actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        std::string(kFilterDefs) +
+            R"svg(<g filter="url(#blur)"><rect x="16" y="16" width="32" height="32" fill="#ff0000"/></g>)svg",
+        {}, Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "root_svg_filter_blur_matches_group",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, BackdropFilterIsUnsupportedNonGoal) {
+  constexpr std::string_view kWithBackdropFilter = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+      <rect width="64" height="64" fill="#0000ff"/>
+      <rect x="16" y="16" width="32" height="32" fill="rgba(255, 255, 255, 0.5)"
+            style="backdrop-filter: invert(1) blur(4px)"/>
+    </svg>)svg";
+  ParseWarningSink warningSink;
+  auto parsed = parser::SVGParser::ParseSVG(kWithBackdropFilter, warningSink);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument withBackdropFilter = std::move(parsed.result());
+  // Trigger style computation so unknown-property diagnostics on style attributes are recorded.
+  const auto actual = RenderDocumentWithBackend(withBackdropFilter, ActiveRendererBackend());
+
+  SVGDocument withoutBackdropFilter = instantiateSubtree(
+      R"svg(<rect width="64" height="64" fill="#0000ff"/>
+        <rect x="16" y="16" width="32" height="32" fill="rgba(255, 255, 255, 0.5)"/>)svg",
+      {}, Vector2i(64, 64));
+  const auto expected = RenderDocumentWithBackend(withoutBackdropFilter, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(actual, expected, "backdrop_filter_non_goal",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // The Chromium reading above covers only the default objectBoundingBox region that browsers were
 // measured on. A root filter with an explicit objectBoundingBox region, or a root mask with its
 // default objectBoundingBox region, keeps the spec model: the background is inside the root group.

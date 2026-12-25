@@ -4537,4 +4537,13 @@ TEST(PropertyRegistry, StrokeDasharrayRejectsNegativeEntries) {
   }
 }
 
+TEST(PropertyRegistry, BackdropFilterIsRejectedAsUnknownProperty) {
+  PropertyRegistry registry;
+  const css::Declaration declaration =
+      css::CSS::ParseStyleAttribute("backdrop-filter: blur(4px)").at(0);
+  const auto error = registry.parseProperty(declaration, Specificity());
+  EXPECT_THAT(error, testing::Optional(testing::Field(
+                         &ParseDiagnostic::reason, testing::HasSubstr("backdrop-filter"))));
+}
+
 }  // namespace donner::svg

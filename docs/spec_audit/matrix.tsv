@@ -1144,7 +1144,7 @@ filters_core	feat:filter-effects-1/feDropShadow-equivalent-tree	conformant	-	-	y
 filters_core	feat:filter-effects-1/compositing-order	conformant	-	-	yes
 filters_core	feat:filter-effects-1/filter-opacity-interaction	conformant	-	-	yes
 filters_core	feat:filter-effects-1/group-filtering	conformant	-	-	yes
-filters_core	feat:filter-effects-1/filter-on-root	conformant-untested	low	S	no
+filters_core	feat:filter-effects-1/filter-on-root	conformant	-	-	no
 filters_core	feat:filter-effects-1/filter-on-element-without-geometry	conformant	-	-	yes
 filters_core	feat:filter-effects-1/transforms-and-filter-space	conformant	-	-	yes
 filters_core	feat:filter-effects-1/shorthand-filter-region	conformant	-	-	yes
