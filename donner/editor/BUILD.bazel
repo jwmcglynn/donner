@@ -756,6 +756,8 @@ donner_cc_library(
     name = "gl_texture_cache",
     srcs = ["GlTextureCache.cc"],
     hdrs = ["GlTextureCache.h"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
@@ -1151,6 +1153,8 @@ donner_cc_library(
     name = "compositor_debug_panel",
     srcs = ["CompositorDebugPanel.cc"],
     hdrs = ["CompositorDebugPanel.h"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
@@ -1241,6 +1245,8 @@ donner_cc_library(
     name = "document_presenter",
     srcs = ["DocumentPresenter.cc"],
     hdrs = ["DocumentPresenter.h"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
@@ -1262,6 +1268,8 @@ donner_cc_library(
     name = "editor_shell_presentation",
     srcs = ["EditorShellPresentation.cc"],
     hdrs = ["EditorShellPresentation.h"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
@@ -1295,6 +1303,8 @@ donner_cc_library(
     name = "document_presentation_compositor",
     srcs = ["DocumentPresentationCompositor.cc"],
     hdrs = ["DocumentPresentationCompositor.h"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
@@ -1428,6 +1438,8 @@ donner_cc_library(
         "FillStrokeWidget.h",
         "SessionUiShapes.h",
     ],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],

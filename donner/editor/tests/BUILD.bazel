@@ -406,6 +406,8 @@ donner_cc_test(
 donner_cc_test(
     name = "editor_window_tests",
     srcs = ["EditorWindow_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     data = [
         "//:donner_splash.svg",
     ] + glob(
@@ -513,6 +515,8 @@ sh_test(
 donner_cc_test(
     name = "editor_window_offscreen_target_tests",
     srcs = ["EditorWindowOffscreenTarget_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
@@ -686,6 +690,8 @@ donner_cc_test(
 donner_cc_test(
     name = "document_presenter_tests",
     srcs = ["DocumentPresenter_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
@@ -973,6 +979,8 @@ donner_cc_test(
 donner_cc_test(
     name = "gl_texture_cache_tests",
     srcs = ["GlTextureCache_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
@@ -1526,6 +1534,8 @@ donner_cc_binary(
 donner_cc_test(
     name = "gl_rnr_replay_tests",
     size = "large",
+    # Compiles with DONNER_GL_RNR_GEODE_BACKEND under the geode backend.
+    variant_neutral = False,
     # INVARIANT: Allow slow software replays to finish under the target backstop. The
     # per-case timeout names a hung replay before Bazel kills the whole test process.
     timeout = "long",
@@ -1930,6 +1940,8 @@ donner_cc_test(
 donner_cc_test(
     name = "layers_panel_tests",
     srcs = ["LayersPanel_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     data = [
         "//:donner_splash.svg",
     ] + glob(["testdata/layer_thumbnails/*.png"]),

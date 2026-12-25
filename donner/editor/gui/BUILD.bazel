@@ -77,6 +77,8 @@ donner_cc_library(
     name = "editor_window",
     srcs = ["EditorWindow.cc"],
     hdrs = ["EditorWindow.h"],
+    # Compiles with DONNER_EDITOR_WGPU and Geode headers under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/editor:wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
