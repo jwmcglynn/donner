@@ -132,7 +132,7 @@ TEST_F(ShadowTreeSystemTest, IndirectRecursionDetected) {
                                      RcString("#target"), warnings)
                    .has_value());
   ASSERT_TRUE(shadow.mainBranch.has_value());
-  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 4u);
+  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 2u);
   EXPECT_THAT(warnings.warnings(), SizeIs(1));
   EXPECT_THAT(warnings.warnings().front().reason,
               testing::HasSubstr("Shadow tree recursion detected"));
@@ -465,7 +465,7 @@ TEST_F(ShadowTreeSystemTest, PopulateInstanceNestedShadowRecursionWarns) {
 
   EXPECT_FALSE(result.has_value());
   ASSERT_TRUE(shadow.mainBranch.has_value());
-  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 1u);
+  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 0u);
   EXPECT_THAT(warnings.warnings(), SizeIs(1));
   EXPECT_THAT(warnings.warnings().front().reason,
               testing::HasSubstr("Shadow tree recursion detected"));
@@ -754,6 +754,95 @@ TEST_F(ShadowTreeSystemTest, PopulateInstanceOffscreenMaskTargetParentReferenceK
   EXPECT_EQ(shadow.offscreenShadowCount(), 1u);
   EXPECT_THAT(shadow.offscreenShadowRoot(0), Ne(Entity(entt::null)));
   EXPECT_THAT(warnings.warnings(), SizeIs(0));
+}
+
+TEST_F(ShadowTreeSystemTest, SelfRecursiveSymbolStopsAfterFirstInstance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <symbol id="s">
+        <rect width="8" height="8" fill="blue"/>
+        <use href="#s" x="8"/>
+      </symbol>
+      <use id="outer" href="#s" y="8"/>
+    </svg>
+  )svg");
+
+  auto outer = document.querySelector("#outer")->entityHandle();
+  const Entity symbol = document.querySelector("#s")->entityHandle().entity();
+  ComputedShadowTreeComponent shadow;
+  ShadowTreeSystem system;
+  ParseWarningSink warnings;
+
+  EXPECT_FALSE(system
+                   .populateInstance(outer, shadow, ShadowBranchType::Main, symbol,
+                                     RcString("#s"), warnings)
+                   .has_value());
+  ASSERT_TRUE(shadow.mainBranch.has_value());
+  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 3u);
+  EXPECT_EQ(document.registry().ctx().get<ShadowTreeResourceBudget>().generatedEntities(), 3u);
+  EXPECT_THAT(warnings.warnings(), SizeIs(1));
+  EXPECT_THAT(warnings.warnings().front().reason,
+              testing::HasSubstr("Shadow tree recursion detected"));
+}
+
+TEST_F(ShadowTreeSystemTest, MutualGroupAndUseRecursionStopsAfterFirstInstance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <g id="g">
+        <rect width="8" height="8" fill="blue"/>
+        <use href="#b" x="8"/>
+      </g>
+      <use id="b" href="#g" y="8"/>
+    </svg>
+  )svg");
+
+  auto useB = document.querySelector("#b")->entityHandle();
+  const Entity groupG = document.querySelector("#g")->entityHandle().entity();
+  ComputedShadowTreeComponent shadow;
+  ShadowTreeSystem system;
+  ParseWarningSink warnings;
+
+  EXPECT_FALSE(system
+                   .populateInstance(useB, shadow, ShadowBranchType::Main, groupG,
+                                     RcString("#g"), warnings)
+                   .has_value());
+  ASSERT_TRUE(shadow.mainBranch.has_value());
+  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 3u);
+  EXPECT_EQ(document.registry().ctx().get<ShadowTreeResourceBudget>().generatedEntities(), 3u);
+  EXPECT_THAT(warnings.warnings(), SizeIs(1));
+  EXPECT_THAT(warnings.warnings().front().reason,
+              testing::HasSubstr("Shadow tree recursion detected"));
+}
+
+TEST_F(ShadowTreeSystemTest, SiblingUsesInsideInstancedGroupStillExpandBothCopies) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <defs>
+        <rect id="r" width="8" height="8"/>
+        <g id="g">
+          <use href="#r" x="0"/>
+          <use href="#r" x="8"/>
+        </g>
+      </defs>
+      <use id="outer" href="#g"/>
+    </svg>
+  )svg");
+
+  auto outer = document.querySelector("#outer")->entityHandle();
+  const Entity groupG = document.querySelector("#g")->entityHandle().entity();
+  ComputedShadowTreeComponent shadow;
+  ShadowTreeSystem system;
+  ParseWarningSink warnings;
+
+  EXPECT_FALSE(system
+                   .populateInstance(outer, shadow, ShadowBranchType::Main, groupG,
+                                     RcString("#g"), warnings)
+                   .has_value());
+  ASSERT_TRUE(shadow.mainBranch.has_value());
+  // Group + 2 nested uses + 2 cloned rects.
+  EXPECT_EQ(shadow.mainBranch->shadowEntities.size(), 5u);
+  EXPECT_EQ(document.registry().ctx().get<ShadowTreeResourceBudget>().generatedEntities(), 5u);
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
 }  // namespace donner::svg::components

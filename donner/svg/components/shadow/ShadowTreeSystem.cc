@@ -137,7 +137,7 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
   };
 
   std::vector<WorkItem> stack = {{.entity = lightTarget, .referenceDepth = 0, .traversalDepth = 1}};
-  std::unordered_set<Entity> activeReferences;
+  std::unordered_set<Entity> activeReferences = {lightTarget};
   ShadowExpansionCost cost;
 
   while (!stack.empty()) {
@@ -496,9 +496,7 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
 
   InvalidateStyleOccurrenceIndex(registry);
   RecursionGuard guard;
-  if (branchType != ShadowBranchType::Main) {
-    guard.add(lightTarget);
-  }
+  guard.add(lightTarget);
   Entity shadowEntity = createShadowAndChildren(registry, branchType, storage, guard, entity,
                                                 lightTarget, shadowHostParents, warningSink);
 
@@ -507,7 +505,7 @@ std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
   }
 
   // Handle sized element inheritance for &lt;use&gt; -> &lt;symbol&gt; shadow trees.
-  if (branchType == ShadowBranchType::Main && sizedElementHandler_) {
+  if (shadowEntity != entt::null && branchType == ShadowBranchType::Main && sizedElementHandler_) {
     // Use the provided sized element handler callback to process sized elements
     // This avoids a direct dependency on the LayoutSystem
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();

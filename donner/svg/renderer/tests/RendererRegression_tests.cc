@@ -13230,5 +13230,86 @@ TEST_F(RendererRegressionTests, ClipPathUseRespectsTargetDisplayAndVisibility) {
   }
 }
 
+// A recursive `<use>` (either direct inside a `<symbol>` or mutual with a `<g>`) must stop before
+// following the initial target a second time, both in authored markup and after a DOM edit creates
+// the cycle.
+TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
+  const RendererBitmap expectedSymbol = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="0" y="8" width="8" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedMutual = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="0" y="0" width="8" height="8" fill="blue"/>
+      <rect x="0" y="8" width="8" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expectedSymbol, "recursive_use_expected_symbol_visible");
+  ExpectVisibleBitmap(expectedMutual, "recursive_use_expected_mutual_visible");
+
+  const RendererBitmap actualSymbolMarkup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <symbol id="s">
+        <rect width="8" height="8" fill="blue"/>
+        <use href="#s" x="8"/>
+      </symbol>
+      <use href="#s" y="8"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualSymbolMarkup, expectedSymbol,
+                                       "recursive_use_symbol_markup",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualMutualMarkup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g id="g">
+        <rect width="8" height="8" fill="blue"/>
+        <use href="#b" x="8"/>
+      </g>
+      <use id="b" href="#g" y="8"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualMutualMarkup, expectedMutual,
+                                       "recursive_use_mutual_markup",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument symbolDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <symbol id="s">
+        <rect width="8" height="8" fill="blue"/>
+        <use id="inner" x="8"/>
+      </symbol>
+      <use href="#s" y="8"/>
+    </svg>
+  )svg");
+  symbolDoc.setCanvasSize(64, 64);
+  std::ignore = RenderDocumentWithBackend(symbolDoc, ActiveRendererBackend());
+  auto innerSymbolUse = symbolDoc.querySelector("#inner");
+  ASSERT_THAT(innerSymbolUse, testing::Optional(testing::_));
+  innerSymbolUse->setAttribute("href", "#s");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(symbolDoc, ActiveRendererBackend()), expectedSymbol,
+      "recursive_use_symbol_dom_edit", editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument mutualDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g id="g">
+        <rect width="8" height="8" fill="blue"/>
+        <use id="inner" x="8"/>
+      </g>
+      <use id="b" href="#g" y="8"/>
+    </svg>
+  )svg");
+  mutualDoc.setCanvasSize(64, 64);
+  std::ignore = RenderDocumentWithBackend(mutualDoc, ActiveRendererBackend());
+  auto innerMutualUse = mutualDoc.querySelector("#inner");
+  ASSERT_THAT(innerMutualUse, testing::Optional(testing::_));
+  innerMutualUse->setAttribute("href", "#b");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(mutualDoc, ActiveRendererBackend()), expectedMutual,
+      "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
