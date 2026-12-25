@@ -20,7 +20,7 @@ FORK_SHA = "b" * 40
 def run_record(**overrides):
     value = {"id": 12, "head_sha": SHA, "path": release.PREFLIGHT_PATH,
              "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
-             "repository": {"full_name": release.REPOSITORY}, "run_attempt": 2}
+             "repository": {"full_name": "jwmcglynn/donner-svg"}, "run_attempt": 2}
     value.update(overrides)
     return value
 
@@ -67,7 +67,8 @@ class QualificationTest(unittest.TestCase):
         release.check_run(run_record(), SHA, release.PREFLIGHT_PATH, {"push"})
         for change in [{"head_sha": "c" * 40}, {"path": "other.yml"}, {"event": "pull_request"},
                        {"status": "in_progress"}, {"conclusion": "failure"},
-                       {"repository": {"full_name": "untrusted/fork"}}, {"run_attempt": 0}]:
+                       {"repository": {"full_name": "untrusted/fork"}},
+                       {"repository": {"full_name": "jwmcglynn/donner"}}, {"run_attempt": 0}]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 release.check_run(run_record(**change), SHA, release.PREFLIGHT_PATH, {"push"})
 
@@ -132,7 +133,7 @@ class QualificationTest(unittest.TestCase):
 
     @mock.patch.object(release.release_artifact_publisher, "verify_remote_tag")
     @mock.patch.object(release.subprocess, "run")
-    @mock.patch.object(release.bcr_source, "git", return_value='module(name="donner", version="1.0.0")')
+    @mock.patch.object(release.bcr_source, "git", return_value='module(name="donner-svg", version="1.0.0")')
     def test_version_and_release_branch_ancestry_gate_source(self, git, execute, remote):
         with self.assertRaisesRegex(ValueError, "tag does not match"):
             release.check_source(SHA, "v2.0.0")
@@ -172,7 +173,7 @@ class PublishedSourceTest(unittest.TestCase):
         self.assets = [{"name": name, "digest": "sha256:" + "c" * 64} for name in (
             f"{prefix}.tar.gz", f"{prefix}.tar.gz.sha256", f"{prefix}.provenance.json")]
         patches = [
-            mock.patch.object(release.bcr_source, "git", return_value='module(name="donner", version="1.0.0")'),
+            mock.patch.object(release.bcr_source, "git", return_value='module(name="donner-svg", version="1.0.0")'),
             mock.patch.object(release.bcr_source, "verify_archive", return_value=self.receipt),
             mock.patch.object(release.subprocess, "run"),
             mock.patch.object(release, "gh_json", return_value=run_record()),
@@ -297,7 +298,7 @@ class SubmissionTest(unittest.TestCase):
     @mock.patch.object(release, "published_record")
     @mock.patch.object(release, "verify_published_source")
     @mock.patch.object(release, "check_source")
-    @mock.patch.object(release.bcr_source, "git", return_value='module(name="donner", version="1.0.0-pre")')
+    @mock.patch.object(release.bcr_source, "git", return_value='module(name="donner-svg", version="1.0.0-pre")')
     @mock.patch.object(release, "gh_json")
     def test_prerelease_never_reaches_submission(self, gh, git, check_source, verify, record):
         gh.side_effect = [run_record(path=release.RELEASE_PATH, event="release"),
@@ -346,7 +347,7 @@ class RecordSubmissionTest(unittest.TestCase):
         self.record = submission_record()
         patches = {
             "git": mock.patch.object(release.bcr_source, "git",
-                                     return_value='module(name="donner", version="1.0.0")'),
+                                     return_value='module(name="donner-svg", version="1.0.0")'),
             "gh": mock.patch.object(release, "gh_json"),
             "check_source": mock.patch.object(release, "check_source"),
             "published": mock.patch.object(release, "published_record"),
@@ -530,7 +531,7 @@ class SubmissionMetadataTest(unittest.TestCase):
         base = Path(self.temp.name)
         self.source = base / "source"
         (self.source / ".bcr").mkdir(parents=True)
-        (self.source / "MODULE.bazel").write_text("module(name='donner')\n", encoding="utf-8")
+        (self.source / "MODULE.bazel").write_text("module(name='donner-svg')\n", encoding="utf-8")
         (self.source / ".bcr/presubmit.yml").write_text("tasks: []\n", encoding="utf-8")
         (self.source / ".bcr/metadata.template.json").write_text(json.dumps(TEMPLATE),
                                                                  encoding="utf-8")
@@ -540,7 +541,7 @@ class SubmissionMetadataTest(unittest.TestCase):
 
     def write_entry(self, version):
         """Write the files preflight validated for `version`, apart from `metadata.json`."""
-        directory = self.entry / "registry/modules/donner" / version
+        directory = self.entry / "registry/modules/donner-svg" / version
         directory.mkdir(parents=True)
         (directory / "MODULE.bazel").write_bytes((self.source / "MODULE.bazel").read_bytes())
         (directory / "presubmit.yml").write_bytes(
@@ -551,7 +552,7 @@ class SubmissionMetadataTest(unittest.TestCase):
     def preflight(self, **fields):
         """Write preflight's copy of metadata.json, as validated against the registry then."""
         value = {**TEMPLATE, "versions": ["0.8.0", "1.0.0"], **fields}
-        (self.entry / "registry/modules/donner/metadata.json").write_text(
+        (self.entry / "registry/modules/donner-svg/metadata.json").write_text(
             json.dumps(value, indent=4) + "\n", encoding="utf-8")
 
     def upstream(self, metadata=None):
@@ -559,8 +560,8 @@ class SubmissionMetadataTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.registry)], check=True)
         (self.registry / "bazel_registry.json").write_text("{}\n", encoding="utf-8")
         if metadata is not None:
-            (self.registry / "modules/donner").mkdir(parents=True)
-            (self.registry / "modules/donner/metadata.json").write_text(
+            (self.registry / "modules/donner-svg").mkdir(parents=True)
+            (self.registry / "modules/donner-svg/metadata.json").write_text(
                 json.dumps(metadata, indent=4) + "\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.registry), "add", "--", "."], check=True)
         subprocess.run(["git", "-C", str(self.registry), "-c", "user.name=Test",
@@ -569,7 +570,7 @@ class SubmissionMetadataTest(unittest.TestCase):
     def submit(self, version="1.0.0"):
         release.stage_entry(self.entry, self.registry, self.source, version)
         release.verify_generated_entry(self.registry, self.source, version, "c" * 64, self.entry)
-        return json.loads((self.registry / "modules/donner/metadata.json").read_text())
+        return json.loads((self.registry / "modules/donner-svg/metadata.json").read_text())
 
     def test_unchanged_registry_reproduces_preflight_bytes(self):
         self.preflight()
@@ -629,7 +630,7 @@ class SubmissionMetadataTest(unittest.TestCase):
         self.upstream({**TEMPLATE, "versions": ["0.8.0"], "deprecated": "use another module"})
         with self.assertRaisesRegex(ValueError, "maintainer fields"):
             release.stage_entry(self.entry, self.registry, self.source, "1.0.0")
-        (self.registry / "modules/donner/metadata.json").write_text(
+        (self.registry / "modules/donner-svg/metadata.json").write_text(
             json.dumps({**TEMPLATE, "versions": ["0.8.0", "1.0.0"]}), encoding="utf-8")
         subprocess.run(["git", "-C", str(self.registry), "-c", "user.name=Test",
                         "-c", "user.email=test@example.com", "commit", "-qam", "listed"],
@@ -642,9 +643,9 @@ class SubmissionMetadataTest(unittest.TestCase):
         self.upstream({**TEMPLATE, "versions": ["0.8.0", "0.8.1"]})
         release.stage_entry(self.entry, self.registry, self.source, "1.0.0")
         # Preflight's frozen history is valid JSON for the template but not the derived file.
-        metadata = self.registry / "modules/donner/metadata.json"
-        metadata.write_bytes((self.entry / "registry/modules/donner/metadata.json").read_bytes())
-        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner"],
+        metadata = self.registry / "modules/donner-svg/metadata.json"
+        metadata.write_bytes((self.entry / "registry/modules/donner-svg/metadata.json").read_bytes())
+        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner-svg"],
                        check=True)
         with self.assertRaisesRegex(ValueError, "metadata derived for this submission"):
             release.verify_generated_entry(self.registry, self.source, "1.0.0", "c" * 64,
@@ -653,11 +654,11 @@ class SubmissionMetadataTest(unittest.TestCase):
     def test_stage_entry_refuses_an_existing_version_or_linked_file(self):
         self.preflight()
         self.upstream({**TEMPLATE, "versions": ["0.8.0"]})
-        (self.registry / "modules/donner/1.0.0").mkdir()
-        with self.assertRaisesRegex(ValueError, "already has this donner version"):
+        (self.registry / "modules/donner-svg/1.0.0").mkdir()
+        with self.assertRaisesRegex(ValueError, "already has this donner-svg version"):
             release.stage_entry(self.entry, self.registry, self.source, "1.0.0")
-        (self.registry / "modules/donner/1.0.0").rmdir()
-        source = self.entry / "registry/modules/donner/1.0.0/source.json"
+        (self.registry / "modules/donner-svg/1.0.0").rmdir()
+        source = self.entry / "registry/modules/donner-svg/1.0.0/source.json"
         source.unlink()
         source.symlink_to(self.source / "MODULE.bazel")
         with self.assertRaisesRegex(ValueError, "missing, linked or too large"):
@@ -678,16 +679,16 @@ class GeneratedEntryFixture:
         subprocess.run(["git", "-C", str(self.registry), "-c", "user.name=Test",
                         "-c", "user.email=test@example.com", "commit", "--allow-empty",
                         "-qm", "base"], check=True)
-        entry = self.registry / "modules/donner/1.0.0"
+        entry = self.registry / "modules/donner-svg/1.0.0"
         entry.mkdir(parents=True)
-        (self.source / "MODULE.bazel").write_text("module(name='donner')\n", encoding="utf-8")
+        (self.source / "MODULE.bazel").write_text("module(name='donner-svg')\n", encoding="utf-8")
         (self.source / ".bcr/presubmit.yml").write_text("tasks: []\n", encoding="utf-8")
         template = {"homepage": "https://github.com/jwmcglynn/donner-svg",
                     "maintainers": [{"github": "jwmcglynn"}],
                     "repository": ["github:jwmcglynn/donner-svg"],
                     "versions": [], "yanked_versions": {}}
         (self.source / ".bcr/metadata.template.json").write_text(json.dumps(template), encoding="utf-8")
-        (self.registry / "modules/donner/metadata.json").write_bytes(
+        (self.registry / "modules/donner-svg/metadata.json").write_bytes(
             release.bcr_source.derive_metadata(None, template, "1.0.0"))
         (entry / "MODULE.bazel").write_bytes((self.source / "MODULE.bazel").read_bytes())
         (entry / "presubmit.yml").write_bytes((self.source / ".bcr/presubmit.yml").read_bytes())
@@ -695,7 +696,7 @@ class GeneratedEntryFixture:
                     "strip_prefix": "donner-1.0.0",
                     "integrity": "sha256-" + base64.b64encode(bytes.fromhex("c" * 64)).decode()}
         (entry / "source.json").write_text(json.dumps(expected), encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner"], check=True)
+        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner-svg"], check=True)
         self.entry = entry
         # The admission-validated entry from preflight: the same bytes as the staged change.
         self.validated = Path(self.temp.name) / "validated"
@@ -710,21 +711,21 @@ class GeneratedEntryFixture:
 
     def stage_validated(self):
         """Stage the registry change and make it the validated entry, to reach later checks."""
-        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner"], check=True)
+        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner-svg"], check=True)
         for path in release.bcr_source.entry_paths("1.0.0"):
             (self.validated / "registry" / path).write_bytes((self.registry / path).read_bytes())
 
 
 class GeneratedEntryTest(GeneratedEntryFixture, unittest.TestCase):
     def test_proposed_entry_must_be_the_admission_validated_bytes(self):
-        source_json = self.validated / "registry/modules/donner/1.0.0/source.json"
+        source_json = self.validated / "registry/modules/donner-svg/1.0.0/source.json"
         original = source_json.read_bytes()
         # Equal JSON is not enough: the validated bytes are what upstream checked.
         source_json.write_text(json.dumps(json.loads(original), indent=4), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "admission-validated entry"):
             self.verify()
         source_json.write_bytes(original)
-        (self.validated / "registry/modules/donner/1.0.0/presubmit.yml").unlink()
+        (self.validated / "registry/modules/donner-svg/1.0.0/presubmit.yml").unlink()
         with self.assertRaisesRegex(ValueError, "missing, linked or too large"):
             self.verify()
 
@@ -735,8 +736,8 @@ class GeneratedEntryTest(GeneratedEntryFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approved source archive"):
             self.verify("d" * 64)
         (self.entry / "MODULE.bazel").write_text("different\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner"], check=True)
-        (self.validated / "registry/modules/donner/1.0.0/MODULE.bazel").write_text(
+        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner-svg"], check=True)
+        (self.validated / "registry/modules/donner-svg/1.0.0/MODULE.bazel").write_text(
             "different\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "approved module files"):
             self.verify()
@@ -746,7 +747,7 @@ class GeneratedEntryTest(GeneratedEntryFixture, unittest.TestCase):
         self.verify()
 
     def test_changed_metadata_history_or_maintainer_fails(self):
-        metadata_file = self.registry / "modules/donner/metadata.json"
+        metadata_file = self.registry / "modules/donner-svg/metadata.json"
         metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
         metadata["versions"] = ["0.9.0", "1.0.0"]
         metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
@@ -773,8 +774,8 @@ class GeneratedEntryTest(GeneratedEntryFixture, unittest.TestCase):
         self.verify(commit=commit)
 
     def test_unexpected_staged_file_fails_closed(self):
-        (self.registry / "modules/donner/unexpected").write_text("other", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner"], check=True)
+        (self.registry / "modules/donner-svg/unexpected").write_text("other", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.registry), "add", "--", "modules/donner-svg"], check=True)
         with self.assertRaisesRegex(ValueError, "unexpected staged files"):
             self.verify()
 
@@ -871,7 +872,7 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
             registry + ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                         "-c", "user.name=Donner release",
                         "-c", "user.email=donner-release@users.noreply.github.com",
-                        "commit", "-m", "Publish donner@1.0.0"],
+                        "commit", "-m", "Publish donner-svg@1.0.0"],
             registry + ["rev-parse", "HEAD"],
             registry + ["rev-parse", "HEAD^{tree}"],
             registry + ["bundle", "create", str(self.bundle), "refs/heads/" + SUBMISSION_BRANCH,
@@ -894,7 +895,7 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
         self.assertEqual(
             self.git(self.registry, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B", commit),
             "Donner release <donner-release@users.noreply.github.com>|"
-            "Donner release <donner-release@users.noreply.github.com>|Publish donner@1.0.0")
+            "Donner release <donner-release@users.noreply.github.com>|Publish donner-svg@1.0.0")
         self.assertEqual(self.git(self.registry, "bundle", "list-heads", str(self.bundle)),
                          "%s refs/heads/%s" % (commit, SUBMISSION_BRANCH))
 

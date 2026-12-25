@@ -45,7 +45,7 @@ alone does not submit to BCR. Prereleases do not open BCR PRs.
 | Prepare BCR fork branch  | Manual dispatch naming the Release run and record digest; attested record and released bytes                                                                         | Fork-scoped token behind a protected environment     |
 | File upstream BCR PR     | Reviewed exact fork diff and PR title/body, separate approval of that filing                                                                                         | Maintainer's GitHub session                          |
 | BCR admission and builds | Upstream checks, maintainer review where required, platform matrix                                                                                                   | BCR-owned infrastructure                             |
-| Registry availability    | Merged entry visible at `https://registry.bazel.build/modules/donner`                                                                                                | BCR-owned infrastructure                             |
+| Registry availability    | Merged entry visible at `https://registry.bazel.build/modules/donner-svg`                                                                                            | BCR-owned infrastructure                             |
 
 ### Before approval
 
@@ -289,12 +289,12 @@ first and then yank. Setting `deprecated` instead marks the whole module as not 
 
 To yank:
 
-1. In a branch of the owned registry fork, edit only `modules/donner/metadata.json`. Add the
+1. In a branch of the owned registry fork, edit only `modules/donner-svg/metadata.json`. Add the
    version to `yanked_versions` with a reason that links the rollback issue, for example
    `"0.8.0": "Broken source archive; use 0.8.1. https://github.com/jwmcglynn/donner-svg/issues/NNNN"`.
    Change nothing else.
 2. In a local clone of the registry with that change, run
-   `bazel run -- //tools:bcr_validation --check=donner@X.Y.Z` for the latest version, as
+   `bazel run -- //tools:bcr_validation --check=donner-svg@X.Y.Z` for the latest version, as
    described in
    [BCR presubmit validations](https://github.com/bazelbuild/bazel-central-registry/blob/main/docs/README.md#validations).
 3. Inspect the exact diff and PR title and body. Obtain an explicit maintainer approval for that
@@ -302,7 +302,7 @@ To yank:
    `bazelbuild/bazel-central-registry`. A module maintainer listed in `metadata.json` approves it
    through GitHub review
    ([BCR approval and submission](https://github.com/bazelbuild/bazel-central-registry/blob/main/docs/README.md#approval-and-submission)).
-4. After it merges, confirm that `https://registry.bazel.build/modules/donner` shows the version
+4. After it merges, confirm that `https://registry.bazel.build/modules/donner-svg` shows the version
    as yanked.
 
 What this repository's tooling checks:
@@ -430,7 +430,7 @@ site or the upstream registry.
   selection from a record and candidate record verification. They use mocked GitHub responses and
   publish nothing.
 - **Yank PR.** In a local clone of the registry, add a test entry to
-  `modules/donner/metadata.json` and run the BCR validator as in step 2 of the yank procedure.
+  `modules/donner-svg/metadata.json` and run the BCR validator as in step 2 of the yank procedure.
   Do not push the branch.
 - **Docs.** The read-only selection rehearsal is recorded in the
   [documentation procedure](../release_checklists/docs_artifact_promotion.md). A live promotion

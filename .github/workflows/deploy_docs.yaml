@@ -105,7 +105,7 @@ jobs:
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
       # Doxygen and Graphviz, not Bazel, generate the site, so their versions are recorded. The
-      # module graph recorded is the production graph of the documented `donner` module,
+      # module graph recorded is the production graph of the documented `donner-svg` module,
       # resolved by this build: development-only modules are ignored, because their extensions
       # never run here. Error mode proves the generated lockfile complete for that graph, and
       # the lockfile is retained beside the Pages artifact rather than published on the site.

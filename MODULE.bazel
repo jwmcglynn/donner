@@ -3,9 +3,12 @@
 A C++20 SVG editor plus rendering, geometry, and toolkit libraries providing full SVG DOM
 access with complete rendering support including text, filters, and animation."""
 
+# The module is donner-svg. repo_name keeps `@donner//` for Donner's own labels, also when Donner
+# is a dependency. publish-to-bcr takes the first `name =` in this call, so `name` stays first.
 module(
-    name = "donner",
+    name = "donner-svg",
     version = "0.8.1",
+    repo_name = "donner",
 )
 
 # Donner build-time feature configuration.
@@ -40,7 +43,7 @@ bazel_dep(name = "platforms", version = "1.1.0")
 #
 # Every target in donner that references one of these repos MUST be behind a
 # `target_compatible_with` guard on the corresponding config_setting, so that
-# BCR consumers doing `bazel build @donner//...` simply skip those targets
+# BCR consumers doing `bazel build @donner-svg//...` simply skip those targets
 # rather than failing to resolve the missing repos. See
 # third_party/bazel/non_bcr_deps.bzl for the list.
 non_bcr_deps = use_extension("//third_party:bazel/non_bcr_deps.bzl", "non_bcr_deps", dev_dependency = True)

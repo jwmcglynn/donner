@@ -6,9 +6,9 @@ graph. Donner itself is consumed from the enclosing checkout.
 
 module(name = "donner_renderer_bakeoff")
 
-bazel_dep(name = "donner", version = "0.8.1")
+bazel_dep(name = "donner-svg", version = "0.8.1", repo_name = "donner")
 local_path_override(
-    module_name = "donner",
+    module_name = "donner-svg",
     path = "../..",
 )
 

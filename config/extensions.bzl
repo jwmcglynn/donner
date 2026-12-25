@@ -1,6 +1,6 @@
 """Donner module extension for build-time feature configuration.
 
-Usage in a downstream project's MODULE.bazel:
+Usage in a downstream project's MODULE.bazel, where the donner-svg module has repo_name = "donner":
 
     donner = use_extension("@donner//config:extensions.bzl", "donner")
     donner.configure(

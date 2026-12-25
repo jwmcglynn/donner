@@ -40,7 +40,7 @@ class ReleaseCliFixture:
             ["git", "rev-parse", "HEAD"], cwd=self.root, text=True
         ).strip()
         self.lock_contents = json.dumps({
-            "registry": "https://bcr.bazel.build/modules/donner/0.8.0/MODULE.bazel",
+            "registry": "https://bcr.bazel.build/modules/donner-svg/0.8.0/MODULE.bazel",
         }) + "\n"
         (self.root / release_cli.LOCKFILE).write_text(self.lock_contents)
         self.binary = Path(self.temporary.name) / "donner-svg"

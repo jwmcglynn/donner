@@ -204,15 +204,15 @@ The CMake build does not build the Geode GPU backend or the native GPU runtime y
 
 ### Using Donner from another Bazel module {#BuildingDonnerBcr}
 
-A separate Bazel module depends on Donner with `bazel_dep(name = "donner", version = ...)`, either
-from the Bazel Central Registry once a version is published there or from a source checkout with
-`--override_module`. Its root `@donner` library renders with tiny-skia by default, with base text
-and filters enabled, and none of Donner's development-only dependencies are fetched. Donner's BCR
-preflight checks each release candidate in that default configuration: on Linux and macOS, with
-Bazel 7 and 8, it builds `@donner//donner/base`, `@donner//donner/css`, `@donner//donner/svg` and
-`@donner//donner/svg/renderer` from the candidate's source archive and builds and runs the
-checked-in consumer module against it. See \ref GettingStarted for the `MODULE.bazel`,
-`BUILD.bazel` and `.bazelrc` a consumer needs.
+A separate Bazel module depends on Donner with `bazel_dep(name = "donner-svg", version = ...,
+repo_name = "donner")`, either from the Bazel Central Registry once a version is published there or
+from a source checkout with `--override_module`. Its root `@donner` library renders with tiny-skia
+by default, with base text and filters enabled, and none of Donner's development-only dependencies
+are fetched. Donner's BCR preflight checks each release candidate in that default configuration: on
+Linux and macOS, with Bazel 7 and 8, it builds `@donner//donner/base`, `@donner//donner/css`,
+`@donner//donner/svg` and `@donner//donner/svg/renderer` from the candidate's source archive and
+builds and runs the checked-in consumer module against it. See \ref GettingStarted for the
+`MODULE.bazel`, `BUILD.bazel` and `.bazelrc` a consumer needs.
 
 A consumer module can build the same `Renderer` API on Geode by setting the two flags that
 `--config=geode` sets inside this repository:

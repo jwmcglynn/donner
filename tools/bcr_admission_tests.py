@@ -42,7 +42,7 @@ class AdmissionBridgeTest(unittest.TestCase):
                         self.validation_results = [(result, "upstream diagnostic")]
 
                     def validate_module(self, name, version, skips):
-                        test.assertEqual((name, version, skips), ("donner", "1.0.0", []))
+                        test.assertEqual((name, version, skips), ("donner-svg", "1.0.0", []))
                         test.assertEqual(validation.download("https://release.test/archive"), b"candidate bytes")
                         destination = root / "downloaded"
                         validation.download_file("https://release.test/archive", destination)
@@ -50,7 +50,7 @@ class AdmissionBridgeTest(unittest.TestCase):
                         test.assertEqual(validation.download("https://registry.test/metadata"), b"live registry data")
 
                     def validate_metadata(self, names):
-                        test.assertEqual(names, ["donner"])
+                        test.assertEqual(names, ["donner-svg"])
 
                     def global_checks(self):
                         pass
@@ -109,13 +109,13 @@ class CandidateCommitTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.upstream)], check=True)
         self.registry = self.base / "registry"
         bcr_source.prepare_registry(self.upstream, self.registry, "1.0.0")
-        entry = self.registry / "modules/donner/1.0.0"
+        entry = self.registry / "modules/donner-svg/1.0.0"
         entry.mkdir(parents=True)
         for name in ("MODULE.bazel", "presubmit.yml"):
             (entry / name).write_text(f"{name}\n")
         (entry / "source.json").write_text(
             json.dumps(bcr_source.expected_source_json("1.0.0", "c" * 64)))
-        (self.registry / "modules/donner/metadata.json").write_text("{}")
+        (self.registry / "modules/donner-svg/metadata.json").write_text("{}")
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.registry), *args], text=True)

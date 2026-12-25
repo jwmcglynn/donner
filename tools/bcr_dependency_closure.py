@@ -34,6 +34,8 @@ CPP_EXEC_TOOLS = frozenset({
     "//tools/cpp:link_dynamic_library",
     "//tools/def_parser:def_parser",
 })
+# Donner's repository: the module name, and the name the consumer gives it with repo_name.
+DONNER_REPOSITORIES = frozenset({"donner-svg", "donner"})
 LIBRARY_ANCHOR = "//donner/base:base"
 RUST_SOURCE = re.compile(r"(?:\.rs|[:/](?:Cargo\.toml|Cargo\.lock))\Z", re.IGNORECASE)
 RUST_NAME = re.compile(r"(?:^|[+~_./:-])(?:rust|cargo|crate)")
@@ -64,9 +66,9 @@ FORBIDDEN_PACKAGES = (
 # in-tree Rust rule and Rust sources, and the rule set, toolchain and crate repositories under Bazel
 # 8 (`+`) and Bazel 7 (`~`) names.
 INJECTED_RUST_EDGES = (
-    "rust_library rule @@donner+//donner/svg:injected_edge (0123abc)",
-    "source file @@donner+//donner/svg:injected_edge.rs (null)",
-    "source file @@donner+//donner/svg:Cargo.toml (null)",
+    "rust_library rule @@donner-svg+//donner/svg:injected_edge (0123abc)",
+    "source file @@donner-svg+//donner/svg:injected_edge.rs (null)",
+    "source file @@donner-svg+//donner/svg:Cargo.toml (null)",
     "toolchain rule @@rules_rust+//rust/private:injected_edge (0123abc)",
     "toolchain rule @@rules_rust~//rust/private:injected_edge (0123abc)",
     "alias rule @@rules_rust++rust+rust_toolchains//:injected_edge (0123abc)",
@@ -203,7 +205,7 @@ def test_target(target: str) -> bool:
 
 
 def check_backend(labels: set[str]) -> None:
-    donner_labels = {label for label in labels if "donner" in repository_parts(label)}
+    donner_labels = {label for label in labels if repository_parts(label) & DONNER_REPOSITORIES}
     targets = {local_target(label) for label in donner_labels}
     if not REQUIRED_TARGETS.issubset(targets):
         raise ValueError("default renderer is missing tiny-skia or base-text targets")
@@ -231,7 +233,7 @@ def check_coverage(targets: tuple[ConfiguredTarget, ...]) -> None:
     library_configurations = {
         target.configuration for target in targets
         if local_target(target.label) == LIBRARY_ANCHOR
-        and "donner" in repository_parts(target.label)
+        and repository_parts(target.label) & DONNER_REPOSITORIES
     }
     if not any(
         "bazel_tools" in repository_parts(target.label)

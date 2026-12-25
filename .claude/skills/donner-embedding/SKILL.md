@@ -97,7 +97,7 @@ Notes:
 
 - Examples use `BUILD_WORKING_DIRECTORY` to chdir back to your shell's cwd, so relative SVG paths
   ("donner_splash.svg" at the repo root) work under `bazel run`.
-- `examples/` has its **own MODULE.bazel** (`bazel_dep(name = "donner", version = "0.0.0")` +
+- `examples/` has its **own MODULE.bazel** (`bazel_dep(name = "donner-svg", version = "0.0.0", repo_name = "donner")` +
   `local_path_override(path = "..")`), but standalone builds (`cd examples && bazel build ...`)
   do **not** work today: `examples/BUILD.bazel:1` loads repo-root-relative
   `//build_defs:rules.bzl`, which resolves to a nonexistent `examples/build_defs` when
@@ -117,14 +117,14 @@ Notes:
 (`docs/getting_started.md`) is a consumer `MODULE.bazel` with a released version:
 
 ```py
-bazel_dep(name = "donner", version = "<released version>")
+bazel_dep(name = "donner-svg", version = "<released version>", repo_name = "donner")
 ```
 
 Until that version is on the registry, override it to the matching release tag, never a commit:
 
 ```py
 git_override(
-    module_name = "donner",
+    module_name = "donner-svg",
     remote = "https://github.com/jwmcglynn/donner-svg",
     tag = "v<released version>",
 )
@@ -136,7 +136,7 @@ package fails to even _load_ from an external module: root `BUILD.bazel` loads
 `//build_defs:rules.bzl`, whose line 7 unconditionally loads `@rules_python//python:defs.bzl`,
 and `rules_python` is declared `dev_dependency = True` (`MODULE.bazel:139`) — invisible whenever
 donner is not the root module. Error signature:
-`No repository visible as '@rules_python' from repository '@@donner+'`. The consumer cannot fix
+`No repository visible as '@rules_python' from repository '@@donner-svg+'`. The consumer cannot fix
 this by adding rules_python to their own MODULE.bazel (each module resolves its own repo
 mapping). Until donner makes that load non-dev or conditional, point consumers at the CMake
 path below (verified working end-to-end) — or a source checkout where donner is the root.

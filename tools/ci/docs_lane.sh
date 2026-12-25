@@ -7,7 +7,7 @@
 #       $GITHUB_WORKSPACE/doxygen (the repository root outside Actions), and put its bin
 #       directory on $GITHUB_PATH, or print it when $GITHUB_PATH is unset.
 #   tools/ci/docs_lane.sh record-dependencies
-#       Resolve the production module graph of the documented `donner` module into
+#       Resolve the production module graph of the documented `donner-svg` module into
 #       MODULE.bazel.lock, prove the lockfile complete in error mode, and record the docs build
 #       provenance for $RUNNER_TEMP/artifact.tar in $RUNNER_TEMP/docs-provenance.
 #

@@ -17,7 +17,8 @@ from tools import bcr_source
 def validate(upstream: Path, registry: Path, artifacts: Path, commit: str, report: Path) -> int:
     receipt = bcr_source.verify_archive(artifacts, commit)
     version = receipt["version"]
-    source = json.loads((registry / f"modules/donner/{version}/source.json").read_text())
+    entry = registry / bcr_source.REGISTRY_MODULE / version
+    source = json.loads((entry / "source.json").read_text())
     if source["url"] != bcr_source.source_url(version):
         raise ValueError("BCR entry must retain its canonical stable release asset URL")
     # The validator's global checks review the files a submission commits on top of `main`.
@@ -61,8 +62,8 @@ def run_validator(validation, registry_api, upstream: Path, registry: Path, arch
             registry_api.UpstreamRegistry(modules_dir_url=validation.UPSTREAM_MODULES_DIR_URL),
             False,
         )
-        validator.validate_module("donner", version, [])
-        validator.validate_metadata(["donner"])
+        validator.validate_module(bcr_source.MODULE_NAME, version, [])
+        validator.validate_metadata([bcr_source.MODULE_NAME])
         validator.global_checks()
         status = validator.getValidationReturnCode()
         results = [{"result": kind.name, "message": message}
@@ -72,7 +73,7 @@ def run_validator(validation, registry_api, upstream: Path, registry: Path, arch
         validation.download_file = original_download_file
     revision = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True).strip()
     summary = {
-        "validator_revision": revision, "module": f"donner@{version}",
+        "validator_revision": revision, "module": f"{bcr_source.MODULE_NAME}@{version}",
         "source_transport": "local candidate bytes; canonical release URL policy is checked",
         "published_url_availability": "verified by the release workflow before BCR submission",
         "upstream_exit_code": status, "results": results,

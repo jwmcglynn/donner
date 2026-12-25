@@ -474,6 +474,7 @@ py_test(
     size = "small",
     srcs = ["bcr_source_tests.py"],
     data = [
+        "//:.bcr/presubmit.yml",
         "//:.gitattributes",
         "//:MODULE.bazel",
     ],

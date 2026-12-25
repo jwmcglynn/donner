@@ -81,9 +81,9 @@ index 00000000..4c85d76a
 +bazel_dep(name = "platforms", version = "0.0.10")
 +bazel_dep(name = "glfw", version = "0.0.0")
 +
-+bazel_dep(name = "donner", version = "0.0.0")
++bazel_dep(name = "donner-svg", version = "0.0.0", repo_name = "donner")
 +local_path_override(
-+    module_name = "donner",
++    module_name = "donner-svg",
 +    path = "..",
 +)
 --

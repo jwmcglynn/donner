@@ -10,6 +10,29 @@ small file can cause, and a fix for shapes that vanished after an edit. If you r
 you do not trust, use the Donner SVG Editor, change documents through the API, or use
 `ThreadingMode::ConcurrentDom`, update to it.
 
+### Before you update: the Bazel module is now called `donner-svg`
+
+If you use Donner from Bazel, change its name in your `MODULE.bazel`:
+
+```py
+bazel_dep(name = "donner-svg", version = "0.8.1", repo_name = "donner")
+```
+
+With `repo_name = "donner"`, all your `@donner//` labels and the `donner` module extension keep
+working, so nothing else in your build files changes. If you have a `git_override`,
+`archive_override` or `local_path_override` for Donner, set `module_name = "donner-svg"` there too,
+and write `--override_module=donner-svg=...` on the command line. Scripts that read files below
+`bazel-bin/external/donner+/`, such as the license notices, find them in
+`bazel-bin/external/donner-svg+/` now.
+
+If you move to v0.8.1 and keep the old name, Bazel stops before it builds anything. With an override
+it says that Donner's `MODULE.bazel` file "declares a different name (donner-svg)". Without one it
+says that `donner@0.8.1` was "not found in registries". A build that stays on v0.8.0 is not
+affected.
+
+C++ code needs no change: include paths, namespaces and target names are the same. CMake builds are
+not affected either.
+
 ### Fixed
 
 - **Crash on stylesheets that use `:defined`.** Rendering an SVG whose stylesheet has a rule with
@@ -124,16 +147,17 @@ Fixes are made only for v0.8, so users of older versions should move to v0.8.1.
   `jwmcglynn/donner-svg`. Links to the old name on github.com redirect to the new one, and so do Git
   remotes. The documentation moved to <https://jwmcglynn.github.io/donner-svg/>. Its old address,
   `https://jwmcglynn.github.io/donner/`, no longer works and does not redirect, so please update
-  your bookmarks and links. The Bazel module is still called `donner`. If your build downloads the
-  source archive that GitHub makes for a tag, use the attached `donner-0.8.1.tar.gz` instead: the
-  folder name inside GitHub's archive follows the repository name, so its checksum changes too.
+  your bookmarks and links. If your build downloads the source archive that GitHub makes for a tag,
+  use the attached `donner-0.8.1.tar.gz` instead: the folder name inside GitHub's archive follows
+  the repository name, so its checksum changes too.
+- **The Bazel module is now called `donner-svg`**, as described at the top.
 
 ### Upgrading
 
 There are no breaking API changes. New public names include `Path::kMaximumStrokeOutputPoints`, the
 fields `strokeOutputPoints` and `dashMeasureSteps` of `RendererResourceStats`, and the matching
 limits and counters of `RendererDrawBudget`. `MODULE.bazel` no longer sets
-`compatibility_level = 0`, which is the default, so dependency resolution is unchanged.
+`compatibility_level = 0`, which is the default, so that changes nothing for you.
 
 As before, Donner stops the program if it has to call your own SVG parse callback or resource loader
 while the document is locked for writing. In `ThreadingMode::ConcurrentDom`, Donner holds that lock
