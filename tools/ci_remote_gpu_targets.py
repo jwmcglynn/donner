@@ -31,7 +31,7 @@ def select_remote_targets(labels):
     return result
 
 
-def linux_native_patterns(lines, hardware_gpu=False):
+def linux_native_patterns(lines, hardware_gpu=False, *, include_threading_disabled=True):
     """Build the selected Linux rules, running only the tests selected on the trusted lane."""
     labels = set()
     for line in lines:
@@ -39,6 +39,8 @@ def linux_native_patterns(lines, hardware_gpu=False):
         label = rule["name"]
         tags = next((item.get("stringListValue", []) for item in rule.get("attribute", [])
                      if item["name"] == "tags"), [])
+        if not include_threading_disabled and "threading_disabled" in tags:
+            continue
         if hardware_gpu and "ci-linux-hardware-gpu-source" in tags:
             package, name = label.split(":", 1)
             labels.add(f"{package}:ci_linux_gpu_{name}")
@@ -147,6 +149,15 @@ def reference_reported(path):
     return observed.get(REFERENCE) == set(range(1, 17)) and observed.get(AUDIT) == {1}
 
 
+def _is_incremental_pr(environ):
+    """True for routine incremental pull-request selections (not fallback, //..., or push)."""
+    return (
+        environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        and environ.get("TARGETS_FALLBACK") != "true"
+        and environ.get("TARGETS_AFFECTED") != "//..."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("labels", nargs="*")
@@ -159,7 +170,12 @@ def main():
     mode.add_argument("--check-reference-results", metavar="BEP")
     args = parser.parse_args()
     if args.native_linux_patterns:
-        for label in linux_native_patterns(sys.stdin, os.environ.get("DONNER_CI_LINUX_HARDWARE_GPU") == "true"):
+        incremental_pr = _is_incremental_pr(os.environ)
+        for label in linux_native_patterns(
+            sys.stdin,
+            os.environ.get("DONNER_CI_LINUX_HARDWARE_GPU") == "true",
+            include_threading_disabled=not incremental_pr,
+        ):
             print(label)
         return
     if args.reference_reported:

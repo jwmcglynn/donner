@@ -45,7 +45,7 @@
       "Test": {
         "native": {
           "when": "always",
-          "description": "The selected tests, run by the self-hosted ARM64 lane.",
+          "description": "The selected tests, run by the self-hosted ARM64 lane. Incremental PRs omit threading_disabled (ci_no_threads_*) variants (Maintainer decision 2026-12-24), which remain covered on main pushes and fallback/full runs.",
           "counterparts": [
             {
               "job": "linux-self-hosted",
@@ -130,7 +130,7 @@
         },
         "native": {
           "when": "always",
-          "description": "Incremental PRs run selected Darwin GPU, browser, Wasm, and macOS-specific tests (full Darwin tests on fallback/main), while portable CPU-only cc_test targets execute on ARM64 Linux in the same unified invocation and on hosted main.",
+          "description": "Incremental PRs run selected Darwin GPU, browser, Wasm, and macOS-specific tests (full Darwin tests on fallback/main), while portable CPU-only C++ test targets execute on ARM64 Linux in the same unified invocation and on hosted main. Incremental PRs omit threading_disabled (ci_no_threads_*) variants (Maintainer decision 2026-12-24), which remain covered on main pushes and fallback/full runs.",
           "counterparts": [
             {
               "job": "linux-self-hosted",

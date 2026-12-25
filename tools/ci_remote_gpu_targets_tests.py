@@ -41,6 +41,54 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
         self.assertEqual(linux_native_patterns(affected, hardware_gpu=True),
                          ["//pkg:ci_linux_gpu_device", "//pkg:device", "//pkg:ordinary"])
 
+    def test_threading_disabled_variants_omitted_on_incremental_prs_only(self):
+        def rule(label, *tags):
+            return json.dumps({"rule": {"name": label, "attribute": [
+                {"name": "tags", "stringListValue": tags}]}})
+
+        no_threads = rule("//pkg:ci_no_threads_worker_tests", "threading_disabled")
+        no_threads_gpu = rule("//pkg:ci_no_threads_gpu_tests", "threading_disabled",
+                              "local-gpu-isolated")
+        ordinary = rule("//pkg:worker_tests")
+        rules = [no_threads, no_threads_gpu, ordinary]
+        self.assertEqual(
+            linux_native_patterns(rules),
+            ["//pkg:ci_linux_build_ci_no_threads_gpu_tests",
+             "//pkg:ci_no_threads_worker_tests", "//pkg:worker_tests"],
+        )
+        self.assertEqual(
+            linux_native_patterns(rules, include_threading_disabled=False),
+            ["//pkg:worker_tests"],
+        )
+
+        resolver = runfiles.Create()
+        payload = "\n".join(rules) + "\n"
+        for event, fallback, affected, expected in (
+            ("pull_request", "false", "//pkg:worker_tests", "//pkg:worker_tests\n"),
+            ("pull_request", "true", "",
+             "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
+            ("pull_request", "false", "//...",
+             "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
+            ("push", "false", "//pkg:worker_tests",
+             "//pkg:ci_linux_build_ci_no_threads_gpu_tests\n//pkg:ci_no_threads_worker_tests\n//pkg:worker_tests\n"),
+        ):
+            with self.subTest(event=event, fallback=fallback, affected=affected):
+                result = subprocess.run(
+                    [resolver.Rlocation("donner/tools/ci_remote_gpu_targets"),
+                     "--native-linux-patterns"],
+                    input=payload,
+                    env={**os.environ, **resolver.EnvVars(),
+                         "GITHUB_EVENT_NAME": event,
+                         "TARGETS_FALLBACK": fallback,
+                         "TARGETS_AFFECTED": affected},
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=test_timing.STALL_GUARD_SECONDS,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, result.stdout)
+
     def test_mapping_is_limited_to_measured_sharded_suites(self):
         self.assertEqual(
             {

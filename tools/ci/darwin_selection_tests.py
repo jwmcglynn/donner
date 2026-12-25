@@ -57,16 +57,53 @@ class DarwinSelectionTests(unittest.TestCase):
 
     def test_incremental_pr_filters_portable_cc_tests_but_keeps_darwin_and_non_cc_tests(self):
         rules = [
-            # Portable CPU-only cc_test: skipped when portable_cc_tests=False.
+            # Portable CPU-only cc_test and Starlark transitioned test wrappers: skipped when
+            # portable_cc_tests=False (still run on Linux in the unified job and on main/fallback).
             _make_rule("//donner/svg/properties/tests:properties_tests", "cc_test"),
+            _make_rule("//donner/svg/tests:svg_tests_tiny", "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/tests:svg_tests_text_full", "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/components/style:style_system_tests_geode",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/editor/tests:layers_panel_tests",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer/tests:legacy_transitioned_test",
+                       "_donner_transitioned_cc_test"),
+            _make_rule("//donner/svg/renderer/tests:ci_no_threads_renderer_options_tests",
+                       "_donner_threading_disabled_test",
+                       tags=["threading_disabled"]),
             # Linux-only rule: always skipped even if it matches a keep rule.
             _make_rule("//donner/gpu/metal:linux_only_test", "cc_test", tags=[LINUX_ONLY_TAG]),
-            # Non-cc_test rules: always kept.
+            # Non-test rules (including transitioned binaries): always kept.
             _make_rule("//donner/svg:svg_core", "cc_library"),
             _make_rule("//donner/editor:editor_bin", "cc_binary"),
+            _make_rule("//donner/svg/tool:donner_svg_tool_geode", "_donner_multi_transitioned_binary"),
+            _make_rule("//donner/svg/tool:donner_svg_tool_no_threads",
+                       "_donner_threading_disabled_binary"),
             _make_rule("//donner/editor:mac_bridge", "objc_library"),
             _make_rule("//tools/ci:darwin_selection_tests", "py_test"),
             _make_rule("//tools:check_script", "sh_test"),
+            # Transitioned tests kept by Darwin-required tag, prefix, compat, or name.
+            _make_rule("//donner/svg/renderer/geode:geode_shader_projection_tests",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer/geode/benchmarks:draw_cpu_benchmark_correctness",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/editor/tests:native_repl_resource_delivery_tests",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer:renderer_geode_shader_projection_audit_test",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer:renderer_geode_no_wgpu_archive_audit_test",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer/tests:renderer_tests_geode",
+                       "_donner_multi_transitioned_test",
+                       tags=["resources:local_gpu:1"]),
+            _make_rule("//donner/editor/wasm/tests:wasm_transitioned_browser_test",
+                       "_donner_multi_transitioned_test",
+                       tags=["launches-browser"]),
+            _make_rule("//donner/svg/text:coretext_transitioned_tests",
+                       "_donner_multi_transitioned_test"),
+            _make_rule("//donner/base:no_threads_macos_tests",
+                       "_donner_threading_disabled_test",
+                       target_compatible_with=["@platforms//os:macos"]),
             # cc_test kept by tag.
             _make_rule("//donner/svg/renderer/tests:gpu_test", "cc_test",
                        tags=["resources:local_gpu:1"]),
@@ -101,14 +138,34 @@ class DarwinSelectionTests(unittest.TestCase):
         ]
 
         kept_incremental = list(darwin_roots(rules, portable_cc_tests=False))
-        self.assertNotIn("//donner/svg/properties/tests:properties_tests", kept_incremental)
-        self.assertNotIn("//donner/gpu/metal:linux_only_test", kept_incremental)
+        for skipped in (
+            "//donner/svg/properties/tests:properties_tests",
+            "//donner/svg/tests:svg_tests_tiny",
+            "//donner/svg/tests:svg_tests_text_full",
+            "//donner/svg/components/style:style_system_tests_geode",
+            "//donner/editor/tests:layers_panel_tests",
+            "//donner/svg/renderer/tests:legacy_transitioned_test",
+            "//donner/svg/renderer/tests:ci_no_threads_renderer_options_tests",
+            "//donner/gpu/metal:linux_only_test",
+        ):
+            self.assertNotIn(skipped, kept_incremental)
         self.assertEqual(kept_incremental, [
             "//donner/svg:svg_core",
             "//donner/editor:editor_bin",
+            "//donner/svg/tool:donner_svg_tool_geode",
+            "//donner/svg/tool:donner_svg_tool_no_threads",
             "//donner/editor:mac_bridge",
             "//tools/ci:darwin_selection_tests",
             "//tools:check_script",
+            "//donner/svg/renderer/geode:geode_shader_projection_tests",
+            "//donner/svg/renderer/geode/benchmarks:draw_cpu_benchmark_correctness",
+            "//donner/editor/tests:native_repl_resource_delivery_tests",
+            "//donner/svg/renderer:renderer_geode_shader_projection_audit_test",
+            "//donner/svg/renderer:renderer_geode_no_wgpu_archive_audit_test",
+            "//donner/svg/renderer/tests:renderer_tests_geode",
+            "//donner/editor/wasm/tests:wasm_transitioned_browser_test",
+            "//donner/svg/text:coretext_transitioned_tests",
+            "//donner/base:no_threads_macos_tests",
             "//donner/svg/renderer/tests:gpu_test",
             "//donner/editor/tests:browser_test",
             "//donner/editor/tests:wasm_check",
@@ -128,17 +185,32 @@ class DarwinSelectionTests(unittest.TestCase):
             "//donner/base:macos_bundle_tests",
         ])
 
-        # Default (portable_cc_tests=True) preserves backward compatibility and keeps portable cc_test.
+        # Default (portable_cc_tests=True) preserves backward compatibility and keeps portable tests.
         kept_full = list(darwin_roots(rules))
-        self.assertIn("//donner/svg/properties/tests:properties_tests", kept_full)
+        for kept in (
+            "//donner/svg/properties/tests:properties_tests",
+            "//donner/svg/tests:svg_tests_tiny",
+            "//donner/svg/tests:svg_tests_text_full",
+            "//donner/svg/components/style:style_system_tests_geode",
+            "//donner/editor/tests:layers_panel_tests",
+            "//donner/svg/renderer/tests:legacy_transitioned_test",
+            "//donner/svg/renderer/tests:ci_no_threads_renderer_options_tests",
+        ):
+            self.assertIn(kept, kept_full)
         self.assertNotIn("//donner/gpu/metal:linux_only_test", kept_full)
 
     def test_cli_variants_respects_incremental_pr_environment(self):
         script = Path(__file__).resolve().with_name("darwin_selection.py")
         jsonl = "\n".join(json.dumps({"rule": rule}) for rule in [
             _make_rule("//donner/svg/properties/tests:properties_tests", "cc_test"),
+            _make_rule("//donner/svg/tests:svg_tests_tiny", "_donner_multi_transitioned_test"),
+            _make_rule("//donner/svg/renderer/tests:ci_no_threads_renderer_options_tests",
+                       "_donner_threading_disabled_test"),
             _make_rule("//donner/svg:svg_core", "cc_library"),
             _make_rule("//donner/gpu/metal:device_tests", "cc_test"),
+            _make_rule("//donner/svg/renderer/tests:renderer_tests_geode",
+                       "_donner_multi_transitioned_test",
+                       tags=["resources:local_gpu:1"]),
         ]) + "\n"
 
         def run_variants(extra_env):
@@ -149,21 +221,28 @@ class DarwinSelectionTests(unittest.TestCase):
                                   input=jsonl, text=True, capture_output=True, check=True, env=env)
             return proc.stdout.splitlines()
 
-        # Incremental PR: portable cc_test skipped, cc_library and metal cc_test kept.
+        # Incremental PR: portable cc_test and transitioned tests skipped; library, metal, and GPU kept.
         self.assertEqual(
             run_variants({
                 "GITHUB_EVENT_NAME": "pull_request",
                 "TARGETS_FALLBACK": "false",
                 "TARGETS_AFFECTED": "//donner/svg/...",
             }),
-            ["//donner/svg:ci_darwin_svg_core", "//donner/gpu/metal:ci_darwin_device_tests"],
+            [
+                "//donner/svg:ci_darwin_svg_core",
+                "//donner/gpu/metal:ci_darwin_device_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_tests_geode",
+            ],
         )
 
         # Fallback PR: full Darwin tests kept.
         full_expected = [
             "//donner/svg/properties/tests:ci_darwin_properties_tests",
+            "//donner/svg/tests:ci_darwin_svg_tests_tiny",
+            "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
             "//donner/svg:ci_darwin_svg_core",
             "//donner/gpu/metal:ci_darwin_device_tests",
+            "//donner/svg/renderer/tests:ci_darwin_renderer_tests_geode",
         ]
         self.assertEqual(
             run_variants({
@@ -193,6 +272,65 @@ class DarwinSelectionTests(unittest.TestCase):
             }),
             full_expected,
         )
+
+    def test_threading_disabled_variants_omitted_on_incremental_prs_only(self):
+        rules = [
+            _make_rule("//donner/svg/renderer/tests:ci_no_threads_renderer_options_tests",
+                       "_donner_threading_disabled_test",
+                       tags=["threading_disabled"]),
+            _make_rule("//donner/editor/tests:ci_no_threads_gpu_tests",
+                       "_donner_threading_disabled_test",
+                       tags=["threading_disabled", "resources:local_gpu:1"]),
+            _make_rule("//donner/svg/renderer/tests:renderer_options_tests", "cc_test",
+                       tags=["resources:local_gpu:1"]),
+        ]
+        self.assertEqual(
+            list(darwin_roots(rules, portable_cc_tests=False, include_threading_disabled=False)),
+            ["//donner/svg/renderer/tests:renderer_options_tests"],
+        )
+        self.assertEqual(
+            list(darwin_roots(rules, portable_cc_tests=True, include_threading_disabled=False)),
+            ["//donner/svg/renderer/tests:renderer_options_tests"],
+        )
+        self.assertEqual(
+            list(darwin_roots(rules, portable_cc_tests=True, include_threading_disabled=True)),
+            [r["name"] for r in rules],
+        )
+
+        script = Path(__file__).resolve().with_name("darwin_selection.py")
+        jsonl = "\n".join(json.dumps({"rule": rule}) for rule in rules) + "\n"
+        for event, fallback, affected, expected in (
+            ("pull_request", "false", "//donner/svg/...", [
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+            ("pull_request", "true", "", [
+                "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
+                "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+            ("pull_request", "false", "//...", [
+                "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
+                "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+            ("push", "false", "//donner/svg/...", [
+                "//donner/svg/renderer/tests:ci_darwin_ci_no_threads_renderer_options_tests",
+                "//donner/editor/tests:ci_darwin_ci_no_threads_gpu_tests",
+                "//donner/svg/renderer/tests:ci_darwin_renderer_options_tests",
+            ]),
+        ):
+            with self.subTest(event=event, fallback=fallback, affected=affected):
+                env = {k: v for k, v in os.environ.items()
+                       if k not in ("GITHUB_EVENT_NAME", "TARGETS_FALLBACK", "TARGETS_AFFECTED")}
+                env.update({
+                    "GITHUB_EVENT_NAME": event,
+                    "TARGETS_FALLBACK": fallback,
+                    "TARGETS_AFFECTED": affected,
+                })
+                proc = subprocess.run([sys.executable, str(script), "variants"],
+                                      input=jsonl, text=True, capture_output=True, check=True,
+                                      env=env)
+                self.assertEqual(proc.stdout.splitlines(), expected)
 
     def test_the_tag_matches_the_darwin_finalizer(self):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
