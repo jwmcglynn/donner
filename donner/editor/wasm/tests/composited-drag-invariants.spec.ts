@@ -17,7 +17,14 @@ import {
   type ViewportStats,
   visibleDocumentRegion,
 } from "./composited-probe";
-import { confirmBlueBodyRegressions, kOrderingDrag, orderingTrajectoryRegion } from "./drag-ordering";
+import {
+  confirmBlueBodyRegressions,
+  diagnoseStaleReadbacks,
+  kDragTolerancePx,
+  kMinimumPointerDeltaCssPx,
+  kOrderingDrag,
+  orderingTrajectoryRegion,
+} from "./drag-ordering";
 import { dragStream, pointerClick, waitForAppliedPointer } from "./gesture-streams";
 import { expectSampleThumbnailsToSettle } from "./sample-thumbnail-settle";
 import { scaledMs } from "./test-timing";
@@ -63,7 +70,7 @@ test.use({ viewport: { width: 1600, height: 900 } });
  * convention those specs set: a coverage lane that cannot run because an
  * unrelated file is mid-refactor is not coverage.
  */
-async function openEditor(page: Page): Promise<string[]> {
+async function openEditor(page: Page, testControl?: string): Promise<string[]> {
   const failures: string[] = [];
   page.on("console", (message) => {
     if (
@@ -75,7 +82,9 @@ async function openEditor(page: Page): Promise<string[]> {
   });
   page.on("pageerror", (error) => failures.push(`[pageerror] ${error.message}`));
 
-  await page.goto(kBaseUrl, { waitUntil: "domcontentloaded" });
+  const url = new URL(kBaseUrl);
+  if (testControl !== undefined) url.searchParams.set("testControl", testControl);
+  await page.goto(url.href, { waitUntil: "domcontentloaded" });
   const hasWebGpu = await page.evaluate(() => "gpu" in navigator);
   if (process.env.DONNER_WASM_REQUIRE_WEBGPU === "1") {
     expect(hasWebGpu, "the required browser lane must expose navigator.gpu").toBe(true);
@@ -616,7 +625,11 @@ test.describe("composited drag invariants", () => {
     // selection position chip on top of it, and the images are what separate a
     // shape that moved from a shape with chrome over it.
     test.setTimeout(scaledMs(120_000));
-    const failures = await openEditor(page);
+    // Firefox can return a stale read-back. Only there does the page record where the editor drew
+    // and the probe read the canvas twice, logging diagnostic data while keeping every violation
+    // failing.
+    const mayReadStale = browserName === "firefox";
+    const failures = await openEditor(page, mayReadStale ? "drawn-positions" : undefined);
     const { editorBounds, blueBounds } = await openBasicShapes(page);
     const target = { x: editorBounds.x + kBlueRectOffset.x, y: editorBounds.y + kBlueRectOffset.y };
     const measurement = orderingTrajectoryRegion(blueBounds);
@@ -637,6 +650,7 @@ test.describe("composited drag invariants", () => {
     // Resolution remains at least as fine as the prior 320x250 CSS / 96x96 readback contract.
     await installCompositedProbe(page, {
       captureReadbacks: true,
+      secondReadThresholdPx: mayReadStale ? kDragTolerancePx : undefined,
       sampleRegionCss: measurement,
       sampleWidth: measurement.sampleWidth,
       sampleHeight: measurement.sampleHeight,
@@ -666,7 +680,13 @@ test.describe("composited drag invariants", () => {
 
     // A centroid change needs object-identity evidence before it can establish an older frame.
     // Keep the existing latency window while retaining the exact images behind each candidate.
-    const candidates = dragRegressions(result.samples, stream.trace, 1.0, 2.0, scaledMs(150));
+    const candidates = dragRegressions(
+      result.samples,
+      stream.trace,
+      kDragTolerancePx,
+      kMinimumPointerDeltaCssPx,
+      scaledMs(150),
+    );
     if (candidates.length > 0) {
       const baselineIndex = result.samples.findIndex((sample) =>
         sample.drawOk && sample.coloredWidth > 0
@@ -694,6 +714,24 @@ test.describe("composited drag invariants", () => {
       stream.trace,
       scaledMs(150),
     );
+    const sampleBox = result.samples.find((sample) => sample.drawOk);
+    const staleReadback = diagnoseStaleReadbacks(violations, {
+      engine: browserName,
+      samples: result.samples,
+      secondReads: result.secondReads,
+      drawnDragPositions: result.drawnDragPositions,
+      trace: stream.trace,
+      readbackScale: {
+        x: measurement.sampleWidth / (sampleBox?.cssWidth ?? measurement.width),
+        y: measurement.sampleHeight / (sampleBox?.cssHeight ?? measurement.height),
+      },
+      maxLatencyMs: scaledMs(150),
+    });
+    if (staleReadback.staleReadbackCandidate !== null) {
+      console.log(
+        `drag-stale-readback-diagnostic ${JSON.stringify(staleReadback.staleReadbackCandidate)}`,
+      );
+    }
     const presentedFrames = new Set(
       result.samples.filter((sample) => sample.drawOk && sample.coloredWidth > 0).map((sample) =>
         `${Math.round(sample.coloredCentroidX)}x${Math.round(sample.coloredCentroidY)}`
@@ -703,6 +741,7 @@ test.describe("composited drag invariants", () => {
       `drag-frame-monotonicity engine=${browserName} samples=${result.samples.length}`
         + ` presentedFrames=${presentedFrames.size} candidates=${candidates.length}`
         + ` violations=${violations.length}`
+        + ` staleReadbackDiagnostic=${staleReadback.staleReadbackCandidate === null ? 0 : 1}`
         + ` pointerEvents=${stream.pointerEvents}`
         + ` meanIntervalMs=${stream.meanIntervalMs.toFixed(1)}`,
     );
@@ -721,8 +760,13 @@ test.describe("composited drag invariants", () => {
         + (violations.length === 0
           ? ""
           : `; editor completed frames (verdicts in composited-probe-evidence.mjs:`
-            + ` editor-frame-went-backwards is an editor bug, readback-only a stale readback):`
-            + ` ${JSON.stringify(editorFrameOrdering(result.samples, violations))}`),
+            + ` editor-frame-went-backwards is an editor bug, readback-only means that the frame`
+            + ` numbers and pointers do not show one):`
+            + ` ${JSON.stringify(editorFrameOrdering(result.samples, violations))}`
+            + (staleReadback.staleReadbackCandidate !== null
+              ? `; stale-readback diagnostic matched:`
+                + ` ${JSON.stringify(staleReadback.staleReadbackCandidate)}`
+              : `; stale-readback diagnostic did not match: ${staleReadback.reasons.join(", ")}`)),
     ).toEqual([]);
     expect(failures).toEqual([]);
   });

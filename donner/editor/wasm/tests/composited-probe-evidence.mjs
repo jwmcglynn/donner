@@ -29,8 +29,9 @@ export function normalizePresentationDeviceLoss(loss) {
  *    old way.
  *  - `indeterminate`: either frame represents no input, so the pointers say nothing about where
  *    the content is (the editor records the current pointer on every frame).
- *  - `readback-only`: the editor's completed frame held or advanced along the drag, so the
- *    read-back path returned an older image than the editor had already completed.
+ *  - `readback-only`: the editor's completed frame held or advanced along the drag, so its frame
+ *    numbers and pointers do not show the step back. That does not prove a stale read-back: the
+ *    editor can still have drawn old content in a new frame.
  *  - `no-editor-frame`: a sample has no completed frame to compare.
  *
  * @param {ReadonlyArray<{presentedFrame?: object | null}>} samples The probe's samples.
@@ -82,6 +83,8 @@ export async function stopCompositedProbe(page, testInfo, gesture) {
     probe.stop();
     return {
       samples: probe.samples.slice(),
+      secondReads: (probe.secondReads ?? []).slice(),
+      drawnDragPositions: window.__donnerDrawnDragPositions ?? null,
       drawFailures: probe.drawFailures,
       frames: probe.frames,
       readbackRetries: probe.readbackRetries,

@@ -570,6 +570,11 @@ public:
 #ifdef __EMSCRIPTEN__
     /// Page and app workers share the epoch but have different performance time origins.
     double inputSealedAtEpochMs = 0;
+
+    /// Whether \ref drawnDragPositionDoc is recorded; only the drawn-position test control sets it.
+    bool drawnDragPositionRecorded = false;
+    /// Document position where the dragged layer is drawn, or nothing outside a drag.
+    std::optional<Vector2d> drawnDragPositionDoc;
 #endif
   };
   /// Observer called once per retired frame, in submission order, including frames in one poll.
@@ -1118,6 +1123,16 @@ public:
                                     std::uint64_t documentGeneration, std::uint64_t frameVersion,
                                     double pointerX, double pointerY, bool mouseDown, bool dragging,
                                     bool inputRepresented, double viewportZoom);
+
+#ifdef __EMSCRIPTEN__
+  /// Add the drawn drag position to the stamp of the sealed frame, so that its completion record
+  /// carries it. Call after \ref setPresentationFrameIdentity, which clears it.
+  /// @param drawnDragPositionDoc Document position of the dragged layer, or nothing outside a drag.
+  void recordDrawnDragPosition(const std::optional<Vector2d>& drawnDragPositionDoc) {
+    presentationInputStamp_.drawnDragPositionRecorded = true;
+    presentationInputStamp_.drawnDragPositionDoc = drawnDragPositionDoc;
+  }
+#endif
 
   /// Input stamp that the next submitted frame will carry; exposed for identity regressions.
   [[nodiscard]] const internal::PresentationSubmissionQueue::Fence&

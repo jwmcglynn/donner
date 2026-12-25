@@ -7,15 +7,19 @@ import {
   attachCompositedReadbacks,
   type CompositedSample,
   dragRegressions,
+  type DrawnDragPosition,
   installCompositedPixelClassifier,
   installCompositedProbe,
+  type SecondRead,
   startCompositedProbe,
 } from "./composited-probe";
 import {
   confirmBlueBodyRegressions,
+  diagnoseStaleReadbacks,
   kOldOrderingCssPerSample,
   kOrderingDrag,
   orderingTrajectoryRegion,
+  type StaleReadbackEvidence,
 } from "./drag-ordering";
 
 test("pinch endpoint pixels wait for the matching completed presentation", async (t) => {
@@ -616,6 +620,298 @@ describe("dragRegressions classifier", () => {
         + " centroid tolerance had already accepted",
     ).toEqual([]);
   });
+});
+
+describe("stale read-backs", () => {
+  const kStaleIndex = 6;
+  const kSampleCount = 18;
+  /** The evidence, with the parts that the cases below change made mutable. */
+  interface Series
+    extends Omit<StaleReadbackEvidence, "engine" | "samples" | "secondReads" | "drawnDragPositions">
+  {
+    engine: string;
+    samples: CompositedSample[];
+    secondReads: SecondRead[];
+    drawnDragPositions: DrawnDragPosition[] | null;
+  }
+
+  function pictureAt(t: number, x: number, frameId: number): CompositedSample {
+    return {
+      t,
+      drawOk: true,
+      coloredPixels: 576,
+      coloredCentroidX: x,
+      coloredCentroidY: 50,
+      coloredMinX: x - 11.5,
+      coloredMinY: 38.5,
+      coloredWidth: 24,
+      coloredHeight: 24,
+      presentedFrame: { frameId },
+    } as unknown as CompositedSample;
+  }
+
+  /** The picture of `source`, read at the time and completed frame of `at`. */
+  const pictureOf = (source: CompositedSample, at: CompositedSample): CompositedSample => ({
+    ...source,
+    t: at.t,
+    presentedFrame: at.presentedFrame,
+  });
+
+  /**
+   * A steady drag, 9 px per sample. The editor draws every position in order. Sample 6 shows the
+   * picture of sample 1 again, although a second read in the same task shows the right one.
+   */
+  function staleSeries(): Series {
+    const trace = Array.from({ length: 61 }, (_, i) => [i * 10, 100 + i * 3, 200] as const);
+    const right = Array.from(
+      { length: kSampleCount },
+      (_, i) => pictureAt(60 + i * 30, 100 + i * 9, 40 + i),
+    );
+    const samples = [...right];
+    samples[kStaleIndex] = pictureOf(right[1], right[kStaleIndex]);
+    return {
+      engine: "firefox",
+      samples,
+      secondReads: [{
+        sampleIndex: kStaleIndex,
+        sample: { ...right[kStaleIndex], t: right[kStaleIndex].t + 4 },
+      }],
+      drawnDragPositions: right.map((sample, i) => ({
+        frameId: 40 + i,
+        presented: true,
+        // Document units at a zoom of 0.5 and 2 read-back px per CSS px. The origin is negative.
+        x: sample.coloredCentroidX - 150,
+        y: -10,
+        zoom: 0.5,
+        completedAtMs: sample.t - 5,
+        admissionSequence: 900 + i,
+      })),
+      trace,
+      readbackScale: { x: 2, y: 2 },
+      maxLatencyMs: 150,
+    };
+  }
+
+  /** Inserts a frame that the editor really submitted, so the sequence stays without gaps. */
+  function insertFrame(series: Series, index: number, position: DrawnDragPosition): void {
+    const positions = series.drawnDragPositions!;
+    positions.splice(index, 0, position);
+    positions.forEach((entry, i) => entry.admissionSequence = 900 + i);
+  }
+
+  function diagnose(change: (series: Series) => void) {
+    const series = staleSeries();
+    change(series);
+    const violations = dragRegressions(series.samples, series.trace, 1.0, 2.0, 150);
+    const beforeIndices = violations.map((violation) => violation.sampleIndex);
+    const diagnostic = diagnoseStaleReadbacks(violations, series);
+    return {
+      found: beforeIndices,
+      after: violations.map((violation) => violation.sampleIndex),
+      staleReadbackCandidate: diagnostic.staleReadbackCandidate,
+      reasons: diagnostic.reasons,
+    };
+  }
+
+  test("one stale read-back matches diagnostic without dropping the violation", () => {
+    const diagnostic = diagnose(() => {});
+    expect(diagnostic).toMatchObject({
+      found: [kStaleIndex],
+      after: [kStaleIndex],
+      reasons: [],
+      staleReadbackCandidate: {
+        sampleIndex: kStaleIndex,
+        earlierIndex: 1,
+        earlierPictureAgeMs: 150,
+        secondReadAfterMs: 4,
+        before: { centroid: [145, 50], frameId: 45 },
+        sample: { centroid: [109, 50], frameId: 46 },
+        second: { centroid: [154, 50], frameId: 46 },
+        next: { centroid: [163, 50], frameId: 47 },
+      },
+    });
+  });
+
+  const kStandingCases: Array<{
+    name: string;
+    change: (series: Series) => void;
+    reason: RegExp;
+    /** Other reasons that follow from the same change. */
+    also?: RegExp[];
+    found?: number[];
+  }> = [
+    {
+      name: "the editor drew the old position",
+      change: (series) => {
+        const positions = series.drawnDragPositions!;
+        positions[kStaleIndex] = { ...positions[kStaleIndex], x: positions[1].x };
+      },
+      reason: /editor drew a position the drag had already left/,
+    },
+    {
+      name: "an editor frame that no sample saw drew the old position",
+      change: (series) => {
+        const positions = series.drawnDragPositions!;
+        insertFrame(series, kStaleIndex, {
+          ...positions[1],
+          frameId: positions[kStaleIndex].frameId - 0.5,
+          completedAtMs: positions[kStaleIndex - 1].completedAtMs + 0.5,
+        });
+      },
+      reason: /editor drew a position the drag had already left/,
+    },
+    {
+      name: "a frame that completed after the next sample drew the old position",
+      change: (series) => {
+        const positions = series.drawnDragPositions!;
+        positions[kStaleIndex + 3] = { ...positions[kStaleIndex + 3], x: positions[1].x };
+      },
+      reason: /editor drew a position the drag had already left/,
+    },
+    {
+      name: "the editor record ends at the next sample",
+      change: (series) => {
+        series.drawnDragPositions!.length = kStaleIndex + 2;
+      },
+      reason: /record ends too early/,
+    },
+    {
+      name: "the editor completed an older frame",
+      change: (series) => {
+        const positions = series.drawnDragPositions!;
+        insertFrame(series, kStaleIndex + 1, {
+          ...positions[1],
+          completedAtMs: positions[kStaleIndex].completedAtMs + 1,
+        });
+      },
+      reason: /completed an older frame/,
+    },
+    {
+      name: "the canvas was old: both reads show the old picture",
+      change: (series) => {
+        series.secondReads[0].sample = series.samples[kStaleIndex];
+      },
+      reason: /second read is old as well/,
+    },
+    {
+      name: "the second read belongs to a newer frame",
+      change: (series) => {
+        series.secondReads[0].sample = pictureAt(240, 163, 47);
+      },
+      reason: /do not both have the same completed frame/,
+    },
+    {
+      name: "the old picture stays",
+      change: (series) => {
+        series.samples[kStaleIndex + 1] = pictureOf(
+          series.samples[1],
+          series.samples[kStaleIndex + 1],
+        );
+      },
+      reason: /next sample is still old/,
+    },
+    {
+      name: "the picture was never shown before",
+      change: (series) => {
+        const { t } = series.samples[kStaleIndex];
+        series.samples[kStaleIndex] = pictureAt(t, 110, 46);
+      },
+      reason: /matches no earlier picture/,
+    },
+    {
+      name: "two stale read-backs in one drag",
+      change: (series) => {
+        const right = series.samples[12];
+        series.samples[12] = pictureOf(series.samples[3], right);
+        series.secondReads.push({ sampleIndex: 12, sample: right });
+      },
+      reason: /at most one/,
+      found: [kStaleIndex, 12],
+    },
+    {
+      name: "no editor record",
+      change: (series) => {
+        series.drawnDragPositions = null;
+      },
+      reason: /recorded no positions/,
+    },
+    {
+      name: "a sampled editor frame is missing from the record",
+      change: (series) => {
+        series.drawnDragPositions!.splice(4, 1);
+      },
+      reason: /sample 4 has no recorded editor frame/,
+      also: [/record misses frames before 45/],
+    },
+    {
+      name: "an editor frame that no sample saw is missing from the record",
+      change: (series) => {
+        const positions = series.drawnDragPositions!;
+        for (const position of positions.slice(kStaleIndex)) ++position.admissionSequence;
+      },
+      reason: /record misses frames before 46/,
+    },
+    {
+      name: "an editor frame was not fully presented",
+      change: (series) => {
+        series.drawnDragPositions![kStaleIndex].presented = false;
+      },
+      reason: /editor frame 46 has no complete position/,
+    },
+    {
+      name: "an editor frame has no position",
+      change: (series) => {
+        series.drawnDragPositions![kStaleIndex].x = null;
+      },
+      reason: /editor frame 46 has no complete position/,
+    },
+    {
+      name: "no second read",
+      change: (series) => {
+        series.secondReads.length = 0;
+      },
+      reason: /no usable second read/,
+    },
+    {
+      name: "no next sample",
+      change: (series) => {
+        series.samples.length = kStaleIndex + 1;
+      },
+      reason: /no usable next sample/,
+    },
+    ...["chromium", "webkit"].map((engine) => ({
+      name: `the same series in ${engine}`,
+      change: (series: Series) => {
+        series.engine = engine;
+      },
+      reason: /only Firefox/,
+    })),
+  ];
+  test("every reason is reported", () => {
+    const diagnostic = diagnose((series) => {
+      const positions = series.drawnDragPositions!;
+      positions[kStaleIndex] = { ...positions[kStaleIndex], x: positions[1].x };
+      positions.length = kStaleIndex + 2;
+      series.secondReads[0].sample = series.samples[kStaleIndex];
+    });
+    expect(diagnostic.staleReadbackCandidate).toBeNull();
+    expect(diagnostic.reasons).toEqual([
+      "the second read is old as well",
+      "the editor record ends too early",
+      "the editor drew a position the drag had already left",
+    ]);
+  });
+
+  for (const { name, change, reason, also = [], found = [kStaleIndex] } of kStandingCases) {
+    test(`does not match diagnostic: ${name}`, () => {
+      expect(diagnose(change)).toEqual({
+        found,
+        after: found,
+        staleReadbackCandidate: null,
+        reasons: [reason, ...also].map((pattern) => expect.stringMatching(pattern)),
+      });
+    });
+  }
 });
 
 test("composited readback capture keeps exact slots and bounds retained memory", async () => {

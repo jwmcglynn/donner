@@ -245,22 +245,40 @@ int SampleThumbnailRendererCreationDelayMsForTesting() {
   // clang-format on
 }
 
-bool BrowserOverlayControlEnabledForTesting() {
+/// The page's `testControl` query parameter. The order matches the names in
+/// \ref BrowserTestControlForTesting.
+enum class BrowserTestControl : int { None = 0, Overlay, Eyedropper, DrawnPositions };
+
+BrowserTestControl BrowserTestControlForTesting() {
   // clang-format off
-  return MAIN_THREAD_EM_ASM_INT({
-           return new URLSearchParams(window.location.search).get('testControl') == 'overlay';
-         }) != 0;
+  static const int control = MAIN_THREAD_EM_ASM_INT({
+    const name = new URLSearchParams(window.location.search).get('testControl');
+    return (['overlay', 'eyedropper', 'drawn-positions'].indexOf(name) + 1);
+  });
   // clang-format on
+  return static_cast<BrowserTestControl>(control);
+}
+
+bool BrowserOverlayControlEnabledForTesting() {
+  return BrowserTestControlForTesting() == BrowserTestControl::Overlay;
 }
 
 bool BrowserEyedropperControlEnabledForTesting() {
-  // clang-format off
-  static const bool enabled = MAIN_THREAD_EM_ASM_INT({
-                                return new URLSearchParams(window.location.search)
-                                           .get('testControl') == 'eyedropper';
-                              }) != 0;
-  // clang-format on
-  return enabled;
+  return BrowserTestControlForTesting() == BrowserTestControl::Eyedropper;
+}
+
+/// Where \p frame draws the dragged layer, in document units, or nothing outside a drag.
+std::optional<Vector2d> DrawnDragPositionDoc(const FramePresentation* frame) {
+  if (frame == nullptr) {
+    return std::nullopt;
+  }
+  const auto& tiles = frame->tiles();
+  const auto target = std::ranges::find_if(
+      tiles, [](const GlTextureCache::TileView& tile) { return tile.isDragTarget; });
+  if (target == tiles.end()) {
+    return std::nullopt;
+  }
+  return target->documentFromCachedDocument.transformPosition(target->canvasOffsetDoc);
 }
 
 struct EyedropperSelectedTestFields {
@@ -1758,9 +1776,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   gBrowserOverlayStateRequest.store(0, std::memory_order_release);
   gBrowserOverlayControlEnabled.store(BrowserOverlayControlEnabledForTesting(),
                                       std::memory_order_release);
-  // INVARIANT: Cache the eyedropper switch before the first frame. Its synchronous page query
-  // can deadlock against a canvas snapshot waiting on the owner thread.
-  (void)BrowserEyedropperControlEnabledForTesting();
+  // INVARIANT: The call above caches the test control before the first frame. Its synchronous page
+  // query can deadlock against a canvas snapshot waiting on the owner thread.
   renderCoordinator_.renderWorker().setSampleThumbnailRendererCreationPlanForTesting(
       SampleThumbnailRendererCreationRequestForTesting(),
       std::chrono::milliseconds(SampleThumbnailRendererCreationDelayMsForTesting()));
@@ -6817,6 +6834,11 @@ void EditorShell::recordPresentationIdentity(const FramePresentation* frame) {
       inputIdentity.pointerPosition.y, inputIdentity.mouseDown, selectTool_.isDragging(),
       renderCoordinator_.frameRepresentsCurrentIntent(),
       frame != nullptr ? frame->viewport().zoom : 0.0);
+#ifdef __EMSCRIPTEN__
+  if (BrowserTestControlForTesting() == BrowserTestControl::DrawnPositions) {
+    window_.recordDrawnDragPosition(DrawnDragPositionDoc(frame));
+  }
+#endif
 #endif
 }
 
