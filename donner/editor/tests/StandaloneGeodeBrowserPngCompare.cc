@@ -18,7 +18,7 @@
 #include <utility>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 
 namespace donner::editor::tests {

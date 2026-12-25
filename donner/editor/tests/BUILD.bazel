@@ -81,11 +81,13 @@ donner_cc_library(
         "//donner/base",
         "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer:renderer_image_io",
-        "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer/tests:renderer_image_test_utils",
         "//tools/svg_suite:image_compare",
         "@com_google_gtest//:gtest",
     ],
+    # //donner/editor defaults to variant_neutral = False, but this helper only consumes
+    # variant-neutral image comparison deps and is shared across renderer/svg variant tests.
+    variant_neutral = True,
 )
 
 donner_cc_test(
@@ -108,6 +110,7 @@ cc_binary(
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
         ":bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer/tests:renderer_image_test_utils",
         "@com_google_gtest//:gtest_main",
     ] + libc_compat_deps(),
