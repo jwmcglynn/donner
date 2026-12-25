@@ -639,8 +639,11 @@ def _awaits_first_publication(prior: Path) -> bool:
     GitHub does not say whether a deployed site moves along with a rename. If it does not, no
     prior site can be live, and requiring one would block every publication. `prior` is the
     verified current composition. Only one composed for a former address counts, and only while
-    the new address has neither a marker nor an index page, so nothing unknown is replaced. The
-    first publication at the new address ends this state.
+    the new address has neither a marker nor an index page. GitHub's cache can repeat a 404 for
+    about ten minutes after a publication, also for a request that asks for a fresh answer.
+
+    The first publication that becomes current ends this state, and a rollback cannot bring it
+    back, because it refuses a composition for a former address.
     """
     base = _composed_base(prior)
     if base == repository_identity.site_base() or base not in repository_identity.SITE_BASES:

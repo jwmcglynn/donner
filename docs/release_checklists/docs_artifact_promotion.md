@@ -97,6 +97,29 @@ The publisher listens only to the separate source-build workflow. Its own manual
 completion does not trigger another publication run. GitHub rejects workflows that listen to
 themselves; the workflow policy test rejects that invalid configuration before publication.
 
+## After a repository rename
+
+A rename moves the site to a new address, and GitHub does not say whether a deployed site moves
+along. Publication normally requires that the current site is live. When the current composition
+was made for a former address, publication also proceeds if both `docs-site.json` and `index.html`
+answer 404 at the new address. Rollback has no such exception.
+
+- `the site was composed for another address; compose it again and publish that composition` means
+  that the composition was made before the rename. Its selector, styles and version links name the
+  old address, so neither publication nor rollback accepts it. Dispatch `selection: compose` again.
+- Let the first publication be an automatic one, from a merge to `main`, not a manual one. If the
+  new site is not healthy in time, the result is `recovery-required`. The next automatic run can
+  finish an automatic publication once its site is healthy. After a manual one that went live, every
+  later publication is refused, because the previous composition is not live (#3711). While the new
+  address still answers 404, later publications can proceed.
+- If Pages answers with a deployment number instead of the commit, automatic recovery can put the
+  previous composition at the new address. Its version links are dead, so publish again soon. This
+  is kept on purpose: with the previous composition live, the next publication is not blocked for
+  this reason, see #3711.
+- GitHub's cache can repeat a 404 for about ten minutes. If the first publication went live but its
+  index activation failed, wait at least ten minutes before the next attempt; otherwise that attempt
+  can mistake the published site for an empty address.
+
 ## One-time setup
 
 Configure the existing `github-pages` environment with its sole repository-owner reviewer and exactly

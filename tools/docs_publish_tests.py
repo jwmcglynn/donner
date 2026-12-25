@@ -1487,6 +1487,30 @@ class DocsPublishTest(unittest.TestCase):
             publish.rollback(prior, 11, 9, self.api)
         deploy.assert_not_called()
 
+    def test_rollback_preflight_still_needs_the_live_prior_after_a_rename(self):
+        current = {"current": "f" * 64}
+
+        def restore(api, snapshot, target, output):
+            (output / "pages").mkdir(parents=True)
+            (output / "pages/artifact.tar").write_bytes(b"site")
+            base = "/donner/" if target == "f" * 64 else "/donner-svg/"
+            self.composed_for(base, output.relative_to(self.root) / "site")
+            return {}, {}
+
+        missing = publish.urllib.error.HTTPError("", 404, "Not Found", {}, None)
+        prior = {"manifest_sha256": "a" * 64, "files": {}}
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+             mock.patch.object(publish.site, "verify_site", return_value=prior), \
+             mock.patch.object(publish, "_https_response", side_effect=missing):
+            work = self.root / "rollback-preflight"
+            with self.assertRaisesRegex(ValueError, "live site differs from prior"):
+                publish.rollback_preflight("b" * 64, "c" * 40, "f" * 64, work, self.api)
+            # The same state is the one that a publication accepts.
+            self.assertTrue(publish._awaits_first_publication(work / "prior-proof/site"))
+        self.assertFalse((work / "preflight.json").exists())
+
     def test_an_abandoned_publication_is_cleared_while_the_new_address_is_empty(self):
         for served in (None, b"something else"):
             work = self.root / ("cleared" if served is None else "occupied")
