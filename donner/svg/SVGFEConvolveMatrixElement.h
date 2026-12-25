@@ -222,11 +222,9 @@ namespace donner::svg {
  * | `bias`          | `0`                      | Added to the result after division. Use `0.5` for edge-detect / emboss kernels so negative responses map into the visible range. |
  * | `targetX`       | `floor(order.x / 2)`     | Which column of the kernel aligns with the output pixel. |
  * | `targetY`       | `floor(order.y / 2)`     | Which row of the kernel aligns with the output pixel. |
- * | `edgeMode`      | `duplicate`              | How pixels outside the input are sampled: `duplicate` (extend edge pixels), `wrap` (tile), or `none` (treat as transparent black). |
- * | `preserveAlpha` | `false`                  | If `true`, the alpha channel is copied through unchanged and convolution only affects RGB. |
- *
- * `kernelUnitLength` is not implemented; kernel cells are evaluated at the renderer's filter
- * sample spacing.
+ * | `edgeMode`         | `duplicate`              | How pixels outside the input are sampled: `duplicate` (extend edge pixels), `wrap` (tile), or `none` (treat as transparent black). |
+ * | `kernelUnitLength` | 1 raster pixel           | Distance in `primitiveUnits` between adjacent kernel cells (`dx` or `dx dy`). Non-positive values use the 1-pixel default. |
+ * | `preserveAlpha`    | `false`                  | If `true`, the alpha channel is copied through unchanged and convolution only affects RGB. |
  *
  * Inherits standard filter primitive attributes (`in`, `result`, `x`, `y`, `width`, `height`)
  * from \ref donner::svg::SVGFilterPrimitiveStandardAttributes.

@@ -152,6 +152,8 @@ struct ConvolveMatrix {
   int targetY = 1;
   ConvolveEdgeMode edgeMode = ConvolveEdgeMode::Duplicate;
   bool preserveAlpha = false;
+  double kernelUnitLengthX = 1.0;
+  double kernelUnitLengthY = 1.0;
 };
 
 /// Parameters for feMorphology.

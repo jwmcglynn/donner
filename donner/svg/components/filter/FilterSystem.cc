@@ -789,6 +789,8 @@ void AppendPrimitive(const PrimitiveBuildContext& context,
   primitive.targetX = PresentedField(authored.targetX, animated, &Animated::targetX);
   primitive.targetY = PresentedField(authored.targetY, animated, &Animated::targetY);
   primitive.edgeMode = PresentedField(authored.edgeMode, animated, &Animated::edgeMode);
+  primitive.kernelUnitLength =
+      PresentedField(authored.kernelUnitLength, animated, &Animated::kernelUnitLength);
   primitive.preserveAlpha =
       PresentedField(authored.preserveAlpha, animated, &Animated::preserveAlpha);
   context.graph.nodes.push_back(

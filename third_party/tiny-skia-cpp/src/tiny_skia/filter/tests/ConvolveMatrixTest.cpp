@@ -153,5 +153,29 @@ TEST(ConvolveMatrixTest, SubnormalDivisorAvoidsReciprocalOverflow) {
   }
 }
 
+TEST(ConvolveMatrixTest, FloatKernelUnitLengthBilinearSampling) {
+  // 4x1 row with pixel 0 = (0,0,0,0), pixel 1 = (1,0,0,1), pixel 2 = (0,1,0,1), pixel 3 =
+  // (0,0,0,0). 3x1 shift kernel (0, 0, 1) with targetX=1 samples at x - kernelUnitLengthX. With
+  // kernelUnitLengthX = 1.5 at x = 3, it samples at 1.5 -> 50% pixel 1 + 50% pixel 2.
+  auto input = FloatPixmap::fromSize(4, 1);
+  auto output = FloatPixmap::fromSize(4, 1);
+  ASSERT_THAT(input.has_value(), testing::IsTrue());
+  ASSERT_THAT(output.has_value(), testing::IsTrue());
+  auto src = input->data();
+  src[4] = 1.0f;
+  src[7] = 1.0f;
+  src[9] = 1.0f;
+  src[11] = 1.0f;
+
+  constexpr std::array<double, 3> kernel{0.0, 0.0, 1.0};
+  const ConvolveParams params{3,     1,   kernel, 1.0, 0.0, 1, 0, ConvolveEdgeMode::None,
+                              false, 1.5, 1.0};
+  convolveMatrix(*input, *output, params);
+  const auto dst = output->data();
+  const std::array<float, 4> pixel3{dst[12], dst[13], dst[14], dst[15]};
+  EXPECT_THAT(pixel3, testing::Pointwise(testing::FloatNear(1e-6f),
+                                         std::array<float, 4>{0.5f, 0.5f, 0.0f, 1.0f}));
+}
+
 }  // namespace
 }  // namespace tiny_skia::filter

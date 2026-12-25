@@ -375,6 +375,11 @@ INSTANTIATE_TEST_SUITE_P(
                     {"bias=-0.5.svg", UbMarkerForConvolveBias()},
                     {"bias=0.5.svg", UbMarkerForConvolveBias()},
                     {"bias=9999.svg", UbMarkerForConvolveBias()},
+                    {"divisor=0.svg",
+                     Params::DeprecatedInSVG2(
+                         "SVG 1.1 treated feConvolveMatrix divisor=0 as an error; Filter Effects 1 "
+                         "section 9.9 uses the default divisor "
+                         "(RendererRegressionTests.ConvolveDivisorZeroUsesDefaultDivisor)")},
                     {"edgeMode=wrap-with-matrix-larger-than-target.svg",
                      UbMarker("Filter Effects 1 section 9.9 defines edgeMode=wrap only as "
                               "extending the input with the opposite edge, which leaves a kernel "
