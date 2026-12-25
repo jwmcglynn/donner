@@ -175,8 +175,40 @@ bool quadInLine(const Point quad[3]) {
   return ptToLine(quad[mid], quad[outer1], quad[outer2]) <= lineSlop;
 }
 
+// Returns true when a non-degenerate endpoint tangent bends sharply (>= 60 degrees) away from
+// the chord while remaining non-collinear (so 180-degree collinear hairpins stay on the linear
+// fold-reduction path).
+bool tangentBendsSharplyFromChord(Point tangent, Point chord) {
+  if (degenerateVector(tangent) || degenerateVector(chord)) {
+    return false;
+  }
+  const double tx = tangent.x;
+  const double ty = tangent.y;
+  const double cx = chord.x;
+  const double cy = chord.y;
+  const double tLenSq = tx * tx + ty * ty;
+  const double cLenSq = cx * cx + cy * cy;
+  const double scaleSq = tLenSq * cLenSq;
+  if (!(scaleSq > 0.0) || !std::isfinite(scaleSq)) {
+    return false;
+  }
+  const double cross = tx * cy - ty * cx;
+  const double sinTol = static_cast<double>(kScalarNearlyZero);
+  if (cross * cross <= sinTol * sinTol * scaleSq) {
+    return false;
+  }
+  const double dot = tx * cx + ty * cy;
+  return dot <= 0.0 || (dot * dot <= 0.25 * scaleSq);
+}
+
 // Given a cubic, determine if all four points are in a line.
 bool cubicInLine(const Point cubic[4]) {
+  const Point chord = cubic[3] - cubic[0];
+  if (tangentBendsSharplyFromChord(cubic[1] - cubic[0], chord) ||
+      tangentBendsSharplyFromChord(cubic[3] - cubic[2], chord)) {
+    return false;
+  }
+
   float ptMax = -1.0f;
   int outer1 = 0;
   int outer2 = 0;
@@ -602,7 +634,12 @@ PathStroker::PathStroker()
       firstOuterPt_(Point::zero()),
       firstOuterPtIndexInContour_(0),
       segmentCount_(-1),
+      firstIsLine_(false),
       prevIsLine_(false),
+      lastNonZeroUnitNormal_(Point::zero()),
+      hasLastNonZeroUnitNormal_(false),
+      currentSegmentNonZero_(false),
+      currentIter_(nullptr),
       capper_(buttCapper),
       joiner_(miterJoiner),
       inner_(),
@@ -684,7 +721,12 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
   firstOuterPt_ = Point::zero();
   firstOuterPtIndexInContour_ = 0;
   segmentCount_ = -1;
+  firstIsLine_ = false;
   prevIsLine_ = false;
+  lastNonZeroUnitNormal_ = Point::zero();
+  hasLastNonZeroUnitNormal_ = false;
+  currentSegmentNonZero_ = false;
+  currentIter_ = nullptr;
 
   capper_ = capFactory(lineCap);
   joiner_ = joinFactory(lineJoin);
@@ -713,11 +755,12 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
   foundTangents_ = false;
   joinCompleted_ = false;
 
-  bool lastSegmentIsLine = false;
   PathSegmentsIter iter(path);
   iter.setAutoClose(true);
+  currentIter_ = &iter;
   while (auto segment = iter.next()) {
     if (exceedsOutputLimit()) {
+      currentIter_ = nullptr;
       return std::nullopt;
     }
     switch (segment->kind) {
@@ -726,37 +769,33 @@ std::optional<Path> PathStroker::strokeInner(const Path& path, float width, floa
         break;
       case PathSegment::Kind::LineTo:
         lineTo(segment->pts[0], &iter);
-        lastSegmentIsLine = true;
         break;
       case PathSegment::Kind::QuadTo:
         quadTo(segment->pts[0], segment->pts[1]);
-        lastSegmentIsLine = false;
         break;
       case PathSegment::Kind::CubicTo:
         cubicTo(segment->pts[0], segment->pts[1], segment->pts[2]);
-        lastSegmentIsLine = false;
         break;
       case PathSegment::Kind::Close:
         if (lineCap != LineCap::Butt) {
           if (hasOnlyMoveTo()) {
             lineTo(moveToPt(), nullptr);
-            lastSegmentIsLine = true;
             continue;
           }
           if (isCurrentContourEmpty()) {
-            lastSegmentIsLine = true;
             continue;
           }
         }
-        closeContour(lastSegmentIsLine);
+        closeContour();
         break;
     }
   }
+  currentIter_ = nullptr;
 
   if (exceedsOutputLimit()) {
     return std::nullopt;
   }
-  return finish(lastSegmentIsLine);
+  return finish();
 }
 
 float PathStroker::curveToleranceForScale(float resScale) const {
@@ -893,7 +932,7 @@ Point PathStroker::moveToPt() const { return firstPt_; }
 
 void PathStroker::moveTo(Point p) {
   if (segmentCount_ > 0) {
-    finishContour(false, false);
+    finishContour(false);
   }
 
   segmentCount_ = 0;
@@ -1232,13 +1271,13 @@ void PathStroker::cubicQuadEnds(const Point cubic[4], QuadConstruct& quadPoints)
   }
 }
 
-void PathStroker::closeContour(bool isLine) { finishContour(true, isLine); }
+void PathStroker::closeContour() { finishContour(true); }
 
-void PathStroker::finishContour(bool close, bool currIsLine) {
+void PathStroker::finishContour(bool close) {
   if (segmentCount_ > 0) {
     if (close) {
       (joiner_)(prevUnitNormal_, prevPt_, firstUnitNormal_, radius_, invMiterLimit_, prevIsLine_,
-                currIsLine, builders());
+                firstIsLine_, builders());
       outer_.close();
 
       // now add inner as its own contour
@@ -1249,14 +1288,14 @@ void PathStroker::finishContour(bool close, bool currIsLine) {
     } else {
       // add caps to start and end
 
-      // cap the end
+      // cap the end: otherPath may only extend the last drawn segment if it was a line.
       auto pt = inner_.lastPoint().value_or(Point::zero());
-      const PathBuilder* otherPath = currIsLine ? &inner_ : nullptr;
+      const PathBuilder* otherPath = prevIsLine_ ? &inner_ : nullptr;
       (capper_)(prevPt_, prevNormal_, pt, otherPath, outer_);
       outer_.reversePathTo(inner_);
 
-      // cap the start
-      const PathBuilder* otherPath2 = prevIsLine_ ? &inner_ : nullptr;
+      // cap the start: otherPath may only extend the reversed first drawn segment if it was a line.
+      const PathBuilder* otherPath2 = firstIsLine_ ? &inner_ : nullptr;
       (capper_)(firstPt_, -firstNormal_, firstOuterPt_, otherPath2, outer_);
       outer_.close();
     }
@@ -1274,25 +1313,73 @@ void PathStroker::finishContour(bool close, bool currIsLine) {
   firstOuterPtIndexInContour_ = outer_.points().size();
 }
 
+bool PathStroker::findNextNonZeroUnitNormal(Point& normal, Point& unitNormal) const {
+  if (currentIter_ == nullptr) {
+    return false;
+  }
+  PathSegmentsIter lookahead = *currentIter_;
+  Point cur = prevPt_;
+  while (auto segment = lookahead.next()) {
+    switch (segment->kind) {
+      case PathSegment::Kind::MoveTo:
+        cur = segment->pts[0];
+        break;
+      case PathSegment::Kind::LineTo:
+        if (setNormalUnitNormal(cur, segment->pts[0], resScale_, radius_, normal, unitNormal)) {
+          return true;
+        }
+        cur = segment->pts[0];
+        break;
+      case PathSegment::Kind::QuadTo:
+        if (setNormalUnitNormal(cur, segment->pts[0], resScale_, radius_, normal, unitNormal) ||
+            setNormalUnitNormal(cur, segment->pts[1], resScale_, radius_, normal, unitNormal)) {
+          return true;
+        }
+        cur = segment->pts[1];
+        break;
+      case PathSegment::Kind::CubicTo:
+        if (setNormalUnitNormal(cur, segment->pts[0], resScale_, radius_, normal, unitNormal) ||
+            setNormalUnitNormal(cur, segment->pts[1], resScale_, radius_, normal, unitNormal) ||
+            setNormalUnitNormal(cur, segment->pts[2], resScale_, radius_, normal, unitNormal)) {
+          return true;
+        }
+        cur = segment->pts[2];
+        break;
+      case PathSegment::Kind::Close:
+        break;
+    }
+  }
+  return false;
+}
+
 bool PathStroker::preJoinTo(Point p, bool currIsLine, Point& normal, Point& unitNormal) {
   float prevX = prevPt_.x;
   float prevY = prevPt_.y;
 
   bool normalSet = setNormalUnitNormal(prevPt_, p, resScale_, radius_, normal, unitNormal);
+  currentSegmentNonZero_ = normalSet;
   if (!normalSet) {
     if (capper_ == buttCapper) {
       return false;
     }
 
-    // Square caps and round caps draw even if the segment length is zero.
-    normal = Point::fromXY(radius_, 0.0f);
-    unitNormal = Point::fromXY(1.0f, 0.0f);
+    // Square caps and round caps draw even if the segment length is zero. Per SVG 2 section 9.4
+    // (Path Directionality), orient square caps using the closest preceding non-zero segment,
+    // falling back to the closest following non-zero segment, then the positive x-axis.
+    if (capper_ == squareCapper && hasLastNonZeroUnitNormal_) {
+      unitNormal = lastNonZeroUnitNormal_;
+      normal = unitNormal.scaled(radius_);
+    } else if (capper_ != squareCapper || !findNextNonZeroUnitNormal(normal, unitNormal)) {
+      normal = Point::fromXY(radius_, 0.0f);
+      unitNormal = Point::fromXY(1.0f, 0.0f);
+    }
   }
 
   if (segmentCount_ == 0) {
     firstNormal_ = normal;
     firstUnitNormal_ = unitNormal;
     firstOuterPt_ = Point::fromXY(prevX + normal.x, prevY + normal.y);
+    firstIsLine_ = currIsLine;
 
     outer_.moveTo(firstOuterPt_.x, firstOuterPt_.y);
     inner_.moveTo(prevX - normal.x, prevY - normal.y);
@@ -1310,6 +1397,10 @@ void PathStroker::postJoinTo(Point p, Point normal, Point unitNormal) {
   prevPt_ = p;
   prevUnitNormal_ = unitNormal;
   prevNormal_ = normal;
+  if (currentSegmentNonZero_) {
+    lastNonZeroUnitNormal_ = unitNormal;
+    hasLastNonZeroUnitNormal_ = true;
+  }
   segmentCount_ += 1;
 }
 
@@ -1549,8 +1640,8 @@ ResultType PathStroker::tangentsMeet(const Point cubic[4], QuadConstruct& quadPo
   return intersectRay(IntersectRayType::Result, quadPoints);
 }
 
-std::optional<Path> PathStroker::finish(bool isLine) {
-  finishContour(false, isLine);
+std::optional<Path> PathStroker::finish() {
+  finishContour(false);
 
   // Swap out the outer builder.
   PathBuilder buf;

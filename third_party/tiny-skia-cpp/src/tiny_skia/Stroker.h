@@ -109,11 +109,12 @@ class PathStroker {
   ResultType compareQuadCubic(const Point cubic[4], QuadConstruct& quadPoints);
   void cubicQuadEnds(const Point cubic[4], QuadConstruct& quadPoints);
 
-  void closeContour(bool isLine);
-  void finishContour(bool close, bool currIsLine);
+  void closeContour();
+  void finishContour(bool close);
 
   bool preJoinTo(Point p, bool currIsLine, Point& normal, Point& unitNormal);
   void postJoinTo(Point p, Point normal, Point unitNormal);
+  bool findNextNonZeroUnitNormal(Point& normal, Point& unitNormal) const;
 
   void initQuad(StrokeType strokeType, NormalizedF32 start, NormalizedF32 end,
                 QuadConstruct& quadPoints);
@@ -129,7 +130,7 @@ class PathStroker {
   ResultType intersectRay(IntersectRayType type, QuadConstruct& quadPoints);
   ResultType tangentsMeet(const Point cubic[4], QuadConstruct& quadPoints);
 
-  std::optional<Path> finish(bool isLine);
+  std::optional<Path> finish();
   bool exceedsOutputLimit();
   float curveToleranceForScale(float resScale) const;
   void setCurveTolerance(float resScale);
@@ -159,7 +160,12 @@ class PathStroker {
   Point firstOuterPt_ = Point::zero();
   std::size_t firstOuterPtIndexInContour_ = 0;
   std::int32_t segmentCount_ = -1;
+  bool firstIsLine_ = false;
   bool prevIsLine_ = false;
+  Point lastNonZeroUnitNormal_ = Point::zero();
+  bool hasLastNonZeroUnitNormal_ = false;
+  bool currentSegmentNonZero_ = false;
+  const PathSegmentsIter* currentIter_ = nullptr;
 
   CapProc capper_ = nullptr;
   JoinProc joiner_ = nullptr;
