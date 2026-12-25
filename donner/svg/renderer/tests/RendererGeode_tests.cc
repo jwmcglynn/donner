@@ -12129,6 +12129,119 @@ TEST_F(RendererGeodeTest, LargeBlursInOnePassKeepTheNextNestedFilterDrawn) {
   EXPECT_FALSE(renderer.resourceStats().filterBudgetRejected);
 }
 
+// Submitting part of a frame returns that part's textures to the pool, still allocated. The rest of
+// the frame must not charge the whole limit again beside them. The second case lowers the surface
+// limit to the filter byte limit of WebAssembly builds.
+TEST_F(RendererGeodeTest, LiveTexturesStayWithinTheLimitAfterAFrameSplits) {
+  struct Case {
+    uint64_t limitBytes;
+    FilterLayerFrame frame;
+  };
+  constexpr uint64_t kMiB = 1024 * 1024;
+  for (const Case& test : {Case{256 * kMiB, {"sk)k)s))w)", 1884, 1196, 102}},
+                           Case{128 * kMiB, {"sk)k)s))w)", 1332, 846, 72}}}) {
+    SCOPED_TRACE(testing::Message() << "limit " << test.limitBytes / kMiB << " MiB");
+    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    ASSERT_THAT(device, testing::NotNull());
+    RendererGeode renderer(device);
+    renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, test.limitBytes);
+    uint64_t peakLive = 0;
+    uint64_t peakCharged = 0;
+    DrawFilterLayerFrame(renderer, test.frame, [&] {
+      const uint64_t charged = renderer.resourceStats().surfaceBytes;
+      peakCharged = std::max(peakCharged, charged);
+      peakLive = std::max(peakLive, charged + renderer.texturePoolStats().bytes);
+    });
+    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+    ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u))
+        << "the frame must split for its earlier textures to be free";
+    EXPECT_THAT(peakCharged, testing::Le(test.limitBytes));
+    EXPECT_THAT(peakLive, testing::Le(test.limitBytes));
+    EXPECT_FALSE(renderer.resourceStats().surfaceBudgetRejected);
+  }
+}
+
+// The pool still holds the textures of the frame before. A frame that follows a different document
+// or canvas size must stay within the limit beside them.
+TEST_F(RendererGeodeTest, LiveTexturesStayWithinTheLimitWhenTheFrameChanges) {
+  constexpr uint64_t kLimitBytes = 32 * 1024 * 1024;
+  constexpr FilterLayerFrame kFirst{"k)w)k)w)", 700, 500, 0};
+  constexpr FilterLayerFrame kOtherLayers{"s)k)w)b)", 700, 500, 12};
+  constexpr FilterLayerFrame kOtherSize{"s)k)w)b)", 666, 423, 12};
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, kLimitBytes);
+  int index = 0;
+  for (const FilterLayerFrame& frame :
+       {kFirst, kFirst, kOtherLayers, kOtherSize, kOtherSize, kFirst}) {
+    SCOPED_TRACE(testing::Message() << "frame " << index++);
+    const uint64_t splitsBefore = renderer.filterBudgetChunksForTesting();
+    uint64_t peakLive = 0;
+    DrawFilterLayerFrame(renderer, frame, [&] {
+      peakLive = std::max<uint64_t>(
+          peakLive, renderer.resourceStats().surfaceBytes + renderer.texturePoolStats().bytes);
+    });
+    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+    ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(splitsBefore));
+    EXPECT_THAT(peakLive, testing::Le(kLimitBytes));
+  }
+}
+
+// A frame that splits but stays within the limit keeps every texture for the next one.
+TEST_F(RendererGeodeTest, SplitFrameWithinTheLimitCreatesNoTexturesOnceWarm) {
+  constexpr FilterLayerFrame kFrame{"ok)k))k)k)ik)k))", 1600, 1200, 0};
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  DrawFilterLayerFrame(renderer, kFrame);
+  for (int frame = 0; frame < 3; ++frame) {
+    const uint64_t splitsBefore = renderer.filterBudgetChunksForTesting();
+    DrawFilterLayerFrame(renderer, kFrame);
+    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+    ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(splitsBefore));
+    EXPECT_THAT(renderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
+  }
+}
+
+// Work submitted by a split can still be using the textures evicted right after it, on a backend
+// that does not wait for the GPU at the split. The frame must match one that has room for
+// everything and evicts nothing.
+TEST_F(RendererGeodeTest, EvictingRightAfterAFrameSplitsKeepsThePixels) {
+  constexpr FilterLayerFrame kFrame{"k)w)k)w)", 700, 500, 0};
+  std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(referenceDevice, testing::NotNull());
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode reference(referenceDevice);
+  DrawFilterLayerFrame(reference, kFrame);
+  ASSERT_THAT(reference.filterBudgetChunksForTesting(), testing::Eq(0u));
+  ASSERT_THAT(reference.texturePoolEvictionWorkForTesting().evictions, testing::Eq(0u));
+  ASSERT_THAT(reference.resourceStats().filterReducedRasters, testing::Eq(0u));
+  const RendererBitmap expected = reference.takeSnapshot();
+  ASSERT_FALSE(expected.empty());
+
+  RendererGeode renderer(device);
+  renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, 32 * 1024 * 1024);
+  for (int frame = 0; frame < 2; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame " << frame);
+    const uint64_t splitsBefore = renderer.filterBudgetChunksForTesting();
+    uint64_t evictionsWhileDrawing = 0;
+    renderer.resetTexturePoolEvictionWorkForTesting();
+    DrawFilterLayerFrame(renderer, kFrame, [&] {
+      evictionsWhileDrawing = renderer.texturePoolEvictionWorkForTesting().evictions;
+    });
+    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+    ASSERT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(splitsBefore));
+    ASSERT_THAT(evictionsWhileDrawing, testing::Gt(0u));
+    ASSERT_THAT(renderer.resourceStats().filterReducedRasters, testing::Eq(0u));
+    ASSERT_FALSE(renderer.resourceStats().filterBudgetRejected);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                         "evicting_after_a_split_frame_" + std::to_string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Filtered elements of many different sizes need more than the pool's starting budget. Once warm,
 // the pool keeps that whole working set from frame to frame instead of destroying and recreating
 // most of it every frame. This holds while the working set stays under the pool's ceiling.

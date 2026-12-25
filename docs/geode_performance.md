@@ -499,6 +499,16 @@ image, a composite past the cap) allocates its uniform and bind group for that f
   joins its bucket while the bucket holds fewer than `kMaxPoolEntriesPerKey` (16) free textures,
   whatever their size, and past that while the bucket stays within a quarter of the current
   budget; evicting to fit the budget can leave a bucket with fewer.
+- **Free textures count while a frame allocates.** Submitting part of a frame moves that part's
+  textures from the surface budget to the pool, where they stay allocated. Before a renderer creates
+  a texture the pool cannot supply, it evicts free textures until they and its own charged surfaces
+  fit the frame's filter byte limit (`kMaximumFilterFrameBytes`, 256 MiB native and 128 MiB in
+  WebAssembly builds), so creating a texture leaves the two together within it unless the charged
+  surfaces alone pass it (`LiveTexturesStayWithinTheLimitAfterAFrameSplits`). The count ends when a
+  texture's release is requested. The runtime or the driver frees its memory once the GPU work that
+  used it has completed and that completion has been observed, so allocated memory can stay above
+  the count for part of a frame. Surfaces that other renderers on the device have charged are not
+  included.
 - **Surfaces reused within a frame.** A texture whose last reader is already recorded in the
   renderer's open frame can serve a later acquisition of the same descriptor in that frame
   (`releaseTextureWithinFrame`): every command that writes it next is recorded after that reader.
@@ -771,6 +781,10 @@ group every frame:
   the frame after one whose returns first exceed it recreates what it evicted. At 1024x1024,
   `filter_displacement_map` and `filter_spot_light` create one texture and two bind groups on
   their second frame and nothing after.
+- **A frame whose surfaces and free textures would pass the filter byte limit recreates some, and
+  in the worst case all, of its textures every frame**, because the pool cannot keep all of them
+  for the next one. The worst case is a frame that uses many sizes in the order in which the pool
+  evicts them: each eviction then takes the texture that is needed next.
 - **Clip caches go with any edit that recomputes the document's computed components**, so the
   first frame after such an edit encodes and uploads every clip shape again. Nested clip chains
   cost more than linear time in the driver's clip collection
@@ -801,8 +815,6 @@ group every frame:
   corner rather than the filter's user space, and moves under a pan or a view box offset
   ([#2673](https://github.com/jwmcglynn/donner/issues/2673)). Tiles keep that anchoring: a tile's
   origin is its offset in the raster, so its noise is the untiled raster's.
-- **Texture pool eviction scans every bucket**
-  ([#2619](https://github.com/jwmcglynn/donner/issues/2619)).
 - **Uncharged host records**: the composite sequences above, a kept image's host record per image
   and device, and the clip cache's host records (at most 576 bytes per shape and per shape and
   device). The clip records grow with the clip shapes the driver copies into each frame's clips,
