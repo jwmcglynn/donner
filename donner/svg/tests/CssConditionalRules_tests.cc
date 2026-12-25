@@ -178,6 +178,23 @@ TEST(CssConditionalRulesTests, DisabledAndMediaBothKeepASheetFromApplying) {
   EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media matches the settings";
 }
 
+/// Disabling a new `<style>` creates its stylesheet, which must use the settings of the document.
+TEST(CssConditionalRulesTests, StyleDisabledBeforeItsContentsUsesTheMediaSettings) {
+  SVGDocument document = Parse(RectFileWithCss("rect { fill: green }"));
+  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setDisabled(true);
+  document.svgElement().appendChild(style);
+  style.setContents("@media print { rect { fill: red } }");
+  style.setDisabled(false);
+  EXPECT_THAT(Fill(document), FillIs(kRed));
+
+  style.setDisabled(true);
+  document.setMediaSettings({.mediaType = css::MediaType::Screen});
+  style.setDisabled(false);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "settings changed while disabled";
+}
+
 TEST(CssConditionalRulesTests, CreatedStyleElementUsesItsMediaAttribute) {
   SVGDocument document = Parse(RectFileWithCss("rect { fill: green }"));
   SVGStyleElement style = SVGStyleElement::Create(document);

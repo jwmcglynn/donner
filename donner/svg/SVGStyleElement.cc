@@ -186,8 +186,7 @@ void SVGStyleElement::setDisabled(bool disabled) {
     return;
   }
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::StylesheetComponent>(access).disabled = disabled;
+  components::GetOrCreateStylesheet(unsafeEntityHandle()).disabled = disabled;
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }
 

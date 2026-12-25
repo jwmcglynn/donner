@@ -257,6 +257,15 @@ TEST(SVGStyleElementTests, DisabledNeedsACssStylesheet) {
   style.setType("text/plain");
   style.setDisabled(true);
   EXPECT_FALSE(style.disabled());
+  style.setType("text/css");
+  EXPECT_FALSE(style.disabled());
+
+  // The state belongs to the contents, which another type keeps.
+  style.setDisabled(true);
+  style.setType("text/plain");
+  EXPECT_FALSE(style.disabled());
+  style.setType("text/css");
+  EXPECT_TRUE(style.disabled());
 }
 
 }  // namespace
