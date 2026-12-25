@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -30,6 +31,13 @@ std::map<RcString, parser::UnparsedProperty> ParseUnparsedProperties(std::string
   }
 
   return properties;
+}
+
+/// Whether any property of a shape has a value other than its default.
+template <typename Properties>
+bool HasSpecifiedProperty(Properties properties) {
+  return std::apply([](const auto&... property) { return (property.isSpecified() || ...); },
+                    properties.allProperties());
 }
 
 TEST(CircleComponent, ComputedCircleComponentAppliesUnparsedProperties) {
@@ -120,7 +128,7 @@ TEST(CircleComponent, ParseCirclePresentationAttributeReturnsFalseForUnknownAttr
       ParseCirclePresentationAttribute(circle.entityHandle(), "width",
                                        parser::PropertyParseFnParams::CreateForAttribute("10")),
       ParseResultIs(false));
-  EXPECT_FALSE(circle.entityHandle().all_of<CircleComponent>());
+  EXPECT_FALSE(HasSpecifiedProperty(circle.entityHandle().get<CircleComponent>().properties));
 }
 
 TEST(EllipseComponent, ComputedEllipseComponentAppliesUnparsedProperties) {
@@ -213,7 +221,7 @@ TEST(EllipseComponent, ParseEllipsePresentationAttributeReturnsFalseForUnknownAt
       ParseEllipsePresentationAttribute(ellipse.entityHandle(), "width",
                                         parser::PropertyParseFnParams::CreateForAttribute("10")),
       ParseResultIs(false));
-  EXPECT_FALSE(ellipse.entityHandle().all_of<EllipseComponent>());
+  EXPECT_FALSE(HasSpecifiedProperty(ellipse.entityHandle().get<EllipseComponent>().properties));
 }
 
 }  // namespace

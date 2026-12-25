@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "donner/base/tests/BaseTestUtils.h"
@@ -30,6 +31,13 @@ std::map<RcString, parser::UnparsedProperty> ParseUnparsedProperties(std::string
   }
 
   return properties;
+}
+
+/// Whether any property of a shape has a value other than its default.
+template <typename Properties>
+bool HasSpecifiedProperty(Properties properties) {
+  return std::apply([](const auto&... property) { return (property.isSpecified() || ...); },
+                    properties.allProperties());
 }
 
 }  // namespace
@@ -136,7 +144,7 @@ TEST(RectComponent, ParseRectPresentationAttributeReturnsFalseForUnknownAttribut
       ParseRectPresentationAttribute(rect.entityHandle(), "cx",
                                      parser::PropertyParseFnParams::CreateForAttribute("10")),
       ParseResultIs(false));
-  EXPECT_FALSE(rect.entityHandle().all_of<RectComponent>());
+  EXPECT_FALSE(HasSpecifiedProperty(rect.entityHandle().get<RectComponent>().properties));
 }
 
 TEST(RectComponent, ComputedRectComponentAcceptsCssAutoWidthAndHeightAsZero) {
