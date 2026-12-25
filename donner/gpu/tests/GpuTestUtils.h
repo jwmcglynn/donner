@@ -5,13 +5,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <ostream>
 #include <string>
-#include <thread>
 #include <utility>
 
 #include "donner/gpu/GpuResult.h"
@@ -118,100 +118,88 @@ inline int64_t MillisecondsBetween(std::chrono::steady_clock::time_point from,
   return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
 }
 
-/**
- * Runs a step on a thread of its own at a steady pace, standing in for a GPU that finishes work
- * slowly: \p count steps, \p interval apart, the first one \p interval after construction. Records
- * when the last step began and returned, and the longest time between consecutive step starts
- * (the first counted from the pacing origin, construction unless given), so a case can tell a
- * host that fell behind from the behavior it checks; see \ref KeptPaceWithin.
- */
-class PacedSteps {
+/// A steady clock moved by a test, used to order progress without depending on host scheduling.
+class FakeProgressClock {
 public:
-  /**
-   * @param count Steps to run.
-   * @param interval Time to sleep before each step.
-   * @param step Run for each step with its number, counting from 1.
-   * @param origin What the first step's gap is counted from: the progress the steps continue,
-   *   when that came before construction.
-   */
-  PacedSteps(int count, std::chrono::milliseconds interval, std::function<void(int)> step,
-             std::chrono::steady_clock::time_point origin = std::chrono::steady_clock::now())
-      : step_(std::move(step)),
-        origin_(origin),
-        thread_([this, count, interval] { run(count, interval); }) {}
+  FakeProgressClock() : ticks_(std::chrono::steady_clock::now().time_since_epoch().count()) {}
 
-  /// Waits for the last step.
-  ~PacedSteps() { join(); }
-
-  PacedSteps(const PacedSteps&) = delete;
-  PacedSteps& operator=(const PacedSteps&) = delete;
-
-  /// Waits for the last step. The accessors read what the stepping thread wrote, so call this
-  /// first.
-  void join() {
-    if (thread_.joinable()) {
-      thread_.join();
-    }
+  std::chrono::steady_clock::time_point now() const {
+    return std::chrono::steady_clock::time_point(
+        std::chrono::steady_clock::duration(ticks_.load()));
   }
-
-  /// Just before the last step began: nothing the step caused can have happened earlier.
-  std::chrono::steady_clock::time_point lastStepStart() const { return lastStepStart_; }
-
-  /// Just after the last step returned.
-  std::chrono::steady_clock::time_point lastStepEnd() const { return lastStepEnd_; }
-
-  /// Longest time in milliseconds between consecutive step starts, the first counted from the
-  /// pacing origin.
-  int64_t longestGapMs() const { return longestGapMs_; }
-
-  /// Prints the longest gap, which is what a failed \ref KeptPaceWithin is about.
-  /// @param steps Steps to print. @param os Output stream.
-  friend void PrintTo(const PacedSteps& steps, std::ostream* os) {
-    *os << "steps whose longest gap was " << steps.longestGapMs_ << " ms";
-  }
+  void advance(std::chrono::steady_clock::duration by) { ticks_.fetch_add(by.count()); }
 
 private:
-  /// The stepping thread. @param count Steps to run. @param interval Sleep before each step.
-  void run(int count, std::chrono::milliseconds interval) {
-    std::chrono::steady_clock::time_point previous = origin_;
-    for (int i = 1; i <= count; ++i) {
-      std::this_thread::sleep_for(interval);
-      lastStepStart_ = std::chrono::steady_clock::now();
-      longestGapMs_ = std::max(longestGapMs_, MillisecondsBetween(previous, lastStepStart_));
-      previous = lastStepStart_;
-      step_(i);
-      lastStepEnd_ = std::chrono::steady_clock::now();
-    }
-  }
-
-  std::function<void(int)> step_;                        //!< What each step does.
-  const std::chrono::steady_clock::time_point origin_;   //!< What the first gap is counted from.
-  std::chrono::steady_clock::time_point lastStepStart_;  //!< Written by the stepping thread.
-  std::chrono::steady_clock::time_point lastStepEnd_;    //!< Written by the stepping thread.
-  int64_t longestGapMs_ = 0;                             //!< Written by the stepping thread.
-  std::thread thread_;  //!< Declared last, so it starts once every member it uses exists.
+  std::atomic<std::chrono::steady_clock::rep> ticks_;
 };
 
 /**
- * Matches \ref PacedSteps whose every gap between steps stayed under three quarters of
- * \p stallBound, read after \ref PacedSteps::join. A host that left the stepping thread asleep
- * longer than that can stall the work the steps stand for, once the time a wait takes to see a
- * step's effect is added, so a case that judges a wait with that bound would blame the wait for
- * the host's delay. The quarter left over is that margin.
+ * Held GPU work that finishes one command buffer at a time on a clock the test moves, while a wait
+ * for it is in progress. The time between command buffers passes on that clock only, so how long
+ * the host takes for a step does not matter.
  *
- * @param stallBound The bound the case's wait judges a stall by.
+ * Whoever runs the wait calls \ref next each time the wait has looked at the current time and is
+ * still waiting.
  */
-MATCHER_P(
-    KeptPaceWithin, stallBound,
-    "kept every gap under three quarters of a " +
-        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(stallBound).count()) +
-        " ms stall bound") {
-  const int64_t limitMs =
-      std::chrono::duration_cast<std::chrono::milliseconds>(stallBound).count() * 3 / 4;
-  *result_listener << "the host left " << arg.longestGapMs()
-                   << " ms between steps, so the work they pace may really have stalled and the "
-                      "case cannot tell that from the behavior it checks";
-  return arg.longestGapMs() < limitMs;
-}
+class SteppedBacklog {
+public:
+  /// What the backlog does.
+  struct Script {
+    int releases = 0;                  //!< Command buffers that finish.
+    std::chrono::milliseconds gap{0};  //!< Time on the clock before each of them finishes.
+    /// When set, the work then stops, and this much time passes: all but the last millisecond
+    /// first, and the wait looks at that time twice, so one that gives up early ends there.
+    std::optional<std::chrono::milliseconds> stopsFor;
+  };
+
+  /**
+   * @param script What the backlog does.
+   * @param advance Moves the clock.
+   * @param finishThrough Lets command buffers up to a number, counted from 1, finish, and returns
+   *   once the device has recorded their progress.
+   */
+  SteppedBacklog(const Script& script, std::function<void(std::chrono::milliseconds)> advance,
+                 std::function<void(int)> finishThrough)
+      : script_(script), advance_(std::move(advance)), finishThrough_(std::move(finishThrough)) {}
+
+  /// Takes the next step. @return False once no step is left.
+  bool next() {
+    constexpr std::chrono::milliseconds kLast{1};
+    const int step = step_++;
+    if (step < 2 * script_.releases) {
+      if (step % 2 == 0) {
+        advance_(script_.gap);
+      } else {
+        finishThrough_(step / 2 + 1);
+      }
+      return true;
+    }
+    if (script_.stopsFor.has_value() && step == 2 * script_.releases) {
+      advance_(*script_.stopsFor - kLast);
+      return true;
+    }
+    if (script_.stopsFor.has_value() && step == 2 * script_.releases + 1) {
+      return true;
+    }
+    if (script_.stopsFor.has_value() && step == 2 * script_.releases + 2) {
+      advance_(kLast);
+      return true;
+    }
+    step_ = step;
+    return false;
+  }
+
+  /// Time on the clock that all steps take together.
+  std::chrono::milliseconds duration() const {
+    return script_.releases * script_.gap +
+           script_.stopsFor.value_or(std::chrono::milliseconds::zero());
+  }
+
+private:
+  Script script_;                                           //!< What the backlog does.
+  std::function<void(std::chrono::milliseconds)> advance_;  //!< Moves the clock.
+  std::function<void(int)> finishThrough_;                  //!< Lets command buffers finish.
+  int step_ = 0;                                            //!< Steps taken.
+};
 
 }  // namespace donner::gpu

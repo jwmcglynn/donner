@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <latch>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -20,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/RecordingDevice.h"
@@ -39,9 +41,11 @@
 
 #if defined(__APPLE__)
 #include "donner/gpu/metal/MetalDevice.h"
+#include "donner/gpu/metal/tests/MetalWaitTestUtils.h"
 #endif
 #if defined(__linux__)
 #include "donner/gpu/vulkan/VulkanDevice.h"
+#include "donner/gpu/vulkan/tests/VulkanWaitTestUtils.h"
 #endif
 
 namespace donner::geode {
@@ -400,26 +404,18 @@ uint64_t SubmitEmptyCommandBuffers(gpu::Device& runtime, size_t count) {
   return serial.hasError() ? 0 : serial.result();
 }
 
-/// Lets \p runtime's paused command buffers run one at a time from a thread of its own, at a
-/// steady pace, as a slow GPU finishes a long backlog: \p releases of them, \p interval apart.
-/// @tparam PausableDevice Runtime device with the submission pause test seam.
-/// @param runtime Device whose paused command buffers to release.
-/// @param releases How many to release. @param interval Time between releases.
-template <typename PausableDevice>
-gpu::PacedSteps PacedRelease(PausableDevice& runtime, int releases,
-                             std::chrono::milliseconds interval) {
-  return gpu::PacedSteps(releases, interval, [&runtime](int released) {
-    runtime.releasePausedCommandBuffersForTest(static_cast<uint64_t>(released));
-  });
-}
-
-/// The queue-idle bound the backlog cases pass, and how often their GPU finishes a command
-/// buffer. A release four times slower than intended still keeps the backlog progressing within
-/// the bound, so a loaded host does not turn progress into a stall.
+/// The queue-idle bound the backlog cases pass, and how often their GPU finishes a command buffer,
+/// both on the clock the case moves.
 constexpr std::chrono::milliseconds kBacklogStallBound(600);
 constexpr std::chrono::milliseconds kBacklogReleaseInterval(100);
 /// Command buffers in the backlog: as many as one split of a frame submits at once.
-constexpr size_t kBacklogCommandBuffers = 16;
+constexpr int kBacklogCommandBuffers = 16;
+
+/// How a queue-idle drain over a backlog ended.
+struct BacklogDrain {
+  GpuWaitResult result = GpuWaitResult::Complete;  //!< What the drain returned.
+  std::chrono::milliseconds waited{0};             //!< How long it took on the case's clock.
+};
 
 /**
  * A slow device working through a backlog longer than the bound is not hung: the drain waits it
@@ -428,76 +424,62 @@ constexpr size_t kBacklogCommandBuffers = 16;
  * well over twice \ref kBacklogStallBound while never going that long without progress. A drain
  * that gives the whole backlog the bound gives up partway through and declares a device that is
  * still working lost.
+ *
+ * @tparam Harness Installs a clock on the context's device, and runs a drain beside a backlog.
  */
-template <typename PausableDevice>
-void ExpectQueueIdleWaitsOutABacklogThatKeepsProgressing(GeodeDevice& context,
-                                                         PausableDevice& runtime) {
-  ASSERT_THAT(runtime.pauseSubmissionsForTest(), gpu::IsOk());
-  const uint64_t submitted = SubmitEmptyCommandBuffers(runtime, kBacklogCommandBuffers);
+template <typename Harness>
+void ExpectQueueIdleWaitsOutABacklogThatKeepsProgressing(GeodeDevice& context) {
+  Harness harness(context);
+  ASSERT_THAT(harness.installClock(), gpu::IsOk());
+  ASSERT_THAT(harness.runtime().pauseSubmissionsForTest(), gpu::IsOk());
+  const uint64_t submitted = SubmitEmptyCommandBuffers(harness.runtime(), kBacklogCommandBuffers);
   ASSERT_THAT(submitted, testing::Gt(0u));
 
-  const auto start = std::chrono::steady_clock::now();
-  gpu::PacedSteps release =
-      PacedRelease(runtime, static_cast<int>(kBacklogCommandBuffers), kBacklogReleaseInterval);
-  const GpuWaitResult result = context.waitForQueueIdle(kBacklogStallBound);
-  const int64_t elapsedMs = MillisecondsSince(start);
-  release.join();
-  ASSERT_THAT(release, gpu::KeptPaceWithin(kBacklogStallBound));
+  gpu::SteppedBacklog backlog =
+      harness.backlog({.releases = kBacklogCommandBuffers, .gap = kBacklogReleaseInterval});
+  const BacklogDrain drain = harness.drain(backlog);
 
-  EXPECT_THAT(result, Eq(GpuWaitResult::Complete))
+  EXPECT_THAT(drain.result, Eq(GpuWaitResult::Complete))
       << "the device finished a command buffer every " << kBacklogReleaseInterval.count()
-      << " ms, yet the drain gave up after " << elapsedMs << " ms";
-  EXPECT_THAT(runtime.completedSerial(), Ge(submitted));
-  EXPECT_THAT(elapsedMs, testing::Gt(kBacklogStallBound.count()))
-      << "the backlog finished within the bound, so this case did not wait longer than it";
+      << " ms, yet the drain gave up after " << drain.waited.count() << " ms";
+  EXPECT_THAT(harness.runtime().completedSerial(), Ge(submitted));
+  EXPECT_THAT(drain.waited.count(), Eq(backlog.duration().count()));
   EXPECT_FALSE(context.isDeviceLost()) << "a slow device that kept progressing was declared lost";
   EXPECT_THAT(context.consumeReadbackStats().timedOutWaitSite, Eq(GpuWaitSite::None));
-  runtime.resumeSubmissionsForTest();
+  harness.runtime().resumeSubmissionsForTest();
 }
 
 /**
- * A backlog that progresses for longer than the bound and then stops is a hung device, caught
- * within the bound of its last progress. The device finishes half of the last submission's
+ * A backlog that progresses for longer than the bound and then stops is a hung device, caught once
+ * the bound has passed since its last progress. The device finishes half of the last submission's
  * command buffers, one every \ref kBacklogReleaseInterval, then nothing more. The drain must not
  * declare the loss while the device is still finishing work, which a drain that gives the whole
- * backlog the bound does, and must declare it within the bound once progress stops.
+ * backlog the bound does, and must declare it when the bound has passed after progress stops.
+ *
+ * @tparam Harness Installs a clock on the context's device, and runs a drain beside a backlog.
  */
-template <typename PausableDevice>
-void ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing(GeodeDevice& context,
-                                                                  PausableDevice& runtime) {
-  ASSERT_THAT(runtime.pauseSubmissionsForTest(), gpu::IsOk());
-  const uint64_t submitted = SubmitEmptyCommandBuffers(runtime, kBacklogCommandBuffers);
+template <typename Harness>
+void ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing(GeodeDevice& context) {
+  Harness harness(context);
+  ASSERT_THAT(harness.installClock(), gpu::IsOk());
+  ASSERT_THAT(harness.runtime().pauseSubmissionsForTest(), gpu::IsOk());
+  const uint64_t submitted = SubmitEmptyCommandBuffers(harness.runtime(), kBacklogCommandBuffers);
   ASSERT_THAT(submitted, testing::Gt(0u));
 
-  const auto start = std::chrono::steady_clock::now();
-  gpu::PacedSteps release =
-      PacedRelease(runtime, static_cast<int>(kBacklogCommandBuffers / 2), kBacklogReleaseInterval);
-  const GpuWaitResult result = context.waitForQueueIdle(kBacklogStallBound);
-  const auto declaredAt = std::chrono::steady_clock::now();
-  release.join();
-  ASSERT_THAT(release, gpu::KeptPaceWithin(kBacklogStallBound));
-  const int64_t progressedForMs = MillisecondsBetween(start, release.lastStepStart());
-  ASSERT_THAT(progressedForMs, testing::Gt(kBacklogStallBound.count()))
-      << "the device stopped progressing within the bound, so this case cannot tell a stall "
-         "from a backlog";
+  gpu::SteppedBacklog backlog = harness.backlog({.releases = kBacklogCommandBuffers / 2,
+                                                 .gap = kBacklogReleaseInterval,
+                                                 .stopsFor = kBacklogStallBound});
+  const BacklogDrain drain = harness.drain(backlog);
 
-  EXPECT_THAT(result, Eq(GpuWaitResult::TimedOut))
+  EXPECT_THAT(drain.result, Eq(GpuWaitResult::TimedOut))
       << "the device stopped finishing command buffers, so the drain must give up";
-  EXPECT_THAT(runtime.completedSerial(), Lt(submitted))
+  EXPECT_THAT(harness.runtime().completedSerial(), Lt(submitted))
       << "the stalled submission retired anyway, so this case observed no stall";
-  // The drain cannot have seen the last progress before the release began, so the lower bound is
-  // measured from there, and the upper bound from when the release returned.
-  EXPECT_THAT(MillisecondsBetween(release.lastStepStart(), declaredAt),
-              Ge(kBacklogStallBound.count()))
-      << "the drain declared the loss " << MillisecondsBetween(start, declaredAt)
-      << " ms in, while the device was still finishing command buffers (it progressed for "
-      << progressedForMs << " ms)";
-  EXPECT_THAT(MillisecondsBetween(release.lastStepEnd(), declaredAt),
-              Lt(kBacklogStallBound.count() + 1500))
-      << "the drain outlived the bound after the device stopped progressing";
+  EXPECT_THAT(drain.waited.count(), Eq(backlog.duration().count()))
+      << "the drain must end when the bound has passed since the device's last progress";
   EXPECT_TRUE(context.isDeviceLost()) << "a drain that saw the device stop must publish the loss";
   EXPECT_THAT(context.consumeReadbackStats().timedOutWaitSite, Eq(GpuWaitSite::QueueIdle));
-  runtime.resumeSubmissionsForTest();
+  harness.runtime().resumeSubmissionsForTest();
 }
 
 #endif  // defined(__APPLE__) || defined(__linux__)
@@ -656,18 +638,61 @@ TEST(GeodeNativeMetalRoot, QueueIdleReportsALossDeclaredDuringTheWait) {
   metal.resumeSubmissionsForTest();
 }
 
+/// Runs queue-idle drains on a native Metal context whose waits judge a stall by a clock the case
+/// moves. The drain runs on a worker thread; the backlog's steps run on the case's.
+class MetalBacklogHarness {
+public:
+  /// @param context Context whose runtime device is a Metal device.
+  explicit MetalBacklogHarness(GeodeDevice& context)
+      : context_(context),
+        runtime_(static_cast<gpu::metal::MetalDevice&>(context.runtimeDevice())) {}
+
+  gpu::Status installClock() { return runtime_.setProgressClockForTest(clock_); }
+  gpu::metal::MetalDevice& runtime() { return runtime_; }
+
+  /// The device's paused command buffers, finishing as \p script says.
+  /// @param script What the backlog does.
+  gpu::SteppedBacklog backlog(const gpu::SteppedBacklog::Script& script) {
+    return gpu::SteppedBacklog(
+        script, [this](std::chrono::milliseconds by) { clock_->advance(by); },
+        [this](int count) {
+          runtime_.releasePausedCommandBuffersForTest(static_cast<uint64_t>(count));
+          EXPECT_TRUE(donner::tests::WaitUntil([&] {
+            return runtime_.commandBuffersCompletedForTest() >= static_cast<uint64_t>(count);
+          })) << "command buffer "
+              << count << " was released but never finished";
+        });
+  }
+
+  /// Drains the queue beside \p backlog. @param backlog Held work the drain waits for.
+  BacklogDrain drain(gpu::SteppedBacklog& backlog) {
+    const auto start = clock_->now();
+    const GpuWaitResult result = gpu::metal::RunWaitBesideBacklog<GpuWaitResult>(
+        runtime_, *clock_, backlog,
+        [this] {
+          runtime_.releasePausedCommandBuffersForTest(std::numeric_limits<uint64_t>::max());
+        },
+        [this] { return context_.waitForQueueIdle(kBacklogStallBound); });
+    return {result, std::chrono::duration_cast<std::chrono::milliseconds>(clock_->now() - start)};
+  }
+
+private:
+  GeodeDevice& context_;
+  gpu::metal::MetalDevice& runtime_;
+  std::shared_ptr<gpu::metal::TestProgressClock> clock_ =
+      std::make_shared<gpu::metal::TestProgressClock>();
+};
+
 TEST(GeodeNativeMetalRoot, QueueIdleWaitsOutABacklogThatKeepsProgressing) {
   std::unique_ptr<GeodeDevice> context = CreateNativeMetalContext();
   ASSERT_THAT(context, NotNull()) << kNoMetalDevice;
-  ExpectQueueIdleWaitsOutABacklogThatKeepsProgressing(
-      *context, static_cast<gpu::metal::MetalDevice&>(context->runtimeDevice()));
+  ExpectQueueIdleWaitsOutABacklogThatKeepsProgressing<MetalBacklogHarness>(*context);
 }
 
 TEST(GeodeNativeMetalRoot, QueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing) {
   std::unique_ptr<GeodeDevice> context = CreateNativeMetalContext();
   ASSERT_THAT(context, NotNull()) << kNoMetalDevice;
-  ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing(
-      *context, static_cast<gpu::metal::MetalDevice&>(context->runtimeDevice()));
+  ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing<MetalBacklogHarness>(*context);
 }
 
 TEST(GeodeNativeMetalRoot, DefaultQueueIdleStallBoundOverrideAndExplicitPrecedence) {
@@ -999,14 +1024,53 @@ std::unique_ptr<GeodeDevice> CreateGatedVulkanContext() {
 constexpr const char* kNoQueueGate =
     "Device lacks VK_KHR_timeline_semaphore; holding command buffers needs it";
 
+/// Runs queue-idle drains on a native Vulkan context whose waits judge a stall by a clock the case
+/// moves. The backlog's steps run between the steps of the drain's wait.
+class VulkanBacklogHarness {
+public:
+  /// @param context Context whose runtime device is a Vulkan device.
+  explicit VulkanBacklogHarness(GeodeDevice& context)
+      : context_(context),
+        runtime_(static_cast<gpu::vulkan::VulkanDevice&>(context.runtimeDevice())) {}
+
+  gpu::Status installClock() {
+    return runtime_.setProgressClockForTest([clock = clock_] { return clock->now(); });
+  }
+  gpu::vulkan::VulkanDevice& runtime() { return runtime_; }
+
+  /// The device's paused command buffers, finishing as \p script says.
+  /// @param script What the backlog does.
+  gpu::SteppedBacklog backlog(const gpu::SteppedBacklog::Script& script) {
+    return gpu::SteppedBacklog(
+        script, [this](std::chrono::milliseconds by) { clock_->advance(by); },
+        [this](int count) {
+          gpu::vulkan::FinishPausedThrough(runtime_, runtime_, *clock_, count);
+        });
+  }
+
+  /// Drains the queue beside \p backlog. @param backlog Held work the drain waits for.
+  BacklogDrain drain(gpu::SteppedBacklog& backlog) {
+    const auto start = clock_->now();
+    const GpuWaitResult result = gpu::vulkan::RunWaitBesideBacklog<GpuWaitResult>(
+        runtime_, backlog, [this] { runtime_.resumeSubmissionsForTest(); },
+        [this] { return context_.waitForQueueIdle(kBacklogStallBound); });
+    return {result, std::chrono::duration_cast<std::chrono::milliseconds>(clock_->now() - start)};
+  }
+
+private:
+  GeodeDevice& context_;
+  gpu::vulkan::VulkanDevice& runtime_;
+  /// Shared with the root, which outlives this harness.
+  std::shared_ptr<gpu::FakeProgressClock> clock_ = std::make_shared<gpu::FakeProgressClock>();
+};
+
 TEST(GeodeNativeVulkanRoot, QueueIdleWaitsOutABacklogThatKeepsProgressing) {
   std::unique_ptr<GeodeDevice> context = CreateGatedVulkanContext();
   if (context == nullptr) {
     ASSERT_THAT(CreateNativeVulkanContext(), NotNull()) << kNoVulkanDevice;
     GTEST_SKIP() << kNoQueueGate;
   }
-  ExpectQueueIdleWaitsOutABacklogThatKeepsProgressing(
-      *context, static_cast<gpu::vulkan::VulkanDevice&>(context->runtimeDevice()));
+  ExpectQueueIdleWaitsOutABacklogThatKeepsProgressing<VulkanBacklogHarness>(*context);
 }
 
 TEST(GeodeNativeVulkanRoot, QueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing) {
@@ -1015,8 +1079,7 @@ TEST(GeodeNativeVulkanRoot, QueueIdleDeclaresTheLossOnceTheBacklogStopsProgressi
     ASSERT_THAT(CreateNativeVulkanContext(), NotNull()) << kNoVulkanDevice;
     GTEST_SKIP() << kNoQueueGate;
   }
-  ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing(
-      *context, static_cast<gpu::vulkan::VulkanDevice&>(context->runtimeDevice()));
+  ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing<VulkanBacklogHarness>(*context);
 }
 
 #endif  // defined(__linux__)

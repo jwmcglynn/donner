@@ -4,6 +4,8 @@
 /// \ref donner::gpu::metal::TestProgressClock: run the wait on a worker thread, move the clock by
 /// hand, and observe how the wait judged its bounds at each time the case moved it to.
 
+#include <gtest/gtest.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -15,6 +17,7 @@
 
 #include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/metal/MetalDevice.h"
+#include "donner/gpu/tests/GpuTestUtils.h"
 
 namespace donner::gpu::metal {
 
@@ -114,6 +117,36 @@ inline WaitStanding AwaitJudgedAtNow(const MetalDevice& device, const TestProgre
     return WaitStanding::NeverJudged;
   }
   return returned() ? WaitStanding::Returned : WaitStanding::StillWaiting;
+}
+
+/**
+ * Runs a wait on \p device on a worker thread while \p backlog steps on this one, and returns what
+ * the wait returned. A wait that has not returned within the hang guard after the last step fails
+ * the case and is let go by \p unblock.
+ *
+ * @param device Device the wait is on. It must have only that one wait in progress.
+ * @param clock Progress clock installed on \p device, which \p backlog moves.
+ * @param backlog Held work the wait is for.
+ * @param unblock Lets all held work finish.
+ * @param wait The wait.
+ */
+template <typename T>
+T RunWaitBesideBacklog(const MetalDevice& device, const TestProgressClock& clock,
+                       SteppedBacklog& backlog, const std::function<void()>& unblock,
+                       std::function<T()> wait) {
+  const WaitOnWorker<T> worker(std::move(wait), unblock);
+  bool stepping = true;
+  while (stepping) {
+    const WaitStanding standing =
+        AwaitJudgedAtNow(device, clock, [&] { return worker.returned(); });
+    stepping = standing == WaitStanding::StillWaiting && backlog.next();
+  }
+  if (!worker.awaitReturn()) {
+    ADD_FAILURE() << "the wait did not return after the backlog's last step";
+    unblock();
+    (void)worker.awaitReturn();
+  }
+  return worker.result();
 }
 
 }  // namespace donner::gpu::metal

@@ -733,6 +733,7 @@ donner_cc_test(
         ":shared_geode_test_device",
         "//donner/base",
         "//donner/base:gtest_timeout_main",
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu:recording_device",
@@ -740,8 +741,14 @@ donner_cc_test(
         "//donner/gpu/shader:production_shader_families",
         "//donner/svg/renderer/tests:rgba_test_matchers",
     ] + select({
-        "@platforms//os:macos": ["//donner/gpu/metal:metal_device"],
-        "@platforms//os:linux": ["//donner/gpu/vulkan:vulkan_device"],
+        "@platforms//os:macos": [
+            "//donner/gpu/metal:metal_device",
+            "//donner/gpu/metal/tests:metal_wait_test_utils",
+        ],
+        "@platforms//os:linux": [
+            "//donner/gpu/vulkan:vulkan_device",
+            "//donner/gpu/vulkan/tests:vulkan_wait_test_utils",
+        ],
         "//conditions:default": [],
     }) + wgsl_alternate_projections_for_tests(),
 )

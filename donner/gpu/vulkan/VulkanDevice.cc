@@ -1760,6 +1760,11 @@ struct VulkanDevice::Impl {
     return surfaceLifetime->unproven.load(std::memory_order_acquire);
   }
 
+  /// The time of the clock that stalls are judged by.
+  std::chrono::steady_clock::time_point progressNow() const {
+    return queueProgress != nullptr ? queueProgress->now() : std::chrono::steady_clock::now();
+  }
+
   bool hasError() const {
     return surfaceLifetimeUnproven() || errorState->hadError.load(std::memory_order_acquire);
   }
@@ -3274,12 +3279,12 @@ bool VulkanDevice::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
 SerialWaitResult VulkanDevice::onWaitForSerialUnlessStalled(uint64_t serial,
                                                             std::chrono::milliseconds stallBound) {
   DONNER_VULKAN_DEVICE_ENTRY();
-  const auto waitStart = std::chrono::steady_clock::now();
-  const auto ended = [&waitStart](SerialWaitEnd end) {
-    return SerialWaitResult{end, std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     std::chrono::steady_clock::now() - waitStart)};
-  };
   Impl& impl = *impl_;
+  const auto waitStart = impl.progressNow();
+  const auto ended = [&impl, &waitStart](SerialWaitEnd end) {
+    return SerialWaitResult{
+        end, std::chrono::duration_cast<std::chrono::milliseconds>(impl.progressNow() - waitStart)};
+  };
   // The same checks, in the same order, as onWaitForSerial.
   impl.pollCompleted();
   if (impl.hasError()) {
@@ -3315,6 +3320,16 @@ std::optional<std::chrono::steady_clock::time_point> VulkanDevice::onLastProgres
     return std::nullopt;
   }
   return impl_->queueProgress->observe();
+}
+
+Status VulkanDevice::setProgressClockForTest(
+    std::function<std::chrono::steady_clock::time_point()> clock) {
+  DONNER_VULKAN_DEVICE_ENTRY();
+  if (impl_->queueProgress == nullptr) {
+    return GpuError{GpuErrorType::InvalidState, "the device tracks no queue progress"};
+  }
+  impl_->queueProgress->setClockForTest(std::move(clock));
+  return OkStatus();
 }
 
 Status VulkanDevice::pauseSubmissionsForTest() {

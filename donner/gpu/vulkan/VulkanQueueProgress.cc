@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <utility>
 
 namespace donner::gpu::vulkan {
 
@@ -137,8 +138,24 @@ std::optional<VulkanQueueProgressMarker> VulkanQueueProgress::removePendingLocke
   return marker;
 }
 
+std::chrono::steady_clock::time_point VulkanQueueProgress::now() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return nowLocked();
+}
+
+void VulkanQueueProgress::setClockForTest(
+    std::function<std::chrono::steady_clock::time_point()> clock) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  clockForTest_ = std::move(clock);
+  noteProgressLocked();
+}
+
+std::chrono::steady_clock::time_point VulkanQueueProgress::nowLocked() const {
+  return clockForTest_ ? clockForTest_() : std::chrono::steady_clock::now();
+}
+
 void VulkanQueueProgress::noteProgressLocked() {
-  lastProgress_ = std::chrono::steady_clock::now();
+  lastProgress_ = nowLocked();
 }
 
 std::ostream& operator<<(std::ostream& os, FenceProgressWaitEnd value) {
@@ -184,9 +201,10 @@ bool RootDeclaredLost(const DeviceLostState* rootLoss) {
 std::chrono::nanoseconds TimeUntilStalled(VulkanQueueProgress* progress,
                                           Clock::time_point waitStart, Clock::duration stallBound) {
   const Clock::time_point progressAt = progress != nullptr ? progress->observe() : waitStart;
+  const Clock::time_point now = progress != nullptr ? progress->now() : Clock::now();
   return std::max(
       std::chrono::nanoseconds::zero(),
-      std::chrono::duration_cast<std::chrono::nanoseconds>(progressAt + stallBound - Clock::now()));
+      std::chrono::duration_cast<std::chrono::nanoseconds>(progressAt + stallBound - now));
 }
 
 /// Waits for \p fences in steps of at most \ref kStepInterval, looking for progress and for a
