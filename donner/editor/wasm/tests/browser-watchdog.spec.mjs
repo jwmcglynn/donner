@@ -13,6 +13,7 @@ import { resourceQueuesAreQuiescent } from "./browser-resource-quiescence.mjs";
 import {
   browserHostCapability,
   descendants,
+  leftoverMembers,
   ownedGroup,
   processRows,
   supervise,
@@ -31,6 +32,10 @@ const kBackstopDeadlineMs = kStallGuardMs;
 // `supervise` with the backstop deadline unless the case passes its own.
 const superviseCase = (executable, args, options) =>
   supervise(executable, args, { deadlineMs: kBackstopDeadlineMs, ...options });
+// A driver that never services its event loop. Only the watchdog ends it within a case: it runs for
+// four times the backstop deadline. It then ends by itself, in case the test is killed before it can
+// clean up.
+const kBusyDriver = `const end = Date.now() + ${4 * kBackstopDeadlineMs}; while (Date.now() < end);`;
 // Polls the heartbeat until `ready` holds or the stall guard runs out, and returns the last one
 // read. The application pulse runs every 1000 ms; a fixed wait just past one pulse races a loaded
 // host. Heartbeat writes are atomic renames, so every read is a whole heartbeat.
@@ -47,6 +52,12 @@ const directory = () =>
 test("ownership excludes unrelated processes and follows descendants", () => {
   const rows = [{ pid: 1, ppid: 0 }, { pid: 2, ppid: 1 }, { pid: 3, ppid: 2 }, { pid: 4, ppid: 0 }];
   assert.deepEqual(descendants(rows, 2), [rows[1], rows[2]]);
+});
+test("leftover members are those of the watchdog's own group", () => {
+  const rows = [{ pid: 1, pgid: 1 }, { pid: 8, pgid: 7 }, { pid: 9, pgid: 7 }, { pid: 10, pgid: 10 }];
+  assert.deepEqual(leftoverMembers(rows, 7), [rows[1], rows[2]]);
+  // The leader's number belongs to a new process, so its group is not the watchdog's.
+  assert.deepEqual(leftoverMembers([...rows, { pid: 7, pgid: 7 }], 7), []);
 });
 test("Linux process accounting needs no ps executable", () => {
   const procRoot = directory();
@@ -222,7 +233,7 @@ test("normal exit preserves status and bounded evidence", async () => {
   assert.ok(result.samples.length <= 360);
 });
 test("external watchdog stops a child that does not service its event loop", async () => {
-  const result = await superviseCase(process.execPath, ["-e", "while (true) {}"], {
+  const result = await superviseCase(process.execPath, ["-e", kBusyDriver], {
     outputDir: directory(),
     intervalMs: 20,
     deadlineMs: 150,
@@ -331,7 +342,7 @@ test("fast launcher exit cannot orphan its detached child", async () => {
   assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" });
 });
 test("reporting failure still terminates the owned process group", async () => {
-  const result = await superviseCase(process.execPath, ["-e", "while(true){}"], {
+  const result = await superviseCase(process.execPath, ["-e", kBusyDriver], {
     outputDir: directory(),
     intervalMs: 20,
     writeReceipt: () => {
@@ -342,7 +353,7 @@ test("reporting failure still terminates the owned process group", async () => {
   assert.deepEqual(result.cleanup, { groupGone: true, survivors: [] });
 });
 test("process measurement failure does not prevent termination", async () => {
-  const result = await superviseCase(process.execPath, ["-e", "while(true){}"], {
+  const result = await superviseCase(process.execPath, ["-e", kBusyDriver], {
     outputDir: directory(),
     intervalMs: 20,
     unmeasuredLimitMs: 200,
@@ -565,7 +576,7 @@ test("termination is issued once even when the stop and exit paths both run", as
     return original.call(this, pid, signal);
   };
   try {
-    const result = await superviseCase(process.execPath, ["-e", "while(true){}"], {
+    const result = await superviseCase(process.execPath, ["-e", kBusyDriver], {
       outputDir: directory(),
       intervalMs: 20,
       deadlineMs: 150,
@@ -576,6 +587,40 @@ test("termination is issued once even when the stop and exit paths both run", as
   } finally {
     process.kill = original;
   }
+});
+
+test("a driver that misses the group kill is still ended", async (t) => {
+  const outputDir = directory();
+  const pidFile = path.join(outputDir, "driver.pid");
+  const script = `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(`${pidFile}.pending`)}, String(process.pid));
+fs.renameSync(${JSON.stringify(`${pidFile}.pending`)}, ${JSON.stringify(pidFile)});
+${kBusyDriver}`;
+  const original = process.kill;
+  let groupKills = 0;
+  // Delivers the group kill to the anchor alone, as when the driver starts too late to get it.
+  process.kill = function(pid, signal) {
+    if (pid < 0 && signal === "SIGKILL") {
+      ++groupKills;
+      return original.call(this, -pid, signal);
+    }
+    return original.call(this, pid, signal);
+  };
+  t.after(() => {
+    process.kill = original;
+  });
+  const result = await superviseCase(process.execPath, ["-e", script], {
+    outputDir,
+    intervalMs: 20,
+    writeReceipt: () => {
+      if (fs.existsSync(pidFile)) throw new Error("driver started");
+    },
+  });
+  assert.match(result.reason, /reporting failed: driver started/);
+  assert.equal(groupKills, 1);
+  assert.deepEqual(result.cleanup, { groupGone: true, survivors: [] });
+  const driverPid = Number(fs.readFileSync(pidFile, "utf8"));
+  assert.throws(() => original.call(process, driverPid, 0), { code: "ESRCH" });
 });
 
 // Runs `body` with every signal-zero probe of a process group failing with errno `code`.
@@ -1239,7 +1284,7 @@ test("unmeasured process tree survives a ten-second stall and fails past thirty 
   assert.ok(survived.samples.length > 0, "sampling must resume after a ten-second stall");
 
   let failClockMs = 2000000;
-  const failed = await superviseCase(process.execPath, ["-e", "while(true){}"], {
+  const failed = await superviseCase(process.execPath, ["-e", kBusyDriver], {
     outputDir: directory(),
     intervalMs: 20,
     heartbeatLimitMs: 5000,
