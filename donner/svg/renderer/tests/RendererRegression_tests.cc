@@ -13303,5 +13303,141 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, TransformBoxRendersShapesGroupsAndNestedSvg) {
+  // Shape with fill-box, content-box, stroke-box, border-box, and view-box.
+  const RendererBitmap expectedShapeFill = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="16" width="24" height="12" stroke="navy" stroke-width="4" fill="green"
+            style="transform-origin: 20px 22px; transform: translate(12px, 6px) rotate(90deg)" />
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expectedShapeFill, "transform_box_shape_fill_visible");
+
+  const RendererBitmap actualShapeFill = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="16" width="24" height="12" stroke="navy" stroke-width="4" fill="green"
+            style="transform-box: fill-box; transform-origin: 50% 50%; transform: translate(50%, 50%) rotate(90deg)" />
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualShapeFill, expectedShapeFill,
+                                       "transform_box_shape_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualShapeContent = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="16" width="24" height="12" stroke="navy" stroke-width="4" fill="green"
+            style="transform-box: content-box; transform-origin: 50% 50%; transform: translate(50%, 50%) rotate(90deg)" />
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualShapeContent, expectedShapeFill,
+                                       "transform_box_shape_content",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Stroke-box is [6, 34] x [14, 30] (28x16), so translate(50%, 50%) is (14, 8).
+  const RendererBitmap expectedShapeStroke = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="16" width="24" height="12" stroke="navy" stroke-width="4" fill="green"
+            style="transform-origin: 6px 14px; transform: translate(14px, 8px)" />
+    </svg>
+  )svg");
+  const RendererBitmap actualShapeStroke = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="16" width="24" height="12" stroke="navy" stroke-width="4" fill="green"
+            style="transform-box: stroke-box; transform-origin: 0% 0%; transform: translate(50%, 50%)" />
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualShapeStroke, expectedShapeStroke,
+                                       "transform_box_shape_stroke",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualShapeBorder = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="16" width="24" height="12" stroke="navy" stroke-width="4" fill="green"
+            style="transform-box: border-box; transform-origin: 0% 0%; transform: translate(50%, 50%)" />
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualShapeBorder, expectedShapeStroke,
+                                       "transform_box_shape_border",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Group with fill-box spanning [8, 28] x [10, 30] (center 18, 20).
+  const RendererBitmap expectedGroup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g style="transform-origin: 18px 20px; transform: rotate(90deg)">
+        <rect x="8" y="10" width="12" height="8" fill="crimson" />
+        <rect x="20" y="22" width="8" height="8" fill="teal" />
+      </g>
+    </svg>
+  )svg");
+  const RendererBitmap actualGroup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g style="transform-box: fill-box; transform-origin: 50% 50%; transform: rotate(90deg)">
+        <rect x="8" y="10" width="12" height="8" fill="crimson" />
+        <rect x="20" y="22" width="8" height="8" fill="teal" />
+      </g>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualGroup, expectedGroup, "transform_box_group_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Nested <svg> maps rect (0, 0, 10, 20) via scale(2) + translate(16, 12) to [16, 36] x [12, 52],
+  // center (26, 32).
+  const RendererBitmap expectedNestedSvg = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <svg x="16" y="12" width="40" height="40" viewBox="0 0 20 20"
+           style="transform-origin: 26px 32px; transform: rotate(90deg)">
+        <rect x="0" y="0" width="10" height="20" fill="purple" />
+      </svg>
+    </svg>
+  )svg");
+  const RendererBitmap actualNestedSvg = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <svg x="16" y="12" width="40" height="40" viewBox="0 0 20 20"
+           style="transform-box: fill-box; transform-origin: 50% 50%; transform: rotate(90deg)">
+        <rect x="0" y="0" width="10" height="20" fill="purple" />
+      </svg>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualNestedSvg, expectedNestedSvg,
+                                       "transform_box_nested_svg_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, TransformBoxRendersTextElement) {
+  if (!IsTextBuiltIn()) {
+    GTEST_SKIP() << "Text rendering is disabled in this build.";
+  }
+
+  SVGDocument probe = instantiateSubtree(
+      R"svg(<text id="t" x="10" y="34" font-family="Noto Sans" font-size="16" fill="black">Hi</text>)svg",
+      {}, Vector2i(64, 64));
+  RegisterFontsFromDirectoryForTesting(probe, ResvgResourceRoot() / "fonts");
+  auto textElement = probe.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const Box2d textBox = textElement->cast<SVGTextElement>().objectBoundingBox();
+  ASSERT_FALSE(textBox.isEmpty());
+
+  const Vector2d center = textBox.topLeft + textBox.size() * 0.5;
+  const std::string expectedMarkup =
+      R"svg(<text x="10" y="34" font-family="Noto Sans" font-size="16" fill="black" )svg"
+      "style=\"transform-origin: " +
+      std::to_string(center.x) + "px " + std::to_string(center.y) + "px; transform: translate(" +
+      std::to_string(textBox.width() * 0.5) + "px, 0px) rotate(180deg)\">Hi</text>";
+  SVGDocument expectedDoc = instantiateSubtree(expectedMarkup, {}, Vector2i(64, 64));
+  SVGDocument actualDoc = instantiateSubtree(
+      R"svg(<text x="10" y="34" font-family="Noto Sans" font-size="16" fill="black"
+            style="transform-box: fill-box; transform-origin: 50% 50%; transform: translate(50%, 0) rotate(180deg)">Hi</text>)svg",
+      {}, Vector2i(64, 64));
+  RegisterFontsFromDirectoryForTesting(expectedDoc, ResvgResourceRoot() / "fonts");
+  RegisterFontsFromDirectoryForTesting(actualDoc, ResvgResourceRoot() / "fonts");
+
+  const RendererBitmap expectedBitmap =
+      RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+  const RendererBitmap actualBitmap = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+  ExpectVisibleBitmap(actualBitmap, "transform_box_text_visible");
+  editor::tests::CompareBitmapToBitmap(actualBitmap, expectedBitmap, "transform_box_text_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
