@@ -29,9 +29,10 @@ description: >-
 
   Optionally, admission is by demand class. Given heavy-capacity, at most
   capacity runs hold slots and at most heavy-capacity of them are heavy. A run
-  is light only when the planner says so (no full-graph fallback and a small
-  affected selection, see `admission.py classify`); every other run, and any
-  run whose class cannot be read, is heavy. Each run declares its class in the
+  is light only when the planner says so (no full-graph fallback, a small
+  affected selection and no heavy extra suite, see admission.py) or the push is
+  a retest (see retest.py); every other run, and any run whose class cannot be
+  read, is heavy. Each run declares its class in the
   name of a step of its turnstile job (turnstile-job), which the Actions API
   lists for every job, as "RE admission class: light" or "heavy". The older
   runs still waiting at their turnstiles are admitted first, oldest first, into

@@ -9,11 +9,8 @@ Actions API payloads, and the workflow wiring that feeds it is pinned here too.
 
 from datetime import datetime, timezone
 import importlib.util
-import io
-import os
 from pathlib import Path
 import re
-import sys
 import unittest
 from unittest import mock
 
@@ -238,15 +235,21 @@ class AdmissionTests(unittest.TestCase):
 class ClassifyTests(unittest.TestCase):
     """A run is light only when the planner's selection says so."""
 
+    def _class(self, *args, **kwargs):
+        """The class alone; every verdict must also say why."""
+        verdict = admission.classify(*args, **kwargs)
+        self.assertTrue(verdict.reason)
+        return verdict.cls
+
     def test_the_no_affected_targets_sentinel_is_light(self):
-        self.assertEqual(admission.LIGHT, admission.classify("false", admission.NO_AFFECTED_TARGETS))
+        self.assertEqual(admission.LIGHT, self._class("false", admission.NO_AFFECTED_TARGETS))
 
     def test_a_small_selection_is_light_up_to_the_threshold(self):
         small = " ".join("//donner/base:t%d" % index for index in range(64))
-        self.assertEqual(admission.LIGHT, admission.classify("false", small))
-        self.assertEqual(admission.HEAVY, admission.classify("false", small + " //donner/base:x"))
-        self.assertEqual(admission.LIGHT, admission.classify("false", "//a:b\n//c:d\n", "", 2))
-        self.assertEqual(admission.HEAVY, admission.classify("false", "//a:b //c:d //e:f", "", 2))
+        self.assertEqual(admission.LIGHT, self._class("false", small))
+        self.assertEqual(admission.HEAVY, self._class("false", small + " //donner/base:x"))
+        self.assertEqual(admission.LIGHT, self._class("false", "//a:b\n//c:d\n", {}, 2))
+        self.assertEqual(admission.HEAVY, self._class("false", "//a:b //c:d //e:f", {}, 2))
 
     def test_fallback_or_anything_unreadable_is_heavy(self):
         for fallback, affected in (("true", ""), ("true", admission.NO_AFFECTED_TARGETS),
@@ -255,30 +258,57 @@ class ClassifyTests(unittest.TestCase):
                                    ("false", "//donner/..."), ("false", "//a:all"),
                                    ("false", "//a:*")):
             with self.subTest(fallback=fallback, affected=affected):
-                self.assertEqual(admission.HEAVY, admission.classify(fallback, affected))
+                self.assertEqual(admission.HEAVY, self._class(fallback, affected))
 
-    def test_the_webgpu_reference_suite_makes_a_run_heavy(self):
-        # The suite is added outside the selection, so the target count does not cover it.
-        self.assertEqual(admission.HEAVY,
-                         admission.classify("false", admission.NO_AFFECTED_TARGETS, "true"))
-        self.assertEqual(admission.LIGHT, admission.classify("false", "//a:b", "false"))
+    def test_an_added_suite_counts_by_its_own_class(self):
+        self.assertEqual({"WGPU_REFERENCE": admission.LIGHT, "METAL_AFFECTED": admission.LIGHT,
+                          "WORKER_QUALIFICATION": admission.HEAVY,
+                          "BROWSER_DIAGNOSTIC": admission.HEAVY}, admission.SUITE_CLASSES)
+        for flag, expected in admission.SUITE_CLASSES.items():
+            for affected in ("//a:b", admission.NO_AFFECTED_TARGETS):
+                with self.subTest(flag=flag, affected=affected):
+                    self.assertEqual(expected, self._class("false", affected, {flag: "true"}))
+                    self.assertEqual(admission.LIGHT,
+                                     self._class("false", affected, {flag: "false"}))
 
-    def test_any_suite_added_outside_the_selection_makes_a_run_heavy(self):
-        # Metal, worker qualification and browser diagnostic suites are added by the self-hosted
-        # job from other planner outputs and labels, so a tiny selection that adds one of them
-        # is not light.
-        for added in ("false true", "true false false false", "false false false true"):
-            with self.subTest(added=added):
-                self.assertEqual(admission.HEAVY, admission.classify("false", "//a:b", added))
-        self.assertEqual(admission.LIGHT,
-                         admission.classify("false", "//a:b", "false false false false"))
+    def test_one_heavy_suite_among_light_ones_makes_a_run_heavy(self):
+        suites = dict.fromkeys(admission.SUITE_CLASSES, "true")
+        self.assertEqual(admission.HEAVY, self._class("false", "//a:b", suites))
+        light = {flag: "true" for flag, cls in admission.SUITE_CLASSES.items()
+                 if cls == admission.LIGHT}
+        self.assertEqual(admission.LIGHT, self._class("false", "//a:b", light))
 
-    def test_the_classify_command_reads_every_added_suite_flag(self):
-        self.assertEqual(("WGPU_REFERENCE", "METAL_AFFECTED", "WORKER_QUALIFICATION",
-                          "BROWSER_DIAGNOSTIC"), admission.ADDED_SUITE_FLAGS)
-        for flag in admission.ADDED_SUITE_FLAGS:
+    def test_a_light_suite_does_not_make_a_large_selection_light(self):
+        large = " ".join("//donner/base:t%d" % index for index in range(65))
+        self.assertEqual(admission.HEAVY, self._class("false", large, {"WGPU_REFERENCE": "true"}))
+        self.assertEqual(admission.HEAVY, self._class("true", "//a:b", {"WGPU_REFERENCE": "true"}))
+
+    def test_a_new_suite_is_heavy_until_it_is_classified(self):
+        verdict = admission.classify("false", "//a:b", {"NEW_SUITE": "true"})
+        self.assertEqual((admission.HEAVY, "the added suite NEW_SUITE has no class yet", False),
+                         verdict)
+        self.assertEqual(admission.HEAVY, self._classify_flags("//a:b", "SUITE_NEW_SUITE"))
+        self.assertEqual(admission.LIGHT, self._classify_flags("//a:b", SUITE_NEW_SUITE="false"))
+        with mock.patch.dict(admission.SUITE_CLASSES, NEW_SUITE=admission.LIGHT):
+            self.assertEqual(admission.LIGHT, self._classify_flags("//a:b", "SUITE_NEW_SUITE"))
+
+    def test_a_suite_flag_that_is_missing_or_unreadable_is_heavy(self):
+        for flag in admission.SUITE_CLASSES:
+            for value in ("", "True", "yes", None):
+                with self.subTest(flag=flag, value=value):
+                    self.assertEqual(admission.HEAVY, self._class("false", "//a:b", {flag: value}))
+            with self.subTest(missing=flag):
+                environ = {"PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": "//a:b"}
+                environ.update(("SUITE_" + other, "false") for other in admission.SUITE_CLASSES
+                               if other != flag)
+                verdict = admission.classify_environment(environ)
+                self.assertEqual(admission.HEAVY, verdict.cls)
+                self.assertIn(flag, verdict.reason)
+
+    def test_the_classify_flags_reads_every_suite_flag(self):
+        for flag, expected in admission.SUITE_CLASSES.items():
             with self.subTest(flag=flag):
-                self.assertEqual(admission.HEAVY, self._classify_command("//a:b", flag))
+                self.assertEqual(expected, self._classify_flags("//a:b", "SUITE_" + flag))
 
     def test_a_browser_change_is_classed_by_the_size_of_its_selection(self):
         # The planner sets browser_affected when the selection holds a browser test, so the
@@ -287,24 +317,28 @@ class ClassifyTests(unittest.TestCase):
         for count, expected in ((14, admission.LIGHT), (64, admission.LIGHT),
                                 (65, admission.HEAVY)):
             with self.subTest(count=count):
-                self.assertEqual(expected, self._classify_command(" ".join(browser[:count]),
+                self.assertEqual(expected, self._classify_flags(" ".join(browser[:count]),
                                                                   "BROWSER_AFFECTED"))
-        for flag in admission.ADDED_SUITE_FLAGS:
-            with self.subTest(flag=flag):
-                self.assertEqual(admission.HEAVY, self._classify_command(browser[0],
-                                                                         "BROWSER_AFFECTED", flag))
-        self.assertEqual(admission.HEAVY, self._classify_command(
+        self.assertEqual(admission.HEAVY, self._classify_flags(
             browser[0], "BROWSER_AFFECTED", PLANNER_FALLBACK="true"))
 
-    def _classify_command(self, affected, *true_flags, **environ):
-        """What `admission.py classify` prints for a selection with these flags true."""
-        environ = {"PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": affected,
-                   **{flag: "true" for flag in true_flags}, **environ}
-        with mock.patch.dict(os.environ, environ, clear=True), \
-                mock.patch.object(sys, "argv", ["admission.py", "classify"]), \
-                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            self.assertEqual(0, admission.main())
-        return out.getvalue().strip()
+    def _classify_flags(self, affected, *true_flags, **environ):
+        """The class for a selection when the classify step passes these flags as true."""
+        return admission.classify_environment({
+            "PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": affected,
+            **{"SUITE_" + flag: "false" for flag in admission.SUITE_CLASSES},
+            **{flag: "true" for flag in true_flags}, **environ}).cls
+
+    def test_only_the_size_of_a_selection_is_marked_as_only_large(self):
+        # retest.py may make such a run light; every other reason for heavy stays.
+        large = " ".join("//donner/base:t%d" % index for index in range(65))
+        self.assertTrue(admission.classify("false", large, {"WGPU_REFERENCE": "true"}).only_large)
+        for fallback, affected, suites in (
+                ("true", large, {}), ("false", large, {"BROWSER_DIAGNOSTIC": "true"}),
+                ("false", large, {"NEW_SUITE": "true"}), ("false", "//...", {}),
+                ("false", "", {}), ("false", "//a:b", {})):
+            with self.subTest(fallback=fallback, affected=affected[:20], suites=suites):
+                self.assertFalse(admission.classify(fallback, affected, suites).only_large)
 
     def test_an_invalid_threshold_takes_the_default(self):
         for value in (None, "", "many", "-1"):
@@ -1112,29 +1146,42 @@ class TurnstileWiringTests(unittest.TestCase):
         marked = [name for name in names if admission.CLASS_MARKER in name]
         self.assertEqual(['"Wait for Linux self-hosted lane (' + admission.CLASS_MARKER +
                           ' ${{ steps.classify.outputs.class }})"'], marked)
-        classify = body.split("      - name: Classify remote-execution demand\n", 1)[1]
+        classify = body.split("      - name: \"Classify remote-execution demand (", 1)[1]
         classify = classify.split("\n\n", 1)[0]
         self.assertIn("id: classify", classify)
         for line in ("PLANNER_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}",
                      "PLANNER_AFFECTED: ${{ needs.determine-targets.outputs.affected }}",
-                     "WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}",
-                     "METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}",
-                     "WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name,"
-                     " 'ci:vm-qualification') }}",
-                     "BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name,"
-                     " 'ci:browser-context-probe') }}"):
+                     "SUITE_WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}",
+                     "SUITE_METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}",
+                     "SUITE_WORKER_QUALIFICATION: ${{ contains("
+                     "github.event.pull_request.labels.*.name, 'ci:vm-qualification') }}",
+                     "SUITE_BROWSER_DIAGNOSTIC: ${{ contains("
+                     "github.event.pull_request.labels.*.name, 'ci:browser-context-probe') }}"):
             self.assertIn(line, classify)
         self.assertNotIn("BROWSER_AFFECTED", classify)
+        self.assertEqual(set(admission.SUITE_CLASSES),
+                         set(re.findall(r"(?m)^ +SUITE_(\w+): ", classify)))
         # The planner's outputs reach the script through the environment, never the script text.
         run = re.search(r"(?m)^        run: (.*)$", classify).group(1)
         self.assertNotIn("${{", run)
-        self.assertIn("admission.py classify", run)
+        self.assertIn("$(python3 .github/actions/re-turnstile/retest.py)", run)
         # A rendered, light marker reads as light.
         rendered = marked[0].strip('"').replace("${{ steps.classify.outputs.class }}", "light")
         payload = {"jobs": [_turnstile("in_progress", steps=[{"name": rendered,
                                                               "status": "in_progress"}])]}
         self.assertEqual((admission.LIGHT, admission.WAITING),
                          admission.run_class(payload, _TURNSTILE_JOB))
+
+    def test_every_suite_the_job_adds_on_a_condition_has_a_class(self):
+        # Adding a suite to the job without a class here would leave its cost out of the
+        # admission. RUN_BROWSER adds one archive test; the target count covers the rest.
+        body = self._job_body(self.workflows["main.yml"], _LINUX_LANE)
+        conditions = re.findall(r'if \[\[ "\$(\w+)" == true \]\]; then\s+suites\+=', body)
+        flags = {"RUN_METAL": "METAL_AFFECTED", "RUN_BROWSER": None}
+        self.assertEqual(
+            set(admission.SUITE_CLASSES),
+            {flags.get(name, name) for name in conditions} - {None},
+            "classify a new suite in SUITE_CLASSES and pass its flag to the classify step")
 
     def test_the_action_passes_the_class_inputs(self):
         for line in ("TURNSTILE_HEAVY_CAPACITY: ${{ inputs.heavy-capacity }}",

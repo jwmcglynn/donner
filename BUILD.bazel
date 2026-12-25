@@ -124,6 +124,7 @@ exports_files(
         ".github/actions/pr-trust/classify.sh",
         ".github/actions/re-turnstile/action.yml",
         ".github/actions/re-turnstile/admission.py",
+        ".github/actions/re-turnstile/retest.py",
         ".github/actions/re-turnstile/turnstile.py",
         ".github/actions/upload-bazel-test-artifacts/action.yml",
         ".github/workflows/cmake.yml",

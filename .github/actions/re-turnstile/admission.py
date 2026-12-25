@@ -40,13 +40,14 @@ see decide_by_class. It adds:
 and its output adds "heavy" (heavy slots held) and "deficit" (slot releases
 needed before this run fits).
 
-`admission.py classify` prints this run's class from the planner's selection,
-read from the environment (see classify).
+classify_environment gives this run's class from the planner's selection, read
+from the environment, with the reason for it; retest.py applies the retest rule
+to it and prints both.
 """
 
+from collections import namedtuple
 from datetime import datetime, timezone
 import json
-import os
 import re
 import sys
 
@@ -302,31 +303,86 @@ def _target_count(affected):
     return len(labels)
 
 
-def classify(fallback, affected, added="", light_max_targets=LIGHT_MAX_TARGETS):
-    """This run's class from the planner's determine-targets outputs.
+# A suite that the self-hosted job adds to the selection, by the flag that adds it. The target
+# count does not cover it, so its own usual cost decides whether a small selection stays light.
+# The cost is the time its test actions take, added up; the job runs them side by side. What they
+# depend on is either selected and counted, or built for the suites that every run adds.
+#
+# | Flag                 | Class | Usual cost of the suite                                         |
+# | -------------------- | ----- | --------------------------------------------------------------- |
+# | WGPU_REFERENCE       | light | 2 tests in 17 actions: 10 minutes, 17 at most; less when cached |
+# | METAL_AFFECTED       | light | 19 tests that run every time: under 1 minute of process time    |
+# | WORKER_QUALIFICATION | heavy | 4 tests, 4 times each, to load the workers; not measured        |
+# | BROWSER_DIAGNOSTIC   | heavy | 1 browser probe that is waiting for a fault; not measured       |
+#
+# Most of the duration of the Metal tests is waiting for a worker, which is not part of their cost.
+# A suite is light only with a measured cost. One that is not listed here is heavy.
+SUITE_CLASSES = {
+    "WGPU_REFERENCE": LIGHT,
+    "METAL_AFFECTED": LIGHT,
+    "WORKER_QUALIFICATION": HEAVY,
+    "BROWSER_DIAGNOSTIC": HEAVY,
+}
+
+# How the classify step passes the flags: SUITE_<flag>, "true" when the suite is added. The prefix
+# is what lets classify_environment notice a flag that SUITE_CLASSES does not list.
+SUITE_PREFIX = "SUITE_"
+
+# `only_large`: heavy for the size of its selection and for nothing else (see retest.py).
+Verdict = namedtuple("Verdict", "cls reason only_large", defaults=(False,))
+
+
+def _suite_problem(suites):
+    """Why the added suites make a run heavy, or None when each one is light or not added."""
+    for flag, value in sorted(suites.items()):
+        if value == "false":
+            continue
+        if value != "true":
+            return "whether the suite {0} is added cannot be read".format(flag)
+        if flag not in SUITE_CLASSES:
+            return "the added suite {0} has no class yet".format(flag)
+        if SUITE_CLASSES[flag] != LIGHT:
+            return "the added suite {0} is heavy".format(flag)
+    return None
+
+
+def classify(fallback, affected, suites=None, light_max_targets=LIGHT_MAX_TARGETS):
+    """This run's class, with its reason, from the planner's determine-targets outputs.
 
     Light only when the planner says so: its fallback is exactly "false" (not the full graph),
     its selection is the no-affected-targets sentinel or names at most light_max_targets
-    concrete targets, and no suite that the selection does not list is added. `added` holds the
-    whitespace-separated "true"/"false" flags that add such suites (WebGPU reference, Metal,
-    worker qualification, browser diagnostic); any "true" makes the run heavy. The planner's
+    concrete targets, and every suite that the job adds to the selection is light. `suites` maps
+    the flags of those suites to "true" or "false" (see SUITE_CLASSES). The planner's
     browser_affected is not one of them: it is set when the selection holds a browser test, which
     the target count covers, and it adds only one archive test. Everything else, including
     missing or malformed outputs, is heavy.
     """
-    if fallback != "false" or "true" in (added or "").split():
-        return HEAVY
+    if fallback != "false":
+        return Verdict(HEAVY, "the planner did not narrow the full graph")
+    problem = _suite_problem(suites or {})
+    if problem:
+        return Verdict(HEAVY, problem)
     if (affected or "").split() == [NO_AFFECTED_TARGETS]:
-        return LIGHT
+        return Verdict(LIGHT, "no target is affected")
     count = _target_count(affected)
-    if count is None or count > light_max_targets:
-        return HEAVY
-    return LIGHT
+    if count is None:
+        return Verdict(HEAVY, "the selection is empty or holds a pattern")
+    if count > light_max_targets:
+        return Verdict(HEAVY, "{0} targets are selected, more than {1}".format(
+            count, light_max_targets), only_large=True)
+    return Verdict(LIGHT, "{0} targets are selected, at most {1}".format(count, light_max_targets))
 
 
-# Environment variables whose "true" adds a suite outside the affected selection.
-ADDED_SUITE_FLAGS = ("WGPU_REFERENCE", "METAL_AFFECTED", "WORKER_QUALIFICATION",
-                     "BROWSER_DIAGNOSTIC")
+def classify_environment(environ):
+    """classify for the environment that the workflow's classify step sets.
+
+    A suite of SUITE_CLASSES whose flag is missing or empty makes the run heavy.
+    """
+    suites = dict.fromkeys(SUITE_CLASSES, "")
+    suites.update((name[len(SUITE_PREFIX):], value) for name, value in environ.items()
+                  if name.startswith(SUITE_PREFIX))
+    return classify(environ.get("PLANNER_FALLBACK"), environ.get("PLANNER_AFFECTED"), suites,
+                    _light_max_targets(environ.get("LIGHT_MAX_TARGETS")))
 
 
 def _light_max_targets(value):
@@ -633,11 +689,6 @@ def decide_by_class(request):
 
 
 def main():
-    if sys.argv[1:] == ["classify"]:
-        added = " ".join(os.environ.get(flag) or "" for flag in ADDED_SUITE_FLAGS)
-        print(classify(os.environ.get("PLANNER_FALLBACK"), os.environ.get("PLANNER_AFFECTED"),
-                       added, _light_max_targets(os.environ.get("LIGHT_MAX_TARGETS"))))
-        return 0
     if sys.argv[1:] == ["workflow-ids"]:
         request = json.load(sys.stdin)
         for workflow_id in workflow_ids(request, request.get("wanted") or []):
