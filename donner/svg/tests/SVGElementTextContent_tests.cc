@@ -427,6 +427,76 @@ TEST(SVGElementTextContent, RefusedSourceEditKeepsTheChildren) {
   EXPECT_THAT(document.source(), Eq(Svg(source)));
 }
 
+/// A document in which the text "@" is replaced in the source, so that the element `#t` ends there
+/// and another element `#u` starts.
+struct SplitCase {
+  std::string_view source;
+  std::string_view replacement;
+};
+
+// The closing tag that the tree knows for `#t` belongs to `#u`, which is not in the tree. Replacing
+// everything up to that tag would remove `#u`.
+TEST(SVGElementTextContent, SetterKeepsAnElementSplitOffInTheSource) {
+  constexpr std::string_view kSplitText = R"(b</text><text id="u">c)";
+  constexpr std::string_view kSplitGroup = R"(b</g><g id="u">c)";
+  for (const auto& [content, replacement] : {
+           SplitCase{R"(<text id="t">a<tspan/>@</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<tspan/>@<tspan/>d</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<tspan/>d<tspan/>@</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<!--c--><tspan/>@</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<tspan/><!--c-->@</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<tspan/><![CDATA[c]]>@</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<tspan/><?c d?>@</text>)", kSplitText},
+           SplitCase{R"(<text id="t">a<tspan/>@</text>)",
+                     R"(b</text><text>c</text><text id="u">d)"},
+           SplitCase{R"(<g id="t"><rect/>@</g>)", kSplitGroup},
+           SplitCase{R"(<g id="t"><g><rect/>@</g></g>)", R"(b</g></g><g id="u"><g>c)"},
+       }) {
+    for (const std::string_view text : {"new", ""}) {
+      SCOPED_TRACE(testing::Message() << content << " " << replacement << " \"" << text << '"');
+      SVGDocument document = Parse(content);
+      const std::size_t start = document.source().find('@');
+      ASSERT_THAT(document
+                      .applySourceEdit(xml::XMLEditIntent{
+                          .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+                          .replacement = replacement,
+                          .sourceVersion = document.sourceVersion(),
+                      })
+                      .applied,
+                  Eq(true));
+      ASSERT_THAT(document.querySelector("#u"), Eq(std::nullopt));
+      SVGElement element = Get(document, "#t");
+      const std::string source(document.source());
+      const std::string before = element.textContent().str();
+      const std::optional<SVGElement> child = element.firstChild();
+      const std::uint64_t revision = document.handle()->revision();
+
+      EXPECT_THAT(document.setElementTextContent(element, text).diagnostic,
+                  testing::Ne(std::nullopt));
+      EXPECT_THAT(element.setTextContent(text), IsDomError(DomErrorType::OperationError));
+
+      EXPECT_THAT(document.source(), Eq(source));
+      EXPECT_THAT(element.textContent(), Eq(before));
+      EXPECT_THAT(element.firstChild(), Eq(child));
+      EXPECT_THAT(document.handle()->revision(), Eq(revision));
+    }
+  }
+}
+
+TEST(SVGElementTextContent, SetterReplacesContentThatLooksLikeTags) {
+  for (const std::string_view content :
+       {R"(a<!--</text><b>--><tspan/>b<![CDATA[</text><b>]]><tspan/>c)",
+        R"(<?p </text> ?><a>b<tspan x="1">c</tspan ></a><!--c--> )",
+        R"(<tspan><![CDATA[<]]></tspan><tspan dx=">"/>)"}) {
+    SCOPED_TRACE(content);
+    SVGDocument document = Parse(R"(<text id="t">)" + std::string(content) + "</text><rect/>");
+
+    EXPECT_THAT(Get(document, "#t").setTextContent("new"), Succeeds());
+
+    EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">new</text><rect/>)")));
+  }
+}
+
 TEST(SVGElementTextContent, TextOverTheSourceLimitIsRefused) {
   parser::SVGParser::Options options;
   options.maximumInputSize = Svg(kMixed).size() + 10;

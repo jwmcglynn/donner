@@ -7931,4 +7931,34 @@ TEST(XMLDocument, MoveOfElementWithTreeOnlyChildrenFollowsTheSource) {
   EXPECT_THAT(treeOnly.parentElement(), Eq(std::nullopt));
 }
 
+// Comments, CDATA sections and processing instructions are children here, so the text after them is
+// not next to the opening tag.
+TEST(XMLDocument, NewTextKeepsAnElementSplitOffInTheSource) {
+  for (const std::string_view child : {"<!--c-->", "<![CDATA[c]]>", "<?c d?>", "<c/>"}) {
+    for (const bool replaceElements : {false, true}) {
+      SCOPED_TRACE(testing::Message() << child << " " << replaceElements);
+      XMLDocument document = ParseDocument("<r><a>x" + std::string(child) + "@</a></r>",
+                                           XMLParser::Options::ParseAll());
+      const std::size_t start = document.source().find('@');
+      ASSERT_THAT(document
+                      .applySourceEdit(XMLEditIntent{
+                          .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+                          .replacement = "y</a><b/><a>z",
+                          .sourceVersion = document.sourceVersion(),
+                      })
+                      .applied,
+                  Eq(true));
+      const std::string source(document.source());
+      const XMLNode element = ElementChild(ElementChild(document.root(), 0), 0);
+
+      const ApplySourceEditResult result = replaceElements
+                                               ? document.replaceElementContent(element, "new")
+                                               : document.setElementText(element, "new");
+
+      EXPECT_THAT(result, DiagnosticReasonContains("complete source boundaries"));
+      EXPECT_THAT(document.source(), Eq(source));
+    }
+  }
+}
+
 }  // namespace donner::xml

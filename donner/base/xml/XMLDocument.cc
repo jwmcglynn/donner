@@ -4689,6 +4689,40 @@ namespace {
 /// Which nodes a new text replaces.
 enum class ReplacedNodes { KeepElements, All };
 
+/// Whether each opening tag in \p content has its closing tag there and the other way around.
+/// Entity references are not expanded.
+bool HasPairedTags(std::string_view content) {
+  std::vector<std::string_view> open;
+  bool paired = true;
+  bool closing = false;
+  Tokenize(content, [&](const XMLToken& token) {
+    const std::string_view text = token.text(content);
+    if (token.type == XMLTokenType::ErrorRecovery) {
+      paired = false;
+    } else if (token.type == XMLTokenType::TagOpen) {
+      closing = text == "</";
+    } else if (token.type == XMLTokenType::TagName && !closing) {
+      open.push_back(text);
+    } else if (token.type == XMLTokenType::TagName && (open.empty() || open.back() != text)) {
+      paired = false;
+    } else if (token.type == XMLTokenType::TagName || token.type == XMLTokenType::TagSelfClose) {
+      open.pop_back();
+    }
+  });
+  return paired && open.empty();
+}
+
+/**
+ * Whether \p range, which a new text of an element replaces, is only content of that element. If an
+ * edit split the element, the range can reach into another element, which would be removed.
+ */
+bool IsWithinOneElement(const XMLDocument& document, const SourceRange& range) {
+  const std::string_view source = document.source();
+  const std::optional<SourceEditRange> content = ResolveEditRange(range, source);
+  return content.has_value() &&
+         HasPairedTags(source.substr(content->start, content->end - content->start));
+}
+
 ApplySourceEditResult ReplaceElementText(XMLDocument& document, XMLNode element,
                                          std::string_view text, ReplacedNodes replacedNodes) {
   ApplySourceEditResult result;
@@ -4724,7 +4758,8 @@ ApplySourceEditResult ReplaceElementText(XMLDocument& document, XMLNode element,
 
   const ElementTextReplacement replacement =
       GetElementTextReplacement(element, replacedNodes == ReplacedNodes::All);
-  if (replacement.invalid || !HasUsableContentPosition(document, element)) {
+  if (replacement.invalid || !HasUsableContentPosition(document, element) ||
+      (replacement.location.has_value() && !IsWithinOneElement(document, *replacement.location))) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot set text without complete source boundaries", diagnosticRange);
     return result;

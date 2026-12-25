@@ -478,6 +478,11 @@ public:
    * has no source text, nothing changes and the result is unapplied without a diagnostic. If only
    * the element is not in the source, nothing changes either, and the result has a diagnostic.
    *
+   * Text can be refused because it is over a limit of the document or because the element cannot
+   * hold text. If the element has child elements, nothing changes then, and the result has a
+   * diagnostic. If it has none, the source can have the new text although the parsed text keeps the
+   * old one. The result is applied then and has a diagnostic too.
+   *
    * Use \ref SVGElement::setTextContent unless the source deltas are needed.
    *
    * @param element Element whose text content to replace.
