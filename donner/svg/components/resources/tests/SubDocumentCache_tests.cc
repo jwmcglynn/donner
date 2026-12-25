@@ -1895,18 +1895,16 @@ TEST_F(ResourceManagerContextTest, AddFontFacesHydratesUrlFontSources) {
   EXPECT_FALSE(warnings.hasWarnings());
 }
 
-TEST_F(ResourceManagerContextTest, StylesheetFontFacesAreIdempotentForStableParsedStorage) {
+TEST_F(ResourceManagerContextTest, EqualStylesheetFontFacesAreRegisteredOnce) {
   css::FontFace face;
   face.familyName = "StableFont";
   css::FontFaceSource source;
   source.kind = css::FontFaceSource::Kind::Local;
   source.payload = RcString("StableFont");
   face.sources.push_back(std::move(source));
-  const std::array<css::FontFace, 1> faces{std::move(face)};
-  const Entity stylesheetEntity = registry_.create();
 
-  resourceManager_->synchronizeStylesheetFontFaces(stylesheetEntity, faces);
-  resourceManager_->synchronizeStylesheetFontFaces(stylesheetEntity, faces);
+  EXPECT_THAT(resourceManager_->registerStylesheetFontFace(face), testing::Optional(0u));
+  EXPECT_THAT(resourceManager_->registerStylesheetFontFace(face), testing::Optional(0u));
 
   EXPECT_EQ(resourceManager_->fontFaces().size(), 1u);
   EXPECT_EQ(resourceManager_->pendingFontFaceCount(), 1u);

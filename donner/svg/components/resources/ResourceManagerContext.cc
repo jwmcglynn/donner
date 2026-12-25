@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseDiagnostic.h"
@@ -744,8 +745,7 @@ ResourceManagerContext::ResourceManagerContext(Registry& registry,
       this);
 }
 
-void ResourceManagerContext::onStylesheetDestroy(Registry&, Entity entity) {
-  stylesheetFontFaceRegistrations_.erase(entity);
+void ResourceManagerContext::onStylesheetDestroy(Registry&, Entity) {
   layeredFontOrderRevision_.reset();
   importRootsChanged_ = true;
 }
@@ -1070,22 +1070,6 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
   }
 }
 
-void ResourceManagerContext::synchronizeStylesheetFontFaces(
-    Entity stylesheetEntity, std::span<const css::FontFace> fontFaces, std::uint64_t revision) {
-  auto& registration = stylesheetFontFaceRegistrations_[stylesheetEntity];
-  if (registration.data == fontFaces.data() && registration.size == fontFaces.size() &&
-      registration.revision == revision) {
-    return;
-  }
-  registration = {.data = fontFaces.data(), .size = fontFaces.size(), .revision = revision};
-
-  for (const auto& face : fontFaces) {
-    if (!registerStylesheetFontFace(face)) {
-      break;
-    }
-  }
-}
-
 std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
     const css::FontFace& face) {
   std::string identity = css::FontFaceIdentityKey(face);
@@ -1104,6 +1088,53 @@ std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
   fontFaces_.push_back(face);
   ++stylesheetFontFaceCount_;
   return index;
+}
+
+bool ResourceManagerContext::removeUnusedStylesheetFontFaces(std::span<const std::size_t> used) {
+  std::vector<bool> keep(fontFaces_.size());
+  for (const std::size_t index : used) {
+    keep[index] = true;
+  }
+  for (const std::size_t index : programmaticFontFaces_) {
+    keep[index] = true;
+  }
+  const auto removed = static_cast<std::size_t>(std::ranges::count(keep, false));
+  if (removed == 0) {
+    return false;
+  }
+
+  std::vector<std::size_t> newIndex(fontFaces_.size());
+  std::vector<css::FontFace> kept;
+  for (std::size_t index = 0; index < fontFaces_.size(); ++index) {
+    if (keep[index]) {
+      newIndex[index] = kept.size();
+      kept.push_back(std::move(fontFaces_[index]));
+    }
+  }
+  fontFaces_ = std::move(kept);
+  stylesheetFontFaceCount_ -= removed;
+  stylesheetFontFaceLimitRejected_ = false;
+
+  VectorMap<std::string, size_t> indexByIdentity;
+  for (auto& [identity, index] : fontFaceIndexByIdentity_) {
+    if (keep[index]) {
+      indexByIdentity.tryEmplace(std::move(identity), newIndex[index]);
+    }
+  }
+  fontFaceIndexByIdentity_ = std::move(indexByIdentity);
+  for (std::size_t& index : programmaticFontFaces_) {
+    index = newIndex[index];
+  }
+  const std::vector<size_t> queued = std::exchange(fontFaceIndexesToLoad_, {});
+  fontFaceQueued_.clear();
+  for (const std::size_t index : queued) {
+    if (keep[index]) {
+      queueFontFace(newIndex[index]);
+    }
+  }
+  layeredFontFaceOrder_.reset();
+  layeredFontOrderRevision_.reset();
+  return true;
 }
 
 void ResourceManagerContext::setLayeredStylesheetFontOrder(

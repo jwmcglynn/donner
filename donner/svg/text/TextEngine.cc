@@ -4315,7 +4315,7 @@ std::vector<Entity> StaleFontMetricShapes(Registry& registry, const FontResoluti
 }  // namespace
 
 TextEngine::TextEngine(FontManager& fontManager, Registry& registry)
-    : fontManager_(fontManager), registry_(registry) {
+    : TextEngine(fontManager, registry, nullptr) {
 #ifdef DONNER_TEXT_FULL
   backend_ = std::make_unique<TextBackendFull>(fontManager_, registry_);
 #else
@@ -4325,7 +4325,10 @@ TextEngine::TextEngine(FontManager& fontManager, Registry& registry)
 
 TextEngine::TextEngine(FontManager& fontManager, Registry& registry,
                        std::unique_ptr<TextBackend> backend)
-    : fontManager_(fontManager), registry_(registry), backend_(std::move(backend)) {}
+    : fontManager_(fontManager),
+      registry_(registry),
+      backend_(std::move(backend)),
+      observedFontResourceRevision_(fontManager.fontResourceRevision()) {}
 
 TextEngine::~TextEngine() {
   *alive_ = false;

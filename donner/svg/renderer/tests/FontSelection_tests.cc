@@ -19,7 +19,10 @@
 #include <ostream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -38,6 +41,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/resources/FontMetadata.h"
@@ -620,6 +624,172 @@ TEST(FontSelection, FontFacesFollowDisabledStylesheets) {
   EXPECT_THAT(selected(), FaceFrom("NotoSerif-Regular.ttf"));
   mono->cast<SVGStyleElement>().setDisabled(false);
   EXPECT_THAT(selected(), FaceFrom("NotoMono-Regular.ttf"));
+}
+
+/// An `@font-face` rule for the family "Same" that uses the vendored font \p file.
+std::string SameFamilyRule(std::string_view file) {
+  return "@font-face { font-family: Same; src: url('" + std::string(file) + "'); }";
+}
+
+std::string StyleElement(std::string_view contents) {
+  return "<style>" + std::string(contents) + "</style>";
+}
+
+/// A document whose text uses the family "Same".
+class SameFamilyDocument {
+public:
+  explicit SameFamilyDocument(std::string_view styles) : document_(parse(styles)) {
+    document_.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+  }
+
+  SVGDocument& document() UTILS_LIFETIME_BOUND { return document_; }
+
+  /// Insert a stylesheet with \p contents before the first one.
+  void insertFirst(std::string_view contents) {
+    SVGStyleElement style = SVGStyleElement::Create(document_);
+    SVGElement root = document_.svgElement();
+    root.insertBefore(style, root.firstChild());
+    style.setContents(contents);
+  }
+
+  /// The font that the text uses.
+  SelectedFace selected() {
+    TrustDocumentFontFacesForTesting(document_);
+    const SVGElement label = document_.querySelector("#label").value();
+    EXPECT_THAT(label.cast<SVGTextElement>().getComputedTextLength(), testing::Gt(0.0));
+    auto& ctx = document_.registry().ctx();
+    const auto used = ctx.get<TextEngine>().resolveUsedFont(
+        label.entityHandle(), Box2d(Vector2d::Zero(), Vector2d(200, 80)), FontMetrics());
+    return DescribeFace(ctx.get<FontManager>(), used.font);
+  }
+
+private:
+  static SVGDocument parse(std::string_view styles) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>" + std::string(styles) +
+            "<text id='label' x='10' y='45' font-family='Same' font-size='30'>ii</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    return std::move(parsed.result());
+  }
+
+  SVGDocument document_;
+};
+
+constexpr std::string_view kSerifFile = "NotoSerif-Regular.ttf";
+constexpr std::string_view kMonoFile = "NotoMono-Regular.ttf";
+constexpr std::string_view kSansFile = "NotoSans-Regular.ttf";
+
+TEST(FontSelection, LastFontFaceWinsInOneStylesheet) {
+  const std::string serif = SameFamilyRule(kSerifFile);
+  const std::string mono = SameFamilyRule(kMonoFile);
+  EXPECT_THAT(SameFamilyDocument(StyleElement(serif + mono)).selected(), FaceFrom(kMonoFile));
+  EXPECT_THAT(SameFamilyDocument(StyleElement(mono + serif)).selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, RepeatedFontFaceWinsAtItsLastPosition) {
+  const std::string serif = SameFamilyRule(kSerifFile);
+  const std::string mono = SameFamilyRule(kMonoFile);
+  EXPECT_THAT(SameFamilyDocument(StyleElement(serif + mono + serif)).selected(),
+              FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, LastFontFaceWinsAcrossStylesheets) {
+  const std::string serif = StyleElement(SameFamilyRule(kSerifFile));
+  const std::string mono = StyleElement(SameFamilyRule(kMonoFile));
+  const std::string sans = StyleElement(SameFamilyRule(kSansFile));
+  EXPECT_THAT(SameFamilyDocument(serif + mono).selected(), FaceFrom(kMonoFile));
+  EXPECT_THAT(SameFamilyDocument(mono + serif).selected(), FaceFrom(kSerifFile));
+  EXPECT_THAT(SameFamilyDocument(serif + mono + sans).selected(), FaceFrom(kSansFile));
+  EXPECT_THAT(SameFamilyDocument(sans + serif + mono).selected(), FaceFrom(kMonoFile));
+  EXPECT_THAT(SameFamilyDocument(mono + sans + serif).selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, StylesheetInsertedFirstDoesNotWin) {
+  SameFamilyDocument document(StyleElement(SameFamilyRule(kSerifFile)));
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+  document.insertFirst(SameFamilyRule(kMonoFile));
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, RemovedFontFacesAreNotUsed) {
+  SameFamilyDocument document(StyleElement(SameFamilyRule(kSerifFile)) + "<style id='last'>" +
+                              SameFamilyRule(kMonoFile) + "</style>");
+  EXPECT_THAT(document.selected(), FaceFrom(kMonoFile));
+  document.document().querySelector("#last").value().remove();
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, NewContentsReplaceTheFontFace) {
+  SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kSerifFile) + "</style>");
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+  auto style = document.document().querySelector("#only").value().cast<SVGStyleElement>();
+  style.setContents(SameFamilyRule(kMonoFile));
+  EXPECT_THAT(document.selected(), FaceFrom(kMonoFile));
+  style.setContents(SameFamilyRule(kSerifFile));
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+}
+
+/// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.
+class FontRuleLoader final : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<std::uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    if (!url.ends_with(".css")) {
+      return ResourceLoaderError::NotFound;
+    }
+    url.remove_suffix(std::string_view(".css").size());
+    const std::string rule = SameFamilyRule(url);
+    return std::vector<std::uint8_t>(rule.begin(), rule.end());
+  }
+};
+
+/// The sources of the font faces of a new document with \p styles, from the weakest to the
+/// strongest.
+std::vector<std::string> FontFaceSources(std::string_view styles) {
+  SameFamilyDocument document(styles);
+  Registry& registry = document.document().registry();
+  auto& resources = registry.ctx().get<components::ResourceManagerContext>();
+  resources.setResourceLoader(std::make_unique<FontRuleLoader>());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(registry).instantiateRenderTree(false, warnings);
+  std::vector<std::string> sources;
+  const auto add = [&](const css::FontFace& face) {
+    sources.emplace_back(std::get<RcString>(face.sources.at(0).payload));
+  };
+  if (const auto& order = resources.layeredFontFaceOrder()) {
+    for (const std::size_t index : *order) {
+      add(resources.fontFaces()[index]);
+    }
+  } else {
+    std::ranges::for_each(resources.fontFaces(), add);
+  }
+  return sources;
+}
+
+TEST(FontSelection, ImportedFontFacesComeBeforeTheOnesOfTheirStylesheet) {
+  const std::string importSerif = "@import url('" + std::string(kSerifFile) + ".css');";
+  const std::string mono = SameFamilyRule(kMonoFile);
+  const std::string sans = SameFamilyRule(kSansFile);
+  EXPECT_THAT(FontFaceSources(StyleElement(importSerif + mono)),
+              ElementsAre(kSerifFile, kMonoFile));
+  EXPECT_THAT(FontFaceSources(StyleElement(sans) + StyleElement(importSerif + mono)),
+              ElementsAre(kSansFile, kSerifFile, kMonoFile));
+  EXPECT_THAT(FontFaceSources(StyleElement(importSerif + mono) + StyleElement(sans)),
+              ElementsAre(kSerifFile, kMonoFile, kSansFile));
+}
+
+TEST(FontSelection, FirstDrawWithAFontFaceNeedsNoFontRefresh) {
+  SameFamilyDocument document(StyleElement(SameFamilyRule(kSerifFile)));
+  TrustDocumentFontFacesForTesting(document.document());
+  Registry& registry = document.document().registry();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(registry).instantiateRenderTree(false, warnings);
+  ASSERT_THAT(registry.ctx().contains<TextEngine>(), testing::IsTrue());
+  EXPECT_THAT(registry.ctx().get<TextEngine>().needsFontResourceRefresh(), testing::IsFalse());
+  EXPECT_THAT(document.document().refreshFontResources(), testing::IsFalse());
 }
 
 TEST(FontSelection, LayeredFontFacesUseCurrentDocumentPrecedence) {

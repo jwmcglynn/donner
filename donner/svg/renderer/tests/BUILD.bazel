@@ -1389,6 +1389,7 @@ donner_cc_test(
         "//donner/svg/components/text:components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:rendering_context",
         "//donner/svg/resources:font_manager",
         "//donner/svg/resources:font_metadata",
         "//donner/svg/resources:resource_loader_interface",

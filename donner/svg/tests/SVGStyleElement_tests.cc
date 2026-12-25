@@ -142,7 +142,6 @@ TEST(SVGStyleElementTests, SetContentsUpdatesParsedPayloadBudget) {
   const std::size_t initialBytes = budget.securityStats().stylesheetBytes;
   EXPECT_GT(initialBytes, 0u);
   const auto& component = style.entityHandle().get<components::StylesheetComponent>();
-  const std::uint64_t initialFontFaceRevision = component.fontFaceRevision;
 
   const std::string largeCss = MakeManyRulesStylesheet(2000, ".z { fill: blue; }");
   style.setContents(largeCss);
@@ -158,22 +157,16 @@ TEST(SVGStyleElementTests, SetContentsUpdatesParsedPayloadBudget) {
   ASSERT_TRUE(expectedBytes.has_value());
   EXPECT_EQ(budget.securityStats().stylesheetBytes, *expectedBytes);
   EXPECT_GT(budget.securityStats().stylesheetBytes, initialBytes);
-  EXPECT_GT(component.fontFaceRevision, initialFontFaceRevision);
   EXPECT_FALSE(budget.securityStats().rejected);
-  const std::uint64_t afterLargeRevision = component.fontFaceRevision;
 
-  // Replacing with a smaller stylesheet via setTextContent releases the excess charge and
-  // continues advancing fontFaceRevision monotonically.
+  // Replacing with a smaller stylesheet via setTextContent releases the excess charge.
   style.setTextContent(".z { fill: green; }");
   EXPECT_LT(budget.securityStats().stylesheetBytes, *expectedBytes);
   EXPECT_GT(budget.securityStats().stylesheetBytes, 0u);
-  EXPECT_GT(component.fontFaceRevision, afterLargeRevision);
-  const std::uint64_t afterSmallRevision = component.fontFaceRevision;
 
-  // Clearing the stylesheet releases its charge completely and advances fontFaceRevision.
+  // Clearing the stylesheet releases its charge completely.
   style.setContents("");
   EXPECT_EQ(budget.securityStats().stylesheetBytes, 0u);
-  EXPECT_GT(component.fontFaceRevision, afterSmallRevision);
   EXPECT_THAT(component.stylesheet.rules(), testing::IsEmpty());
 }
 

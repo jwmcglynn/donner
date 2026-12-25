@@ -238,6 +238,12 @@ public:
   /// Current mutation revision of the backing document.
   std::uint64_t mutationRevision() const { return getSharedDocumentState()->revision(); }
 
+  /// Returns true if the current thread made changes that \ref mutationRevision does not count yet,
+  /// because their mutation batch has not ended.
+  bool hasUncountedMutation() const {
+    return getSharedDocumentState()->currentThreadHasUncountedMutation();
+  }
+
   /// Returns true if the current thread holds write access to the backing document.
   bool currentThreadHasWriteAccess() const {
     return getSharedDocumentState()->currentThreadHasWriteAccess();

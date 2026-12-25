@@ -221,23 +221,20 @@ public:
   void addFontFaces(std::span<const css::FontFace> fontFaces);
 
   /**
-   * Register a stylesheet's font faces once for its current parsed storage.
-   *
-   * @param stylesheetEntity Entity owning the stylesheet.
-   * @param fontFaces Font faces the stylesheet contributes.
-   * @param revision Content revision of \p fontFaces; a change re-registers even when the storage
-   *   address and size are reused.
-   */
-  void synchronizeStylesheetFontFaces(Entity stylesheetEntity,
-                                      std::span<const css::FontFace> fontFaces,
-                                      std::uint64_t revision = 0);
-
-  /**
    * Get all registered `@font-face` declarations.
    */
   const std::vector<css::FontFace>& fontFaces() const { return fontFaces_; }
   /// Admit an applicable stylesheet face and return its index, or nullopt on refusal.
   std::optional<std::size_t> registerStylesheetFontFace(const css::FontFace& face);
+
+  /**
+   * Forget the stylesheet faces that are not in \p used, to make room for others. This changes the
+   * indexes into \ref fontFaces and discards \ref layeredFontFaceOrder.
+   *
+   * @param used Indexes of the faces to keep, besides the ones from \ref addFontFaces.
+   * @return True if any face was removed.
+   */
+  bool removeUnusedStylesheetFontFaces(std::span<const std::size_t> used);
 
   /// Install active document faces in ascending cascade precedence.
   void setLayeredStylesheetFontOrder(std::vector<std::size_t> authorOrder,
@@ -258,10 +255,6 @@ public:
   bool stylesheetFontFaceLimitRejected() const { return stylesheetFontFaceLimitRejected_; }
   /// Current stylesheet font-face count exposed to tests.
   size_t stylesheetFontFaceCountForTesting() const { return stylesheetFontFaceCount_; }
-  /// Number of stylesheet registration records exposed to tests.
-  size_t stylesheetFontFaceRegistrationCountForTesting() const {
-    return stylesheetFontFaceRegistrations_.size();
-  }
 
 private:
   static uint64_t NextCacheGeneration();
@@ -318,12 +311,6 @@ private:
   bool loadPendingFontFaces(ResourceLoaderInterface& loader, bool onlyFetched,
                             const FontSourceCheck& checkFont, ParseWarningSink& warningSink);
 
-  struct StylesheetFontFaceRegistration {
-    const css::FontFace* data = nullptr;
-    size_t size = 0;
-    std::uint64_t revision = 0;
-  };
-  VectorMap<Entity, StylesheetFontFaceRegistration> stylesheetFontFaceRegistrations_;
   std::vector<std::size_t> programmaticFontFaces_;
   std::optional<std::vector<std::size_t>> layeredFontFaceOrder_;
   std::optional<std::uint64_t> layeredFontOrderRevision_;

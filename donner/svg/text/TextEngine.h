@@ -419,7 +419,7 @@ private:
   std::unique_ptr<TextBackend> backend_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   size_t registeredFontFaceCount_ = 0;
-  uint64_t observedFontResourceRevision_ = 0;
+  uint64_t observedFontResourceRevision_;
   uint64_t observedHostFontKey_ = 0;
   std::size_t layoutCallCount_ = 0;
   std::size_t fallbackCoverageEntries_ = 0;
