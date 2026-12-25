@@ -41,13 +41,22 @@ DARWIN_REQUIRED_CC_TEST_PREFIXES = (
     "//donner/editor/gui:",
     "//donner/editor/wasm/",
     "//donner/editor/wasm:",
+    "//donner/svg/renderer/geode/",
+    "//donner/svg/renderer/geode:",
     "//donner/svg/renderer/wasm/",
     "//donner/svg/renderer/wasm:",
     "//tools/ci/",
     "//tools/ci:",
 )
 
-DARWIN_REQUIRED_CC_TEST_NAME_SUBSTRINGS = ("macos", "darwin", "coretext")
+DARWIN_REQUIRED_CC_TEST_NAME_SUBSTRINGS = ("macos", "darwin", "coretext", "resource_delivery")
+
+PORTABLE_CC_TEST_RULE_CLASSES = frozenset({
+    "cc_test",
+    "_donner_multi_transitioned_test",
+    "_donner_transitioned_cc_test",
+    "_donner_threading_disabled_test",
+})
 
 
 def _attribute_by_name(rule, name):
@@ -93,15 +102,18 @@ def darwin_roots(rules, *, portable_cc_tests=True):
 
     `rules` are the `rule` objects of the streamed jsonproto query, with their tags and
     `target_compatible_with` attributes. When `portable_cc_tests` is False, portable CPU-only
-    `cc_test` targets are skipped while all non-`cc_test` rules and Darwin-specific/GPU/browser/
-    Wasm `cc_test` targets are kept.
+    C++ tests (`cc_test` and the Starlark transitioned test wrappers in
+    `PORTABLE_CC_TEST_RULE_CLASSES`) are skipped while all non-test rules, non-C++ tests, and
+    Darwin-specific/GPU/browser/Wasm C++ tests are kept. The skipped portable tests continue to run
+    on ARM64 Linux in the same `unified` invocation, and full Darwin runs still execute them on
+    `main` pushes and fallback/`//...` pull requests.
     """
     for rule in rules:
         tags_attr = _attribute_by_name(rule, "tags")
         tags = tags_attr.get("stringListValue", []) if tags_attr else []
         if LINUX_ONLY_TAG in tags:
             continue
-        if not portable_cc_tests and rule.get("ruleClass") == "cc_test":
+        if not portable_cc_tests and rule.get("ruleClass") in PORTABLE_CC_TEST_RULE_CLASSES:
             if not _is_darwin_required_cc_test(rule, tags):
                 continue
         yield rule["name"]
