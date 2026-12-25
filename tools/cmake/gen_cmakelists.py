@@ -1346,8 +1346,7 @@ def _emit_embed_resources(f, pkg: str, info: EmbedInfo) -> None:
     f.write(
         "  DEPENDS "
         + " ".join(f"${{{k.upper()}}}" for k in info.resources)
-        + " ${PROJECT_SOURCE_DIR}/tools/embed_resources.py"
-        + " ${PROJECT_SOURCE_DIR}/tools/xxd.py\n"
+        + " ${PROJECT_SOURCE_DIR}/tools/embed_resources.py\n"
     )
     f.write(f'  COMMENT "Embedding {info.name}"\n  VERBATIM)\n')
 
