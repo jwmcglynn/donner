@@ -13090,5 +13090,218 @@ TEST_F(RendererRegressionTests, RootOverflowDoesNotClipTheInputOfTheRootFilter) 
   }
 }
 
+// Children excluded by conditional processing (`systemLanguage`, `requiredExtensions`, or a
+// non-selected `<switch>` branch) must not inflate a group's object bounding box for
+// `objectBoundingBox` clip paths, masks, or filters.
+TEST_F(RendererRegressionTests, ContainerObjectBoundingBoxExcludesConditionallyHiddenChildren) {
+  struct ConditionalCase {
+    std::string_view name;
+    std::string_view extraMarkup;
+  };
+  constexpr std::array<ConditionalCase, 7> kCases = {{
+      {"none", ""},
+      {"display_none",
+       R"svg(<rect x="30" y="10" width="20" height="20" fill="green" display="none"/>)svg"},
+      {"system_language_unmatched",
+       R"svg(<rect x="30" y="10" width="20" height="20" fill="green" systemLanguage="xx"/>)svg"},
+      {"required_extensions_unknown",
+       R"svg(<rect x="30" y="10" width="20" height="20" fill="green" requiredExtensions="https://example.invalid/ext"/>)svg"},
+      {"group_system_language_unmatched",
+       R"svg(<g systemLanguage="xx"><rect x="30" y="10" width="20" height="20" fill="green"/></g>)svg"},
+      {"switch_unselected_child",
+       R"svg(<switch><rect x="10" y="10" width="0" height="0"/><rect x="30" y="10" width="20" height="20" fill="green"/></switch>)svg"},
+      {"use_system_language_unmatched",
+       R"svg(<defs><rect id="hiddenRef" x="30" y="10" width="20" height="20" fill="green" systemLanguage="xx"/></defs><use href="#hiddenRef"/>)svg"},
+  }};
+
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="10" y="10" width="10" height="20" fill="green"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "obb_conditional_expected_visible");
+
+  struct EffectCase {
+    std::string_view name;
+    std::string_view defs;
+    std::string_view groupAttr;
+  };
+  constexpr std::array<EffectCase, 3> kEffects = {{
+      {"clip",
+       R"svg(<clipPath id="half" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>)svg",
+       R"svg(clip-path="url(#half)")svg"},
+      {"mask",
+       R"svg(<mask id="half" maskContentUnits="objectBoundingBox"><rect width="0.5" height="1" fill="white"/></mask>)svg",
+       R"svg(mask="url(#half)")svg"},
+      {"filter",
+       R"svg(<filter id="half" filterUnits="objectBoundingBox" x="0" y="0" width="0.5" height="1"><feFlood flood-color="green"/></filter>)svg",
+       R"svg(filter="url(#half)")svg"},
+  }};
+
+  for (const auto& effect : kEffects) {
+    for (const auto& testCase : kCases) {
+      SCOPED_TRACE(std::string(effect.name) + "_" + std::string(testCase.name));
+      const std::string svg =
+          std::string(
+              R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">)svg") +
+          std::string(effect.defs) + "<g " + std::string(effect.groupAttr) + ">" +
+          R"svg(<rect x="10" y="10" width="20" height="20" fill="green"/>)svg" +
+          std::string(testCase.extraMarkup) + "</g></svg>";
+      const RendererBitmap actual = RenderFullSvgDocument64(svg);
+      editor::tests::CompareBitmapToBitmap(
+          actual, expected,
+          "obb_conditional_" + std::string(effect.name) + "_" + std::string(testCase.name),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// A `<use>` child inside `<clipPath>` respects `display` and `visibility` on the referenced target,
+// matching CSS Masking 1 section 6.1 for direct children. `display` is not inherited, so a visible
+// target inside a `display="none"` group still clips.
+TEST_F(RendererRegressionTests, ClipPathUseRespectsTargetDisplayAndVisibility) {
+  const RendererBitmap expectedLeft = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="10" y="10" width="20" height="20" fill="green"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedRight = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="40" y="10" width="10" height="20" fill="green"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedEmpty = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
+  )svg");
+  ExpectVisibleBitmap(expectedLeft, "clip_use_expected_left_visible");
+  ExpectVisibleBitmap(expectedRight, "clip_use_expected_right_visible");
+
+  struct ClipUseCase {
+    std::string_view name;
+    std::string_view defs;
+    std::string_view clipContent;
+    const RendererBitmap* expected;
+  };
+  const std::array<ClipUseCase, 8> kCases = {{
+      {"visible_target", R"svg(<rect id="r" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg", &expectedLeft},
+      {"target_display_none_attr",
+       R"svg(<rect id="r" display="none" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg", &expectedEmpty},
+      {"target_display_none_style",
+       R"svg(<rect id="r" style="display:none" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg", &expectedEmpty},
+      {"target_visibility_hidden",
+       R"svg(<rect id="r" visibility="hidden" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/>)svg", &expectedEmpty},
+      {"hidden_target_plus_visible_sibling",
+       R"svg(<rect id="r" display="none" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use href="#r"/><rect x="40" y="10" width="10" height="20"/>)svg", &expectedRight},
+      {"use_display_none_visible_target",
+       R"svg(<rect id="r" x="10" y="10" width="20" height="20"/>)svg",
+       R"svg(<use display="none" href="#r"/>)svg", &expectedEmpty},
+      {"direct_child_display_none", "",
+       R"svg(<rect display="none" x="10" y="10" width="20" height="20"/>)svg", &expectedEmpty},
+      {"visible_target_in_display_none_group",
+       R"svg(<g display="none"><rect id="r" x="10" y="10" width="20" height="20"/></g>)svg",
+       R"svg(<use href="#r"/>)svg", &expectedLeft},
+  }};
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string svg =
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs>)svg") +
+        std::string(testCase.defs) + "</defs><clipPath id=\"c\">" +
+        std::string(testCase.clipContent) + "</clipPath>" +
+        R"svg(<rect width="64" height="64" fill="green" clip-path="url(#c)"/></svg>)svg";
+    const RendererBitmap actual = RenderFullSvgDocument64(svg);
+    editor::tests::CompareBitmapToBitmap(actual, *testCase.expected,
+                                         "clip_use_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A recursive `<use>` (either direct inside a `<symbol>` or mutual with a `<g>`) must stop before
+// following the initial target a second time, both in authored markup and after a DOM edit creates
+// the cycle.
+TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
+  const RendererBitmap expectedSymbol = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="0" y="8" width="8" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedMutual = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="0" y="0" width="8" height="8" fill="blue"/>
+      <rect x="0" y="8" width="8" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expectedSymbol, "recursive_use_expected_symbol_visible");
+  ExpectVisibleBitmap(expectedMutual, "recursive_use_expected_mutual_visible");
+
+  const RendererBitmap actualSymbolMarkup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <symbol id="s">
+        <rect width="8" height="8" fill="blue"/>
+        <use href="#s" x="8"/>
+      </symbol>
+      <use href="#s" y="8"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualSymbolMarkup, expectedSymbol,
+                                       "recursive_use_symbol_markup",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualMutualMarkup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g id="g">
+        <rect width="8" height="8" fill="blue"/>
+        <use href="#b" x="8"/>
+      </g>
+      <use id="b" href="#g" y="8"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualMutualMarkup, expectedMutual,
+                                       "recursive_use_mutual_markup",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument symbolDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <symbol id="s">
+        <rect width="8" height="8" fill="blue"/>
+        <use id="inner" x="8"/>
+      </symbol>
+      <use href="#s" y="8"/>
+    </svg>
+  )svg");
+  symbolDoc.setCanvasSize(64, 64);
+  std::ignore = RenderDocumentWithBackend(symbolDoc, ActiveRendererBackend());
+  auto innerSymbolUse = symbolDoc.querySelector("#inner");
+  ASSERT_THAT(innerSymbolUse, testing::Optional(testing::_));
+  innerSymbolUse->setAttribute("href", "#s");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(symbolDoc, ActiveRendererBackend()), expectedSymbol,
+      "recursive_use_symbol_dom_edit", editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument mutualDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g id="g">
+        <rect width="8" height="8" fill="blue"/>
+        <use id="inner" x="8"/>
+      </g>
+      <use id="b" href="#g" y="8"/>
+    </svg>
+  )svg");
+  mutualDoc.setCanvasSize(64, 64);
+  std::ignore = RenderDocumentWithBackend(mutualDoc, ActiveRendererBackend());
+  auto innerMutualUse = mutualDoc.querySelector("#inner");
+  ASSERT_THAT(innerMutualUse, testing::Optional(testing::_));
+  innerMutualUse->setAttribute("href", "#b");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(mutualDoc, ActiveRendererBackend()), expectedMutual,
+      "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

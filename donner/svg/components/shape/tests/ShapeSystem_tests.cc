@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -1671,6 +1672,99 @@ TEST_F(ShapeSystemTest, SuppressedOverflowTransformExcludedFromBoundsAndPreserve
       shapeSystem.circleClipPath(overflowedChild->entityHandle(), circle, budget).commands(),
       testing::IsEmpty());
   EXPECT_THAT(budget.rejected, testing::IsFalse());
+}
+
+TEST_F(ShapeSystemTest, ContainerBoundsExcludeConditionallyHiddenChildren) {
+  struct ConditionalCase {
+    std::string_view name;
+    std::string_view extraMarkup;
+  };
+  constexpr std::array<ConditionalCase, 7> kCases = {{
+      {"display_none", R"svg(<rect x="30" y="10" width="20" height="20" display="none"/>)svg"},
+      {"system_language_unmatched",
+       R"svg(<rect x="30" y="10" width="20" height="20" systemLanguage="xx"/>)svg"},
+      {"required_extensions_unknown",
+       R"svg(<rect x="30" y="10" width="20" height="20" requiredExtensions="https://example.invalid/ext"/>)svg"},
+      {"group_system_language_unmatched",
+       R"svg(<g systemLanguage="xx"><rect x="30" y="10" width="20" height="20"/></g>)svg"},
+      {"switch_unselected_after_zero_sized",
+       R"svg(<switch><rect x="10" y="10" width="0" height="0"/><rect x="30" y="10" width="20" height="20"/></switch>)svg"},
+      {"switch_unselected_failing_language",
+       R"svg(<switch><rect x="30" y="10" width="20" height="20" systemLanguage="xx"/><rect x="10" y="10" width="20" height="20"/></switch>)svg"},
+      {"switch_selected_display_none_shadows_fallback",
+       R"svg(<switch><rect x="30" y="10" width="20" height="20" display="none"/><rect x="30" y="10" width="20" height="20"/></switch>)svg"},
+  }};
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string svg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40">
+          <g id="grp"><rect x="10" y="10" width="20" height="20"/>)svg") +
+        std::string(testCase.extraMarkup) + "</g></svg>";
+    auto document = ParseAndComputeShapes(svg);
+    const auto group = document.querySelector("#grp");
+    ASSERT_THAT(group, testing::Optional(testing::_));
+
+    EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+                testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(30, 30))));
+
+    std::vector<BoundsGeometryPiece> pieces;
+    BoundsGeometryPaths paths;
+    StyleResourceBudget budget;
+    EXPECT_THAT(shapeSystem.collectShapeGeometry(
+                    group->entityHandle(), Transform2d(),
+                    BoundsGeometryCollector{.pieces = pieces, .paths = paths, .budget = budget}),
+                testing::Eq(true));
+    EXPECT_THAT(BoundGeometryPieces(pieces, Transform2d()),
+                testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(30, 30))));
+  }
+}
+
+TEST_F(ShapeSystemTest, ContainerBoundsRespectDeclaredLanguagesAndExtensions) {
+  auto document = ParseAndComputeShapes(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40">
+      <g id="grp">
+        <rect x="10" y="10" width="20" height="20"/>
+        <rect x="30" y="10" width="10" height="20" systemLanguage="fr"/>
+        <rect x="40" y="10" width="10" height="20"
+              requiredExtensions="https://example.invalid/ext"/>
+      </g>
+    </svg>
+  )svg");
+  const auto group = document.querySelector("#grp");
+  ASSERT_THAT(group, testing::Optional(testing::_));
+
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(30, 30))));
+
+  document.setUserLanguages({RcString("fr")});
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(40, 30))));
+
+  document.setSupportedExtensions({RcString("https://example.invalid/ext")});
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(50, 30))));
+}
+
+TEST_F(ShapeSystemTest, DirectBoundsQueryIgnoresRootConditionalAttributes) {
+  auto document = ParseAndComputeShapes(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40">
+      <rect id="hidden" x="10" y="10" width="20" height="20" systemLanguage="xx"/>
+      <switch id="sw" systemLanguage="xx">
+        <rect x="10" y="10" width="20" height="20"/>
+        <rect x="30" y="10" width="20" height="20"/>
+      </switch>
+    </svg>
+  )svg");
+  const auto hidden = document.querySelector("#hidden");
+  const auto sw = document.querySelector("#sw");
+  ASSERT_THAT(hidden, testing::Optional(testing::_));
+  ASSERT_THAT(sw, testing::Optional(testing::_));
+
+  EXPECT_THAT(shapeSystem.getShapeBounds(hidden->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(30, 30))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(sw->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(10, 10), Vector2d(30, 30))));
 }
 
 }  // namespace donner::svg::components
