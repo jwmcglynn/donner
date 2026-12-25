@@ -110,6 +110,8 @@ struct TimelineNode {
   std::vector<AnimationTimeSpecifier> begins;
   std::vector<AnimationTimeSpecifier> ends;
   std::vector<AnimationInterval> intervals;
+  /// Planned end of each interval before any restart truncation, parallel to `intervals`.
+  std::vector<double> plannedEnds;
   std::vector<std::size_t> dependents;
   double simpleDuration = 0;
   bool queued = true;
@@ -168,6 +170,44 @@ bool AppendInstance(std::vector<double>& times, double time) {
   return true;
 }
 
+std::optional<double> ResolveSourceIntervalTime(const TimelineNode& source, std::size_t idx,
+                                                const AnimationTimeSpecifier& spec) {
+  const auto& interval = source.intervals[idx];
+  if (spec.kind == AnimationTimeSpecifier::Kind::End) {
+    const double plannedEnd = source.plannedEnds[idx];
+    const double plannedTime = plannedEnd + spec.offset;
+    // If a restart cut this interval short at `interval.end`, do not move a dependent time that
+    // was already in the past when the restart occurred.
+    const double base =
+        (plannedEnd > interval.end && plannedTime <= interval.end) ? plannedEnd : interval.end;
+    return base + spec.offset;
+  }
+  if (spec.kind == AnimationTimeSpecifier::Kind::Repeat) {
+    const double repeatTime = interval.begin + source.simpleDuration * spec.repeat;
+    const double repeatEnd = std::min(interval.end, interval.begin + interval.repeatDuration);
+    if (!(repeatTime < repeatEnd) || source.simpleDuration <= 0) {
+      return std::nullopt;
+    }
+    return repeatTime + spec.offset;
+  }
+  return interval.begin + spec.offset;
+}
+
+bool AppendSourceIntervals(const TimelineNode& source, const AnimationTimeSpecifier& spec,
+                           std::vector<double>& times, std::size_t& steps) {
+  for (std::size_t idx = 0; idx < source.intervals.size(); ++idx) {
+    if (++steps > kMaximumDependencySteps) {
+      return false;
+    }
+    if (const std::optional<double> resolved = ResolveSourceIntervalTime(source, idx, spec)) {
+      if (!AppendInstance(times, *resolved)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 bool ResolveInstances(Registry& registry, const NodeIndices& indices,
                       const std::vector<TimelineNode>& nodes,
                       const std::vector<AnimationTimeSpecifier>& specs, std::vector<double>& times,
@@ -186,27 +226,8 @@ bool ResolveInstances(Registry& registry, const NodeIndices& indices,
     if (budget.rejected()) {
       return false;
     }
-    if (!sourceIndex) {
-      continue;
-    }
-    const auto& source = nodes[*sourceIndex];
-    for (const auto& interval : source.intervals) {
-      if (++steps > kMaximumDependencySteps) {
-        return false;
-      }
-      double value = interval.begin;
-      if (spec.kind == AnimationTimeSpecifier::Kind::End) {
-        value = interval.end;
-      } else if (spec.kind == AnimationTimeSpecifier::Kind::Repeat) {
-        value += source.simpleDuration * spec.repeat;
-        const double repeatEnd = std::min(interval.end, interval.begin + interval.repeatDuration);
-        if (!(value < repeatEnd) || source.simpleDuration <= 0) {
-          continue;
-        }
-      }
-      if (!AppendInstance(times, value + spec.offset)) {
-        return false;
-      }
+    if (sourceIndex && !AppendSourceIntervals(nodes[*sourceIndex], spec, times, steps)) {
+      return false;
     }
   }
   donner::CompactSort(times.begin(), times.end());
@@ -245,10 +266,15 @@ double ClampIntervalDuration(const AnimationTimingComponent& timing, double natu
   return minimum <= maximum ? std::clamp(duration, minimum, maximum) : duration;
 }
 
-std::vector<AnimationInterval> BuildIntervals(const AnimationTimingComponent& timing, double simple,
-                                              const std::vector<double>& begins,
-                                              const std::vector<double>& ends, bool allowOpenEnd) {
-  std::vector<AnimationInterval> result;
+struct BuiltIntervals {
+  std::vector<AnimationInterval> intervals;
+  std::vector<double> plannedEnds;
+};
+
+BuiltIntervals BuildIntervals(const AnimationTimingComponent& timing, double simple,
+                              const std::vector<double>& begins, const std::vector<double>& ends,
+                              bool allowOpenEnd) {
+  BuiltIntervals result;
   const double natural = NaturalDuration(timing, simple);
   for (double begin : begins) {
     const auto end = std::lower_bound(ends.begin(), ends.end(), begin);
@@ -257,19 +283,21 @@ std::vector<AnimationInterval> BuildIntervals(const AnimationTimingComponent& ti
     if (EndSuppressesInterval(timing, ends, end, allowOpenEnd)) {
       continue;
     }
-    if (!result.empty()) {
+    if (!result.intervals.empty()) {
       if (timing.restart == AnimationRestart::Never) {
         break;
       }
-      if (begin < result.back().end) {
+      if (begin < result.intervals.back().end) {
         if (timing.restart == AnimationRestart::WhenNotActive) {
           continue;
         }
-        result.back().end = begin;
+        result.intervals.back().end = begin;
       }
     }
     const double duration = ClampIntervalDuration(timing, natural, begin, ends, end);
-    result.push_back({begin, begin + duration, natural});
+    const double plannedEnd = begin + duration;
+    result.intervals.push_back({begin, plannedEnd, natural});
+    result.plannedEnds.push_back(plannedEnd);
   }
   return result;
 }
@@ -411,16 +439,17 @@ bool ResolveDependencyQueue(Registry& registry, const NodeIndices& indices,
         !ResolveInstances(registry, indices, nodes, node.ends, ends, steps, budget)) {
       return false;
     }
-    auto intervals = BuildIntervals(registry.get<AnimationTimingComponent>(node.entity),
-                                    node.simpleDuration, begins, ends, HasOpenEndCondition(node));
-    if (intervals == node.intervals) {
+    auto built = BuildIntervals(registry.get<AnimationTimingComponent>(node.entity),
+                                node.simpleDuration, begins, ends, HasOpenEndCondition(node));
+    if (built.intervals == node.intervals && built.plannedEnds == node.plannedEnds) {
       continue;
     }
-    totalIntervals = totalIntervals - node.intervals.size() + intervals.size();
+    totalIntervals = totalIntervals - node.intervals.size() + built.intervals.size();
     if (totalIntervals > kMaximumTimelineIntervals) {
       return false;
     }
-    node.intervals = std::move(intervals);
+    node.intervals = std::move(built.intervals);
+    node.plannedEnds = std::move(built.plannedEnds);
     for (std::size_t dependent : node.dependents) {
       if (!nodes[dependent].queued) {
         nodes[dependent].queued = true;
