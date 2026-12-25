@@ -2491,8 +2491,44 @@ void EditorWindow::wakeForUnpresentedAdmission(
 #endif
 }
 
+#ifdef __EMSCRIPTEN__
+namespace {
+
+/// Append where \p frame drew the dragged layer to the page's bounded list, in completion order.
+void PublishDrawnDragPosition(const internal::PresentationSubmissionQueue::Fence& frame) {
+  const Vector2d positionDoc = frame.drawnDragPositionDoc.value_or(Vector2d::Zero());
+  // clang-format off
+  MAIN_THREAD_ASYNC_EM_ASM(
+      {
+        const positions = window['__donnerDrawnDragPositions'] ??
+                          (window['__donnerDrawnDragPositions'] = []);
+        positions.push({
+          'frameId' : $0,
+          'presented' : Boolean($1),
+          'x' : $2 ? $3 : null,
+          'y' : $2 ? $4 : null,
+          'zoom' : $5,
+          'completedAtMs' : performance.now(),
+          'admissionSequence' : $6,
+        });
+        positions.splice(0, positions.length - 4096);
+      },
+      static_cast<double>(frame.frameId), frame.fullFramePresented,
+      frame.drawnDragPositionDoc.has_value(), positionDoc.x, positionDoc.y, frame.viewportZoom,
+      static_cast<double>(frame.admissionSequence));
+  // clang-format on
+}
+
+}  // namespace
+#endif
+
 void EditorWindow::recordCompletedDocumentFrame(
     const internal::PresentationSubmissionQueue::Fence& frame) {
+#ifdef __EMSCRIPTEN__
+  if (frame.drawnDragPositionRecorded) {
+    PublishDrawnDragPosition(frame);
+  }
+#endif
   if (!frame.fullFramePresented) {
     // The waiter needs another frame to reach a full presentation; nothing else may wake it.
     wakeForUnpresentedAdmission(frame);

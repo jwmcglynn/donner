@@ -963,6 +963,49 @@ test("held-drag submission coalescing stays out of the diagnostic readback wait"
     "a refused held frame keeps the existing nonblocking progress pulse");
 });
 
+test("drawn drag positions are published only when recorded, one bounded entry per frame", () => {
+  const completed = source.match(
+    /void EditorWindow::recordCompletedDocumentFrame\([\s\S]*?\n\}/,
+  )[0];
+  assert.match(completed,
+    /if \(frame\.drawnDragPositionRecorded\) \{\s*PublishDrawnDragPosition\(frame\);\s*\}/);
+  assert.equal([...source.matchAll(/\bPublishDrawnDragPosition\(frame\)/g)].length, 1);
+  const publisher = source.match(/void PublishDrawnDragPosition\([\s\S]*?\n\}/)[0];
+  const body = publisher.match(/MAIN_THREAD_ASYNC_EM_ASM\(\s*\{([\s\S]*?)\n\s*\},/)[1];
+  const publish = new Function(
+    "window",
+    "performance",
+    ...Array.from({ length: 7 }, (_, index) => "$" + index),
+    body,
+  );
+  const window = {};
+  const clock = { now: () => 12.5 };
+  for (let frame = 0; frame < 5000; ++frame) {
+    publish(window, clock, frame, 1, frame % 2, 3, -4, 0.5, frame + 7);
+  }
+  assert.equal(window.__donnerDrawnDragPositions.length, 4096);
+  assert.deepEqual(window.__donnerDrawnDragPositions.slice(-2), [
+    {
+      frameId: 4998,
+      presented: true,
+      x: null,
+      y: null,
+      zoom: 0.5,
+      completedAtMs: 12.5,
+      admissionSequence: 5005,
+    },
+    {
+      frameId: 4999,
+      presented: true,
+      x: 3,
+      y: -4,
+      zoom: 0.5,
+      completedAtMs: 12.5,
+      admissionSequence: 5006,
+    },
+  ]);
+});
+
 test("the presentation timeline rides the queue-stats proxy call and stays bounded", () => {
   const observe = source.match(
     /bool EditorWindow::observePresentationCompletion\(\) \{[\s\S]*?\n\}/,

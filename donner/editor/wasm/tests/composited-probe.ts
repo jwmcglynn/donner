@@ -97,6 +97,35 @@ export interface PresentedFrameRecord {
   completedAtMs: number;
 }
 
+/**
+ * Where the editor drew the dragged layer in one completed frame, from
+ * `window.__donnerDrawnDragPositions`.
+ *
+ * The editor appends one entry per completed frame, in order, and only when the page was opened
+ * with `?testControl=drawn-positions`. The position is what the editor meant to draw; only the
+ * pixels say what reached the canvas.
+ */
+export interface DrawnDragPosition {
+  frameId: number;
+  /** Whether the whole frame, document and UI, reached the surface. */
+  presented: boolean;
+  /** Layer origin in document units, or null outside a drag. */
+  x: number | null;
+  y: number | null;
+  /** CSS px per document unit in this frame. */
+  zoom: number;
+  /** `performance.now()` when the completion was published. */
+  completedAtMs: number;
+  /** Counts the submitted frames, so a gap means that an entry is missing. */
+  admissionSequence: number;
+}
+
+/** A second read-back of the canvas in the same task as `samples[sampleIndex]`. */
+export interface SecondRead {
+  sampleIndex: number;
+  sample: CompositedSample;
+}
+
 /** One composited sample, taken inside a single animation frame. */
 export interface CompositedSample {
   /** `performance.now()` at sample time. */
@@ -192,11 +221,20 @@ export interface CompositedProbeResult {
   rawReadbackBytes: number;
   /** True when exact frame retention exhausted its memory budget. */
   rawReadbackOverflow: boolean;
+  /** Second read-backs, when `secondReadThresholdPx` asked for them. */
+  secondReads: SecondRead[];
+  /** The editor's drawn drag positions, or null when the page did not record them. */
+  drawnDragPositions: DrawnDragPosition[] | null;
 }
 
 export interface CompositedProbeOptions {
   /** Retain exact readback bytes for post-sampling diagnostics, capped at 64 MiB. */
   captureReadbacks?: boolean;
+  /**
+   * Read the canvas a second time in the same task whenever the centroid moved further than this
+   * since the previous usable sample, read-back px. The sample itself stays the first read.
+   */
+  secondReadThresholdPx?: number;
   /** Read-back width in pixels. Small on purpose; see the file comment. */
   sampleWidth?: number;
   /** Read-back height in pixels. */
@@ -313,6 +351,7 @@ export async function installCompositedProbe(
     colorMask: options.colorMask ?? null,
     sampleRegionCss: options.sampleRegionCss ?? null,
     captureReadbacks: options.captureReadbacks ?? false,
+    secondReadThresholdPx: options.secondReadThresholdPx ?? null,
   };
 
   await page.evaluate(installCompositedPixelClassifier, config);
@@ -571,6 +610,8 @@ export async function installCompositedProbe(
       readbackRetries: 0,
       readbackRescues: 0,
       seenContent: false,
+      secondReads: [] as SecondRead[],
+      lastUsable: null as CompositedSample | null,
       start(): void {
         probe.samples.length = 0;
         probe.rawReadbacks.length = 0;
@@ -581,6 +622,8 @@ export async function installCompositedProbe(
         probe.readbackRetries = 0;
         probe.readbackRescues = 0;
         probe.seenContent = false;
+        probe.secondReads.length = 0;
+        probe.lastUsable = null;
         probe.running = true;
         const tick = (): void => {
           if (!probe.running) {
@@ -606,6 +649,21 @@ export async function installCompositedProbe(
             }
           }
           sample.attempts = attempts;
+          if (config.secondReadThresholdPx !== null && sample.drawOk && sample.coloredPixels > 0) {
+            const last = probe.lastUsable;
+            if (
+              last !== null
+              && Math.hypot(
+                  sample.coloredCentroidX - last.coloredCentroidX,
+                  sample.coloredCentroidY - last.coloredCentroidY,
+                ) > config.secondReadThresholdPx
+            ) {
+              const second = sampleOnce();
+              delete second.rawReadback;
+              probe.secondReads.push({ sampleIndex: probe.samples.length, sample: second });
+            }
+            probe.lastUsable = sample;
+          }
           if (!sample.drawOk) {
             probe.drawFailures += 1;
           }
@@ -775,7 +833,7 @@ export interface DragRegression {
 }
 
 /** Center of a sample's masked bounding box, in read-back px. */
-function contentExtentCenter(sample: CompositedSample): { x: number; y: number } {
+export function contentExtentCenter(sample: CompositedSample): { x: number; y: number } {
   return {
     x: sample.coloredMinX + (sample.coloredWidth - 1) / 2,
     y: sample.coloredMinY + (sample.coloredHeight - 1) / 2,
