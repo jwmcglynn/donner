@@ -9,6 +9,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "donner/base/Utils.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/ImageSampling.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
@@ -441,6 +442,17 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::Morphology& primiti
   return morphology;
 }
 
+tiny_skia::filter::ConvolveEdgeMode ToConvolveEdgeMode(fp::ConvolveMatrix::EdgeMode mode) {
+  using EdgeMode = fp::ConvolveMatrix::EdgeMode;
+  using Result = tiny_skia::filter::ConvolveEdgeMode;
+  switch (mode) {
+    case EdgeMode::None: return Result::None;
+    case EdgeMode::Duplicate: return Result::Duplicate;
+    case EdgeMode::Wrap: return Result::Wrap;
+  }
+  UTILS_UNREACHABLE();
+}
+
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& primitive,
                                                    const PrimitiveConversionState&) {
   gp::ConvolveMatrix convolveMatrix;
@@ -448,7 +460,7 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& pri
   convolveMatrix.orderY = primitive.orderY;
   convolveMatrix.kernel = primitive.kernelMatrix;
   convolveMatrix.bias = primitive.bias;
-  convolveMatrix.edgeMode = static_cast<tiny_skia::filter::ConvolveEdgeMode>(primitive.edgeMode);
+  convolveMatrix.edgeMode = ToConvolveEdgeMode(primitive.edgeMode);
   convolveMatrix.preserveAlpha = primitive.preserveAlpha;
   convolveMatrix.targetX = primitive.targetX.value_or(primitive.orderX / 2);
   convolveMatrix.targetY = primitive.targetY.value_or(primitive.orderY / 2);

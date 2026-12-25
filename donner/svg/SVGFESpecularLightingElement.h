@@ -277,12 +277,12 @@ namespace donner::svg {
  * feDiffuseLighting, the output is non-opaque and intended to be composited with the
  * original image using feComposite with operator="arithmetic".
  */
-class SVGFESpecularLightingElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
+class SVGFESpecularLightingElement : public SVGFilterKernelInput {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFESpecularLightingElement wrapper from an entity.
-  explicit SVGFESpecularLightingElement(EntityHandle handle) : SVGFilterInput(handle) {}
+  explicit SVGFESpecularLightingElement(EntityHandle handle) : SVGFilterKernelInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.
@@ -296,6 +296,54 @@ public:
   static constexpr ElementType Type = ElementType::FeSpecularLighting;
   /// XML tag name, \ref xml_feSpecularLighting.
   static constexpr std::string_view Tag{"feSpecularLighting"};
+
+  /**
+   * Get the height of the surface where the input is opaque, the authored value of the
+   * `surfaceScale` attribute. Returns the initial value 1 if the attribute is missing or is not a
+   * number.
+   */
+  double surfaceScale() const;
+
+  /**
+   * Set the height of the surface where the input is opaque. This writes the `surfaceScale`
+   * attribute, and does not edit the document's source text. A NaN or infinite value is ignored,
+   * since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setSurfaceScale(double value);
+
+  /**
+   * Get the specular reflection constant, the authored value of the `specularConstant` attribute.
+   * Returns the initial value 1 if the attribute is missing or is not a number. A negative number
+   * is invalid, and reads as 0.
+   */
+  double specularConstant() const;
+
+  /**
+   * Set the specular reflection constant. This writes the `specularConstant` attribute, and does
+   * not edit the document's source text. A NaN or infinite value is ignored, since an attribute
+   * cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setSpecularConstant(double value);
+
+  /**
+   * Get the specular exponent, where a larger value is more shiny, the authored value of the
+   * `specularExponent` attribute. Returns the initial value 1 if the attribute is missing or is not
+   * a number.
+   */
+  double specularExponent() const;
+
+  /**
+   * Set the specular exponent, where a larger value is more shiny. This writes the
+   * `specularExponent` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setSpecularExponent(double value);
 };
 
 }  // namespace donner::svg

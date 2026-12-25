@@ -180,6 +180,38 @@ public:
   static constexpr ElementType Type = ElementType::FeDistantLight;
   /// XML tag name, \ref xml_feDistantLight.
   static constexpr std::string_view Tag{"feDistantLight"};
+
+  /**
+   * Get the direction of the light on the XY plane, in degrees from the X-axis, the authored value
+   * of the `azimuth` attribute. Returns the initial value 0 if the attribute is missing or is not a
+   * number.
+   */
+  double azimuth() const;
+
+  /**
+   * Set the direction of the light on the XY plane, in degrees from the X-axis. This writes the
+   * `azimuth` attribute, and does not edit the document's source text. A NaN or infinite value is
+   * ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setAzimuth(double value);
+
+  /**
+   * Get the direction of the light from the XY plane towards the Z-axis, in degrees, the authored
+   * value of the `elevation` attribute. Returns the initial value 0 if the attribute is missing or
+   * is not a number.
+   */
+  double elevation() const;
+
+  /**
+   * Set the direction of the light from the XY plane towards the Z-axis, in degrees. This writes
+   * the `elevation` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value New value, which must be finite.
+   */
+  void setElevation(double value);
 };
 
 }  // namespace donner::svg

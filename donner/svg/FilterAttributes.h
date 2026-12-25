@@ -45,6 +45,11 @@ Component ParseAuthoredAttribute(const SVGElement& element, std::string_view nam
   return initial;
 }
 
+/// Same as \ref ParseAuthoredAttribute, for a light source element of the given \p type.
+components::LightSourceComponent ParseAuthoredLight(const SVGElement& element,
+                                                    std::string_view name,
+                                                    components::LightSourceComponent::Type type);
+
 /// Parses an attribute value into the component of an element, with write access held.
 using FilterAttributeApplier = void (*)(const ElementAnchor& handle, DocumentWriteAccess& access,
                                         std::string_view name, std::string_view value);
@@ -73,6 +78,23 @@ void WriteFilterAttribute(const SVGElement& element, std::string_view name, std:
 void WriteFilterNumbers(const SVGElement& element, std::string_view name,
                         std::span<const double> values, FilterAttributeApplier apply);
 
+/// Write a `<number-optional-number>` attribute, see \ref WriteFilterNumbers. Two equal numbers are
+/// written as one.
+void WriteFilterNumberPair(const SVGElement& element, std::string_view name, double x, double y,
+                           FilterAttributeApplier apply);
+
+/**
+ * Remove an attribute of a filter element without editing the document's source text, and update
+ * the element's component and the render tree.
+ *
+ * @param element Element to change.
+ * @param name Name of the attribute.
+ * @param apply Updates the component of the element, called with an empty value, which has to be
+ * invalid for the attribute.
+ */
+void RemoveFilterAttribute(const SVGElement& element, std::string_view name,
+                           FilterAttributeApplier apply);
+
 /// \ref FilterAttributeApplier for elements whose parameters are in \p Component.
 template <typename Component>
 void ApplyFilterAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
@@ -94,6 +116,18 @@ void SetFilterNumber(const SVGElement& element, std::string_view name, double va
   WriteFilterNumbers(element, name, std::span(&value, 1), &ApplyFilterAttribute<Component>);
 }
 
+/// Write a `<number>` attribute, or remove it if \p value is \c std::nullopt, see \ref
+/// SetFilterNumber and \ref RemoveFilterAttribute.
+template <typename Component>
+void SetOptionalFilterNumber(const SVGElement& element, std::string_view name,
+                             std::optional<double> value) {
+  if (value) {
+    SetFilterNumber<Component>(element, name, *value);
+  } else {
+    RemoveFilterAttribute(element, name, &ApplyFilterAttribute<Component>);
+  }
+}
+
 /// Write a list of numbers to an attribute of an element whose parameters are in \p Component, see
 /// \ref WriteFilterNumbers.
 template <typename Component>
@@ -103,12 +137,10 @@ void SetFilterNumberList(const SVGElement& element, std::string_view name,
 }
 
 /// Write a `<number-optional-number>` attribute of an element whose parameters are in \p Component,
-/// see \ref WriteFilterNumbers. Two equal numbers are written as one.
+/// see \ref WriteFilterNumberPair.
 template <typename Component>
 void SetFilterNumberPair(const SVGElement& element, std::string_view name, double x, double y) {
-  const double values[] = {x, y};
-  WriteFilterNumbers(element, name, std::span(values, x == y ? 1 : 2),
-                     &ApplyFilterAttribute<Component>);
+  WriteFilterNumberPair(element, name, x, y, &ApplyFilterAttribute<Component>);
 }
 
 }  // namespace donner::svg::details

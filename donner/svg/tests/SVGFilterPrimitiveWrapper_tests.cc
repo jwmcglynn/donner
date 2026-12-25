@@ -561,6 +561,192 @@ TEST(SVGFilterPrimitiveWrapperTests, TransferFunctionsReflectTheAttributes) {
   ExpectTransferFunctionReflects<SVGFEFuncAElement>();
 }
 
+/// Checks an accessor of \p ElementT for a number or integer whose attribute can be missing: it
+/// parses, it writes the attribute, and \c std::nullopt removes the attribute.
+template <typename ElementT, typename Value>
+void ExpectOptionalNumberReflects(std::string_view attribute,
+                                  std::optional<Value> (ElementT::*get)() const,
+                                  void (ElementT::*set)(std::optional<Value>)) {
+  SCOPED_TRACE(attribute);
+  const xml::XMLQualifiedNameRef name(attribute);
+  SVGDocument missing = DocumentWith<ElementT>("");
+  EXPECT_THAT((ElementP<ElementT>(missing).*get)(), Eq(std::nullopt));
+
+  SVGDocument document = DocumentWith<ElementT>(std::string(attribute) + "='/**/ 2/* a */'");
+  ElementT element = ElementP<ElementT>(document);
+  EXPECT_THAT((element.*get)(), Optional(Value(2)));
+  (element.*set)(Value(-1));
+  EXPECT_THAT((element.*get)(), Optional(Value(-1)));
+  EXPECT_THAT(element.getAttribute(name), Optional(RcString("-1")));
+  (element.*set)(std::nullopt);
+  EXPECT_THAT((element.*get)(), Eq(std::nullopt));
+  EXPECT_THAT(element.hasAttribute(name), Eq(false));
+  element.setAttribute(name, "x");
+  EXPECT_THAT((element.*get)(), Eq(std::nullopt));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixOrderReflectsTheAttribute) {
+  const auto order = [](const SVGFEConvolveMatrixElement& matrix) {
+    return std::array{matrix.orderX(), matrix.orderY()};
+  };
+  const auto orderOf = [&](std::string_view attributes) {
+    SVGDocument document = DocumentWith<SVGFEConvolveMatrixElement>(attributes);
+    return order(ElementP<SVGFEConvolveMatrixElement>(document));
+  };
+  EXPECT_THAT(orderOf(""), ElementsAre(3, 3));
+  EXPECT_THAT(orderOf("order='x'"), ElementsAre(3, 3));
+  EXPECT_THAT(orderOf("order='0 2'"), ElementsAre(3, 3));
+  EXPECT_THAT(orderOf("order='65'"), ElementsAre(3, 3));
+  EXPECT_THAT(orderOf("order='2'"), ElementsAre(2, 2));
+  EXPECT_THAT(orderOf("order='2,4'"), ElementsAre(2, 4));
+  EXPECT_THAT(orderOf("order='/**/2/**/4'"), ElementsAre(2, 4));
+  EXPECT_THAT(orderOf("order='2&#9;4'"), ElementsAre(2, 4));
+  EXPECT_THAT(orderOf("order='2 0'"), ElementsAre(2, 2));
+
+  SVGDocument document = DocumentWith<SVGFEConvolveMatrixElement>("order='65'");
+  SVGFEConvolveMatrixElement matrix = ElementP<SVGFEConvolveMatrixElement>(document);
+  matrix.setOrder(1, 5);
+  EXPECT_THAT(order(matrix), ElementsAre(1, 5));
+  EXPECT_THAT(matrix.getAttribute("order"), Optional(RcString("1 5")));
+  matrix.setOrder(4, 4);
+  EXPECT_THAT(order(matrix), ElementsAre(4, 4));
+  EXPECT_THAT(matrix.getAttribute("order"), Optional(RcString("4")));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixKernelReflectsTheAttribute) {
+  SVGDocument document = DocumentWith<SVGFEConvolveMatrixElement>("");
+  SVGFEConvolveMatrixElement matrix = ElementP<SVGFEConvolveMatrixElement>(document);
+  EXPECT_THAT(matrix.kernelMatrix(), IsEmpty());
+  matrix.setAttribute("kernelMatrix", " 1 -2,\n.5 x 4");
+  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(1.0, -2.0, 0.5));
+  matrix.setAttribute("kernelMatrix", "/* 9 */1/**/2/**/");
+  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(1.0, 2.0));
+  matrix.setKernelMatrix({0.0, 1.5});
+  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(0.0, 1.5));
+  EXPECT_THAT(matrix.getAttribute("kernelMatrix"), Optional(RcString("0 1.5")));
+  matrix.setKernelMatrix({std::numeric_limits<double>::quiet_NaN()});
+  EXPECT_THAT(matrix.kernelMatrix(), ElementsAre(0.0, 1.5));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixOptionalNumbersReflectTheAttributes) {
+  using Matrix = SVGFEConvolveMatrixElement;
+  ExpectOptionalNumberReflects("divisor", &Matrix::divisor, &Matrix::setDivisor);
+  ExpectOptionalNumberReflects("targetX", &Matrix::targetX, &Matrix::setTargetX);
+  ExpectOptionalNumberReflects("targetY", &Matrix::targetY, &Matrix::setTargetY);
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixBiasReflectsTheAttribute) {
+  SVGDocument document = DocumentWith<SVGFEConvolveMatrixElement>("");
+  SVGFEConvolveMatrixElement matrix = ElementP<SVGFEConvolveMatrixElement>(document);
+  EXPECT_THAT(matrix.bias(), Eq(0.0));
+  matrix.setBias(0.25);
+  EXPECT_THAT(matrix.bias(), Eq(0.25));
+  EXPECT_THAT(matrix.getAttribute("bias"), Optional(RcString("0.25")));
+  matrix.setBias(std::numeric_limits<double>::infinity());
+  EXPECT_THAT(matrix.bias(), Eq(0.25));
+  matrix.setAttribute("bias", "/**/ .5 /**/");
+  EXPECT_THAT(matrix.bias(), Eq(0.5));
+  matrix.setAttribute("bias", "x");
+  EXPECT_THAT(matrix.bias(), Eq(0.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixKeywordsReflectTheAttributes) {
+  using Matrix = SVGFEConvolveMatrixElement;
+  ExpectKeywordsReflect<Matrix>("edgeMode", &Matrix::edgeMode, &Matrix::setEdgeMode,
+                                FilterEdgeMode::Duplicate,
+                                {{FilterEdgeMode::None, "none"},
+                                 {FilterEdgeMode::Duplicate, "duplicate"},
+                                 {FilterEdgeMode::Wrap, "wrap"}});
+  ExpectKeywordsReflect<Matrix>("preserveAlpha", &Matrix::preserveAlpha, &Matrix::setPreserveAlpha,
+                                false, {{false, "false"}, {true, "true"}});
+}
+
+/// Checks the `kernelUnitLength` accessors of \p ElementT.
+template <typename ElementT>
+void ExpectKernelUnitLengthReflects() {
+  SCOPED_TRACE(ElementT::Tag);
+  const auto lengthOf = [](std::string_view value) {
+    SVGDocument document = DocumentWith<ElementT>("kernelUnitLength='" + std::string(value) + "'");
+    const ElementT element = ElementP<ElementT>(document);
+    return std::array{element.kernelUnitLengthX(), element.kernelUnitLengthY()};
+  };
+  EXPECT_THAT(lengthOf("2"), ElementsAre(Optional(2.0), Optional(2.0)));
+  EXPECT_THAT(lengthOf(" 2, .5 "), ElementsAre(Optional(2.0), Optional(0.5)));
+  EXPECT_THAT(lengthOf("2\t.5"), ElementsAre(Optional(2.0), Optional(0.5)));
+  EXPECT_THAT(lengthOf("/**/2/**/.5/**/"), ElementsAre(Optional(2.0), Optional(0.5)));
+  for (const std::string_view value : {"", "0", "2 0", "-1 2", "1 x", "1 2 3"}) {
+    SCOPED_TRACE(value);
+    EXPECT_THAT(lengthOf(value), ElementsAre(std::nullopt, std::nullopt));
+  }
+
+  SVGDocument document = DocumentWith<ElementT>("");
+  ElementT element = ElementP<ElementT>(document);
+  EXPECT_THAT(element.kernelUnitLengthX(), Eq(std::nullopt));
+  element.setKernelUnitLength(1.5, 2.5);
+  EXPECT_THAT(element.kernelUnitLengthX(), Optional(1.5));
+  EXPECT_THAT(element.kernelUnitLengthY(), Optional(2.5));
+  EXPECT_THAT(element.getAttribute("kernelUnitLength"), Optional(RcString("1.5 2.5")));
+  element.setKernelUnitLength(1.0, std::numeric_limits<double>::infinity());
+  EXPECT_THAT(element.getAttribute("kernelUnitLength"), Optional(RcString("1.5 2.5")));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, KernelUnitLengthReflectsTheAttribute) {
+  ExpectKernelUnitLengthReflects<SVGFEConvolveMatrixElement>();
+  ExpectKernelUnitLengthReflects<SVGFEDiffuseLightingElement>();
+  ExpectKernelUnitLengthReflects<SVGFESpecularLightingElement>();
+}
+
+/// Checks a lighting constant, for which a negative number is invalid.
+template <typename ElementT>
+void ExpectLightingConstantReflects(std::string_view attribute, double (ElementT::*get)() const,
+                                    void (ElementT::*set)(double)) {
+  SCOPED_TRACE(attribute);
+  SVGDocument document = DocumentWith<ElementT>("");
+  ElementT element = ElementP<ElementT>(document);
+  EXPECT_THAT((element.*get)(), Eq(1.0));
+  (element.*set)(2.5);
+  EXPECT_THAT((element.*get)(), Eq(2.5));
+  EXPECT_THAT(element.getAttribute(xml::XMLQualifiedNameRef(attribute)), Optional(RcString("2.5")));
+  (element.*set)(-1.0);
+  EXPECT_THAT((element.*get)(), Eq(0.0));
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, LightingPrimitivesReflectTheAttributes) {
+  using Diffuse = SVGFEDiffuseLightingElement;
+  using Specular = SVGFESpecularLightingElement;
+  ExpectNumberReflects<Diffuse>("surfaceScale", &Diffuse::surfaceScale, &Diffuse::setSurfaceScale,
+                                1.0);
+  ExpectLightingConstantReflects("diffuseConstant", &Diffuse::diffuseConstant,
+                                 &Diffuse::setDiffuseConstant);
+  ExpectNumberReflects<Specular>("surfaceScale", &Specular::surfaceScale,
+                                 &Specular::setSurfaceScale, 1.0);
+  ExpectLightingConstantReflects("specularConstant", &Specular::specularConstant,
+                                 &Specular::setSpecularConstant);
+  ExpectNumberReflects<Specular>("specularExponent", &Specular::specularExponent,
+                                 &Specular::setSpecularExponent, 1.0);
+}
+
+TEST(SVGFilterPrimitiveWrapperTests, LightSourcesReflectTheAttributes) {
+  using Distant = SVGFEDistantLightElement;
+  using Point = SVGFEPointLightElement;
+  using Spot = SVGFESpotLightElement;
+  ExpectNumberReflects<Distant>("azimuth", &Distant::azimuth, &Distant::setAzimuth, 0.0);
+  ExpectNumberReflects<Distant>("elevation", &Distant::elevation, &Distant::setElevation, 0.0);
+  ExpectNumberReflects<Point>("x", &Point::x, &Point::setX, 0.0);
+  ExpectNumberReflects<Point>("y", &Point::y, &Point::setY, 0.0);
+  ExpectNumberReflects<Point>("z", &Point::z, &Point::setZ, 0.0);
+  ExpectNumberReflects<Spot>("x", &Spot::x, &Spot::setX, 0.0);
+  ExpectNumberReflects<Spot>("y", &Spot::y, &Spot::setY, 0.0);
+  ExpectNumberReflects<Spot>("z", &Spot::z, &Spot::setZ, 0.0);
+  ExpectNumberReflects<Spot>("pointsAtX", &Spot::pointsAtX, &Spot::setPointsAtX, 0.0);
+  ExpectNumberReflects<Spot>("pointsAtY", &Spot::pointsAtY, &Spot::setPointsAtY, 0.0);
+  ExpectNumberReflects<Spot>("pointsAtZ", &Spot::pointsAtZ, &Spot::setPointsAtZ, 0.0);
+  ExpectNumberReflects<Spot>("specularExponent", &Spot::specularExponent,
+                             &Spot::setSpecularExponent, 1.0);
+  ExpectOptionalNumberReflects("limitingConeAngle", &Spot::limitingConeAngle,
+                               &Spot::setLimitingConeAngle);
+}
+
 TEST(SVGFilterPrimitiveWrapperTests, OnlyTransferFunctionsCastToTheirBase) {
   SVGDocument document = DocumentWith<SVGFEComponentTransferElement>("");
   EXPECT_THAT(document.querySelector("#p")->tryCast<SVGComponentTransferFunctionElement>(),

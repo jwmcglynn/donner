@@ -1,12 +1,15 @@
 #include "donner/svg/components/filter/FilterAttributeParser.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <span>
 #include <utility>
 #include <vector>
 
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/NumberParser.h"
+#include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/core/EnumKeywords.h"
 #include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
@@ -58,6 +61,30 @@ struct NumberPair {
   double y = 0.0;  ///< Second number, or the first if there is no valid second number.
 };
 
+/// Converts to an integer, towards zero. Returns \c std::nullopt if \p value is outside the range.
+std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
+  if (!std::isfinite(value) || value < static_cast<double>(minimum) ||
+      value > static_cast<double>(maximum)) {
+    return std::nullopt;
+  }
+  return static_cast<int>(value);
+}
+
+/// Parses the number at the start of \p value, and ignores the rest.
+std::optional<double> ParseNumberPrefix(std::string_view value) {
+  const parser::CssAttributeText attribute(value);
+  const auto number = NumberParser::Parse(StringUtils::TrimCssWhitespace(attribute.text()));
+  return number.hasResult() ? std::optional(number.result().number) : std::nullopt;
+}
+
+/// Parses the integer at the start of \p value, and ignores the rest.
+std::optional<int> ParseIntegerPrefix(std::string_view value) {
+  const std::optional<double> number = ParseNumberPrefix(value);
+  return number ? CheckedInteger(*number, std::numeric_limits<int>::min(),
+                                 std::numeric_limits<int>::max())
+                : std::nullopt;
+}
+
 std::optional<NumberPair> ParseNumberPair(std::string_view value) {
   const parser::CssAttributeText attribute(value);
   value = StringUtils::TrimCssWhitespace(attribute.text());
@@ -72,6 +99,31 @@ std::optional<NumberPair> ParseNumberPair(std::string_view value) {
     pair.y = second.result().number;
   }
   return pair;
+}
+
+/// Parses the `order` of an \ref xml_feConvolveMatrix. An order above the limit sets \ref
+/// FEConvolveMatrixComponent::orderExceedsLimit, so that the filter fails closed.
+void ParseConvolveOrder(FEConvolveMatrixComponent& component, std::string_view value) {
+  const FEConvolveMatrixComponent initial;
+  component.orderX = initial.orderX;
+  component.orderY = initial.orderY;
+  component.orderExceedsLimit = false;
+  const std::optional<NumberPair> order = ParseNumberPair(value);
+  if (!order) {
+    return;
+  }
+
+  const auto exceedsLimit = [](double number) {
+    return std::isfinite(number) && number > static_cast<double>(kMaximumFilterConvolveOrder);
+  };
+  const std::optional<int> orderX = CheckedInteger(order->x, 1, kMaximumFilterConvolveOrder);
+  if (!orderX) {
+    component.orderExceedsLimit = exceedsLimit(order->x);
+    return;
+  }
+  component.orderX = *orderX;
+  component.orderY = CheckedInteger(order->y, 1, kMaximumFilterConvolveOrder).value_or(*orderX);
+  component.orderExceedsLimit = exceedsLimit(order->y);
 }
 
 /// Attribute name and component field of a single number.
@@ -102,6 +154,16 @@ std::optional<double> ParseFilterNumber(std::string_view value) {
     return std::nullopt;
   }
   return number.result().number;
+}
+
+std::optional<Vector2d> ParseKernelUnitLength(std::string_view value) {
+  const NumberList list = ParseNumberList(value);
+  const std::vector<double>& values = list.values;
+  if (!list.valid || values.empty() || values.size() > 2 ||
+      !std::ranges::all_of(values, [](double number) { return number > 0.0; })) {
+    return std::nullopt;
+  }
+  return Vector2d(values.front(), values.back());
 }
 
 bool ParseFilterAttribute(FEGaussianBlurComponent& component, std::string_view name,
@@ -163,6 +225,90 @@ bool ParseFilterAttribute(FEFuncComponent& component, std::string_view name,
       {"offset", &FEFuncComponent::offset},
   };
   return ParseNumberField<FEFuncComponent>(component, initial, kNumbers, name, value);
+}
+
+bool ParseFilterAttribute(FEConvolveMatrixComponent& component, std::string_view name,
+                          std::string_view value) {
+  const FEConvolveMatrixComponent initial;
+  if (name == "order") {
+    ParseConvolveOrder(component, value);
+  } else if (name == "kernelMatrix") {
+    component.kernelMatrix = ParseNumberList(value).values;
+  } else if (name == "divisor") {
+    component.divisor = ParseNumberPrefix(value);
+  } else if (name == "bias") {
+    component.bias = ParseNumberPrefix(value).value_or(initial.bias);
+  } else if (name == "targetX") {
+    component.targetX = ParseIntegerPrefix(value);
+  } else if (name == "targetY") {
+    component.targetY = ParseIntegerPrefix(value);
+  } else if (name == "edgeMode") {
+    component.edgeMode = ParseKeyword(kFilterEdgeModeKeywords, value, initial.edgeMode);
+  } else if (name == "preserveAlpha") {
+    component.preserveAlpha = parser::IsKeyword(value, "true");
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool ParseFilterAttribute(FEDiffuseLightingComponent& component, std::string_view name,
+                          std::string_view value) {
+  static constexpr NumberField<FEDiffuseLightingComponent> kNumbers[] = {
+      {"surfaceScale", &FEDiffuseLightingComponent::surfaceScale},
+      {"diffuseConstant", &FEDiffuseLightingComponent::diffuseConstant},
+  };
+  if (!ParseNumberField<FEDiffuseLightingComponent>(component, FEDiffuseLightingComponent(),
+                                                    kNumbers, name, value)) {
+    return false;
+  }
+  component.diffuseConstant = std::max(0.0, component.diffuseConstant);
+  return true;
+}
+
+bool ParseFilterAttribute(FESpecularLightingComponent& component, std::string_view name,
+                          std::string_view value) {
+  static constexpr NumberField<FESpecularLightingComponent> kNumbers[] = {
+      {"surfaceScale", &FESpecularLightingComponent::surfaceScale},
+      {"specularConstant", &FESpecularLightingComponent::specularConstant},
+      {"specularExponent", &FESpecularLightingComponent::specularExponent},
+  };
+  if (!ParseNumberField<FESpecularLightingComponent>(component, FESpecularLightingComponent(),
+                                                     kNumbers, name, value)) {
+    return false;
+  }
+  component.specularConstant = std::max(0.0, component.specularConstant);
+  return true;
+}
+
+bool ParseFilterAttribute(LightSourceComponent& component, std::string_view name,
+                          std::string_view value) {
+  using Light = LightSourceComponent;
+  static constexpr NumberField<Light> kDistantNumbers[] = {
+      {"azimuth", &Light::azimuth},
+      {"elevation", &Light::elevation},
+  };
+  // A point light has the first three.
+  static constexpr NumberField<Light> kSpotNumbers[] = {
+      {"x", &Light::x},
+      {"y", &Light::y},
+      {"z", &Light::z},
+      {"pointsAtX", &Light::pointsAtX},
+      {"pointsAtY", &Light::pointsAtY},
+      {"pointsAtZ", &Light::pointsAtZ},
+      {"specularExponent", &Light::spotExponent},
+  };
+  if (component.type == Light::Type::Spot && name == "limitingConeAngle") {
+    component.limitingConeAngle = ParseFilterNumber(value);
+    return true;
+  }
+  std::span<const NumberField<Light>> numbers = kSpotNumbers;
+  if (component.type == Light::Type::Distant) {
+    numbers = kDistantNumbers;
+  } else if (component.type == Light::Type::Point) {
+    numbers = numbers.first(3);
+  }
+  return ParseNumberField<Light>(component, Light(component.type), numbers, name, value);
 }
 
 }  // namespace donner::svg::components
