@@ -1,0 +1,71 @@
+name: GCC Consumer
+
+# Keep third-party Bazel module telemetry off, as the telemetry section of .bazelrc explains.
+env:
+  DO_NOT_TRACK: "1"
+  ASPECT_TOOLS_TELEMETRY: "-all"
+  USE_BAZEL_VERSION: "8.x"
+  CC: gcc
+  CXX: g++
+
+# Catch GCC-only build breaks in core libraries before merge (main CI uses Clang).
+# Because this workflow is path-filtered, skipped PRs report no check status, so do not make it a
+# required status check. GitHub's native pull_request paths filter inspects up to 300 changed files;
+# very large PRs fall back to main pushes and nightly BCR Preflight.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - ".github/workflows/gcc_consumer.yml"
+      - "tools/ci/gcc_consumer.sh"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - ".bazelrc"
+      - ".bazelversion"
+      - "build_defs/**"
+      - "third_party/**"
+      - "examples/bazel_consumer/**"
+      - "**/BUILD"
+      - "**/BUILD.bazel"
+      - "**/*.bzl"
+      - "donner/base/**"
+      - "donner/css/**"
+      - "donner/svg/**"
+      - "donner/editor/tests/BitmapCompareCommon.*"
+      - "donner/editor/tests/BitmapGoldenCompare.h"
+      - "donner/editor/tests/BitmapToBitmapCompare.cc"
+      - "tools/svg_suite/ImageCompare.*"
+      - "!donner/**/*_tests.cc"
+      - "!donner/**/*_tests.h"
+      - "!donner/**/*.md"
+  workflow_dispatch:
+
+# A new commit on a pull request cancels the runs, queued or in progress, of its previous head.
+# Only opened, synchronize and reopened events share the per-PR group. Every other run (push,
+# schedule, dispatch, or a call from an edit) has a group of its own and is never cancelled.
+# tools/ci_concurrency_policy_tests.py owns this exact setting.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('ci-{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') }}
+
+permissions:
+  contents: read
+
+jobs:
+  gcc-consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: gcc-consumer-ubuntu-24.04-8.x
+          repository-cache: true
+          cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      - name: Build and test examples/bazel_consumer with GCC
+        run: tools/ci/gcc_consumer.sh

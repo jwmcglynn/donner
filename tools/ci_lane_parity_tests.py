@@ -59,6 +59,8 @@ SELECTED_TARGETS = lane_entry.SELECTION_SYMBOL
 TRIGGER_ALLOWLIST = {
     ("cmake.yml", "pull-request-paths"):
         "Static generator validation runs on main and matching PR inputs; compiled consumers run nightly.",
+    ("gcc_consumer.yml", "pull-request-paths"):
+        "Path-filtered non-required PR check for core, build-graph, and consumer inputs; main pushes run unfiltered to cover PRs over GitHub's 300-file paths limit.",
     ("badges.yaml", "push-only"):
         "Publishes line-count badges for main; it runs no build or test.",
     ("codeql.yml", "push-only"):
