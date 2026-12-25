@@ -455,9 +455,11 @@ bool LengthUsesViewBox(const Lengthd& length) {
 /// \p shadowEntity is the root of an external instance.
 void StoreViewBoxSizeAroundUse(LayoutSystem& layoutSystem, Registry& registry, Entity shadowEntity,
                                EntityHandle useEntity) {
-  if (ExternalUseInstanceRoot(registry) == shadowEntity) {
-    registry.ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse =
-        layoutSystem.getViewBox(useEntity).size();
+  // A `<use>` has no instance if it refers to a `<use>` that is recursive or has no target.
+  // \p shadowEntity is then null, also without a context.
+  auto* context = registry.ctx().find<ExternalUseInstanceContext>();
+  if (context && context->root == shadowEntity) {
+    context->viewBoxSizeAroundUse = layoutSystem.getViewBox(useEntity).size();
   }
 }
 

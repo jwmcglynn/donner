@@ -1671,6 +1671,115 @@ RendererBitmap RenderInlineDocument(std::string_view svgSource) {
   return RenderPublicDocument(document);
 }
 
+/// A document of 32x32 units with \p content, where `SQUARE` stands for a blue square of 8x8 units
+/// and `SIZE` for \p size.
+std::string DocumentWithUses(std::string_view content, std::string_view size = "") {
+  std::string result(content);
+  const auto replaceAll = [&result](std::string_view name, std::string_view value) {
+    for (std::size_t at = result.find(name); at != std::string::npos; at = result.find(name)) {
+      result.replace(at, name.size(), value);
+    }
+  };
+  replaceAll("SQUARE", R"(<rect width="8" height="8" fill="blue"/>)");
+  replaceAll("SIZE", size);
+  return R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)" + result + "</svg>";
+}
+
+constexpr std::string_view kUseSizes[] = {"", R"(width="50%" height="50%")"};
+
+// SVG 2 section 5.6: a `<use>` that refers to an element around it, also through another `<use>`,
+// is in error. In the last two cases the square is in the target, so that a copy too many would be
+// painted beside it. The others only check that the document is drawn.
+TEST(RendererPublicApiTest, RecursiveUsesInMarkupPaintNothing) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"a use of itself", R"(SQUARE<use id="a" href="#a" x="8" SIZE/>)"},
+      {"two uses of each other",
+       R"(SQUARE<use id="a" href="#b" x="8" SIZE/><use id="b" href="#a" y="8" SIZE/>)"},
+      {"a use of a group with a use of it",
+       R"(SQUARE<g id="g"><use href="#b" x="8" SIZE/></g><use id="b" href="#g" y="8" SIZE/>)"},
+      {"a use in its own target", R"(<g id="g">SQUARE<use href="#g" x="8" SIZE/></g>)"},
+      {"a use in its own svg", R"(<svg id="s">SQUARE<use href="#s" x="8" SIZE/></svg>)"},
+  };
+  const RendererBitmap square = RenderInlineDocument(DocumentWithUses("SQUARE"));
+  ASSERT_THAT(test::CountNonTransparentPixels(square), testing::Eq(64u));
+  for (const Case& testCase : kCases) {
+    for (const std::string_view size : kUseSizes) {
+      SCOPED_TRACE(std::string(testCase.description) + " " + std::string(size));
+      editor::tests::CompareBitmapToBitmap(
+          RenderInlineDocument(DocumentWithUses(testCase.content, size)), square,
+          "recursive_uses_in_markup", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// The same after an edit makes the reference of a drawn `<use>` recursive.
+TEST(RendererPublicApiTest, UsesThatAnEditMakesRecursivePaintNothing) {
+  const RendererBitmap square = RenderInlineDocument(DocumentWithUses("SQUARE"));
+  const RendererBitmap threeSquares = RenderInlineDocument(
+      DocumentWithUses(R"(SQUARE<rect x="8" width="8" height="16" fill="blue"/>)"));
+  for (const std::string_view size : kUseSizes) {
+    SCOPED_TRACE(size);
+    SVGDocument document = ParseDocument(DocumentWithUses(
+        R"(<symbol id="s">SQUARE</symbol>SQUARE<g id="g"><use id="a" href="#s" x="8" SIZE/></g>
+           <use id="b" href="#g" y="8" SIZE/>)",
+        size));
+    Renderer renderer;
+    const auto draw = [&] {
+      renderer.draw(document);
+      return NormalizeSnapshot(renderer.takeSnapshot());
+    };
+    editor::tests::CompareBitmapToBitmap(draw(), threeSquares, "uses_before_the_edit",
+                                         editor::tests::PixelmatchIdentityParams());
+    document.querySelector("#a")->setAttribute("href", "#b");
+    editor::tests::CompareBitmapToBitmap(draw(), square, "uses_after_the_edit",
+                                         editor::tests::PixelmatchIdentityParams());
+    document.querySelector("#a")->setAttribute("href", "#s");
+    editor::tests::CompareBitmapToBitmap(draw(), threeSquares, "uses_after_the_second_edit",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A `<use>` that refers to a `<use>` without a target paints nothing.
+TEST(RendererPublicApiTest, UsesWithoutAnInstancePaintNothing) {
+  const RendererBitmap square = RenderInlineDocument(DocumentWithUses("SQUARE"));
+  for (const std::string_view size : kUseSizes) {
+    SCOPED_TRACE(size);
+    editor::tests::CompareBitmapToBitmap(
+        RenderInlineDocument(DocumentWithUses(
+            R"(SQUARE<use href="#b" x="8" SIZE/><use id="b" href="#missing" y="8" SIZE/>)", size)),
+        square, "uses_without_an_instance", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The same after an edit removes the target of the second `<use>`.
+TEST(RendererPublicApiTest, UsesThatLoseTheirInstancePaintNothing) {
+  const RendererBitmap square = RenderInlineDocument(DocumentWithUses("SQUARE"));
+  const RendererBitmap threeSquares = RenderInlineDocument(
+      DocumentWithUses(R"(SQUARE<rect y="8" width="16" height="8" fill="blue"/>)"));
+  for (const std::string_view size : kUseSizes) {
+    SCOPED_TRACE(size);
+    SVGDocument document = ParseDocument(DocumentWithUses(
+        R"(<symbol id="s">SQUARE</symbol>SQUARE<use href="#b" x="8" SIZE/>
+           <use id="b" href="#s" y="8" SIZE/>)",
+        size));
+    Renderer renderer;
+    const auto draw = [&] {
+      renderer.draw(document);
+      return NormalizeSnapshot(renderer.takeSnapshot());
+    };
+    editor::tests::CompareBitmapToBitmap(draw(), threeSquares, "uses_before_the_removal",
+                                         editor::tests::PixelmatchIdentityParams());
+    document.querySelector("#s")->remove();
+    editor::tests::CompareBitmapToBitmap(draw(), square, "uses_after_the_removal",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceFollowsEdits) {
   ExternalUseFixture fixture = MakeExternalUseFixture(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">
