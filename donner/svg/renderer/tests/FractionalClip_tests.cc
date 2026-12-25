@@ -185,7 +185,66 @@ constexpr ClipScene kScenes[] = {
              href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4
              2mNgYPgPRmAKABf2A/3HkIu0AAAAAElFTkSuQmCC"/>)svg",
      R"svg(<rect x="10.25" y="9.25" width="30.5" height="30.5" fill="blue"/>)svg"},
+    {"HalfTransparentMaskInsideNestedSvg",
+     R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             <svg x="10.5" y="8" width="20" height="20">
+             <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+             </svg>)svg",
+     R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue" opacity="0.5"/>)svg"},
+    {"HalfTransparentMaskInsideClipPath",
+     R"svg(<defs><clipPath id="c"><rect x="10.5" y="8" width="20" height="20"/></clipPath>
+             <mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+             <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+             </defs><g clip-path="url(#c)"><g mask="url(#m)">
+             <rect x="-20" y="-20" width="90" height="90" fill="blue"/></g></g>)svg",
+     R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue" opacity="0.5"/>)svg"},
 };
+
+TEST(FractionalClipTinySkia, HalfTransparentMaskAndSharedClipEdgeMatchReference) {
+  constexpr ClipScene kTinySkiaMaskScenes[] = {
+      {"HalfTransparentMaskInsideNestedSvg",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+               <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+               <svg x="10.5" y="8" width="20" height="20">
+               <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+               </svg>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue" opacity="0.5"/>)svg"},
+      {"HalfTransparentMaskInsideClipPath",
+       R"svg(<defs><clipPath id="c"><rect x="10.5" y="8" width="20" height="20"/></clipPath>
+               <mask id="m" maskUnits="userSpaceOnUse" x="-20" y="-20" width="90" height="90">
+               <rect x="-20" y="-20" width="90" height="90" fill="white" opacity="0.5"/></mask>
+               </defs><g clip-path="url(#c)"><g mask="url(#m)">
+               <rect x="-20" y="-20" width="90" height="90" fill="blue"/></g></g>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue" opacity="0.5"/>)svg"},
+      {"OpaqueMaskSharedEdgeWithClip",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="20" height="20">
+               <rect x="-20" y="-20" width="90" height="90" fill="white"/></mask>
+               <svg x="10.5" y="8" width="20" height="20">
+               <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+               </svg>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue"/>)svg"},
+      {"OpaqueMaskArtworkSharedEdgeWithMaskRegion",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="10.5" y="8" width="20" height="20">
+               <rect x="10.5" y="8" width="20" height="20" fill="white"/></mask>
+               <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue"/>)svg"},
+      {"OpaqueMaskArtworkSharedEdgeWithMaskRegionInsideOuterSvg",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="10.5" y="8" width="20" height="20">
+               <rect x="10.5" y="8" width="20" height="20" fill="white"/></mask>
+               <svg x="0" y="0" width="64" height="64">
+               <g mask="url(#m)"><rect x="-20" y="-20" width="90" height="90" fill="blue"/></g>
+               </svg>)svg",
+       R"svg(<rect x="10.5" y="8" width="20" height="20" fill="blue"/>)svg"},
+  };
+
+  for (const ClipScene& scene : kTinySkiaMaskScenes) {
+    editor::tests::CompareBitmapToBitmap(Render(scene.clipped, RendererBackend::TinySkia),
+                                         Render(scene.reference, RendererBackend::TinySkia),
+                                         std::string("tinyskia_mask_") + std::string(scene.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
 
 // TinySkia draws the shape, since Geode does not cover the corner pixels of a shape by their area.
 TEST_P(FractionalClip, GeodeMatchesTheSameShapeWithoutAClip) {

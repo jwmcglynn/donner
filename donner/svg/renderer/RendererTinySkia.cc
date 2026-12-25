@@ -1522,6 +1522,37 @@ void intersectMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
   }
 }
 
+const tiny_skia::Mask* mergeMaskBoundsWithOuterClip(tiny_skia::Mask& maskAlpha,
+                                                    tiny_skia::Mask& boundsMask,
+                                                    const tiny_skia::Mask* outerClip) {
+  if (outerClip == nullptr) {
+    // No outer clip: intersect mask artwork and mask region with min so a shared edge
+    // between mask artwork and maskBounds counts once.
+    intersectMaskInPlace(maskAlpha, boundsMask);
+    return nullptr;
+  }
+  if (boundsMask.size() != maskAlpha.size() || boundsMask.size() != outerClip->size()) {
+    intersectMaskInPlace(maskAlpha, boundsMask);
+    return outerClip;
+  }
+  auto maskData = maskAlpha.data();
+  auto boundsData = boundsMask.data();
+  const auto clipData = outerClip->data();
+  for (std::size_t i = 0; i < boundsData.size(); ++i) {
+    if (clipData[i] == 255u) {
+      // Strictly inside the outer clip: intersect mask artwork and mask region with min
+      // so a shared artwork/region edge counts once.
+      maskData[i] = std::min(maskData[i], boundsData[i]);
+      boundsData[i] = 255u;
+    } else {
+      // On or outside an outer clip edge: combine the two geometric clips with min so a
+      // shared clip edge counts once, then multiply by maskAlpha below.
+      boundsData[i] = std::min(boundsData[i], clipData[i]);
+    }
+  }
+  return &boundsMask;
+}
+
 void unionMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
   if (dst.size() != src.size()) {
     return;
@@ -2947,16 +2978,6 @@ void RendererTinySkia::transitionMaskToContent() {
   }
   frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
 
-  if (frame.maskAlpha.has_value() && frame.maskBounds.has_value()) {
-    std::optional<tiny_skia::Mask> boundsMask =
-        createMaskForSize(frame.pixmap.width(), frame.pixmap.height());
-    if (boundsMask.has_value()) {
-      drawRectIntoMask(*boundsMask, *frame.maskBounds, frame.maskBoundsTransform, antialias_,
-                       *polygonBudget_);
-      intersectMaskInPlace(*frame.maskAlpha, *boundsMask);
-    }
-  }
-
   frame.kind = SurfaceKind::MaskContent;
   const int width = static_cast<int>(frame.pixmap.width());
   const int height = static_cast<int>(frame.pixmap.height());
@@ -2969,15 +2990,28 @@ void RendererTinySkia::restoreMaskClipAndApplyCoverage(SurfaceFrame& frame) {
   clipRestoreStack_ = std::move(frame.savedClipRestoreStack);
   clipEpoch_ = frame.savedClipEpoch;
   clipEpochStack_ = std::move(frame.savedClipEpochStack);
-  if (frame.maskAlpha.has_value() && currentClipMask_.has_value()) {
-    intersectMaskInPlace(*frame.maskAlpha, currentClipMask_->coverage);
+
+  std::optional<tiny_skia::Mask> combinedClip;
+  const tiny_skia::Mask* clipCoverage = currentClipCoverage();
+  if (frame.maskAlpha.has_value() && frame.maskBounds.has_value()) {
+    combinedClip = createMaskForSize(frame.pixmap.width(), frame.pixmap.height());
+    if (combinedClip.has_value()) {
+      drawRectIntoMask(*combinedClip, *frame.maskBounds, frame.maskBoundsTransform, antialias_,
+                       *polygonBudget_);
+      clipCoverage = mergeMaskBoundsWithOuterClip(*frame.maskAlpha, *combinedClip, clipCoverage);
+    }
   }
-  const tiny_skia::Mask* coverage = frame.maskAlpha ? &*frame.maskAlpha : currentClipCoverage();
-  if (!coverage) {
+  if (!frame.maskAlpha.has_value() && clipCoverage == nullptr) {
     return;
   }
   auto pixmapView = frame.pixmap.mutableView();
-  tiny_skia::Painter::applyMask(pixmapView, *coverage);
+  // Apply mask alpha and geometric clip separately so mask alpha multiplies clip coverage.
+  if (frame.maskAlpha.has_value()) {
+    tiny_skia::Painter::applyMask(pixmapView, *frame.maskAlpha);
+  }
+  if (clipCoverage != nullptr) {
+    tiny_skia::Painter::applyMask(pixmapView, *clipCoverage);
+  }
 }
 
 void RendererTinySkia::popMask() {
