@@ -25,12 +25,14 @@ void SVGComponentTransferFunctionElement::setFunctionType(TransferFunctionType v
                                              KeywordFromEnum(kTransferFunctionTypeKeywords, value));
 }
 
-std::vector<double> SVGComponentTransferFunctionElement::tableValues() const {
-  return AuthoredFunction(*this, "tableValues").tableValues;
+Expected<std::vector<double>, DomError> SVGComponentTransferFunctionElement::tableValues() const {
+  return details::GetFilterNumberList(*this, "tableValues", &FEFuncComponent::tableValues,
+                                      FEFuncComponent(FEFuncComponent::Channel::R));
 }
 
-void SVGComponentTransferFunctionElement::setTableValues(const std::vector<double>& values) {
-  details::SetFilterNumberList<FEFuncComponent>(*this, "tableValues", values);
+Expected<void, DomError> SVGComponentTransferFunctionElement::setTableValues(
+    const std::vector<double>& values) {
+  return details::SetFilterNumberList<FEFuncComponent>(*this, "tableValues", values);
 }
 
 double SVGComponentTransferFunctionElement::slope() const {

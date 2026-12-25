@@ -3,6 +3,8 @@
 
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/svg/SVGFilterInputAttributes.h"
 #include "donner/svg/core/ColorMatrixType.h"
 
@@ -102,19 +104,28 @@ public:
    *
    * A missing attribute behaves as the identity matrix for \ref ColorMatrixType::Matrix, 1 for \ref
    * ColorMatrixType::Saturate and 0 for \ref ColorMatrixType::HueRotate.
+   *
+   * A value that alone exceeds the document's limit for parsed values, \ref
+   * parser::SVGParser::Options::maximumParsedPayloadSize, is not parsed. By default that is about 1
+   * MiB of text. \ref getAttribute still returns the text.
+   *
+   * @return The numbers. `OperationError` if the value exceeds the document's limit, never a
+   *   shortened list.
    */
-  std::vector<double> values() const;
+  [[nodiscard]] Expected<std::vector<double>, DomError> values() const;
 
   /**
    * Set the parameters of the matrix operation. This writes the `values` attribute, and does not
-   * edit the document's source text. A list with a NaN or infinite value is ignored, since an
-   * attribute cannot represent it.
+   * edit the document's source text.
    *
    * @param values 20 numbers in row order for \ref ColorMatrixType::Matrix, one number for \ref
    * ColorMatrixType::Saturate and \ref ColorMatrixType::HueRotate, and none for \ref
    * ColorMatrixType::LuminanceToAlpha.
+   * @return `TypeError` if a number is NaN or infinite, since an attribute cannot represent it, or
+   *   `OperationError` if the written value exceeds the document's limit, see \ref values. The
+   *   attribute is then unchanged.
    */
-  void setValues(const std::vector<double>& values);
+  Expected<void, DomError> setValues(const std::vector<double>& values);
 };
 
 }  // namespace donner::svg

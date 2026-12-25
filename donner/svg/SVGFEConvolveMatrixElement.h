@@ -4,6 +4,8 @@
 #include <optional>
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/svg/SVGFilterInputAttributes.h"
 #include "donner/svg/core/FilterEdgeMode.h"
 
@@ -285,17 +287,26 @@ public:
    * before the first item that is not a number, and is empty if the attribute is missing.
    *
    * A valid kernel has \ref orderX times \ref orderY numbers.
+   *
+   * A value that alone exceeds the document's limit for parsed values, \ref
+   * parser::SVGParser::Options::maximumParsedPayloadSize, is not parsed. By default that is about 1
+   * MiB of text. \ref getAttribute still returns the text.
+   *
+   * @return The numbers. `OperationError` if the value exceeds the document's limit, never a
+   *   shortened list.
    */
-  std::vector<double> kernelMatrix() const;
+  [[nodiscard]] Expected<std::vector<double>, DomError> kernelMatrix() const;
 
   /**
    * Set the kernel. This writes the `kernelMatrix` attribute, and does not edit the document's
-   * source text. A list with a NaN or infinite value is ignored, since an attribute cannot
-   * represent it.
+   * source text.
    *
    * @param value \ref orderX times \ref orderY numbers, in row order.
+   * @return `TypeError` if a number is NaN or infinite, since an attribute cannot represent it, or
+   *   `OperationError` if the written value exceeds the document's limit, see \ref kernelMatrix.
+   *   The attribute is then unchanged.
    */
-  void setKernelMatrix(const std::vector<double>& value);
+  Expected<void, DomError> setKernelMatrix(const std::vector<double>& value);
 
   /**
    * Get the number that divides the result of the kernel, the authored value of the `divisor`

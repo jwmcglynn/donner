@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGComponentTransferFunctionElement.h"
 #include "donner/svg/SVGDocument.h"
@@ -1033,7 +1034,7 @@ TEST(FilterTypedAccessorAnimation, ListAccessorsUseAuthoredValues) {
 
   SVGFEColorMatrixElement matrix = document.querySelector("#p")->cast<SVGFEColorMatrixElement>();
   EXPECT_THAT(matrix.matrixType(), testing::Eq(ColorMatrixType::Saturate));
-  EXPECT_THAT(matrix.values(), testing::ElementsAre(1.0));
+  EXPECT_THAT(matrix.values(), HoldsValue(testing::ElementsAre(1.0)));
 
   matrix.setValues({0.25});
   ExpectRendersLike(document, animated, "typed-list-setter-during-animation");

@@ -24,6 +24,9 @@
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGFEColorMatrixElement.h"
+#include "donner/svg/SVGFEConvolveMatrixElement.h"
+#include "donner/svg/SVGFEFuncRElement.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGPathElement.h"
@@ -116,6 +119,26 @@ struct ThrowingCall {
   std::optional<DomError> (*call)(Fixture& fixture);
 };
 
+/// An element of type \p ElementT outside the tree.
+template <typename ElementT>
+ElementT DetachedElement(Fixture& fixture) {
+  SVGElement element = SVGElement::CreateElement(fixture.document, ElementT::Tag).value();
+  return element.cast<ElementT>();
+}
+
+/// Same, with a list \p attribute that exceeds the document's default limit.
+template <typename ElementT>
+ElementT OversizedListElement(Fixture& fixture, std::string_view attribute) {
+  ElementT element = DetachedElement<ElementT>(fixture);
+  element.setAttribute(xml::XMLQualifiedNameRef(attribute), std::string(1024 * 1024, '1'));
+  return element;
+}
+
+/// A list whose text exceeds the default limit.
+std::vector<double> OversizedNumbers() {
+  return std::vector<double>(512 * 1024 + 1, 1.0);
+}
+
 std::ostream& operator<<(std::ostream& os, const ThrowingCall& call) {
   return os << call.header << " " << call.method << " " << call.type;
 }
@@ -179,6 +202,44 @@ const ThrowingCall kThrowingCalls[] = {
          return ErrorOf(mutation.setAttribute(group, "a b", "v"));
        });
      }},
+    {"SVGFEColorMatrixElement.h", "values", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(OversizedListElement<SVGFEColorMatrixElement>(f, "values").values());
+     }},
+    {"SVGFEColorMatrixElement.h", "setValues", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(DetachedElement<SVGFEColorMatrixElement>(f).setValues(OversizedNumbers()));
+     }},
+    {"SVGFEColorMatrixElement.h", "setValues", DomErrorType::TypeError,
+     [](Fixture& f) {
+       return ErrorOf(DetachedElement<SVGFEColorMatrixElement>(f).setValues({1.0, kNaN}));
+     }},
+    {"SVGFEConvolveMatrixElement.h", "kernelMatrix", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(
+           OversizedListElement<SVGFEConvolveMatrixElement>(f, "kernelMatrix").kernelMatrix());
+     }},
+    {"SVGFEConvolveMatrixElement.h", "setKernelMatrix", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(
+           DetachedElement<SVGFEConvolveMatrixElement>(f).setKernelMatrix(OversizedNumbers()));
+     }},
+    {"SVGFEConvolveMatrixElement.h", "setKernelMatrix", DomErrorType::TypeError,
+     [](Fixture& f) {
+       return ErrorOf(DetachedElement<SVGFEConvolveMatrixElement>(f).setKernelMatrix({1.0, kNaN}));
+     }},
+    {"SVGComponentTransferFunctionElement.h", "tableValues", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(OversizedListElement<SVGFEFuncRElement>(f, "tableValues").tableValues());
+     }},
+    {"SVGComponentTransferFunctionElement.h", "setTableValues", DomErrorType::OperationError,
+     [](Fixture& f) {
+       return ErrorOf(DetachedElement<SVGFEFuncRElement>(f).setTableValues(OversizedNumbers()));
+     }},
+    {"SVGComponentTransferFunctionElement.h", "setTableValues", DomErrorType::TypeError,
+     [](Fixture& f) {
+       return ErrorOf(DetachedElement<SVGFEFuncRElement>(f).setTableValues({1.0, kNaN}));
+     }},
 };
 
 class DomErrorsTest : public testing::TestWithParam<std::tuple<DocumentKind, ThrowingCall>> {};
@@ -213,8 +274,9 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   const std::regex declaration(R"(DomError\s*>\s+(\w+)\s*\()");
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
-    if (entry.path().extension() != ".h" || name == "SVGQuerySelector.h") {
-      continue;  // SVGQuerySelector.h is internal.
+    const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h";
+    if (entry.path().extension() != ".h" || internal) {
+      continue;
     }
     std::ifstream file(entry.path());
     const std::string text((std::istreambuf_iterator<char>(file)),

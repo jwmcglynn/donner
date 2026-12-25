@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <span>
 #include <utility>
@@ -37,23 +38,26 @@ struct NumberList {
   bool valid = true;           ///< False if the list has an invalid item.
 };
 
-NumberList ParseNumberList(std::string_view value) {
+/// Parses a list of numbers up to its first invalid item, and at most \p maximumCount numbers.
+NumberList ParseNumberList(std::string_view value,
+                           std::size_t maximumCount = std::numeric_limits<std::size_t>::max()) {
   const parser::CssAttributeText attribute(value);
   value = attribute.text();
   NumberList list;
-  while (true) {
+  while (list.values.size() < maximumCount) {
     value.remove_prefix(std::min(value.find_first_not_of(kSeparators), value.size()));
     if (value.empty()) {
-      return list;
+      break;
     }
     const auto number = NumberParser::Parse(value);
     if (number.hasError()) {
       list.valid = false;
-      return list;
+      break;
     }
     list.values.push_back(number.result().number);
     value.remove_prefix(number.result().consumedChars);
   }
+  return list;
 }
 
 /// Value of a `<number-optional-number>` attribute.
@@ -161,7 +165,8 @@ std::optional<double> ParseFilterNumber(std::string_view value) {
 }
 
 std::optional<Vector2d> ParseKernelUnitLength(std::string_view value) {
-  const NumberList list = ParseNumberList(value);
+  // A third number already makes the value invalid, so a long list is not stored.
+  const NumberList list = ParseNumberList(value, /*maximumCount=*/3);
   const std::vector<double>& values = list.values;
   if (!list.valid || values.empty() || values.size() > 2 ||
       !std::ranges::all_of(values, [](double number) { return number > 0.0; })) {
