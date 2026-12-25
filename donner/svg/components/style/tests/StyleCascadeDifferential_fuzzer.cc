@@ -15,10 +15,10 @@
 ///
 /// The vocabulary covers how the index reads keys: mixed-case and namespaced tags, unknown and
 /// foreign elements, class lists with repeated tokens and every whitespace separator, and
-/// attribute names that differ only in case. Every document also holds a raw XML element, a
-/// comment, a processing instruction and text, none of which has an SVG element type. The harness
-/// instantiates local `<use>` targets and compares both cached paths after stylesheet rewrites,
-/// type changes and element replacement.
+/// attribute names that differ only in case. Every document also holds an element inserted through
+/// the XML API, a comment, a processing instruction and text. The harness instantiates local
+/// `<use>` targets and compares both cached paths after stylesheet rewrites, type changes and
+/// element replacement.
 
 #include <algorithm>
 #include <array>
@@ -235,9 +235,9 @@ void PopulateUses(SVGDocument& document, ParseWarningSink& warnings) {
   }
 }
 
-/// Wrap an element of \p document in a raw XML element, beside nodes that are not elements. The
-/// parser drops such nodes and types every element, but edits through the XML DOM can add them.
-void AddNodesWithoutElementType(SVGDocument& document) {
+/// Wrap an element of \p document in an element inserted through the XML DOM, beside nodes that are
+/// not elements. The parser drops such nodes, but edits through the XML DOM can add them.
+void AddNodesThroughXmlDom(SVGDocument& document) {
   const std::optional<SVGElement> element = document.querySelector("#fuzz-wrapped");
   Require(element.has_value());
   xml::XMLDocument xmlDocument = document.xmlDocument();
@@ -265,7 +265,7 @@ std::optional<SVGDocument> Parse(const std::string& svg) {
     std::replace(className.begin(), className.end(), '|', '\f');
     component.className = RcString(className);
   }
-  AddNodesWithoutElementType(document);
+  AddNodesThroughXmlDom(document);
   return document;
 }
 

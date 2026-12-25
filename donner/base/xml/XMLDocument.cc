@@ -2255,7 +2255,7 @@ void ReplaceChildrenFromParsedNode(XMLDocument& document, XMLNode& target,
       nodeToAppend = CloneParsedNodeInto(document, *child, sourceOffsetBase);
     }
 
-    target.appendChild(*nodeToAppend);
+    target.appendChildWithoutReport(*nodeToAppend);
     if (mutations != nullptr && !reusedExistingChild) {
       mutations->push_back(XMLMutation{
           .kind = XMLMutation::Kind::NodeInserted,
@@ -2868,7 +2868,7 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
     }
     std::optional<XMLNode> parsedChild = parsedNode.firstChild();
     for (XMLNode& child : children) {
-      renamed.appendChild(child);
+      renamed.appendChildWithoutReport(child);
       (void)SyncSourceLocationsFromParsedByPosition(child, *parsedChild, nodeSpan->start);
       parsedChild = parsedChild->nextSibling();
     }
@@ -2876,14 +2876,14 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
     // Children differ in shape, for example when the reparse keeps a comment the initial parse
     // dropped: reconcile them by id, so children with matching ids keep their nodes.
     while (std::optional<XMLNode> child = oldNode.firstChild()) {
-      renamed.appendChild(*child);
+      renamed.appendChildWithoutReport(*child);
     }
     ReplaceChildrenFromParsedNode(document, renamed, parsedNode, nodeSpan->start);
   }
   SyncValueFromParsed(renamed, parsedNode);
   SetSourceOffsetsFromParsed(renamed, parsedNode, nodeSpan->start);
 
-  parent.replaceChild(renamed, oldNode);
+  parent.replaceChildWithoutReport(renamed, oldNode);
   ClearSourceLocationsRecursive(oldNode);
   result.mutations.push_back(XMLMutation{
       .kind = XMLMutation::Kind::NodeInserted,
@@ -4195,7 +4195,7 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     } else {
       SyncNodeFromParsed(*this, node, parsedNode, appliedInsertionPlan.insertedNodeOffset);
     }
-    parent.insertBefore(node, referenceNode);
+    parent.insertBeforeWithoutReport(node, referenceNode);
     result.mutations.push_back(XMLMutation{
         .kind = XMLMutation::Kind::NodeRemoved,
         .node = node,
@@ -4256,7 +4256,7 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
   } else {
     SyncNodeFromParsed(*this, node, parsedNode, insertionPlan->insertedNodeOffset);
   }
-  parent.insertBefore(node, referenceNode);
+  parent.insertBeforeWithoutReport(node, referenceNode);
   result.mutations.push_back(XMLMutation{
       .kind = XMLMutation::Kind::NodeInserted,
       .node = node,

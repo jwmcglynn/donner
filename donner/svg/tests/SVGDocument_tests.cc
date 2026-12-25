@@ -1008,7 +1008,7 @@ TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
 }
 
 /// A document with a group that \p user refers to. The group has a `<wrapper>` element with
-/// \p contents, either parsed or created through the XML node API without an SVG element type.
+/// \p contents, either parsed or created through the XML node API.
 SVGDocument WrapperInReferencedContent(std::string_view user, std::string_view contents, bool raw) {
   const std::string inner(contents);
   SVGDocument document =
@@ -1034,8 +1034,8 @@ SVGDocument WrapperInReferencedContent(std::string_view user, std::string_view c
   return document;
 }
 
-// An element without an SVG element type has no transform. Like a parsed unknown element, it and
-// its contents are not drawn, and the rest of the referenced content is.
+// An unknown element has no transform, also if it was inserted through the XML node API. It and its
+// contents are not drawn, and the rest of the referenced content is.
 TEST(SVGDocument, ReferencedContentWithRawXmlElement) {
   struct User {
     std::string_view markup;

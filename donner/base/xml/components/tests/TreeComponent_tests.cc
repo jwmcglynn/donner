@@ -215,6 +215,29 @@ TEST_F(TreeComponentTests, ReplaceChildReplaceSelf) {
   EXPECT_THAT(children(root), ElementsAre(child1, child2, child3));
 }
 
+TEST_F(TreeComponentTests, ReplaceChildWithSibling) {
+  auto root = createEntity();
+  auto child1 = createEntity();
+  auto child2 = createEntity();
+  auto child3 = createEntity();
+  auto child4 = createEntity();
+  for (Entity child : {child1, child2, child3, child4}) {
+    tree(root).appendChild(registry_, child);
+  }
+
+  // The next sibling.
+  tree(root).replaceChild(registry_, child2, child1);
+  EXPECT_THAT(children(root), ElementsAre(child2, child3, child4));
+
+  // The previous sibling.
+  tree(root).replaceChild(registry_, child2, child3);
+  EXPECT_THAT(children(root), ElementsAre(child2, child4));
+
+  // The next sibling, which is the last child.
+  tree(root).replaceChild(registry_, child4, child2);
+  EXPECT_THAT(children(root), ElementsAre(child4));
+}
+
 TEST_F(TreeComponentTests, RemoveChild) {
   auto root = createEntity();
   auto child1 = createEntity();

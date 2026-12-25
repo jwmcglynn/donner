@@ -851,7 +851,7 @@ struct ShadowedElementAdapter {
   }
 
   bool isKnownType() const {
-    // Raw XML elements are matched too, but have no SVG element type.
+    // XML elements without an SVG element type are matched too.
     const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
     return type != nullptr && type->type() != svg::ElementType::Unknown;
   }

@@ -317,7 +317,45 @@ public:
     }
   }
 
+  /// Insert new elements, or move an element, directly through the XML DOM.
+  void stepThroughXml() {
+    std::optional<SVGElement> parent = pickElement();
+    if (!parent || choices_.oneIn(4)) {
+      parent = document_.svgElement();
+    }
+    std::optional<xml::XMLNode> parentNode = xml::XMLNode::TryCast(parent->entityHandle());
+    if (!parentNode) {
+      return;
+    }
+
+    const std::optional<xml::XMLNode> inserted = pickXmlElementFor(*parent);
+    if (!inserted) {
+      return;
+    }
+
+    const std::optional<xml::XMLNode> reference = parentNode->firstChild();
+    if (!reference || *reference == *inserted || choices_.oneIn(3)) {
+      parentNode->appendChild(*inserted);
+    } else if (choices_.oneIn(2)) {
+      parentNode->insertBefore(*inserted, reference);
+    } else {
+      parentNode->replaceChild(*inserted, *reference);
+    }
+  }
+
 private:
+  /// A new XML element with a child, or an element of the document that can move into \p parent.
+  std::optional<xml::XMLNode> pickXmlElementFor(const SVGElement& parent) {
+    if (choices_.oneIn(4)) {
+      const std::optional<SVGElement> moved = pickElement();
+      return moved && !IsInside(parent, *moved) ? xml::XMLNode::TryCast(moved->entityHandle())
+                                                : std::nullopt;
+    }
+    xml::XMLNode created = createXmlElement();
+    created.appendChild(createXmlElement());
+    return created;
+  }
+
   /// An element of the document other than the root, or the kept element.
   std::optional<SVGElement> pickElement() {
     if (kept_ && choices_.oneIn(4)) {
@@ -386,6 +424,19 @@ private:
 
   void removeAttribute(std::optional<SVGElement>& element) {
     element->removeAttribute(choices_.pick(kPlainAttributes).name);
+  }
+
+  xml::XMLNode createXmlElement() {
+    xml::XMLDocument document = document_.xmlDocument();
+    const ElementTemplate& element = choices_.pick(kElements);
+    xml::XMLNode node =
+        xml::XMLNode::CreateElementNode(document, xml::XMLQualifiedNameRef(element.tag));
+    const PlainAttribute& attribute = choices_.pick(kPlainAttributes);
+    node.setAttribute(xml::XMLQualifiedNameRef(attribute.name), attribute.value);
+    if (!element.text.empty()) {
+      node.appendChild(xml::XMLNode::CreateDataNode(document, element.text));
+    }
+    return node;
   }
 
   void replaceRules(std::optional<SVGElement>& /*element*/) {
@@ -466,6 +517,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 
   EditSequence sequence(std::move(document), choices);
   for (std::size_t steps = 4 + choices.below(12); steps > 0; --steps) {
+    sequence.step();
+  }
+  // Last, so that inputs from before these steps were added still do the same as before.
+  for (std::size_t steps = choices.below(6); steps > 0; --steps) {
+    sequence.stepThroughXml();
     sequence.step();
   }
   return 0;

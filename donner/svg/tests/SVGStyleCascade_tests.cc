@@ -196,7 +196,7 @@ xml::XMLNode XmlNodeOf(const SVGElement& element) {
   return xml::XMLNode::TryCast(element.unsafeEntityHandle()).value();
 }
 
-/// Creates an element through the raw XML API, so it has no SVG element type.
+/// Creates an element through the raw XML API.
 xml::XMLNode CreateRawElement(SVGDocument& document, std::string_view tagName) {
   xml::XMLDocument xmlDocument = document.xmlDocument();
   return xml::XMLNode::CreateElementNode(xmlDocument, tagName);
