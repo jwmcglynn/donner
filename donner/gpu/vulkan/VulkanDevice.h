@@ -560,6 +560,15 @@ public:
   /// @param hook Called on the waiting thread.
   void setFenceWaitStepHookForTest(std::function<void()> hook);
 
+  /// Replaces the steady clock that queue progress is stamped with and stalls are judged by, for
+  /// every device over this root, so a test decides how much time a wait sees pass. Call before any
+  /// device over the root submits work. A wait looks at the clock again within 10 ms of real time.
+  /// \ref waitForSerial and the waits for a texture source keep using the steady clock, so do not
+  /// use \ref waitForTextureSource or \ref waitForTextureSourceUnlessStalled on such a device.
+  /// @param clock Returns the current time. Called on any thread that uses the root.
+  /// @return InvalidState when the device tracks no queue progress.
+  Status setProgressClockForTest(std::function<std::chrono::steady_clock::time_point()> clock);
+
   /// Holds every command buffer submitted from now on, each waiting for its own turn in
   /// submission order until \ref releasePausedCommandBuffersForTest lets it run, so a test can let
   /// one submission's command buffers run a few at a time. Each held command buffer goes to the

@@ -14,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <thread>
 #include <utility>
 
 #include "donner/gpu/CommandEncoder.h"
@@ -46,12 +47,6 @@ constexpr std::chrono::hours kPastTheBudget{1};
 /// Most looks a wait for one held command buffer takes: one when it starts, one when the command
 /// buffer completes and one when its serial is published, plus one spurious wakeup.
 constexpr uint64_t kMaxLooks = 4;
-
-/// Lets held work complete through \p release on a thread of its own once \ref kHeldFor has
-/// passed; \ref PacedSteps::lastStepStart is when. @param release What lets the work complete.
-PacedSteps ReleaseAfterHold(std::function<void()> release) {
-  return PacedSteps(1, kHeldFor, [release = std::move(release)](int) { release(); });
-}
 
 class MetalSerialWaitTest : public testing::Test {
 protected:
@@ -111,15 +106,19 @@ TEST_F(MetalSerialWaitTest, AWaitForHeldWorkLooksOnlyWhenCompletionStateChanges)
   const uint64_t serial = submitEmptyWork();
 
   const uint64_t looksBefore = device_->serialWaitLooksForTest();
-  PacedSteps releaser =
-      ReleaseAfterHold([this] { device_->releasePausedCommandBuffersForTest(1); });
+  std::chrono::steady_clock::time_point releasedAt;
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(kHeldFor);
+    releasedAt = std::chrono::steady_clock::now();
+    device_->releasePausedCommandBuffersForTest(1);
+  });
   const bool completed = device_->waitForSerial(serial, /*timeoutSeconds=*/5.0);
   const auto returnedAt = std::chrono::steady_clock::now();
   releaser.join();
   const uint64_t looks = device_->serialWaitLooksForTest() - looksBefore;
 
   EXPECT_THAT(completed, IsTrue());
-  EXPECT_THAT(MillisecondsBetween(releaser.lastStepStart(), returnedAt), Ge(0))
+  EXPECT_THAT(MillisecondsBetween(releasedAt, returnedAt), Ge(0))
       << "the wait returned before its work was released";
   EXPECT_THAT(looks, Le(kMaxLooks)) << "the wait looked at the completion state " << looks
                                     << " times while its work was held for " << kHeldFor.count()

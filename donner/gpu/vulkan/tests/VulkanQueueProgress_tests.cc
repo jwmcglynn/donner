@@ -13,27 +13,26 @@
 #include <memory>
 #include <optional>
 #include <string_view>
-#include <thread>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/gpu/vulkan/VulkanDevice.h"
+#include "donner/gpu/vulkan/tests/VulkanWaitTestUtils.h"
 
 namespace donner::gpu::vulkan {
 namespace {
 
 using testing::_;
 using testing::Eq;
-using testing::Ge;
-using testing::Gt;
 using testing::Lt;
 using testing::Optional;
 
-/// The stall bound the waits take, and how often the held work finishes a command buffer. A
-/// release three times slower than intended still keeps the queue progressing within the bound.
+/// The stall bound the waits take, and how often the held work finishes a command buffer, both on
+/// the clock the case moves.
 constexpr std::chrono::milliseconds kStallBound{500};
 constexpr std::chrono::milliseconds kReleaseInterval{100};
 /// Command buffers in the sibling's held submission.
@@ -50,7 +49,8 @@ uint64_t SubmitEmptyCommandBuffers(VulkanDevice& device, uint64_t count) {
   return GetResultOrFail(device.submit(commandBuffers));
 }
 
-/// Two runtime devices over one root whose queue a test can hold one command buffer at a time.
+/// Two runtime devices over one root whose queue a test can hold one command buffer at a time, and
+/// whose progress is timed by a clock the test moves.
 class VulkanQueueProgressTest : public testing::Test {
 protected:
   void SetUp() override {
@@ -71,6 +71,7 @@ protected:
       }
       GTEST_SKIP() << "No Vulkan 1.1 device available";
     }
+    ASSERT_THAT(device_->setProgressClockForTest([this] { return clock_.now(); }), IsOk());
   }
 
   void TearDown() override {
@@ -79,14 +80,23 @@ protected:
     }
   }
 
-  /// Lets the sibling's held command buffers run one at a time, \ref kReleaseInterval apart, from
-  /// a thread of their own: \p releases of them. @param releases How many to let run.
-  PacedSteps releaseSibling(int releases) {
-    return PacedSteps(releases, kReleaseInterval, [this](int released) {
-      sibling_->releasePausedCommandBuffersForTest(static_cast<uint64_t>(released));
-    });
+  /// Waits for \p serial on \ref device_ while the sibling's held command buffers follow
+  /// \p backlog. @param serial Serial to wait for. @param backlog Steps the held work takes.
+  SerialWaitResult waitBeside(uint64_t serial, SteppedBacklog& backlog) {
+    return RunWaitBesideBacklog<SerialWaitResult>(
+        *device_, backlog, [this] { sibling_->resumeSubmissionsForTest(); },
+        [&] { return device_->waitForSerialUnlessStalled(serial, kStallBound); });
   }
 
+  /// The sibling's held command buffers, finishing as \p script says.
+  /// @param script What the backlog does.
+  SteppedBacklog siblingBacklog(const SteppedBacklog::Script& script) {
+    return SteppedBacklog(
+        script, [this](std::chrono::milliseconds by) { clock_.advance(by); },
+        [this](int count) { FinishPausedThrough(*sibling_, *device_, clock_, count); });
+  }
+
+  FakeProgressClock clock_;  //!< Declared first, so it outlives the devices that read it.
   std::shared_ptr<DeviceLostState> rootLoss_ = std::make_shared<DeviceLostState>();
   std::shared_ptr<VulkanSharedRoot> root_;
   std::unique_ptr<VulkanDevice> sibling_;  //!< Submits first, so its work runs ahead.
@@ -102,39 +112,31 @@ TEST_F(VulkanQueueProgressTest, AWaitSeesASiblingsWorkAheadOfItFinish) {
   (void)SubmitEmptyCommandBuffers(*sibling_, kHeldCommandBuffers);
   const uint64_t serial = SubmitEmptyCommandBuffers(*device_, 1);
 
-  PacedSteps release = releaseSibling(static_cast<int>(kHeldCommandBuffers));
-  const SerialWaitResult waited = device_->waitForSerialUnlessStalled(serial, kStallBound);
-  release.join();
-  ASSERT_THAT(release, KeptPaceWithin(kStallBound));
+  SteppedBacklog backlog = siblingBacklog(
+      {.releases = static_cast<int>(kHeldCommandBuffers), .gap = kReleaseInterval});
+  const SerialWaitResult waited = waitBeside(serial, backlog);
 
   EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Completed))
       << "the sibling's work ahead kept finishing, yet the wait gave up: " << waited;
-  EXPECT_THAT(waited.waited.count(), Gt(kStallBound.count()))
-      << "the work ahead finished within the bound, so this case measured nothing";
+  EXPECT_THAT(waited.waited.count(), Eq(backlog.duration().count()));
   EXPECT_FALSE(device_->isLost());
 }
 
 /// Work ahead on the shared queue that stops finishing command buffers holds the device's work
-/// too: its wait gives up within the bound of the queue's last progress, and not before.
+/// too: its wait gives up once the bound has passed since the queue's last progress, not before.
 TEST_F(VulkanQueueProgressTest, AWaitBehindASiblingThatStopsEndsWithinTheBound) {
-  constexpr uint64_t kReleased = 3;
+  constexpr int kReleased = 3;
   ASSERT_THAT(sibling_->pauseSubmissionsForTest(), IsOk());
   (void)SubmitEmptyCommandBuffers(*sibling_, kHeldCommandBuffers);
   const uint64_t serial = SubmitEmptyCommandBuffers(*device_, 1);
 
-  PacedSteps release = releaseSibling(static_cast<int>(kReleased));
-  const SerialWaitResult waited = device_->waitForSerialUnlessStalled(serial, kStallBound);
-  const auto endedAt = std::chrono::steady_clock::now();
-  release.join();
-  ASSERT_THAT(release, KeptPaceWithin(kStallBound));
+  SteppedBacklog backlog = siblingBacklog(
+      {.releases = kReleased, .gap = kReleaseInterval, .stopsFor = kStallBound});
+  const SerialWaitResult waited = waitBeside(serial, backlog);
 
-  // The wait cannot have seen the last progress before its release began, so the lower bound is
-  // measured from there, and the upper bound from when the release returned.
   EXPECT_THAT(waited.end, Eq(SerialWaitEnd::Stalled)) << waited;
-  EXPECT_THAT(MillisecondsBetween(release.lastStepStart(), endedAt), Ge(kStallBound.count()))
-      << "the wait gave up while the work ahead of it was still finishing command buffers";
-  EXPECT_THAT(MillisecondsBetween(release.lastStepEnd(), endedAt), Lt(kStallBound.count() + 1000))
-      << "the wait outlived the bound after the queue stopped progressing";
+  EXPECT_THAT(waited.waited.count(), Eq(backlog.duration().count()))
+      << "the wait must end when the bound has passed since the queue's last progress";
   EXPECT_FALSE(device_->isLost()) << "the serial wait declared a loss itself";
 }
 
@@ -146,20 +148,21 @@ TEST_F(VulkanQueueProgressTest, LastProgressFollowsCommandBuffersFinishing) {
   const std::optional<std::chrono::steady_clock::time_point> submittedAt = device_->lastProgress();
   ASSERT_THAT(submittedAt, Optional(_)) << "a native device reports when its queue progressed";
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  clock_.advance(std::chrono::milliseconds(50));
   const std::optional<std::chrono::steady_clock::time_point> whileHeld = device_->lastProgress();
   ASSERT_THAT(whileHeld, Optional(_));
   EXPECT_THAT(MillisecondsBetween(*submittedAt, *whileHeld), Eq(0))
       << "the queue reported progress while all of its work was held";
 
-  sibling_->releasePausedCommandBuffersForTest(1);
   // The first command buffer finishes; the second stays held, so the submission stays incomplete.
-  ASSERT_THAT(sibling_->waitForSerialUnlessStalled(held, std::chrono::milliseconds(200)).end,
-              Eq(SerialWaitEnd::Stalled));
+  sibling_->releasePausedCommandBuffersForTest(1);
+  ASSERT_TRUE(donner::tests::WaitUntil([&] { return device_->lastProgress() != submittedAt; }))
+      << "a sibling's command buffer finished, yet the queue reported no progress";
+  EXPECT_THAT(sibling_->completedSerial(), Lt(held));
   const std::optional<std::chrono::steady_clock::time_point> afterOne = device_->lastProgress();
   ASSERT_THAT(afterOne, Optional(_));
-  EXPECT_THAT(MillisecondsBetween(*submittedAt, *afterOne), Gt(0))
-      << "a sibling's command buffer finished, yet the queue reported no progress";
+  EXPECT_THAT(MillisecondsBetween(*submittedAt, *afterOne), Eq(50))
+      << "progress must be timed when it is seen";
 }
 
 /// A texture upload submitted to an idle queue starts the progress clock and advances progress as
@@ -173,8 +176,8 @@ TEST_F(VulkanQueueProgressTest, AnUntrackedSubmissionToAnIdleQueueStartsTheClock
               Eq(SerialWaitEnd::Completed));
 
   // The queue is idle, and its last progress is the tracked work finishing.
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  const std::chrono::steady_clock::time_point beforeUpload = std::chrono::steady_clock::now();
+  clock_.advance(std::chrono::milliseconds(50));
+  const std::chrono::steady_clock::time_point beforeUpload = clock_.now();
   // Rows of a texel copy are 256-byte aligned, however narrow the texture.
   const std::vector<uint8_t> texels(size_t{kTexelRowPitchAlignment} * kExtent, 0x40);
   ASSERT_THAT(device_->writeTexture(texture, texels,
@@ -184,7 +187,7 @@ TEST_F(VulkanQueueProgressTest, AnUntrackedSubmissionToAnIdleQueueStartsTheClock
 
   const std::optional<std::chrono::steady_clock::time_point> progressAt = device_->lastProgress();
   ASSERT_THAT(progressAt, Optional(_));
-  EXPECT_THAT(*progressAt, Ge(beforeUpload))
+  EXPECT_THAT(MillisecondsBetween(beforeUpload, *progressAt), Eq(0))
       << "after an upload to an idle queue, its last progress is still "
       << MillisecondsBetween(*progressAt, beforeUpload) << " ms before the upload was submitted";
 }

@@ -34,21 +34,6 @@ struct FakeNativeDevice {
   std::atomic<int> deferredBackingReleases{0};
 };
 
-/// A steady clock moved by a test, used to order progress without depending on host scheduling.
-class FakeProgressClock {
-public:
-  FakeProgressClock() : ticks_(std::chrono::steady_clock::now().time_since_epoch().count()) {}
-
-  std::chrono::steady_clock::time_point now() const {
-    return std::chrono::steady_clock::time_point(
-        std::chrono::steady_clock::duration(ticks_.load()));
-  }
-  void advance(std::chrono::steady_clock::duration by) { ticks_.fetch_add(by.count()); }
-
-private:
-  std::atomic<std::chrono::steady_clock::rep> ticks_;
-};
-
 /// One native texture allocation; alive while any device slot, export or registration holds it.
 class FakeNativeTexture {
 public:

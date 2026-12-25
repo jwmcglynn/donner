@@ -124,10 +124,22 @@ public:
   /// Looks for events set since the last look, and returns when the queue last made progress.
   std::chrono::steady_clock::time_point observe();
 
+  /// The time progress is stamped with and a stall is judged by: the steady clock, or the clock
+  /// from \ref setClockForTest.
+  std::chrono::steady_clock::time_point now();
+
+  /// Replaces the steady clock, and restarts the time since the last progress on the new clock.
+  /// Call while no work is outstanding and nothing waits; test seam.
+  /// @param clock Returns the current time. Called with this object's lock held, on any thread.
+  void setClockForTest(std::function<std::chrono::steady_clock::time_point()> clock);
+
   /// Current bounded progress evidence. Looks for newly set events first.
   VulkanQueueProgressSnapshot snapshot();
 
 private:
+  /// The time by \ref now. Requires \ref mutex_.
+  std::chrono::steady_clock::time_point nowLocked() const;
+
   /// Records the current time as the queue's last progress. Requires \ref mutex_.
   void noteProgressLocked();
 
@@ -152,6 +164,8 @@ private:
   std::optional<VulkanQueueProgressMarker> lastCompleted_;
   std::optional<VulkanQueueProgressMarker> lastLossRetired_;
   uint64_t lossRetiredCount_ = 0;
+  /// Replaces the steady clock when set; see \ref setClockForTest.
+  std::function<std::chrono::steady_clock::time_point()> clockForTest_;
   std::chrono::steady_clock::time_point lastProgress_;  //!< When the queue last made progress.
 };
 
