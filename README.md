@@ -1,9 +1,9 @@
 # Donner SVG Editor & Engine
 
 [![Build Status](https://github.com/jwmcglynn/donner-svg/actions/workflows/main.yml/badge.svg)](https://github.com/jwmcglynn/donner-svg/actions/workflows/main.yml) [![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](https://opensource.org/licenses/ISC)
-[![CodeFactor](https://www.codefactor.io/repository/github/jwmcglynn/donner/badge)](https://www.codefactor.io/repository/github/jwmcglynn/donner)
+[![CodeFactor](https://www.codefactor.io/repository/github/jwmcglynn/donner-svg/badge)](https://www.codefactor.io/repository/github/jwmcglynn/donner-svg)
 <br>
-[![Code coverage %](https://codecov.io/gh/jwmcglynn/donner/branch/main/graph/badge.svg?token=Z3YJZNKGU0)](https://codecov.io/gh/jwmcglynn/donner)
+[![Code coverage %](https://codecov.io/gh/jwmcglynn/donner-svg/branch/main/graph/badge.svg?token=Z3YJZNKGU0)](https://codecov.io/gh/jwmcglynn/donner-svg)
 ![Product lines of code](https://gist.githubusercontent.com/jwmcglynn/91f7f490a72af9c06506c8176729d218/raw/loc.svg)
 ![Test lines of code](https://gist.githubusercontent.com/jwmcglynn/91f7f490a72af9c06506c8176729d218/raw/loc-tests.svg)
 ![Comments %](https://gist.githubusercontent.com/jwmcglynn/91f7f490a72af9c06506c8176729d218/raw/comments.svg)
@@ -37,7 +37,7 @@ own application.
 - **Embedding**: a C++20 Bazel module with an exception-free, RTTI-free API, a size-optimized
   build, and CMake support.
 
-See the [SVG element reference](https://jwmcglynn.github.io/donner/SvgElementReference.html) for
+See the [SVG element reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html) for
 per-element detail and the [issue tracker](https://github.com/jwmcglynn/donner-svg/issues) for known
 gaps.
 
@@ -52,7 +52,7 @@ bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --interactive  # Mou
 The deprecated Bazel label `//donner/svg/tool:donner-svg` resolves to the same executable
 and will be removed at the next breaking version. `:tool` remains a convenience alias.
 
-See the [donner-cli CLI docs](https://jwmcglynn.github.io/donner/DonnerSvgTool.html) for all
+See the [donner-cli CLI docs](https://jwmcglynn.github.io/donner-svg/DonnerSvgTool.html) for all
 options, including animated GIF export.
 
 ## C++ API examples
@@ -77,7 +77,7 @@ path.setStyle("stroke: red");
 ```
 
 Full program: [svg_tree_interaction.cc](examples/svg_tree_interaction.cc)
-([annotated](https://jwmcglynn.github.io/donner/svg_tree_interaction_8cc-example.html)), run with
+([annotated](https://jwmcglynn.github.io/donner-svg/svg_tree_interaction_8cc-example.html)), run with
 `bazel run //examples:svg_tree_interaction`.
 
 ### Render an SVG to PNG
@@ -99,19 +99,19 @@ return renderer.save("output.png") ? 0 : 1;
 ```
 
 Full program: [svg_to_png.cc](examples/svg_to_png.cc)
-([annotated](https://jwmcglynn.github.io/donner/svg_to_png_8cc-example.html)), run with
+([annotated](https://jwmcglynn.github.io/donner-svg/svg_to_png_8cc-example.html)), run with
 `bazel run //examples:svg_to_png -- donner_splash.svg`.
 
 ## Documentation
 
-- [Getting Started](https://jwmcglynn.github.io/donner/GettingStarted.html),
-  [API Documentation](https://jwmcglynn.github.io/donner/DonnerAPI.html), and
-  [Examples](https://jwmcglynn.github.io/donner/examples.html)
-- [SVG Element Reference](https://jwmcglynn.github.io/donner/SvgElementReference.html)
-- [System Architecture](https://jwmcglynn.github.io/donner/SystemArchitecture.html) and
+- [Getting Started](https://jwmcglynn.github.io/donner-svg/GettingStarted.html),
+  [API Documentation](https://jwmcglynn.github.io/donner-svg/DonnerAPI.html), and
+  [Examples](https://jwmcglynn.github.io/donner-svg/examples.html)
+- [SVG Element Reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html)
+- [System Architecture](https://jwmcglynn.github.io/donner-svg/SystemArchitecture.html) and
   [Threat Model](docs/threat-model.md)
-- [Building Donner](https://jwmcglynn.github.io/donner/BuildingDonner.html), including the
-  [CMake build](https://jwmcglynn.github.io/donner/BuildingDonner.html#cmake-build) with the
+- [Building Donner](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html), including the
+  [CMake build](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html#cmake-build) with the
   tiny_skia backend
 - [Project Status](https://github.com/jwmcglynn/donner/issues/149) and
   [Build Report](docs/build_report.md)
