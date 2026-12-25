@@ -19,6 +19,7 @@ from test_executable_fixtures import ExecutableFixtureDirectory, write_python_st
 from tools import bazelrc_configs
 from tools import test_timing
 from tools.ci import lane as lane_entry
+from tools.ci import editor_wasm_lane_paths
 from tools.ci import lane_view
 from tools.ci import lanes
 
@@ -82,6 +83,7 @@ UNTRACKED_CI_SCRIPTS = {
 }
 _RUN = re.compile(r"^(?P<indent> *)(?P<item>- )?run: *(?P<value>.*)$")
 _SCRIPT_PATH = re.compile(r"(?<![\w/.-])((?:tools|build_defs)/[\w./-]+\.(?:sh|py))\b")
+_COMMAND_PATH = re.compile(r"(?:[\w.-]+/)+[\w.-]+\.(?:sh|py)")
 # Each Editor WASM build step that runs Bazel or stages an artifact, in workflow order, with the one
 # command it runs. The commands themselves are pinned by //tools/ci:editor_wasm_lane_tests and
 # //tools/ci:editor_wasm_stage_tests.
@@ -210,6 +212,13 @@ def _python_imports(path):
             for node in ast.walk(ast.parse(_repository_text(path)))
             for names in _import_choices(node)
             if names[-1].split(".")[0] not in sys.stdlib_module_names}
+
+
+def _python_commands(path):
+    """The repository scripts a Python script names in a literal command list."""
+    return {value.value for node in ast.walk(ast.parse(_repository_text(path)))
+            if isinstance(node, ast.List) for value in node.elts
+            if isinstance(value, ast.Constant) and _COMMAND_PATH.fullmatch(str(value.value))}
 
 
 def _import_choices(node):
@@ -911,12 +920,12 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertEqual(_action_input_defaults("inputs:\n  script:\n    default: tools/a.sh\n"),
                          ["tools/a.sh"])
 
-    def _hosted_editor_runtime_scripts(self):
-        """Every repository script the Editor WASM workflow runs, sources or imports."""
+    def _hosted_editor_runtime_scripts(self, workflow=None):
+        """Every repository script the Editor WASM workflow, or a part of it, runs or imports."""
+        workflow = workflow or self.editor_wasm
         actions = [_repository_text(".github/actions/%s/action.yml" % name) for name in sorted(
-            set(re.findall(r"uses: \./\.github/actions/([\w-]+)$", self.editor_wasm,
-                           re.MULTILINE)))]
-        commands = [body for text in [self.editor_wasm, *actions] for body in _run_bodies(text)]
+            set(re.findall(r"uses: \./\.github/actions/([\w-]+)$", workflow, re.MULTILINE)))]
+        commands = [body for text in [workflow, *actions] for body in _run_bodies(text)]
         commands += [value for text in actions for value in _action_input_defaults(text)]
         pending, found = _script_references("\n".join(commands)), set()
         while pending:
@@ -955,6 +964,38 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         result = self._run_script(script, [*sorted(scripts), unlisted])
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(unlisted + "\n", result.stdout)
+
+    def _unlisted_hosted_build_inputs(self, build):
+        """What the hosted build job runs that tools/ci/editor_wasm_lane_paths.py does not list."""
+        scripts = self._hosted_editor_runtime_scripts(build)
+        for path in sorted(scripts):
+            if path.endswith(".py"):
+                scripts |= _python_commands(path)
+        actions = {path + "/action.yml" for path in re.findall(
+            r"uses: \./(\.github/actions/[\w-]+)$", build, re.MULTILINE)}
+        return sorted(path for path in scripts | actions
+                      if not editor_wasm_lane_paths.listed(path))
+
+    def test_every_file_the_hosted_editor_build_runs_starts_it_on_every_pull_request(self):
+        """The mixed-platform graph runs the job's tests, but none of its steps."""
+        build = self.editor_wasm.split("\n  build:\n", 1)[1]
+        self.assertEqual([], self._unlisted_hosted_build_inputs(build))
+        self.assertIn("donner/editor/wasm/catalog_package_integrity_test.py",
+                      _python_commands("tools/ci/editor_wasm_stage.py"))
+        # A step that runs an unlisted script or action is found.
+        self.assertEqual(["tools/ci_bazel_test.sh"], self._unlisted_hosted_build_inputs(
+            build + "      - run: tools/ci_bazel_test.sh\n"))
+        self.assertIn(".github/actions/apt-install/action.yml", self._unlisted_hosted_build_inputs(
+            build + "      - uses: ./.github/actions/apt-install\n"))
+
+    def test_the_hosted_editor_workflow_starts_for_every_file_only_it_runs(self):
+        header = self.editor_wasm.split("\njobs:", 1)[0]
+        triggers = header.split("\n  pull_request:\n", 1)[1].split("\n  schedule:", 1)[0]
+        patterns = re.findall(r'^      - "([^"]+)"$', triggers, re.MULTILINE)
+        for path in editor_wasm_lane_paths.PATHS:
+            with self.subTest(path=path):
+                self.assertTrue(any(path == pattern or pattern.endswith("/**") and
+                                    path.startswith(pattern[:-2]) for pattern in patterns))
 
     def _run_script(self, text, args, env=None, cwd=None, context=None):
         with tempfile.TemporaryDirectory() as temp_dir:

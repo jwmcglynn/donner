@@ -364,6 +364,7 @@ py_test(
         "//tools/ci:bazel_watchdog.sh",
         "//tools/ci:determine_targets.sh",
         "//tools/ci:editor_wasm_evidence.py",
+        "//tools/ci:editor_wasm_lane_paths.py",
         "//tools/ci:editor_wasm_lane.sh",
         "//tools/ci:editor_wasm_stage.py",
         "//tools/ci:fetch_bazel_diff.sh",
@@ -379,6 +380,7 @@ py_test(
     deps = [
         ":bazelrc_configs",
         ":test_timing",
+        "//tools/ci:editor_wasm_lane_paths",
         "//tools/ci:lane_view",
         "@rules_python//python/runfiles",
     ],
