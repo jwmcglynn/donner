@@ -506,7 +506,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         main_test = self._step_body(hosted, "Build and test")
         self.assertEqual(
             "-manual,-perf,-requires_metal_toolchain,-requires_shader_validation,"
-            "-ci-remote-gpu,-launches-browser,-fuzz_soak",
+            "-ci-remote-gpu,-launches-browser,-editor-wasm-package,-fuzz_soak",
             self._tag_filters(main_test, hosted),
         )
         browser = self._step_body(hosted, "Test (browser targets)")
@@ -522,7 +522,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         )
         self.assertIn("--local_test_jobs=1", self._test_options(browser, hosted))
         self.assertEqual(
-            "launches-browser,-manual,-perf,-requires_metal_toolchain,-ci-remote-gpu,-editor-wasm-browser,-fuzz_soak",
+            "launches-browser,-manual,-perf,-requires_metal_toolchain,-ci-remote-gpu,-editor-wasm-package,-fuzz_soak",
             self._tag_filters(browser, hosted),
         )
         [command] = self._phase_commands("macos", "browser_test")
@@ -569,7 +569,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             label.replace(":", ":ci_darwin_" if label.endswith("_geode") else ":ci_darwin_geode_")
             for label in re.findall(r'"(//[^"]+)"', original)}
         self.assertEqual(set(re.findall(r'"(//[^"]+)"', mixed)), expected)
-        self.assertEqual(len(expected), 6)
+        self.assertEqual(len(expected), 1)
         profiles = re.findall(r'"geode": \[(.*?)\]', _repository_text("build_defs/ci_darwin.bzl"), re.DOTALL)
         self.assertEqual(re.findall(r'"([^"]+)"', "".join(profiles)), ["compositor_geode_splash_tests"])
 

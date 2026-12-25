@@ -57,7 +57,8 @@ TEST_ONLY_FLAG = re.compile(r"^--(?:no)?(?:test_|cache_test_results|local_test_j
                             r"run_under|//build_defs:metal_shader_validation=)")
 # Flags that only limit how many actions Bazel runs at once, or which requested targets it
 # builds. They never change a build action's key.
-SCHEDULING_ONLY_FLAG = re.compile(r"^--(?:jobs|local_resources|build_tests_only)(?:=|$)")
+SCHEDULING_ONLY_FLAG = re.compile(
+    r"^--(?:jobs|local_resources|build_tests_only|build_tag_filters)(?:=|$)")
 # Job environment values a lane may set for itself; each may hold only test-only flags.
 TEST_ONLY_VARIABLES = ("BAZEL_MACOS_TEST_FLAGS", "BROWSER_STALL_TEST_FLAGS")
 _RC_LINE = re.compile(r"^(?:build|test|common):([A-Za-z0-9_-]+)\s+(.*)$")

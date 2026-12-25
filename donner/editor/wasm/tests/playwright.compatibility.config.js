@@ -33,6 +33,8 @@ module.exports = defineConfig({
         /Firefox restores the Splash canvas after transient surface loss/,
         /Firefox renders every visible Splash layer thumbnail/,
         /Firefox hands a blocked thumbnail renderer to a foreground sample load/,
+        /animation preview plays/,
+        /page screenshots keep the canvas/,
       ],
       use: {
         ...devices["Desktop Firefox"],
