@@ -232,7 +232,7 @@ bool AppliesToInstanceSize(std::string_view name, const parser::UnparsedProperty
  * `y` of an `<svg>` apply too.
  *
  * A shadow entity has no computed style while its tree is being built, so values from the style are
- * left out until \ref ResizeStyledInstances.
+ * left out until \ref ResizeInstances.
  */
 SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHandle occurrence) {
   SizedElementProperties properties =
@@ -1613,15 +1613,17 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
 
 namespace {
 
-bool SizedElementUsesFontMetrics(const SizedElementProperties& props,
-                                 const ComputedStyleComponent& style) {
-  if (style.properties() && !style.properties()->unparsedProperties.empty()) {
-    return true;
-  }
+bool SizedElementUsesFontMetrics(const SizedElementProperties& props) {
   return (props.x.get().has_value() && props.x.get()->usesFontMetricUnit()) ||
          (props.y.get().has_value() && props.y.get()->usesFontMetricUnit()) ||
          (props.width.get().has_value() && props.width.get()->usesFontMetricUnit()) ||
          (props.height.get().has_value() && props.height.get()->usesFontMetricUnit());
+}
+
+bool SizedElementUsesFontMetrics(const SizedElementProperties& props,
+                                 const ComputedStyleComponent& style) {
+  return (style.properties() && !style.properties()->unparsedProperties.empty()) ||
+         SizedElementUsesFontMetrics(props);
 }
 
 bool TransformUsesFontMetrics(const TransformComponent& transform,
@@ -1663,35 +1665,18 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
   }
 }
 
-/// Whether the size attributes of \p lightEntity depend on the style of the instance.
-bool SizeDependsOnStyle(EntityHandle lightEntity) {
-  const SizedElementProperties properties =
-      PresentedSizedElementProperties(*lightEntity.registry(), lightEntity.entity());
-  const auto isRelative = [](const Property<Lengthd>& property) {
-    const std::optional<Lengthd> value = property.get();
-    return value && !value->isAbsoluteSize() && value->unit != Lengthd::Unit::Percent;
-  };
-  return HasVariableSizeAttribute(lightEntity) || isRelative(properties.x) ||
-         isRelative(properties.y) || isRelative(properties.width) || isRelative(properties.height);
-}
-
-/// Size the `<use>` instances whose size depends on their styles, now that they have them: those
-/// with `var()` or a font-relative length in a size attribute, and those of an `<svg>`, which CSS
-/// `x` and `y` position.
-void ResizeStyledInstances(LayoutSystem& layoutSystem, Registry& registry,
-                           ParseWarningSink& warningSink) {
+/// Size the `<use>` instances again. They were first sized when their shadow trees were created,
+/// which can be before the fonts are loaded and is always before the instances have styles.
+void ResizeInstances(LayoutSystem& layoutSystem, Registry& registry,
+                     ParseWarningSink& warningSink) {
   for (const auto& [entity, root, shadow, sized] :
        registry
            .view<ShadowTreeRootComponent, ShadowEntityComponent,
                  ComputedShadowSizedElementComponent>()
            .each()) {
-    const EntityHandle use(registry, root.sourceEntity);
-    const EntityHandle target(registry, shadow.lightEntity);
-    if (IsElementType(target, ElementType::SVG) || SizeDependsOnStyle(use) ||
-        SizeDependsOnStyle(target)) {
-      layoutSystem.createShadowSizedElementComponent(registry, entity, use, shadow.lightEntity,
-                                                     ShadowBranchType::Main, warningSink);
-    }
+    layoutSystem.createShadowSizedElementComponent(
+        registry, entity, EntityHandle(registry, root.sourceEntity), shadow.lightEntity,
+        ShadowBranchType::Main, warningSink);
   }
 }
 
@@ -1701,6 +1686,8 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
                                                     ParseWarningSink& warningSink) {
   OwnerMeasuredViewportScope measuredViewportScope(registry);
   registry.clear<ComputedAbsoluteTransformComponent>();
+  // A style edit limited to some elements can change a viewport without discarding it.
+  registry.clear<ComputedViewBoxComponent>();
 
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
   if (registry.all_of<SizedElementComponent, ComputedStyleComponent>(rootEntity)) {
@@ -1726,7 +1713,7 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
-  ResizeStyledInstances(*this, registry, warningSink);
+  ResizeInstances(*this, registry, warningSink);
   InstantiateShadowSizedElements(*this, registry, warningSink);
 
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
@@ -2060,8 +2047,6 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
     return false;
   }
 
-  const FontMetrics fontMetrics = resolveFontMetrics(registry, shadowEntity, Box2d());
-
   // Must be sized elements. An external `<use>` inside another instance is a copy, whose size
   // attributes are on the original.
   const EntityHandle lightUse = LightElement(useEntity);
@@ -2089,8 +2074,11 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const EntityHandle occurrence = UseOccurrence(useEntity, instance);
   const SizedElementProperties parentProperties = InstanceSizeProperties(lightUse, occurrence);
 
+  const FontMetrics fontMetrics =
+      resolveFontMetrics(registry, shadowEntity, Box2d(), SizedElementUsesFontMetrics(properties));
   const FontMetrics useFontMetrics =
-      resolveFontMetrics(*occurrence.registry(), occurrence.entity(), Box2d());
+      resolveFontMetrics(*occurrence.registry(), occurrence.entity(), Box2d(),
+                         SizedElementUsesFontMetrics(parentProperties));
   OverrideInstanceSize(properties.width, parentProperties.width, parentViewBox, useFontMetrics,
                        Lengthd::Extent::X);
   OverrideInstanceSize(properties.height, parentProperties.height, parentViewBox, useFontMetrics,
