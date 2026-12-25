@@ -22,6 +22,16 @@ TEST(RuleParser, Empty) {
   EXPECT_THAT(RuleParser::ParseRule(" \n "), Eq(std::nullopt));
 }
 
+/// The end of the input closes a comment, which is no extra rule and no extra input.
+TEST(RuleParser, EndOfInputClosesComments) {
+  const auto rule =
+      QualifiedRuleIs(ElementsAre(TokenIsIdent("rule")), SimpleBlockIsCurly(ElementsAre()));
+  EXPECT_THAT(RuleParser::ParseRule("/* x"), Eq(std::nullopt));
+  EXPECT_THAT(RuleParser::ParseRule("rule{} /* x"), Optional(rule));
+  EXPECT_THAT(RuleParser::ParseStylesheet("rule{} /* x"), ElementsAre(rule));
+  EXPECT_THAT(RuleParser::ParseStylesheet("rule{/* x"), ElementsAre(rule));
+}
+
 TEST(RuleParser, ParseRule) {
   EXPECT_THAT(RuleParser::ParseRule("rule{}"),
               Optional(QualifiedRuleIs(ElementsAre(TokenIsIdent("rule")),

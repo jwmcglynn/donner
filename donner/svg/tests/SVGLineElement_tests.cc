@@ -163,6 +163,10 @@ TEST(SVGLineElementTests, GenericAttributeMutationUpdatesTypedCoordinateAndSourc
   EXPECT_THAT(fragment->x2(), LengthIs(0.0, Lengthd::Unit::None));
   EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(testing::StrEq("8px trailing")));
 
+  // A vertical tab is not CSS white space.
+  fragment->setAttribute("x2", "9\v");
+  EXPECT_THAT(fragment->x2(), LengthIs(0.0, Lengthd::Unit::None));
+
   fragment->setAttribute("x2", "8px");
   EXPECT_THAT(fragment->x2(), LengthIs(8.0, Lengthd::Unit::Px));
   EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(testing::StrEq("8px")));
@@ -174,6 +178,72 @@ TEST(SVGLineElementTests, GenericAttributeMutationUpdatesTypedCoordinateAndSourc
               ComputedSplineIs(PointsAndCommandsAre(
                   ElementsAre(Vector2d(1, 2), Vector2d(0, 4)),
                   ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
+}
+
+TEST(SVGLineElementTests, AttributeMutationAcceptsCssTokens) {
+  auto fragment = instantiateSubtreeElementAs<SVGLineElement>(R"(<line x2="3" />)");
+
+  fragment->setAttribute("x2", "9/**/");
+  EXPECT_THAT(fragment->x2(), LengthIs(9.0, Lengthd::Unit::None));
+  EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(ToStringIs("9/**/")));
+
+  fragment->setAttribute("x2", "10\\px");
+  EXPECT_THAT(fragment->x2(), LengthIs(10.0, Lengthd::Unit::Px));
+  EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(ToStringIs("10\\px")));
+
+  fragment->setAttribute("x2", "calc(5px + 6px)");
+  EXPECT_THAT(fragment->x2(), LengthIs(11.0, Lengthd::Unit::Px));
+
+  fragment->setAttribute("x2", "1/**/2");
+  EXPECT_THAT(fragment->x2(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(ToStringIs("1/**/2")));
+}
+
+TEST(SVGLineElementTests, SourceEditOfCoordinateReportsOnlyInvalidValues) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><line x2="3"/></svg>)";
+  const auto editX2 = [&](SVGDocument& document, std::string_view value) {
+    const size_t start = document.source().find("3\"/>");
+    return document.applySourceEdit(xml::XMLEditIntent{
+        .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+        .replacement = std::string(value),
+        .sourceVersion = document.sourceVersion(),
+    });
+  };
+
+  SVGDocument valid = instantiateSubtree(kSource);
+  const auto validResult = editX2(valid, "9/**/");
+  EXPECT_TRUE(validResult.applied);
+  EXPECT_THAT(validResult.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(valid.querySelector("line")->cast<SVGLineElement>().x2(),
+              LengthIs(9.0, Lengthd::Unit::None));
+
+  SVGDocument invalid = instantiateSubtree(kSource);
+  const auto invalidResult = editX2(invalid, "9/**/9");
+  EXPECT_TRUE(invalidResult.applied);
+  EXPECT_THAT(invalidResult.diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(invalid.querySelector("line")->cast<SVGLineElement>().x2(),
+              LengthIs(0.0, Lengthd::Unit::None));
+}
+
+/// @test A comment in one coordinate of an inserted line does not stop the ones after it.
+TEST(SVGLineElementTests, SourceInsertionReadsEveryCoordinate) {
+  constexpr std::string_view kReplaced = R"(<rect id="old"/>)";
+  SVGDocument document = instantiateSubtree(kReplaced);
+  const size_t start = document.source().find(kReplaced);
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kReplaced.size())},
+      .replacement = R"(<line x1="1/**/" x2="9/**/" y2="5"/>)",
+      .sourceVersion = document.sourceVersion(),
+  });
+  EXPECT_TRUE(result.applied);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+
+  auto line = document.querySelector("line");
+  ASSERT_TRUE(line.has_value());
+  EXPECT_THAT(line->cast<SVGLineElement>().x1(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(line->cast<SVGLineElement>().x2(), LengthIs(9.0, Lengthd::Unit::None));
+  EXPECT_THAT(line->cast<SVGLineElement>().y2(), LengthIs(5.0, Lengthd::Unit::None));
 }
 
 /**

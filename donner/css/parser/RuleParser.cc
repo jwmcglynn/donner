@@ -33,7 +33,7 @@ public:
       if (token.is<Token::Whitespace>()) {
         // While the next input token is a <whitespace-token>, consume the next input token.
         continue;
-      } else if (token.is<Token::EofToken>()) {
+      } else if (details::isEndOfInput(token)) {
         // If the next input token is an <EOF-token>, return a syntax error.
         break;
       } else if (token.is<Token::AtKeyword>()) {
@@ -69,7 +69,7 @@ public:
       if (token.is<Token::Whitespace>()) {
         // While the next input token is a <whitespace-token>, consume the next input token.
         continue;
-      } else if (token.is<Token::EofToken>()) {
+      } else if (details::isEndOfInput(token)) {
         // If the next input token is an <EOF-token>, return rule. Otherwise, return a syntax
         // error.
         return std::move(result.value());
@@ -115,7 +115,7 @@ public:
         break;
       }
       Token token = tokenizer.next();
-      if (token.is<Token::Whitespace>() || token.is<Token::EofToken>()) {
+      if (token.is<Token::Whitespace>() || details::isEndOfInput(token)) {
         // <whitespace-token>: Do nothing.
         continue;
       } else if (token.is<Token::CDO>() || token.is<Token::CDC>()) {
@@ -176,7 +176,7 @@ public:
     Token token = std::move(firstToken);
 
     while (true) {
-      if (token.is<Token::EofToken>()) {
+      if (details::isEndOfInput(token)) {
         // <EOF-token>: This is a parse error. Return nothing.
         return std::nullopt;
       } else if (token.is<Token::CurlyBracket>()) {

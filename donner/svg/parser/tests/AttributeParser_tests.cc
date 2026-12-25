@@ -671,6 +671,151 @@ TEST(AttributeParserTest, SurroundingWhitespace) {
   EXPECT_THAT(textPath.startOffset, testing::Optional(Lengthd(5)));
 }
 
+/// @test Attributes with a CSS grammar accept comments between their tokens.
+TEST(AttributeParserTest, CssComments) {
+  ParseWarningSink warnings;
+  auto maybeDocument = SVGParser::ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="/* a */0 0/**/10,/* , */20/**/"
+         preserveAspectRatio="none/**/slice">
+      <linearGradient id="linear" x1="/**/1" x2=" 2px /* ) */ " y2="calc(1px + 2px)/**/"
+                      gradientUnits="/* a */ userSpaceOnUse/* b */"
+                      spreadMethod="reflect/**/"><stop id="stop" offset="50%/**/"/></linearGradient>
+      <pattern id="pattern" width="5/**/" patternUnits="userSpaceOnUse/**/"/>
+      <marker id="marker" refX="center/**/" refY="/**/4" markerWidth="6/**/" orient="/**/90deg/**/"
+              markerUnits="userSpaceOnUse/**/"/>
+      <marker id="auto" orient="auto-start-reverse/**/"/>
+      <path id="path" d="M0 0H10" pathLength="30/**/"/>
+      <line id="line" x2="9/* open"/>
+      <polygon id="polygon" points="0/**/0/* , */8,/**/0 8 8/**/"/>
+      <polyline id="polyline" points="1 2/* 3 4"/>
+      <text id="text" textLength="40/**/" lengthAdjust="spacingAndGlyphs/**/">a</text>
+      <text><textPath id="textPath" href="#path" method="stretch/**/" side="right/**/"
+                      spacing="auto/**/" startOffset="5/**/">b</textPath></text>
+    </svg>)",
+                                           warnings);
+  ASSERT_THAT(maybeDocument, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  SVGDocument document = std::move(maybeDocument).result();
+
+  EXPECT_THAT(document.svgElement().viewBox(), testing::Optional(Box2d({0, 0}, {10, 20})));
+  EXPECT_THAT(document.svgElement().preserveAspectRatio(),
+              testing::Eq(PreserveAspectRatio{PreserveAspectRatio::Align::None,
+                                              PreserveAspectRatio::MeetOrSlice::Slice}));
+
+  auto linear = QueryElement<SVGLinearGradientElement>(document, "#linear");
+  EXPECT_THAT(linear.x1(), testing::Optional(Lengthd(1)));
+  EXPECT_THAT(linear.x2(), testing::Optional(Lengthd(2, Lengthd::Unit::Px)));
+  EXPECT_THAT(linear.y2(), testing::Optional(Lengthd(3, Lengthd::Unit::Px)));
+  EXPECT_THAT(linear.gradientUnits(), testing::Eq(GradientUnits::UserSpaceOnUse));
+  EXPECT_THAT(linear.spreadMethod(), testing::Eq(GradientSpreadMethod::Reflect));
+  EXPECT_THAT(QueryElement<SVGStopElement>(document, "#stop").offset(), FloatNear(0.5f, 1e-6f));
+
+  auto pattern = QueryElement<SVGPatternElement>(document, "#pattern");
+  EXPECT_THAT(pattern.width(), testing::Optional(Lengthd(5)));
+  EXPECT_THAT(pattern.patternUnits(), testing::Eq(PatternUnits::UserSpaceOnUse));
+
+  auto marker = QueryElement<SVGMarkerElement>(document, "#marker");
+  EXPECT_THAT(marker.refX(), testing::Eq(Lengthd(50, Lengthd::Unit::Percent)));
+  EXPECT_THAT(marker.refY(), testing::Eq(Lengthd(4)));
+  EXPECT_THAT(marker.markerWidth(), testing::Eq(Lengthd(6)));
+  EXPECT_THAT(marker.markerUnits(), testing::Eq(MarkerUnits::UserSpaceOnUse));
+  EXPECT_THAT(marker.orient(),
+              testing::Eq(MarkerOrient::AngleRadians(MathConstants<double>::kHalfPi)));
+  EXPECT_THAT(QueryElement<SVGMarkerElement>(document, "#auto").orient(),
+              testing::Eq(MarkerOrient::AutoStartReverse()));
+
+  EXPECT_THAT(QueryElement<SVGPathElement>(document, "#path").pathLength(),
+              testing::Optional(30.0));
+  EXPECT_THAT(QueryElement<SVGLineElement>(document, "#line").x2(), testing::Eq(Lengthd(9)));
+  EXPECT_THAT(QueryElement<SVGPolygonElement>(document, "#polygon").points(),
+              testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0), Vector2d(8, 8)));
+  EXPECT_THAT(QueryElement<SVGPolylineElement>(document, "#polyline").points(),
+              testing::ElementsAre(Vector2d(1, 2)));
+
+  auto text = QueryElement<SVGTextElement>(document, "#text");
+  EXPECT_THAT(text.textLength(), testing::Optional(Lengthd(40)));
+  EXPECT_THAT(text.lengthAdjust(), testing::Eq(LengthAdjust::SpacingAndGlyphs));
+  const auto& textPath = QueryComponent<components::TextPathComponent>(document, "#textPath");
+  EXPECT_THAT(textPath.method, testing::Eq(components::TextPathMethod::Stretch));
+  EXPECT_THAT(textPath.side, testing::Eq(components::TextPathSide::Right));
+  EXPECT_THAT(textPath.spacing, testing::Eq(components::TextPathSpacing::Auto));
+  EXPECT_THAT(textPath.startOffset, testing::Optional(Lengthd(5)));
+}
+
+/// @test Attributes with a CSS grammar accept escapes in keywords and units.
+TEST(AttributeParserTest, CssEscapes) {
+  ParseWarningSink warnings;
+  auto maybeDocument = SVGParser::ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="n\6f ne \73 lice">
+      <linearGradient id="linear" gradientUnits="userSpace\4fnUse"/>
+      <marker id="marker" refX="c\65nter" orient="\61uto"/>
+      <line id="line" x2="9\px" y2="9\70 x/**/"/>
+      <text><textPath id="textPath" href="#path" method="stretc\h">b</textPath></text>
+    </svg>)",
+                                           warnings);
+  ASSERT_THAT(maybeDocument, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  SVGDocument document = std::move(maybeDocument).result();
+
+  EXPECT_THAT(document.svgElement().preserveAspectRatio(),
+              testing::Eq(PreserveAspectRatio{PreserveAspectRatio::Align::None,
+                                              PreserveAspectRatio::MeetOrSlice::Slice}));
+  EXPECT_THAT(QueryElement<SVGLinearGradientElement>(document, "#linear").gradientUnits(),
+              testing::Eq(GradientUnits::UserSpaceOnUse));
+  auto marker = QueryElement<SVGMarkerElement>(document, "#marker");
+  EXPECT_THAT(marker.refX(), testing::Eq(Lengthd(50, Lengthd::Unit::Percent)));
+  EXPECT_THAT(marker.orient(), testing::Eq(MarkerOrient::Auto()));
+  auto line = QueryElement<SVGLineElement>(document, "#line");
+  EXPECT_THAT(line.x2(), testing::Eq(Lengthd(9, Lengthd::Unit::Px)));
+  EXPECT_THAT(line.y2(), testing::Eq(Lengthd(9, Lengthd::Unit::Px)));
+  EXPECT_THAT(QueryComponent<components::TextPathComponent>(document, "#textPath").method,
+              testing::Eq(components::TextPathMethod::Stretch));
+}
+
+/// @test A comment ends a token, and an escaped digit is part of an identifier, not a number.
+TEST(AttributeParserTest, CssCommentsDoNotJoinTokens) {
+  ParseWarningSink warnings;
+  auto maybeDocument = SVGParser::ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 \38  8">
+      <linearGradient id="linear" x1="10/**/px" x2="1/**/2" y1="/**/"
+                      gradientUnits="userSpace/**/OnUse"/>
+      <path id="path" d="M0 0H10" pathLength="3/**/0"/>
+    </svg>)",
+                                           warnings);
+  ASSERT_THAT(maybeDocument, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::SizeIs(6));
+  SVGDocument document = std::move(maybeDocument).result();
+
+  EXPECT_THAT(document.svgElement().viewBox(), testing::Eq(std::nullopt));
+  auto linear = QueryElement<SVGLinearGradientElement>(document, "#linear");
+  EXPECT_THAT(linear.x1(), testing::Eq(std::nullopt));
+  EXPECT_THAT(linear.x2(), testing::Eq(std::nullopt));
+  EXPECT_THAT(linear.y1(), testing::Eq(std::nullopt));
+  EXPECT_THAT(linear.gradientUnits(), testing::Eq(GradientUnits::ObjectBoundingBox));
+  EXPECT_THAT(QueryElement<SVGPathElement>(document, "#path").pathLength(),
+              testing::Eq(std::nullopt));
+}
+
+/// @test An edit reads the attribute as the parser does, and getAttribute() returns its text.
+TEST(AttributeParserTest, CssTokensInAttributeEdits) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="linear"/></svg>)");
+  auto svg = document.svgElement();
+  auto linear = QueryElement<SVGLinearGradientElement>(document, "#linear");
+
+  svg.setAttribute("viewBox", "0 0/**/8 9");
+  linear.setAttribute("x1", "/**/7px");
+  linear.setAttribute("gradientUnits", "userSpace\\4fnUse/**/");
+
+  EXPECT_THAT(svg.viewBox(), testing::Optional(Box2d({0, 0}, {8, 9})));
+  EXPECT_THAT(linear.x1(), testing::Optional(Lengthd(7, Lengthd::Unit::Px)));
+  EXPECT_THAT(linear.gradientUnits(), testing::Eq(GradientUnits::UserSpaceOnUse));
+  EXPECT_THAT(svg.getAttribute("viewBox"), testing::Optional(ToStringIs("0 0/**/8 9")));
+  EXPECT_THAT(linear.getAttribute("x1"), testing::Optional(ToStringIs("/**/7px")));
+  EXPECT_THAT(linear.getAttribute("gradientUnits"),
+              testing::Optional(ToStringIs("userSpace\\4fnUse/**/")));
+}
+
 /// @test Vertical tab is not CSS white space. XML text cannot hold one, so it only arrives in a
 /// document that was built from nodes.
 TEST(AttributeParserTest, SurroundingVerticalTabIsInvalid) {

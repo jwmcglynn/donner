@@ -2,6 +2,7 @@
 
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/details/ParserBase.h"
+#include "donner/svg/parser/CssAttributeText.h"
 
 namespace donner::svg::parser {
 
@@ -41,7 +42,8 @@ public:
 }  // namespace
 
 ParseResult<Box2d> ViewBoxParser::Parse(std::string_view str) {
-  ViewBoxParserImpl parser(str);
+  const CssAttributeText css(str);
+  ViewBoxParserImpl parser(css.text());
   return parser.parse();
 }
 

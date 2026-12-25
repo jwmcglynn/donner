@@ -14,6 +14,8 @@
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/parser/AngleParser.h"
+#include "donner/svg/parser/CssAttributeText.h"
+#include "donner/svg/parser/CssAttributeValue.h"
 
 namespace donner::svg::components {
 
@@ -78,7 +80,8 @@ std::optional<std::vector<Lengthd>> ParseLengthList(std::string_view input,
   donner::parser::LengthParser::Options options;
   options.unitOptional = true;
   std::vector<Lengthd> values;
-  input = StringUtils::TrimWhitespace(input);
+  const parser::CssAttributeText attribute(input);
+  input = StringUtils::TrimWhitespace(attribute.text());
   while (!input.empty()) {
     if (values.size() >= maximumCount) {
       if (keepLeading) {
@@ -145,8 +148,7 @@ std::optional<std::string> CombineAngles(std::string_view first, std::string_vie
 
 bool ValidAnimationNumericOperand(std::string_view input, const AnimationValueContext& context) {
   if (context.angleValue) {
-    input = StringUtils::TrimWhitespace(input);
-    return input == "auto" || input == "auto-start-reverse" ||
+    return parser::IsKeyword(input, "auto") || parser::IsKeyword(input, "auto-start-reverse") ||
            ParseAnimationAngle(input).has_value();
   }
   if (!context.maximumNumbers) {

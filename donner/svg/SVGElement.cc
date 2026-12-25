@@ -10,7 +10,6 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
-#include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
@@ -52,6 +51,7 @@
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/CssTransform.h"
+#include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/properties/PresentationAttributeParsing.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -171,10 +171,7 @@ LineAttributeMutationResult SetLineCoordinateAttribute(EntityHandle handle,
     return {};
   }
 
-  donner::parser::LengthParser::Options options;
-  options.unitOptional = true;
-  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
-  auto parsed = donner::parser::LengthParser::Parse(trimmed, options);
+  auto parsed = parser::ParseLengthAttributeValue(value);
   handle.get_or_emplace<donner::components::AttributesComponent>().setAttribute(
       *handle.registry(), name, RcString(value));
   markNeedsFullStyleRecompute(handle);
@@ -185,13 +182,7 @@ LineAttributeMutationResult SetLineCoordinateAttribute(EntityHandle handle,
   if (parsed.hasError()) {
     return {true, std::move(parsed.error())};
   }
-  if (parsed.result().consumedChars != trimmed.size()) {
-    ParseDiagnostic diagnostic;
-    diagnostic.reason = "Unexpected data at end of attribute";
-    diagnostic.range.start = FileOffset::Offset(parsed.result().consumedChars);
-    return {true, std::move(diagnostic)};
-  }
-  line.*field = parsed.result().length;
+  line.*field = parsed.result();
   return {true, std::nullopt};
 }
 

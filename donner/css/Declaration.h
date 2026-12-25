@@ -103,6 +103,9 @@ struct Declaration {
     std::size_t colonEnd = 0;
     std::size_t end = 0;
     std::size_t importantStart = 0;
+    /// Whether an unclosed comment follows the value, up to the end of the source. Set only by
+    /// \c ParseOnlyDeclarations; always false for a declaration in a style sheet.
+    bool endsInComment = false;
   } authored;
   /// Precise editable spans. Synthetic or incomplete constructs have no such range.
   [[nodiscard]] std::optional<SourceRange> authoredNameRange() const;

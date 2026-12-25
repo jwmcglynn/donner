@@ -23,6 +23,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/CssTransform.h"
+#include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/PointsListParser.h"
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/AnimationAttributes.h"
@@ -242,7 +243,7 @@ bool ApplyAnimatedPoints(Registry& registry, Entity entity, std::string_view val
   if (!registry.all_of<PolyComponent>(entity)) {
     return false;
   }
-  auto parsed = parser::PointsListParser::Parse(value);
+  auto parsed = parser::PointsListParser::Parse(parser::CssAttributeText(value).text());
   if (parsed.hasError()) {
     return false;
   }

@@ -51,7 +51,10 @@
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/AnimationAttributeParser.h"
 #include "donner/svg/parser/ClockValueParser.h"
+#include "donner/svg/parser/CssAttributeText.h"
+#include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
+#include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PointsListParser.h"  // IWYU pragma: keep, used by PointsListParser
@@ -78,12 +81,6 @@ bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef&
          element.hasAttribute(XMLQualifiedNameRef("href"));
 }
 
-/// Whether \p value is \p keyword. Attributes with a CSS grammar allow white space around the
-/// value, see https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
-bool IsKeyword(std::string_view value, std::string_view keyword) {
-  return StringUtils::TrimCssWhitespace(value) == keyword;
-}
-
 std::optional<double> ParseNumberNoSuffix(std::string_view str) {
   str = StringUtils::TrimCssWhitespace(str);
   const auto maybeResult = donner::parser::NumberParser::Parse(str);
@@ -107,52 +104,17 @@ std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
   return static_cast<int>(value);
 }
 
-/// Parses a length attribute. \p minClamp applies to the result of a math function such as
-/// `calc()`, not to a literal.
+/// Parses a length attribute, or adds a warning and returns \c std::nullopt. See
+/// \ref ParseLengthAttributeValue for \p minClamp.
 std::optional<Lengthd> ParseLengthAttribute(
     SVGParserContext& context, std::string_view value,
     double minClamp = -std::numeric_limits<double>::infinity()) {
-  if (value.find('(') != std::string_view::npos) {
-    const auto parsedComponents = css::parser::ValueParser::Parse(value);
-    std::span<const css::ComponentValue> trimmed(parsedComponents);
-    while (!trimmed.empty() && trimmed.front().isToken<css::Token::Whitespace>()) {
-      trimmed = trimmed.subspan(1);
-    }
-    while (!trimmed.empty() && trimmed.back().isToken<css::Token::Whitespace>()) {
-      trimmed = trimmed.subspan(0, trimmed.size() - 1);
-    }
-    auto maybeMathLength = ParseLengthPercentage(trimmed, /*allowUserUnits=*/true,
-                                                 /*allowPercentage=*/true, minClamp);
-    if (maybeMathLength.hasError()) {
-      context.addSubparserWarning(std::move(maybeMathLength.error()),
-                                  context.parserOriginFrom(value));
-      return std::nullopt;
-    }
-    return maybeMathLength.result();
-  }
-
-  using donner::parser::LengthParser;
-
-  value = StringUtils::TrimCssWhitespace(value);
-  LengthParser::Options options;
-  options.unitOptional = true;
-
-  auto maybeLengthResult = LengthParser::Parse(value, options);
-  if (maybeLengthResult.hasError()) {
-    context.addSubparserWarning(std::move(maybeLengthResult.error()),
-                                context.parserOriginFrom(value));
+  auto length = ParseLengthAttributeValue(value, minClamp);
+  if (length.hasError()) {
+    context.addSubparserWarning(std::move(length.error()), context.parserOriginFrom(value));
     return std::nullopt;
   }
-
-  if (maybeLengthResult.result().consumedChars != value.size()) {
-    ParseDiagnostic err;
-    err.reason = "Unexpected data at end of attribute";
-    err.range.start = FileOffset::Offset(maybeLengthResult.result().consumedChars);
-    context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
-    return std::nullopt;
-  }
-
-  return maybeLengthResult.result().length;
+  return length.result();
 }
 
 /// The entries of a text positioning list, or the empty list with a warning when \p list has an
@@ -176,6 +138,15 @@ SmallVector<Lengthd, 1> ParseLengthListAttribute(SVGParserContext& context,
 /// Parses the `rotate` list of text elements, numbers in degrees.
 SmallVector<double, 1> ParseRotateListAttribute(SVGParserContext& context, std::string_view value) {
   return ListOrEmpty(context, value, ParseTextRotateList(value));
+}
+
+/// Parses the `points` of `<polygon>` and `<polyline>`. After an error, the points before it apply.
+std::vector<Vector2d> ParsePoints(SVGParserContext& context, std::string_view value) {
+  auto points = PointsListParser::Parse(CssAttributeText(value).text());
+  if (points.hasError()) {
+    context.addSubparserWarning(std::move(points.error()), context.parserOriginFrom(value));
+  }
+  return points.hasResult() ? std::move(points.result()) : std::vector<Vector2d>();
 }
 
 /**
@@ -213,7 +184,7 @@ std::optional<Lengthd> ParseSymbolRefAttribute(SVGParserContext& context, std::s
 std::optional<float> ParseStopOffset(SVGParserContext& context, std::string_view value) {
   using donner::parser::LengthParser;
 
-  value = StringUtils::TrimCssWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
   // Since we want to both parse a number or percent, use a LengthParser and then filter the allowed
   // suffixes.
   LengthParser::Options options;
@@ -467,7 +438,7 @@ bool ParseViewBoxPreserveAspectRatio(SVGParserContext& context, T element,
 }
 
 std::optional<double> ParseAngleAttribute(SVGParserContext& context, std::string_view value) {
-  value = StringUtils::TrimCssWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
   // Use the ValueParser to parse the string into ComponentValues
   auto componentValues = css::parser::ValueParser::Parse(value);
 
@@ -589,7 +560,7 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
   if (name == XMLQualifiedNameRef("pathLength")) {
     // A value that is not a non-negative number leaves the path length unset, as if the attribute
     // were absent.
-    std::optional<double> maybeNumber = ParseNumberNoSuffix(value);
+    std::optional<double> maybeNumber = ParseNumberNoSuffix(SkipSurroundingComments(value));
     if (!maybeNumber || *maybeNumber < 0.0) {
       ParseDiagnostic err;
       err.reason = "Invalid pathLength value '" + std::string(value) + "'";
@@ -1727,15 +1698,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPolygonElement>(SVGParserContex
                                                                  const XMLQualifiedNameRef& name,
                                                                  std::string_view value) {
   if (name == XMLQualifiedNameRef("points")) {
-    auto pointsResult = PointsListParser::Parse(value);
-
-    // Note that errors here are non-fatal, since valid points are also returned.
-    if (pointsResult.hasError()) {
-      context.addSubparserWarning(std::move(pointsResult.error()), context.parserOriginFrom(value));
-    }
-
-    element.setPoints(pointsResult.hasResult() ? std::move(pointsResult.result())
-                                               : std::vector<Vector2d>());
+    element.setPoints(ParsePoints(context, value));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1749,15 +1712,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPolylineElement>(SVGParserConte
                                                                   const XMLQualifiedNameRef& name,
                                                                   std::string_view value) {
   if (name == XMLQualifiedNameRef("points")) {
-    auto pointsResult = PointsListParser::Parse(value);
-
-    // Note that errors here are non-fatal, since valid points are also returned.
-    if (pointsResult.hasError()) {
-      context.addSubparserWarning(std::move(pointsResult.error()), context.parserOriginFrom(value));
-    }
-
-    element.setPoints(pointsResult.hasResult() ? std::move(pointsResult.result())
-                                               : std::vector<Vector2d>());
+    element.setPoints(ParsePoints(context, value));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }

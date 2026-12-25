@@ -99,6 +99,14 @@ private:
   }
 }
 
+/// Whether \p token ends the input. A comment that is never closed runs to the end of the input,
+/// see https://www.w3.org/TR/css-syntax-3/#consume-comment, so it does too.
+inline bool isEndOfInput(const Token& token) {
+  const auto* error = token.tryGet<Token::ErrorToken>();
+  return token.is<Token::EofToken>() ||
+         (error && error->type == Token::ErrorToken::Type::EofInComment);
+}
+
 // Forward declarations.
 template <TokenizerLike<Token> T>
 Function consumeFunction(T& tokenizer, Token::Function&& functionToken, const FileOffset& offset,
@@ -144,7 +152,7 @@ std::vector<ComponentValue> parseListOfComponentValues(
       continue;
     }
 
-    if (!token.is<Token::EofToken>()) {
+    if (!isEndOfInput(token)) {
       ComponentValue value =
           consumeComponentValue(tokenizer, std::move(token), ParseMode::Keep, parsingContext);
       if (!parsingContext.resourceLimitExceeded()) {
@@ -171,6 +179,9 @@ SimpleBlock consumeSimpleBlock(T& tokenizer, Token&& firstToken, ParseMode mode,
 
   while (!tokenizer.isEOF()) {
     auto token = tokenizer.next();
+    if (isEndOfInput(token)) {
+      break;
+    }
     if (token.tokenIndex() == endingTokenIndex) {
       if (token.sourceByteLength() && result.sourceOffset.offset && token.offset().offset) {
         result.sourceByteLength =
@@ -207,6 +218,9 @@ Function consumeFunction(T& tokenizer, Token::Function&& functionToken, const Fi
 
   while (!tokenizer.isEOF()) {
     Token token = tokenizer.next();
+    if (isEndOfInput(token)) {
+      break;
+    }
     if (token.is<Token::CloseParenthesis>()) {
       if (token.sourceByteLength() && result.sourceOffset.offset && token.offset().offset) {
         result.sourceByteLength =
@@ -246,6 +260,9 @@ AtRule consumeAtRule(T& tokenizer, Token::AtKeyword&& atKeyword, ParseMode mode,
 
   while (!tokenizer.isEOF()) {
     Token token = tokenizer.next();
+    if (isEndOfInput(token)) {
+      break;
+    }
 
     if (token.template is<Token::Semicolon>()) {
       // Return the at-rule.

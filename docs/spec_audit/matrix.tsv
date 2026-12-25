@@ -157,7 +157,7 @@ structure	feat:svg2/nested-svg-viewport	conformant	-	-	yes
 structure	feat:svg2/nested-svg-overflow-clip	conformant	-	-	yes
 structure	feat:svg2/svg-zero-or-negative-size	conformant	-	-	yes
 structure	feat:svg2/preserveaspectratio-requires-viewbox	conformant	-	-	yes
-structure	feat:svg2/attribute-css-value-parsing	partial	low	S	yes
+structure	feat:svg2/attribute-css-value-parsing	conformant	-	-	yes
 structure	feat:svg2/data-attributes	conformant	-	-	yes
 structure	feat:svg2/lang-xml-lang-precedence	partial	low	S	yes
 structure	feat:svg2/id-processing-irrespective-of-validity	conformant	-	-	yes

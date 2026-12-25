@@ -42,6 +42,17 @@ TEST(PointsListParser, NoSpaces) {
   EXPECT_THAT(result.result(), ElementsAre(Vector2d(-1, -2), Vector2d(-3, -4), Vector2d(-5, -6)));
 }
 
+TEST(PointsListParser, SurroundingWhitespace) {
+  ParseResult<std::vector<Vector2d>> result = PointsListParser::Parse("\n 1 2 3,4 \t\n");
+  EXPECT_THAT(result, NoParseError());
+  EXPECT_THAT(result.result(), ElementsAre(Vector2d(1, 2), Vector2d(3, 4)));
+
+  // A trailing comma is still an error, after the points before it.
+  result = PointsListParser::Parse("1 2 , ");
+  EXPECT_TRUE(result.hasError());
+  EXPECT_THAT(result.result(), ElementsAre(Vector2d(1, 2)));
+}
+
 TEST(PointsListParser, ParseErrors) {
   // Comma before a command is a parse error.
   {

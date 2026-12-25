@@ -1,6 +1,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <sstream>
+#include <string>
 #include <utility>
 
 #include "donner/base/tests/BaseTestUtils.h"
@@ -33,10 +35,22 @@
 #include "donner/svg/SVGViewElement.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/SymbolComponent.h"
+#include "donner/svg/components/paint/ClipPathComponent.h"
+#include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/paint/LinearGradientComponent.h"
+#include "donner/svg/components/paint/MarkerComponent.h"
+#include "donner/svg/components/paint/MaskComponent.h"
+#include "donner/svg/components/paint/PatternComponent.h"
+#include "donner/svg/components/paint/RadialGradientComponent.h"
+#include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/shape/PolyComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -60,7 +74,111 @@ SVGDocument parseAnimated(std::string_view fragment) {
   return instantiateSubtree(fragment, options, Vector2i(16, 16));
 }
 
+/// A `<set>` of \p attributeName to \p value on the parent element for the first two seconds.
+std::string SetTo(std::string_view attributeName, std::string_view value) {
+  return "<set attributeName='" + std::string(attributeName) + "' to='" + std::string(value) +
+         "' dur='2s'/>";
+}
+
+/// The component \p T of the element \p id, or an empty one if the element does not have it.
+template <typename T>
+T ElementComponent(SVGDocument& document, std::string_view id) {
+  const T* component = document.querySelector("#" + std::string(id))->entityHandle().try_get<T>();
+  return component ? *component : T{};
+}
+
+/// \p keyword between two CSS comments.
+std::string WithComments(std::string_view keyword) {
+  return "/* a */ " + std::string(keyword) + "/**/";
+}
+
+/// \p keyword with its first letter written as a CSS escape.
+std::string WithEscape(std::string_view keyword) {
+  std::ostringstream result;
+  result << '\\' << std::hex << static_cast<int>(keyword.front()) << ' ' << keyword.substr(1);
+  return result.str();
+}
+
 }  // namespace
+
+TEST(RendererAnimation, AnimatedKeywordsAcceptCssTokens) {
+  using namespace components;
+  for (const auto spell : {&WithComments, &WithEscape}) {
+    SCOPED_TRACE(spell("userSpaceOnUse"));
+    const auto set = [&](std::string_view name, std::string_view keyword) {
+      return SetTo(name, spell(keyword));
+    };
+    auto document = parseAnimated(
+        "<linearGradient id='gradient'>" + set("gradientUnits", "userSpaceOnUse") +
+        set("spreadMethod", "reflect") + "</linearGradient><pattern id='pattern'>" +
+        set("patternUnits", "userSpaceOnUse") + set("patternContentUnits", "objectBoundingBox") +
+        "</pattern><mask id='mask'>" + set("maskUnits", "userSpaceOnUse") +
+        set("maskContentUnits", "objectBoundingBox") + "</mask><filter id='filter'>" +
+        set("filterUnits", "userSpaceOnUse") + set("primitiveUnits", "objectBoundingBox") +
+        "</filter><clipPath id='clip'>" + set("clipPathUnits", "objectBoundingBox") +
+        "</clipPath><marker id='marker'>" + set("markerUnits", "userSpaceOnUse") +
+        set("orient", "auto-start-reverse") + "</marker><path id='path' d='M0 9H16'/>" +
+        "<text id='text'>" + set("lengthAdjust", "spacingAndGlyphs") +
+        "a<textPath id='textPath' href='#path'>" + set("side", "right") + set("method", "stretch") +
+        set("spacing", "auto") + "b</textPath></text>");
+    document.setTime(1);
+    (void)RendererTestUtils::renderToAsciiImage(document);
+
+    const auto gradient = ElementComponent<AnimatedGradientComponent>(document, "gradient");
+    EXPECT_THAT(gradient.gradientUnits, testing::Optional(GradientUnits::UserSpaceOnUse));
+    EXPECT_THAT(gradient.spreadMethod, testing::Optional(GradientSpreadMethod::Reflect));
+    const auto pattern = ElementComponent<AnimatedPatternComponent>(document, "pattern");
+    EXPECT_THAT(pattern.patternUnits, testing::Optional(PatternUnits::UserSpaceOnUse));
+    EXPECT_THAT(pattern.patternContentUnits,
+                testing::Optional(PatternContentUnits::ObjectBoundingBox));
+    const auto mask = ElementComponent<AnimatedMaskComponent>(document, "mask");
+    EXPECT_THAT(mask.maskUnits, testing::Optional(MaskUnits::UserSpaceOnUse));
+    EXPECT_THAT(mask.maskContentUnits, testing::Optional(MaskContentUnits::ObjectBoundingBox));
+    const auto filter = ElementComponent<AnimatedFilterComponent>(document, "filter");
+    EXPECT_THAT(filter.filterUnits, testing::Optional(FilterUnits::UserSpaceOnUse));
+    EXPECT_THAT(filter.primitiveUnits, testing::Optional(PrimitiveUnits::ObjectBoundingBox));
+    EXPECT_EQ(ElementComponent<AnimatedClipPathComponent>(document, "clip").clipPathUnits,
+              ClipPathUnits::ObjectBoundingBox);
+    const auto marker = ElementComponent<AnimatedMarkerComponent>(document, "marker");
+    EXPECT_THAT(marker.markerUnits, testing::Optional(MarkerUnits::UserSpaceOnUse));
+    EXPECT_THAT(marker.orient, testing::Optional(MarkerOrient::AutoStartReverse()));
+    EXPECT_THAT(ElementComponent<AnimatedTextComponent>(document, "text").lengthAdjust,
+                testing::Optional(LengthAdjust::SpacingAndGlyphs));
+    const auto textPath = ElementComponent<TextPathComponent>(document, "textPath");
+    EXPECT_EQ(textPath.side, TextPathSide::Right);
+    EXPECT_EQ(textPath.method, TextPathMethod::Stretch);
+    EXPECT_EQ(textPath.spacing, TextPathSpacing::Auto);
+  }
+}
+
+TEST(RendererAnimation, AnimatedLengthsAcceptCssTokens) {
+  using namespace components;
+  auto document = parseAnimated(
+      "<linearGradient id='linear'>" + SetTo("x1", "/**/1") + SetTo("x2", "9\\px/**/") +
+      SetTo("y1", "1/**/2") + SetTo("y2", "calc(3px + 5px)") + "<stop id='stop'>" +
+      SetTo("offset", "/**/50%/**/") + "</stop></linearGradient><radialGradient id='radial'>" +
+      SetTo("r", "7/* a */") + "</radialGradient><pattern id='pattern'>" + SetTo("width", "/**/6") +
+      "</pattern><mask id='mask'>" + SetTo("x", "5/**/") + "</mask><symbol id='symbol'>" +
+      SetTo("refX", "4/**/") + "</symbol>");
+  document.setTime(1);
+  (void)RendererTestUtils::renderToAsciiImage(document);
+
+  const auto linear = ElementComponent<AnimatedLinearGradientComponent>(document, "linear");
+  EXPECT_THAT(linear.x1, testing::Optional(LengthIs(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(linear.x2, testing::Optional(LengthIs(9.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(linear.y1, testing::Eq(std::nullopt)) << "Two lengths are not one value";
+  EXPECT_THAT(linear.y2, testing::Optional(LengthIs(8.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(ElementComponent<AnimatedStopComponent>(document, "stop").offset,
+              testing::FloatEq(0.5f));
+  EXPECT_THAT(ElementComponent<AnimatedRadialGradientComponent>(document, "radial").r,
+              testing::Optional(LengthIs(7.0, Lengthd::Unit::None)));
+  EXPECT_THAT(ElementComponent<AnimatedPatternComponent>(document, "pattern").width,
+              testing::Optional(LengthIs(6.0, Lengthd::Unit::None)));
+  EXPECT_THAT(ElementComponent<AnimatedMaskComponent>(document, "mask").x,
+              testing::Optional(LengthIs(5.0, Lengthd::Unit::None)));
+  EXPECT_THAT(ElementComponent<AnimatedSymbolComponent>(document, "symbol").refX,
+              testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+}
 
 TEST(RendererAnimation, MotionRetainsSmallOffsetsOnLargeCoordinates) {
   auto document = parseAnimated(
@@ -407,6 +525,38 @@ TEST(RendererAnimation, PolygonPointAnimationRendersAndReverts) {
   document.setTime(3);
   EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
               testing::StartsWith("@@@@............"));
+}
+
+TEST(RendererAnimation, AnimatedPointsAcceptComments) {
+  auto document = parseAnimated(R"svg(
+    <polygon points="0 0 4 0 4 16 0 16" fill="black">
+      <set attributeName="points" to="0/**/0 8 0 8 16 0 16/**/" dur="2s"/>
+    </polygon>)svg");
+  document.setTime(1);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@@@@@........"));
+}
+
+TEST(RendererAnimation, AnimatedViewBoxAcceptsComments) {
+  auto document = parseAnimated(R"svg(
+    <svg width="16" height="16" viewBox="0 0 16 16" preserveAspectRatio="none">
+      <set attributeName="viewBox" to="/**/0 0/**/32 16/**/" dur="2s"/>
+      <rect width="16" height="16" fill="black"/>
+    </svg>)svg");
+  document.setTime(1);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@@@@@........"));
+}
+
+TEST(RendererAnimation, AnimatedPreserveAspectRatioAcceptsComments) {
+  auto document = parseAnimated(R"svg(
+    <svg width="16" height="16" viewBox="0 0 8 16">
+      <set attributeName="preserveAspectRatio" to="none/**/" dur="2s"/>
+      <rect width="8" height="16" fill="black"/>
+    </svg>)svg");
+  document.setTime(1);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@@@@@@@@@@@@@"));
 }
 
 TEST(RendererAnimation, SecureStaticDoesNotEvaluateAnimation) {

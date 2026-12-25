@@ -64,6 +64,9 @@ public:
    */
   size_t endOffset() const { return currentOffset(); }
 
+  /// Whether \ref next() reached a comment that is never closed, which ends the input.
+  bool endedInComment() const { return endedInComment_; }
+
   /**
    * For the url token most recently returned by \ref next(), returns the `[start, end)` source
    * offsets of its value: the bytes after `url(` and any leading whitespace, up to trailing
@@ -121,6 +124,7 @@ private:
   std::optional<Token> nextToken_;  ///< Next token to return, if already computed.
   /// Source range of the most recent url token's value, see \ref urlValueRange().
   std::pair<size_t, size_t> urlValueRange_{0, 0};
+  bool endedInComment_ = false;  ///< See \ref endedInComment().
 };
 
 }  // namespace donner::css::parser::details
