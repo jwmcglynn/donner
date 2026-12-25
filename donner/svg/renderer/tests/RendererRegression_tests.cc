@@ -10946,7 +10946,7 @@ TEST_F(RendererRegressionTests, InstanceStrokePercentagesDifferBetweenInstancesA
                                        editor::tests::PixelmatchIdentityParams());
 
   std::optional<SVGElement> first = document.querySelector("#first");
-  ASSERT_TRUE(first.has_value());
+  ASSERT_THAT(first, testing::Optional(testing::_));
   first->setAttribute("width", "48");
   first->setAttribute("height", "48");
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
