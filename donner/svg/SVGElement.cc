@@ -1771,6 +1771,7 @@ Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
       if (result.diagnostic.has_value()) {
         return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
       }
+      components::RestoreAnimationPresentationForMutation(*element.registry(), element.entity());
     }
   }
   if ((inSource ? TreeContentIsText(element, newText) : components::HasOnlyStoredText(element)) &&

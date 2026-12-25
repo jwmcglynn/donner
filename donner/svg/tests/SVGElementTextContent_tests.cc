@@ -19,6 +19,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
@@ -240,6 +241,16 @@ TEST(SVGElementTextContent, SetterAddsNoRevisionWithoutAChange) {
   EXPECT_THAT(document.handle()->revision(), Eq(revision));
 }
 
+TEST(SVGElementTextContent, SetterAddsOneRevisionOutsideTheSource) {
+  SVGDocument document = Parse("");
+  SVGTextElement text = SVGTextElement::Create(document);
+  const std::uint64_t revision = document.handle()->revision();
+
+  EXPECT_THAT(text.setTextContent("a"), Succeeds());
+
+  EXPECT_THAT(document.handle()->revision(), Eq(revision + 1));
+}
+
 TEST(SVGElementTextContent, SourceEditAddsOneRevision) {
   SVGDocument document = Parse(R"(<text id="t">old</text>)");
   const std::uint64_t revision = document.handle()->revision();
@@ -291,6 +302,46 @@ TEST(SVGElementTextContent, RefusedTextKeepsAnimatedValues) {
   EXPECT_THAT(group.setTextContent("a"), IsDomError(DomErrorType::OperationError));
 
   EXPECT_THAT(group.transform(), TransformEq(animated));
+}
+
+TEST(SVGElementTextContent, SetterRestoresAnimatedValuesIfTheTextChanges) {
+  const Transform2d animated = Transform2d::Translate(10, 0);
+  for (const auto& [text, expected] : {std::pair("old", animated), std::pair("new", Transform2d()),
+                                       std::pair("", Transform2d())}) {
+    SCOPED_TRACE(text);
+    SVGDocument document = Parse(
+        R"(<text id="t">old</text><animateTransform href="#t" attributeName="transform" type="translate" from="10" to="10" dur="5s"/>)");
+    document.setTime(1.0);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+    SVGTextElement element = Get(document, "#t").cast<SVGTextElement>();
+    EXPECT_THAT(element.transform(), TransformEq(animated));
+
+    EXPECT_THAT(element.setTextContent(text), Succeeds());
+
+    EXPECT_THAT(element.transform(), TransformEq(expected));
+  }
+}
+
+TEST(SVGElementTextContent, SetterRestoresAnimatedValuesWithoutSource) {
+  SVGDocument document;
+  SVGTextElement text = SVGTextElement::Create(document);
+  SVGAnimateTransformElement animation = SVGAnimateTransformElement::Create(document);
+  EXPECT_THAT(animation.setAttribute("attributeName", "transform"), Succeeds());
+  EXPECT_THAT(animation.setAttribute("type", "translate"), Succeeds());
+  EXPECT_THAT(animation.setAttribute("from", "10"), Succeeds());
+  EXPECT_THAT(animation.setAttribute("to", "10"), Succeeds());
+  EXPECT_THAT(animation.setAttribute("dur", "5s"), Succeeds());
+  text.appendChild(animation);
+  document.svgElement().appendChild(text);
+  document.setTime(1.0);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+  EXPECT_THAT(text.transform(), TransformEq(Transform2d::Translate(10, 0)));
+
+  EXPECT_THAT(text.setTextContent("new"), Succeeds());
+
+  EXPECT_THAT(text.transform(), TransformEq(Transform2d()));
 }
 
 TEST(SVGElementTextContent, SetterReplacesTextThatIsNotInTheSource) {
@@ -359,6 +410,21 @@ TEST(SVGElementTextContent, RefusedTextLeavesElementAndChildrenUnchanged) {
     EXPECT_THAT(element.textContent(), Eq(before));
     EXPECT_THAT(element.firstChild(), Eq(childBefore));
   }
+}
+
+TEST(SVGElementTextContent, RefusedSourceEditKeepsTheChildren) {
+  const std::string source = R"(<g id="g"><rect/></g>)";
+  SVGDocument document = Parse(source);
+  const SVGElement group = Get(document, "#g");
+  const std::optional<SVGElement> child = group.firstChild();
+
+  const xml::ApplySourceEditResult result = document.setElementTextContent(group, "a");
+
+  EXPECT_THAT(result.applied, Eq(false));
+  EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(child, testing::Ne(std::nullopt));
+  EXPECT_THAT(group.firstChild(), Eq(child));
+  EXPECT_THAT(document.source(), Eq(Svg(source)));
 }
 
 TEST(SVGElementTextContent, TextOverTheSourceLimitIsRefused) {
@@ -511,6 +577,24 @@ TEST(SVGElementTextContent, SetterOnAStyleElementChangesTheRules) {
     EXPECT_THAT(rect.getComputedStyle().fill.get(),
                 Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))))));
   }
+}
+
+TEST(SVGElementTextContent, SetterRestylesForEmptyWithoutSource) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents("rect { fill: red } text:empty + rect { fill: lime }");
+  SVGTextElement text = SVGTextElement::Create(document);
+  const SVGRectElement rect = SVGRectElement::Create(document);
+  document.svgElement().appendChild(style);
+  document.svgElement().appendChild(text);
+  document.svgElement().appendChild(rect);
+  EXPECT_THAT(rect.getComputedStyle().fill.get(),
+              Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))))));
+
+  EXPECT_THAT(text.setTextContent("a"), Succeeds());
+
+  EXPECT_THAT(rect.getComputedStyle().fill.get(),
+              Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
 }
 
 TEST(SVGElementTextContent, SetterWorksInConcurrentDomMode) {

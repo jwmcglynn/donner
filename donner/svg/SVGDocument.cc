@@ -2943,9 +2943,6 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     if (DropReplacedText(handle, result, text.empty())) {
       applyXMLMutations(result);
     }
-    if (result.applied && hasChildElements) {
-      MarkChildRemoved(handle);
-    }
     if (result.applied) {
       mutation.access().bumpMutationRevision();
     }
