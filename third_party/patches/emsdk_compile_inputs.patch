@@ -1,0 +1,139 @@
+diff --git a/emscripten_build_file.bzl b/emscripten_build_file.bzl
+--- a/emscripten_build_file.bzl
++++ b/emscripten_build_file.bzl
+@@ -18,8 +18,9 @@
+     ]),
+ )
+ 
++# What the compiler driver needs for a compile.
+ filegroup(
+-    name = "emcc_common",
++    name = "emcc_compile",
+     srcs = [
+         "emscripten/emcc.py",
+         "emscripten/embuilder.py",
+@@ -34,16 +35,33 @@
+         ],
+         exclude = [
+             "**/__pycache__/**",
++            "emscripten/third_party/ply/doc/**",
++            "emscripten/third_party/ply/example/**",
++            "emscripten/third_party/ply/test/**",
+         ],
+     ),
+ )
+ 
+ filegroup(
++    name = "emcc_common",
++    srcs = [":emcc_compile"] + glob(
++        include = [
++            "emscripten/third_party/ply/doc/**",
++            "emscripten/third_party/ply/example/**",
++            "emscripten/third_party/ply/test/**",
++        ],
++        exclude = [
++            "**/__pycache__/**",
++        ],
++    ),
++)
++
++filegroup(
+     name = "compiler_files",
+     srcs = [
+         "bin/clang{bin_extension}",
+         "bin/clang++{bin_extension}",
+-        ":emcc_common",
++        ":emcc_compile",
+         ":includes",
+     ],
+ )
+diff --git a/emscripten_toolchain/toolchain.bzl b/emscripten_toolchain/toolchain.bzl
+--- a/emscripten_toolchain/toolchain.bzl
++++ b/emscripten_toolchain/toolchain.bzl
+@@ -1206,8 +1206,43 @@
+         "@rules_python//python:exec_tools_toolchain_type",
+     ]
+ )
++
+ 
++# Whole directories of the Python runtime that a compile cannot need: the package installer, the
++# editor, the 2to3 converter, and Tcl/Tk. The rest of the standard library stays complete.
++_PYTHON_LIBRARY_DIRS_NOT_FOR_COMPILES = ["ensurepip", "idlelib", "lib2to3", "site-packages", "tkinter"]
++_PYTHON_TCL_DIRS = ["itcl", "tcl", "thread", "tk"]
+ 
++def _needed_by_compiles(file):
++    # ../<repository>/<path in the runtime>
++    path = file.short_path.split("/")[2:]
++    if path[0] == "include":
++        return False
++    if path[0] != "lib" or len(path) < 3:
++        return True
++    if path[1].startswith("python3"):
++        return path[2] not in _PYTHON_LIBRARY_DIRS_NOT_FOR_COMPILES
++    return not any([path[1].startswith(name) for name in _PYTHON_TCL_DIRS])
++
++def _python_compile_files_impl(ctx):
++    python_exec_runtime = (
++        ctx.toolchains["@rules_python//python:exec_tools_toolchain_type"].
++            exec_tools.exec_interpreter[platform_common.ToolchainInfo].py3_runtime
++        )
++
++    return DefaultInfo(files = depset([
++        file
++        for file in python_exec_runtime.files.to_list()
++        if _needed_by_compiles(file)
++    ]))
++
++emscripten_python_compile_files = rule(
++    implementation = _python_compile_files_impl,
++    toolchains = [
++        "@rules_python//python:exec_tools_toolchain_type",
++    ]
++)
++
+ def _java_runtime_files_impl(ctx):
+     runtime = ctx.attr._java_runtime[platform_common.ToolchainInfo].java_runtime
+     return DefaultInfo(files = runtime.files)
+diff --git a/remote_emscripten_repository.bzl b/remote_emscripten_repository.bzl
+--- a/remote_emscripten_repository.bzl
++++ b/remote_emscripten_repository.bzl
+@@ -1,6 +1,6 @@
+ load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+ load("@rules_cc//cc:defs.bzl", "cc_toolchain", "cc_toolchain_suite")
+-load("//emscripten_toolchain:toolchain.bzl", "emscripten_cc_toolchain_config_rule", "emscripten_java_runtime_files", "emscripten_python_interpreter_files")
++load("//emscripten_toolchain:toolchain.bzl", "emscripten_cc_toolchain_config_rule", "emscripten_java_runtime_files", "emscripten_python_compile_files", "emscripten_python_interpreter_files")
+ load(":emscripten_build_file.bzl", "EMSCRIPTEN_BUILD_FILE_CONTENT_TEMPLATE")
+ 
+ def remote_emscripten_repository(
+@@ -46,6 +46,7 @@
+     all_files_name, all_files_target = _get_name_and_target("all_files_" + name)
+     cc_wasm_name, cc_wasm_target = _get_name_and_target("cc-compiler-wasm-" + name)
+     python_interpreter_name, python_interpreter_target = _get_name_and_target("python_interpreter-" + name)
++    python_compile_name, python_compile_target = _get_name_and_target("python_compile-" + name)
+ 
+     java_runtime_name, java_runtime_target = _get_name_and_target("java_runtime-" + name)
+ 
+@@ -61,6 +62,10 @@
+         name = python_interpreter_name,
+     )
+ 
++    emscripten_python_compile_files(
++        name = python_compile_name,
++    )
++
+     emscripten_java_runtime_files(name = java_runtime_name)
+ 
+     native.filegroup(
+@@ -80,7 +85,11 @@
+             "@emsdk//emscripten_toolchain:emcc.sh",
+             "@emsdk//emscripten_toolchain:emcc.bat",
+             repo_compiler_files_target,
+-            common_files_target,
++            # No Node.js: only links and their JavaScript tools run it.
++            "@emscripten_cache//:emscripten_config",
++            "@emsdk//emscripten_toolchain:env.sh",
++            "@emsdk//emscripten_toolchain:env.bat",
++            python_compile_target,
+         ],
+     )
+ 
