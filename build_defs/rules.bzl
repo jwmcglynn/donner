@@ -1038,7 +1038,7 @@ def _variant_neutral_mode(variant_neutral):
         return "default"
     if variant_neutral == "text_full":
         return "text_full"
-    fail("Invalid variant_neutral value (expected True, False, None, or 'text_full'): " + repr(variant_neutral))
+    fail("Invalid variant_neutral mode (expected True or 'text_full'): " + repr(variant_neutral))
 
 def donner_cc_test(
         name,
@@ -1104,11 +1104,11 @@ def donner_cc_test(
                 Label("//build_defs:share_variant_neutral_compiles_macos"): [],
                 "//conditions:default": srcs,
             })
-            test_deps = test_deps + select({
+            test_deps = select({
                 Label("//build_defs:share_variant_neutral_compiles_linux"): [neutral_test_lib],
                 Label("//build_defs:share_variant_neutral_compiles_macos"): [neutral_test_lib],
                 "//conditions:default": [],
-            })
+            }) + test_deps
 
     cc_test(
         name = name,
@@ -1242,11 +1242,14 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
       tags: List of tags.
       visibility: Visibility.
       variant_neutral: Compile the sources once per platform rather than once per product
-        variant (see build_defs/variant_neutral.bzl). Unset, it is on except in the packages of
-        VARIANT_DEPENDENT_PACKAGES in build_defs/variant_settings.bzl. A library with generated or
-        selected sources, or with no sources to compile, compiles in place. Analysis fails if a
-        product variant changes what the compile sees; such a library sets
-        `variant_neutral = False` with a comment naming the variant it depends on.
+        variant (see build_defs/variant_neutral.bzl). Unset, uses
+        `variant_neutral_default(native.package_name())` (`"text_full"` under
+        `TEXT_FULL_NEUTRAL_PACKAGES`, `False` under `VARIANT_DEPENDENT_PACKAGES`, and `True`
+        elsewhere in build_defs/variant_settings.bzl). A library with generated or selected
+        sources, or with no sources to compile, compiles in place. Analysis fails if a product
+        variant changes what the compile sees; such a library sets `variant_neutral = False`
+        with a comment naming the variant it depends on, or `variant_neutral = "text_full"` if
+        it builds only in the full text tier and is independent of the renderer backend.
       **kwargs: Additional arguments, matching the implementation of cc_library.
     """
     ci_darwin_targets()

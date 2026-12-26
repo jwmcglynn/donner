@@ -206,11 +206,11 @@ def _test_fixture(name, mode = "default", **kwargs):
             Label("//build_defs:share_variant_neutral_compiles_macos"): [],
             "//conditions:default": srcs,
         }),
-        deps = kwargs.get("deps", []) + select({
+        deps = select({
             Label("//build_defs:share_variant_neutral_compiles_linux"): [helper],
             Label("//build_defs:share_variant_neutral_compiles_macos"): [helper],
             "//conditions:default": [],
-        }),
+        }) + kwargs.get("deps", []),
         **({k: v for k, v in kwargs.items() if k != "deps"} | common)
     )
 
