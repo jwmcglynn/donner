@@ -238,6 +238,50 @@ TEST(DocumentParityComparatorSelfTest, FailsOnRadialGradientTypedGetterMismatch)
       "[TypedState]");
 }
 
+TEST(DocumentParityComparatorSelfTest, FailsWhenRectWidthDiffersBeyondSixDigits) {
+  SVGDocument edited = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="1.000001" height="5"/></svg>)");
+  SVGDocument fresh = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="1.000001" height="5"/></svg>)");
+
+  auto rect = edited.querySelector("#r");
+  ASSERT_THAT(rect, Optional(testing::_));
+  rect->cast<SVGRectElement>().setWidth(Lengthd(1.000002, Lengthd::Unit::None));
+
+  DocumentParityOptions opts;
+  opts.checkTree = false;
+  opts.checkText = false;
+  opts.checkNodePositions = false;
+  opts.checkRevision = false;
+  opts.checkPreparedRenderState = false;
+
+  EXPECT_NONFATAL_FAILURE(
+      ExpectParityOk(CompareDocumentsParity(edited, fresh, edited.handle()->revision(), opts)),
+      "[TypedState]");
+}
+
+TEST(DocumentParityComparatorSelfTest, FailsOnFilterPrimitiveSubregionMismatch) {
+  SVGDocument edited = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f"><feOffset id="o" dx="1" width="10"/></filter></defs></svg>)");
+  SVGDocument fresh = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f"><feOffset id="o" dx="1" width="10"/></filter></defs></svg>)");
+
+  auto offset = edited.querySelector("#o");
+  ASSERT_THAT(offset, Optional(testing::_));
+  offset->cast<SVGFEOffsetElement>().setWidth(Lengthd(25, Lengthd::Unit::None));
+
+  DocumentParityOptions opts;
+  opts.checkTree = false;
+  opts.checkText = false;
+  opts.checkNodePositions = false;
+  opts.checkRevision = false;
+  opts.checkPreparedRenderState = false;
+
+  EXPECT_NONFATAL_FAILURE(
+      ExpectParityOk(CompareDocumentsParity(edited, fresh, edited.handle()->revision(), opts)),
+      "[TypedState]");
+}
+
 // =============================================================================
 // 2. Baseline Positive Parity Cases (DOM edits, Source edits, Sampled Pixels)
 // =============================================================================
