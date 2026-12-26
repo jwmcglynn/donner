@@ -161,17 +161,20 @@ public:
       size_t* attemptedCount = nullptr);
 
   /**
-   * Return unattempted fetch reservations from a batch whose `fetchPendingExternalResources()`
-   * call returned early or cancelled before invoking every URL.
+   * Settle reserved prefetch attempts for a batch once `fetchPendingExternalResources()` finishes.
    * Caller must hold document write access (or be single-threaded).
    *
-   * Never pass attempts for loader calls that already ran (even if cached concurrently or
-   * discarded on cancellation). Stale generations are ignored.
+   * Returns only unattempted reservations to \ref remainingResourceFetchAttempts_ and always
+   * clears \p unusedAttempts + \p executedAttempts from the in-flight reservation count. Never
+   * pass executed loader calls in \p unusedAttempts (even if cached concurrently or discarded on
+   * cancellation). Stale generations are ignored.
    *
    * @param cacheGeneration Generation from the matching \ref PendingExternalFetches.
    * @param unusedAttempts Number of reserved URLs for which the loader was never invoked.
+   * @param executedAttempts Number of reserved URLs for which the loader was invoked.
    */
-  void releaseUnusedFetchAttempts(uint64_t cacheGeneration, size_t unusedAttempts);
+  void releaseUnusedFetchAttempts(uint64_t cacheGeneration, size_t unusedAttempts,
+                                  size_t executedAttempts = 0);
 
   /**
    * Commit results from \ref fetchPendingExternalResources into the external fetch cache,
@@ -375,6 +378,10 @@ private:
   /// Author stylesheets that apply and have imports, in the order their imports are loaded.
   std::vector<Entity> importingStylesheets() const;
 
+  /// True when unreserved attempts hit 0 solely because other prefetch batches are in flight and
+  /// \p url still needs the external loader.
+  bool hasDeferredInFlightFetch(std::string_view url) const;
+
   /// Fetch one resolved stylesheet import through the guarded, budgeted, caching loader.
   std::variant<UrlLoader::Result, RcString> fetchStylesheetImport(std::string_view url,
                                                                   size_t maximumBytes);
@@ -453,6 +460,9 @@ private:
 
   /// Remaining application fetch calls before external loading latches closed.
   mutable size_t remainingResourceFetchAttempts_;
+
+  /// Reserved attempts held by in-flight prefetch batches that have not yet settled.
+  mutable size_t inFlightReservedFetchAttempts_ = 0;
 
   using CachedFetchResult = std::variant<std::vector<uint8_t>, ResourceLoaderError>;
 

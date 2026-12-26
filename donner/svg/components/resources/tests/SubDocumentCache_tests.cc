@@ -62,6 +62,14 @@ public:
   static size_t prechargedExternalBytesCount(const ResourceManagerContext& context) {
     return context.prechargedExternalBytes_.size();
   }
+
+  static size_t inFlightReservedFetchAttempts(const ResourceManagerContext& context) {
+    return context.inFlightReservedFetchAttempts_;
+  }
+
+  static bool failedImageUrlsEmpty(const ResourceManagerContext& context) {
+    return context.failedImageUrls_.empty();
+  }
 };
 
 namespace {
@@ -2538,8 +2546,8 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesPerResponseAndCumulative
   EXPECT_THAT(fetched[1].second,
               testing::VariantWith<ResourceLoaderError>(ResourceLoaderError::TooLarge));
 
-  resourceManager_->releaseUnusedFetchAttempts(pending.cacheGeneration,
-                                               pending.urls.size() - attemptedCount);
+  resourceManager_->releaseUnusedFetchAttempts(
+      pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
   resourceManager_->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
                                                    std::move(fetched), pending.attemptsReserved);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(*resourceManager_), 0u)
@@ -2749,16 +2757,20 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchReservesAttemptsAcrossConcurrent
   EXPECT_THAT(firstFetched[1].second, testing::VariantWith<std::vector<uint8_t>>(testing::_));
   EXPECT_THAT(secondFetched[0].second, testing::VariantWith<std::vector<uint8_t>>(testing::_));
 
+  limited.releaseUnusedFetchAttempts(first.cacheGeneration, 0, first.urls.size());
   limited.commitFetchedExternalResources(first.cacheGeneration, first.urls, std::move(firstFetched),
                                          first.attemptsReserved);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 1u);
   EXPECT_EQ(limited.fetchSecurityStats().attempts, 2u);
 
   // The second batch collides with the already-populated cache on commit and must NOT refund the
   // loader call that already ran.
+  limited.releaseUnusedFetchAttempts(second.cacheGeneration, 0, second.urls.size());
   limited.commitFetchedExternalResources(second.cacheGeneration, second.urls,
                                          std::move(secondFetched), second.attemptsReserved);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 0u);
   EXPECT_EQ(limited.fetchSecurityStats().attempts, 2u);
 }
 
@@ -2800,10 +2812,13 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchCancellationKeepsExecutedAttempt
   EXPECT_EQ(loaderCalls.load(std::memory_order_relaxed), 1);
 
   // Only the unattempted reservation is returned; the stale generation check is also enforced.
-  limited.releaseUnusedFetchAttempts(first.cacheGeneration + 1, 1);
+  limited.releaseUnusedFetchAttempts(first.cacheGeneration + 1, 1, 1);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 0u);
-  limited.releaseUnusedFetchAttempts(first.cacheGeneration, first.urls.size() - attempted);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 2u);
+  limited.releaseUnusedFetchAttempts(first.cacheGeneration, first.urls.size() - attempted,
+                                     attempted);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 1u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 0u);
 
   // Second cancelled batch exhausts the final remaining attempt. There is only one URL left, so
   // the loader returns just as cancel trips and the caller discards the result without committing.
@@ -2812,6 +2827,7 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchCancellationKeepsExecutedAttempt
       /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false);
   ASSERT_EQ(second.urls.size(), 1u);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 1u);
   attempted = 0;
   auto secondFetched = ResourceManagerContext::fetchPendingExternalResources(
       second, [&] { return cancel.load(std::memory_order_relaxed); }, &attempted);
@@ -2820,8 +2836,10 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchCancellationKeepsExecutedAttempt
   secondFetched.clear();
   EXPECT_EQ(attempted, 1u);
   EXPECT_EQ(loaderCalls.load(std::memory_order_relaxed), 2);
-  limited.releaseUnusedFetchAttempts(second.cacheGeneration, second.urls.size() - attempted);
+  limited.releaseUnusedFetchAttempts(second.cacheGeneration, second.urls.size() - attempted,
+                                     attempted);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 0u);
 
   // Repeated cancelled draws stop collecting once the attempt limit is exhausted.
   const auto third = limited.collectPendingExternalFetches(
@@ -2841,6 +2859,67 @@ TEST_F(ResourceManagerContextTest, ReleaseUnusedFetchAttemptsClampsToConfiguredM
 
   limited.releaseUnusedFetchAttempts(pending.cacheGeneration, 100);
   EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 2u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 0u);
+}
+
+TEST_F(ResourceManagerContextTest,
+       BatchPrefetchInFlightReservationDefersOverlappingLoadWithoutPoisoningBudget) {
+  constexpr std::string_view kPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+"
+      "A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  auto decoded = DecodeBase64Data(kPngBase64);
+  ASSERT_THAT(decoded, NoParseError());
+
+  ResourceManagerContext limited(registry_, 4096, 1);
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("a.png", decoded.result());
+  loader->addFile("b.png", decoded.result());
+  limited.setResourceLoader(std::move(loader));
+  const Entity imgA = addImage("a.png");
+
+  // Batch A reserves the entire remaining attempt allowance while in flight.
+  const auto batchA = limited.collectPendingExternalFetches(
+      /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false);
+  ASSERT_EQ(batchA.urls.size(), 1u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(limited), 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 1u);
+
+  // Overlapping batch B sees no unreserved URLs and proceeds into loadResources() before batch A
+  // commits; it must defer without zeroing remainingResourceBytes_ or poisoning failedImageUrls_.
+  const auto batchB = limited.collectPendingExternalFetches(
+      /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false);
+  EXPECT_TRUE(batchB.urls.empty());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  limited.loadResources(warnings, AcceptAnyFont);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(limited), 4096u);
+  EXPECT_TRUE(ResourceManagerContextTestPeer::failedImageUrlsEmpty(limited));
+  EXPECT_FALSE(limited.fetchSecurityStats().rejected);
+  EXPECT_FALSE(registry_.all_of<LoadedImageComponent>(imgA));
+
+  // Once batch A finishes, it settles the in-flight reservation and commits cleanly.
+  size_t attempted = 0;
+  auto fetchedA = ResourceManagerContext::fetchPendingExternalResources(batchA, {}, &attempted);
+  ASSERT_EQ(attempted, 1u);
+  ASSERT_EQ(fetchedA.size(), 1u);
+  EXPECT_THAT(fetchedA[0].second, testing::VariantWith<std::vector<uint8_t>>(testing::_));
+  limited.releaseUnusedFetchAttempts(batchA.cacheGeneration, batchA.urls.size() - attempted,
+                                     attempted);
+  EXPECT_EQ(ResourceManagerContextTestPeer::inFlightReservedFetchAttempts(limited), 0u);
+  limited.commitFetchedExternalResources(batchA.cacheGeneration, batchA.urls, std::move(fetchedA),
+                                         batchA.attemptsReserved);
+
+  limited.loadResources(warnings, AcceptAnyFont);
+  EXPECT_TRUE(registry_.all_of<LoadedImageComponent>(imgA));
+  EXPECT_THAT(limited.getImageSize(imgA), testing::Optional(Vector2i(1, 1)));
+  EXPECT_GT(ResourceManagerContextTestPeer::remainingResourceBytes(limited), 0u);
+
+  // Now that remaining == 0 AND inFlight == 0 (genuine terminal exhaustion), an uncached image
+  // must still fail closed and latch remainingResourceBytes_ = 0.
+  addImage("b.png");
+  limited.loadResources(warnings, AcceptAnyFont);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(limited), 0u);
+  EXPECT_TRUE(limited.fetchSecurityStats().rejected);
+  EXPECT_FALSE(ResourceManagerContextTestPeer::failedImageUrlsEmpty(limited));
 }
 
 }  // namespace donner::svg::components

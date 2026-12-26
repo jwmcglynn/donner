@@ -3570,9 +3570,9 @@ bool FetchAndCommitExternalBatch(
   access.emplace(document.writeAccess());
   if (auto* resourceManager =
           document.registry().ctx().find<components::ResourceManagerContext>()) {
-    if (pending.attemptsReserved && attemptedCount < pending.urls.size()) {
-      resourceManager->releaseUnusedFetchAttempts(pending.cacheGeneration,
-                                                  pending.urls.size() - attemptedCount);
+    if (pending.attemptsReserved) {
+      resourceManager->releaseUnusedFetchAttempts(
+          pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
     }
     if (!cancelled) {
       resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,

@@ -549,12 +549,18 @@ bool ShouldLoadImageEntity(Registry& registry, Entity entity, const ImageCompone
          !std::string_view(image.href).starts_with("#");
 }
 
+bool ShouldDeferUncachedExternal(const ExternalFetchCache* fetchedOnlyCache, std::string_view url) {
+  return fetchedOnlyCache != nullptr && NeedsExternalLoader(url) &&
+         fetchedOnlyCache->find(url) == fetchedOnlyCache->end();
+}
+
 void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface& loader,
                      const SubDocumentCache::ParseCallback& svgParseCallback,
                      size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                      ResourceManagerContext::FetchSecurityStats& securityStats,
                      ParseWarningSink& warningSink, bool loadSvgSubDocuments = true,
-                     VectorMap<std::string, size_t>* prechargedBytes = nullptr) {
+                     VectorMap<std::string, size_t>* prechargedBytes = nullptr,
+                     const ExternalFetchCache* fetchedOnlyCache = nullptr) {
   if (registry.all_of<LoadedSVGImageComponent>(entity)) {
     return;
   }
@@ -563,6 +569,9 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     return;
   }
   const ImageTarget target{Reference(image.href)};
+  if (ShouldDeferUncachedExternal(fetchedOnlyCache, target.url)) {
+    return;
+  }
   // Documents that are already loaded stay usable when another view of the file fails.
   if (DeferredImageStillBlocked(registry, entity, image.href) ||
       AttachCachedSubDocument(registry, entity, target)) {
@@ -611,14 +620,16 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 ResourceManagerContext::FetchSecurityStats& securityStats,
                 bool allowExternalResources, ParseWarningSink& warningSink,
                 bool loadSvgSubDocuments = true,
-                VectorMap<std::string, size_t>* prechargedBytes = nullptr) {
+                VectorMap<std::string, size_t>* prechargedBytes = nullptr,
+                const ExternalFetchCache* fetchedOnlyCache = nullptr) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
     // Secure-mode external references must not consult either the loader or a warmed cache.
     if (IsBlockedImageReference(&view.get<ImageComponent>(entity), allowExternalResources)) {
       continue;
     }
     LoadImageEntity(registry, entity, loader, svgParseCallback, remainingResourceBytes, failedUrls,
-                    securityStats, warningSink, loadSvgSubDocuments, prechargedBytes);
+                    securityStats, warningSink, loadSvgSubDocuments, prechargedBytes,
+                    fetchedOnlyCache);
   }
 }
 
@@ -834,6 +845,7 @@ uint64_t ResourceManagerContext::NextCacheGeneration() {
 
 void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInterface>&& loader) {
   cacheGeneration_ = NextCacheGeneration();
+  inFlightReservedFetchAttempts_ = 0;
   layeredFontOrderRevision_.reset();
   failedImageUrls_.clear();
   for (const Entity entity : registry_.view<DeferredDecodedImageComponent>()) {
@@ -874,10 +886,12 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
         "Could not load external resources, no ResourceLoader provided", FileOffset::Offset(0)));
   }
 
+  const bool deferUncachedExternal =
+      remainingResourceFetchAttempts_ == 0 && inFlightReservedFetchAttempts_ > 0;
   LoadImages(registry_, cachedLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
              fetchSecurityStats_, true, warningSink, /*loadSvgSubDocuments=*/true,
-             &prechargedExternalBytes_);
-  loadPendingFontFaces(cachedLoader, false, checkFont, warningSink);
+             &prechargedExternalBytes_, deferUncachedExternal ? &externalFetchCache_ : nullptr);
+  loadPendingFontFaces(cachedLoader, deferUncachedExternal, checkFont, warningSink);
 }
 
 bool ResourceManagerContext::loadResourcesForFontQuery(ParseWarningSink& warningSink,
@@ -1187,6 +1201,7 @@ ResourceManagerContext::collectPendingExternalFetches(
   if (!pending.urls.empty()) {
     const size_t reservedAttempts = pending.urls.size();
     remainingResourceFetchAttempts_ -= reservedAttempts;
+    inFlightReservedFetchAttempts_ += reservedAttempts;
     pending.loader = loader_;
     pending.cacheGeneration = cacheGeneration_;
     pending.maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize;
@@ -1223,15 +1238,39 @@ ResourceManagerContext::fetchPendingExternalResources(const PendingExternalFetch
   return results;
 }
 
+namespace {
+
+bool HasInFlightOnlyAttempts(size_t remainingAttempts, size_t inFlightReservedAttempts) {
+  return remainingAttempts == 0 && inFlightReservedAttempts > 0;
+}
+
+bool ShouldDeferImageLookup(Registry& registry, Entity entity, const RcString& href,
+                            bool allowExternalResources, bool inFlightDeferred) {
+  return DeferredImageStillBlocked(registry, entity, href) ||
+         (allowExternalResources && inFlightDeferred);
+}
+
+}  // namespace
+
+bool ResourceManagerContext::hasDeferredInFlightFetch(std::string_view url) const {
+  return HasInFlightOnlyAttempts(remainingResourceFetchAttempts_, inFlightReservedFetchAttempts_) &&
+         NeedsExternalLoader(url) && externalFetchCache_.find(url) == externalFetchCache_.end();
+}
+
 void ResourceManagerContext::releaseUnusedFetchAttempts(uint64_t cacheGeneration,
-                                                        size_t unusedAttempts) {
-  if (cacheGeneration_ != cacheGeneration || unusedAttempts == 0) {
+                                                        size_t unusedAttempts,
+                                                        size_t executedAttempts) {
+  if (cacheGeneration_ != cacheGeneration) {
     return;
   }
+  const size_t releasableUnused = std::min(unusedAttempts, inFlightReservedFetchAttempts_);
+  inFlightReservedFetchAttempts_ -= releasableUnused;
   const size_t headroom = maximumResourceFetchAttempts_ >= remainingResourceFetchAttempts_
                               ? maximumResourceFetchAttempts_ - remainingResourceFetchAttempts_
                               : 0;
-  remainingResourceFetchAttempts_ += std::min(unusedAttempts, headroom);
+  remainingResourceFetchAttempts_ += std::min(releasableUnused, headroom);
+  const size_t settledExecuted = std::min(executedAttempts, inFlightReservedFetchAttempts_);
+  inFlightReservedFetchAttempts_ -= settledExecuted;
 }
 
 namespace {
@@ -1317,6 +1356,9 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   if (cache.isRejected(boundedUrl)) {
     return std::nullopt;
   }
+  if (hasDeferredInFlightFetch(url)) {
+    return std::nullopt;
+  }
 
   // Fetch the file content using the same per-resource and aggregate budgets as images and fonts.
   WriteAccessGuardedResourceLoader guardedLoader(registry_, *loader_);
@@ -1394,6 +1436,9 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
   if (!pending) {
     return false;
   }
+  if (HasInFlightOnlyAttempts(remainingResourceFetchAttempts_, inFlightReservedFetchAttempts_)) {
+    return false;
+  }
   importRootsChanged_ = false;
   importRoots_ = std::move(importing);
 
@@ -1435,6 +1480,9 @@ std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStyleshee
   if (external) {
     if (const char* refusal = ExternalImportRefusal(processingMode_, loader_ != nullptr)) {
       return RcString(refusal);
+    }
+    if (hasDeferredInFlightFetch(url)) {
+      return RcString("CSS @import was deferred while another prefetch is in flight");
     }
   }
 
@@ -1634,7 +1682,8 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
     ++fetchSecurityStats_.cacheHits;
     return nullptr;
   }
-  if (DeferredImageStillBlocked(registry_, entity, image->href)) {
+  if (ShouldDeferImageLookup(registry_, entity, image->href, allowExternalResources,
+                             hasDeferredInFlightFetch(target.url))) {
     return nullptr;
   }
 

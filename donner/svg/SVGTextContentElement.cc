@@ -33,9 +33,9 @@ bool CommitTextQueryBatch(
     std::vector<std::pair<std::string, components::ResourceManagerContext::FetchedExternalResource>>
         fetched) {
   if (auto* currentManager = document.registry().ctx().find<components::ResourceManagerContext>()) {
-    if (pending.attemptsReserved && attemptedCount < pending.urls.size()) {
-      currentManager->releaseUnusedFetchAttempts(pending.cacheGeneration,
-                                                 pending.urls.size() - attemptedCount);
+    if (pending.attemptsReserved) {
+      currentManager->releaseUnusedFetchAttempts(
+          pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
     }
     if (handle.valid()) {
       currentManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
