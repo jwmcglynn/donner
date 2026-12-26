@@ -670,6 +670,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "frame_presentation",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["FramePresentation.cc"],
     hdrs = ["FramePresentation.h"],
     deps = [
@@ -742,6 +744,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "runtime_bitmap_upload",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["RuntimeBitmapUpload.cc"],
     hdrs = ["RuntimeBitmapUpload.h"],
     deps = [
@@ -793,6 +797,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "editor_input_bridge",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["EditorInputBridge.cc"],
     hdrs = ["EditorInputBridge.h"],
     deps = [
@@ -1222,6 +1228,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_pane_presenter",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderPanePresenter.cc"],
     hdrs = ["RenderPanePresenter.h"],
     deps = [
@@ -1334,6 +1342,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "presentation_render_scheduler",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["PresentationRenderScheduler.cc"],
     hdrs = ["PresentationRenderScheduler.h"],
     deps = [
@@ -1347,6 +1357,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_coordinator",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderCoordinator.cc"],
     hdrs = ["RenderCoordinator.h"],
     deps = [
@@ -1640,6 +1652,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "composited_presentation",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     hdrs = ["CompositedPresentation.h"],
     deps = [
         ":gl_texture_cache",
@@ -1939,6 +1953,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "editor_notice_inputs",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     target_compatible_with = select({
         "@platforms//os:macos": [],
         "@platforms//os:linux": [],
