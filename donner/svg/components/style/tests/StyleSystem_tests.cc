@@ -4986,6 +4986,42 @@ TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
             PaintServer::Solid(css::Color(css::RGBA(255, 255, 0, 255))));
 }
 
+TEST_F(StyleSystemTest, EmptyLangSelectorMatchesUntaggedAndResetElements) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect:lang("") { fill: lime; }
+        rect:lang(en) { fill: blue; }
+      </style>
+      <rect id="untagged"/>
+      <g xml:lang="en">
+        <rect id="english"/>
+        <rect id="reset" xml:lang=""/>
+      </g>
+    </svg>
+  )");
+
+  const auto untagged = document.querySelector("#untagged");
+  const auto english = document.querySelector("#english");
+  const auto reset = document.querySelector("#reset");
+  ASSERT_THAT(untagged, testing::Optional(testing::_));
+  ASSERT_THAT(english, testing::Optional(testing::_));
+  ASSERT_THAT(reset, testing::Optional(testing::_));
+
+  EXPECT_EQ(untagged->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))));
+  EXPECT_EQ(english->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_EQ(reset->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))));
+
+  const auto queried = document.querySelector(R"(rect:lang(""))");
+  ASSERT_THAT(queried, testing::Optional(testing::_));
+  EXPECT_EQ(queried->id(), "untagged");
+  EXPECT_EQ(document.querySelector(R"(#english:lang(""))"), std::nullopt);
+  EXPECT_THAT(document.querySelector(R"(#reset:lang(""))"), testing::Optional(testing::_));
+}
+
 TEST_F(StyleSystemTest, FocusWithinDoesNotLeakIntoUseShadowTreeAndRespectsBudget) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
