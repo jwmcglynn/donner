@@ -2,8 +2,6 @@
 /// Vulkan buffer/texture transfers, command submission, host buffer mapping, and presentation
 /// hooks for \c donner::gpu::vulkan::VulkanDevice.
 
-#include "donner/gpu/vulkan/VulkanDeviceInternal.h"
-
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
@@ -27,6 +25,7 @@
 #include "donner/base/Utils.h"
 #include "donner/gpu/BufferMappingTable.h"
 #include "donner/gpu/vulkan/VulkanBufferAllocator.h"
+#include "donner/gpu/vulkan/VulkanDeviceInternal.h"
 #include "donner/gpu/vulkan/VulkanQueueProgress.h"
 #include "donner/gpu/vulkan/VulkanResourceState.h"
 #include "donner/gpu/vulkan/VulkanSwapchain.h"

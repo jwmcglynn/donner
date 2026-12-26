@@ -1,8 +1,6 @@
 /// @file
 /// Vulkan device selection, instance setup, format/enum conversions, and shared-root wrappers.
 
-#include "donner/gpu/vulkan/VulkanDeviceInternal.h"
-
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
@@ -22,6 +20,7 @@
 
 #include "donner/base/Utils.h"
 #include "donner/gpu/DeviceLost.h"
+#include "donner/gpu/vulkan/VulkanDeviceInternal.h"
 #include "donner/gpu/vulkan/VulkanLoader.h"
 #include "donner/gpu/vulkan/VulkanQueueProgress.h"
 #include "donner/gpu/vulkan/VulkanResourceState.h"
@@ -1168,7 +1167,7 @@ bool VulkanSharedRoot::destroyExternalSurface(
     return false;
   }
   impl_->api->vkDestroySurfaceKHR(impl_->instance, internal::SurfaceFromHandle(surfaceHandle),
-                                    nullptr);
+                                  nullptr);
   return true;
 }
 

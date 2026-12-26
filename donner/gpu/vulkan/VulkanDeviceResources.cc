@@ -2,8 +2,6 @@
 /// Vulkan resource creation, descriptor binding, texture export/registration, and destruction
 /// hooks for \c donner::gpu::vulkan::VulkanDevice.
 
-#include "donner/gpu/vulkan/VulkanDeviceInternal.h"
-
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
@@ -24,6 +22,7 @@
 #include "donner/base/Utils.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/vulkan/VulkanBufferAllocator.h"
+#include "donner/gpu/vulkan/VulkanDeviceInternal.h"
 #include "donner/gpu/vulkan/VulkanResourceState.h"
 
 namespace donner::gpu::vulkan {
@@ -194,8 +193,8 @@ Status VulkanDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlo
       VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
   if ((internal::ToVkImageUsage(texture->usage) & kViewableImageUsage) == 0) {
     internal::SetSlot(impl_->textureViews, slotIndex,
-            std::optional<Impl::TextureViewRecord>(
-                Impl::TextureViewRecord{VK_NULL_HANDLE, textureSlotIndex}));
+                      std::optional<Impl::TextureViewRecord>(
+                          Impl::TextureViewRecord{VK_NULL_HANDLE, textureSlotIndex}));
     return OkStatus();
   }
 
@@ -214,8 +213,9 @@ Status VulkanDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlo
                                 std::string_view(descriptor.label), VkResultToString(result))};
   }
 
-  internal::SetSlot(impl_->textureViews, slotIndex,
-          std::optional<Impl::TextureViewRecord>(Impl::TextureViewRecord{view, textureSlotIndex}));
+  internal::SetSlot(
+      impl_->textureViews, slotIndex,
+      std::optional<Impl::TextureViewRecord>(Impl::TextureViewRecord{view, textureSlotIndex}));
   return OkStatus();
 }
 
@@ -649,8 +649,8 @@ Status VulkanDevice::onCreateRenderPipeline(uint32_t slotIndex,
   }
 
   internal::SetSlot(impl.renderPipelines, slotIndex,
-          std::optional<Impl::RenderPipelineRecord>(
-              Impl::RenderPipelineRecord{pipeline, compatRenderPass, layout}));
+                    std::optional<Impl::RenderPipelineRecord>(
+                        Impl::RenderPipelineRecord{pipeline, compatRenderPass, layout}));
   return OkStatus();
 }
 

@@ -2,8 +2,6 @@
 /// CompositorController snapshot queries, thumbnail generation, structural entity remapping,
 /// and layer reset/policy controls.
 
-#include "donner/svg/compositor/CompositorController.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -18,7 +16,9 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -141,9 +141,8 @@ CompositorController::CompositeTileSnapshot BuildCompositeTileSnapshot(
     CompositorController::CompositeTileSnapshot::Kind kind, std::string id, std::string label,
     const RendererBitmap* bitmap, const std::shared_ptr<const RendererTextureSnapshot>& texture,
     uint64_t generation, double lastRasterizeMs, bool isDragTarget,
-    const CompositorController::StaticSpanPlan* spanPlan,
-    const ImmediateLayerPlan* layerPlan, double opacity,
-    bool includeThumbnails) {
+    const CompositorController::StaticSpanPlan* spanPlan, const ImmediateLayerPlan* layerPlan,
+    double opacity, bool includeThumbnails) {
   CompositorController::CompositeTileSnapshot tile;
   tile.kind = kind;
   tile.id = std::move(id);
@@ -225,10 +224,9 @@ bool TryRevalidateInteractionLayerCache(RendererInterface& renderer, Registry& r
   if (!IsIntegerTranslation(canvasFromBitmap, &roundedTranslation)) {
     return false;
   }
-  const LayerRasterGeometry geometry =
-      ComputeLayerRasterGeometry(renderer, registry, layer.firstEntity(), layer.lastEntity(),
-                                 viewport, surfaceFromCanvas,
-                                 /*retainFullInteractionBounds=*/true);
+  const LayerRasterGeometry geometry = ComputeLayerRasterGeometry(
+      renderer, registry, layer.firstEntity(), layer.lastEntity(), viewport, surfaceFromCanvas,
+      /*retainFullInteractionBounds=*/true);
   const Vector2i expectedBitmapDims = BitmapDimensionsForViewport(geometry.viewport);
   const Vector2d composedCanvasOffset = layer.canvasOffset() + roundedTranslation;
   const bool cacheStillValid = LayerPayloadDimensions(layer) == expectedBitmapDims &&
@@ -288,8 +286,8 @@ std::optional<CompositorController::CompositeTileSnapshot> BuildSegmentTileSnaps
 }
 
 CompositorController::CompositeTileSnapshot BuildLayerTileSnapshot(const CompositorLayer& layer,
-                                                                    bool isDragTarget,
-                                                                    bool includeThumbnails) {
+                                                                   bool isDragTarget,
+                                                                   bool includeThumbnails) {
   char label[64];
   std::snprintf(label, sizeof(label), isDragTarget ? "layer #%u (drag)" : "layer #%u",
                 static_cast<unsigned>(layer.entity()));

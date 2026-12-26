@@ -138,8 +138,8 @@ std::shared_ptr<VulkanSharedRoot> VulkanDevice::CompletePresentationRoot(
   VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
   uint32_t queueFamily = 0;
   if (!internal::SelectPresentablePhysicalDevice(api, setup.instance, surface,
-                                                 setup.presentationExtensions,
-                                       physicalDevice, queueFamily)) {
+                                                 setup.presentationExtensions, physicalDevice,
+                                                 queueFamily)) {
     return nullptr;
   }
 
@@ -153,9 +153,8 @@ std::shared_ptr<VulkanSharedRoot> VulkanDevice::CompletePresentationRoot(
   native->headlessSurfaceEnabled = setup.headlessSurfaceAvailable;
   native->lostState = probe.impl_->lostState;
   native->device =
-      internal::CreateLogicalDevice(api, physicalDevice, queueFamily,
-                                    setup.presentationExtensions, false,
-                          true, native->fullDrawIndexUint32);
+      internal::CreateLogicalDevice(api, physicalDevice, queueFamily, setup.presentationExtensions,
+                                    false, true, native->fullDrawIndexUint32);
   if (native->device == VK_NULL_HANDLE) {
     return nullptr;
   }
@@ -222,13 +221,12 @@ std::shared_ptr<VulkanSharedRoot> VulkanDevice::CreateRootImpl(
   // Selection creates the one physical owner. Every runtime device opened over it uses the same
   // instance, logical device, queue and loss condition.
   if (!internal::SelectGraphicsPhysicalDevice(api, native->instance, native->physicalDevice,
-                                    native->queueFamilyIndex)) {
+                                              native->queueFamilyIndex)) {
     return nullptr;
   }
-  native->device = internal::CreateLogicalDevice(api, native->physicalDevice,
-                                                 native->queueFamilyIndex,
-                                       setup.presentationExtensions, enableTimelineSemaphoreForTest,
-                                       enablePresentation, native->fullDrawIndexUint32);
+  native->device = internal::CreateLogicalDevice(
+      api, native->physicalDevice, native->queueFamilyIndex, setup.presentationExtensions,
+      enableTimelineSemaphoreForTest, enablePresentation, native->fullDrawIndexUint32);
   if (native->device == VK_NULL_HANDLE) {
     return nullptr;
   }
@@ -374,13 +372,12 @@ bool VulkanDevice::CreateNativeObjectsForPresentationTest(
       surfaceHandle == 0
           ? internal::SelectGraphicsPhysicalDevice(api, instance, physicalDevice, queueFamily)
           : internal::SelectPresentablePhysicalDevice(
-                api, instance, internal::SurfaceFromHandle(surfaceHandle),
-                                            instanceExtensions, physicalDevice, queueFamily);
+                api, instance, internal::SurfaceFromHandle(surfaceHandle), instanceExtensions,
+                physicalDevice, queueFamily);
   if (selected) {
     bool fullDrawIndexUint32 = false;
     device = internal::CreateLogicalDevice(api, physicalDevice, queueFamily, instanceExtensions,
-                                           false,
-                                 enablePresentation, fullDrawIndexUint32);
+                                           false, enablePresentation, fullDrawIndexUint32);
   }
   if (device != VK_NULL_HANDLE) {
     api.vkDestroyDevice(device, nullptr);
@@ -639,13 +636,13 @@ Status VulkanDevice::waitForBufferAccess(uint64_t serial, std::string_view opera
   if (!error.empty()) {
     return GpuError{GpuErrorType::InvalidState, error};
   }
-  return GpuError{GpuErrorType::InvalidState,
-                  end == SerialWaitEnd::Stalled
-                      ? std::format("{} gave up waiting for submission {}: the queue made no "
-                                    "progress for {} ms",
-                                    operation, serial,
-                                    internal::kBusyBufferAccessStallTimeout.count())
-                      : std::format("{} cannot wait for submission {}", operation, serial)};
+  return GpuError{
+      GpuErrorType::InvalidState,
+      end == SerialWaitEnd::Stalled
+          ? std::format("{} gave up waiting for submission {}: the queue made no "
+                        "progress for {} ms",
+                        operation, serial, internal::kBusyBufferAccessStallTimeout.count())
+          : std::format("{} cannot wait for submission {}", operation, serial)};
 }
 
 Result<std::vector<uint8_t>> VulkanDevice::readBackBuffer(const Buffer& buffer) {

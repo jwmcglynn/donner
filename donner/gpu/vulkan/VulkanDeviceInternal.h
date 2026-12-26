@@ -173,9 +173,9 @@ bool FindDescriptorTypeForBinding(const BindGroupLayoutDescriptor& layoutDescrip
 void BuildCompatibilityAttachments(const FragmentState& fragment,
                                    std::vector<VkAttachmentDescription>& attachments,
                                    std::vector<VkAttachmentReference>& colorRefs);
-void BuildVertexInputDescriptions(
-    const VertexState& vertex, std::vector<VkVertexInputBindingDescription>& vertexBindings,
-    std::vector<VkVertexInputAttributeDescription>& vertexAttributes);
+void BuildVertexInputDescriptions(const VertexState& vertex,
+                                  std::vector<VkVertexInputBindingDescription>& vertexBindings,
+                                  std::vector<VkVertexInputAttributeDescription>& vertexAttributes);
 std::vector<VkPipelineColorBlendAttachmentState> BuildBlendAttachments(
     const FragmentState& fragment);
 
@@ -366,13 +366,13 @@ struct VulkanDevice::Impl {
   /// submission reached the queue. Tracking at encode time is valid because submissions execute
   /// in order on the single queue.
   struct TextureRecord {
-    VkImage image = VK_NULL_HANDLE;                     //!< Image handle.
-    VkDeviceMemory memory = VK_NULL_HANDLE;             //!< Dedicated allocation.
+    VkImage image = VK_NULL_HANDLE;          //!< Image handle.
+    VkDeviceMemory memory = VK_NULL_HANDLE;  //!< Dedicated allocation.
     std::shared_ptr<internal::VulkanImageAllocation>
-        allocation;  //!< Keeps an exported image alive.
-    TextureFormat format = TextureFormat::RGBA8Unorm;   //!< RHI format (for copy texel math).
-    Extent2d size;                                      //!< Extent in texels.
-    TextureUsage usage = TextureUsage::None;            //!< RHI usage flags.
+        allocation;                                    //!< Keeps an exported image alive.
+    TextureFormat format = TextureFormat::RGBA8Unorm;  //!< RHI format (for copy texel math).
+    Extent2d size;                                     //!< Extent in texels.
+    TextureUsage usage = TextureUsage::None;           //!< RHI usage flags.
     /// False for a frame acquired from a surface: the swapchain owns those images and destroys
     /// them with itself, so destroying one here would destroy an image this device never made.
     bool ownsImage = true;
@@ -937,11 +937,10 @@ struct VulkanDevice::Impl {
                               const InFlightSubmission* target) {
     const VulkanQueueProgressSnapshot progress =
         queueProgress != nullptr ? queueProgress->snapshot() : VulkanQueueProgressSnapshot{};
-    std::string message =
-        std::format("vkWaitForFences failed with {}; requested_serial={} covering_serial={} {}",
-                    VkResultToString(result), requestedSerial,
-                    target != nullptr ? target->serial : 0,
-                    internal::DescribeQueueProgress(progress));
+    std::string message = std::format(
+        "vkWaitForFences failed with {}; requested_serial={} covering_serial={} {}",
+        VkResultToString(result), requestedSerial, target != nullptr ? target->serial : 0,
+        internal::DescribeQueueProgress(progress));
     if (result == VK_ERROR_DEVICE_LOST) {
       recordDeviceLoss(message);
     } else {

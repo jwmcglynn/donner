@@ -2,8 +2,6 @@
 /// CompositorController dirty-flag invalidation, damage bounds, layer reconciliation,
 /// masked-child drag handling, and fallback-reason classification.
 
-#include "donner/svg/compositor/CompositorController.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -28,6 +26,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
 #include "donner/svg/compositor/DrawnContent.h"
