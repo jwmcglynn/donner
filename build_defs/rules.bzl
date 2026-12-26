@@ -1378,6 +1378,8 @@ def donner_cc_fuzzer(
         gets a longer test timeout, so that a hang still fits it.
       tags: Additional Bazel tags used to select configuration-specific corpus and soak lanes.
       full_text_only: Keep the corpus, raw binary, and soak on the full-text configuration.
+      renderer_backend: "tiny_skia", "geode", or "inherit" to preserve the caller backend
+        when full_text_only is True.
       extra_soak_tags: Tags applied only to the generated soak test.
       routing_manifest: Optional target name for a dependency-free manifest of the exact tags
         assigned to each generated fuzzer target.

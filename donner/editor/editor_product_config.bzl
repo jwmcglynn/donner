@@ -112,8 +112,8 @@ def editor_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], tags 
         **kwargs
     )
 
-def editor_cc_fuzzer(name, deps = [], renderer_backend = EDITOR_RENDERER_BACKEND, **kwargs):
-    """Keep editor corpus replay and mutation coverage on the full-text Geode configuration."""
+def editor_cc_fuzzer(name, deps = [], renderer_backend = "inherit", **kwargs):
+    """Keep editor corpus replay and mutation coverage on the full-text configuration."""
     donner_cc_fuzzer(
         name = name,
         deps = deps + [_FULL_TEXT_GUARD],

@@ -714,7 +714,7 @@ struct EditorWindowOptions {
   int initialHeight = 720;                  //!< Requested initial window height.
 
   /// Whether the native desktop window should be shown. Hidden windows still
-  /// create a real OpenGL context and are useful for framebuffer replay tests.
+  /// create a real GPU device and are useful for framebuffer replay tests.
   /// They are additionally created undecorated: a titled window's frame is
   /// constrained to the display it lands on, and a silently shrunk replay
   /// window changes the editor's layout. See the constructor for details.
@@ -732,7 +732,7 @@ struct EditorWindowOptions {
   /// surface - the offscreen arm is otherwise unreachable and untestable. This
   /// flag makes it reachable anywhere a WebGPU device exists, so a single test
   /// can cover the offscreen target creation, resize, and readback path on both
-  /// the Linux and macOS lanes. No effect in non-WebGPU (OpenGL) builds.
+  /// the Linux and macOS lanes.
   bool forceOffscreenRenderTarget = false;
   /// Content/display scale an `offscreen` window emulates. Replay sets this to
   /// the recorded scale so framebuffer readback reproduces the pixel geometry
@@ -1059,7 +1059,7 @@ public:
   /// presentable window surface. That is the case for headless/offscreen Linux
   /// replay (GLFW's null platform) and whenever
   /// \ref EditorWindowOptions::forceOffscreenRenderTarget was requested.
-  /// False in OpenGL builds and before the WebGPU device came up.
+  /// False before the WebGPU device came up.
   [[nodiscard]] bool usingOffscreenRenderTarget() const;
 
   /// Whether \ref donner::editor::gui::EditorWindow::endFrameAndReadPixels "endFrameAndReadPixels"

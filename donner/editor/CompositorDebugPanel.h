@@ -106,7 +106,7 @@ private:
   };
 
   /// Upload (or refresh) the thumbnail texture for one tile. Returns
-  /// the GL texture name (0 when the tile has no thumbnail).
+  /// the UI texture handle (0 when the tile has no thumbnail).
   ThumbnailTextureHandle uploadThumbnail(
       const svg::compositor::CompositorController::CompositeTileSnapshot& tile);
 

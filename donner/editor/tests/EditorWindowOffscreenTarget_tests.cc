@@ -4,7 +4,7 @@
 ///
 /// `EditorWindow::endFrameImpl` renders into one of two targets: the
 /// presentable window surface, or - when there is no surface - an offscreen
-/// surface, or - when there is no surface - an offscreen texture.
+/// texture.
 /// `EditorWindowOptions::forceOffscreenRenderTarget` makes that arm reachable
 /// on every platform, so both the macOS and Linux lanes exercise it.
 

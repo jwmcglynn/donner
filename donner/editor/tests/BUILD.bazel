@@ -92,6 +92,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "bitmap_golden_compare_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["BitmapGoldenCompare_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -434,6 +435,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_sample_catalog_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["EditorSampleCatalog_tests.cc"],
     deps = [
         "//donner/base",
@@ -475,6 +477,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "sample_thumbnail_async_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["SampleThumbnailAsync_tests.cc"],
     deps = [
         ":async_test_polling",
@@ -613,6 +616,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "document_save_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["DocumentSave_tests.cc"],
     # INVARIANT: Pass automated-lane markers into the Bazel test environment so the
     # symlink-destination regression cannot silently skip on CI.
@@ -876,6 +880,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "async_svg_document_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["AsyncSVGDocument_tests.cc"],
     deps = [
         "//donner/base/encoding:base64",
@@ -890,6 +895,7 @@ donner_cc_test(
 
 donner_perf_cc_test(
     name = "filter_drag_repro_tests",
+    renderer_backend = "tiny_skia",
     srcs = [
         "FilterDragReproTestUtils.cc",
         "FilterDragReproTestUtils.h",
@@ -946,6 +952,7 @@ _RENDER_WORKER_TEST_DEPS = [
 
 donner_cc_test(
     name = "render_worker_inline_tests",
+    renderer_backend = "tiny_skia",
     size = "small",
     srcs = ["RenderWorkerInline_tests.cc"],
     deps = [
@@ -976,6 +983,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "render_worker_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["RenderWorker_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -991,6 +999,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_compositing_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["RenderWorkerCompositing_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1004,6 +1013,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_e2e_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["RenderWorkerE2E_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1017,6 +1027,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_coordinator_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["RenderWorkerCoordinator_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1032,6 +1043,7 @@ donner_cc_test(
 # and device load cannot change the measured count.
 donner_cc_test(
     name = "browser_owner_round_trip_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["BrowserOwnerRoundTrip_tests.cc"],
     data = [
         "//:geode_splash.svg",
@@ -1050,6 +1062,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_coordinator_tests",
+    opens_gpu_device = True,
     srcs = ["RenderCoordinator_tests.cc"],
     data = ["//:geode_splash.svg"],
     deps = [
@@ -1126,6 +1139,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_layer_stress_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["EditorLayerStress_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -1144,6 +1158,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "structured_editing_stress_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["StructuredEditingStress_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -1232,6 +1247,7 @@ donner_cc_fuzzer(
 
 donner_perf_cc_test(
     name = "render_worker_filter_group_perf_tests",
+    renderer_backend = "tiny_skia",
     srcs = [
         "RenderWorkerFilterGroupPerfTestUtils.cc",
         "RenderWorkerFilterGroupPerfTestUtils.h",
@@ -1281,6 +1297,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "stroke_marker_prefabs_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["StrokeMarkerPrefabs_tests.cc"],
     deps = [
         "//donner/editor:editor_app",
@@ -1294,6 +1311,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "paint_server_editing_tests",
+    renderer_backend = "tiny_skia",
     srcs = [
         "PaintServerEditing_tests.cc",
         "PaintServerUsers_tests.cc",
@@ -1359,6 +1377,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_sync_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["EditorSync_tests.cc"],
     # INVARIANT: Separate the long ASan bounded-work cases to stay under the small
     # timeout. GTest shards by registration order, so case additions can move them.
@@ -1425,6 +1444,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "pen_tool_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["PenTool_tests.cc"],
     data = ["//:donner_splash.svg"],
     deps = [
@@ -1459,6 +1479,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "overlay_renderer_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["OverlayRenderer_tests.cc"],
     # INVARIANT: Separate the long ASan clip-guide cases to stay under the small timeout.
     # GTest shards by registration order, so case additions can move them.
@@ -1508,6 +1529,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "attribute_writeback_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["AttributeWriteback_tests.cc"],
     deps = [
         "//donner/editor:attribute_writeback",
@@ -1521,6 +1543,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "css_source_corpus_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["CssSourceCorpus_tests.cc"],
     shard_count = 4,
     deps = [
@@ -1617,6 +1640,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "drag_release_pop_back_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["DragReleasePopBack_tests.cc"],
     deps = [
         "//donner/editor:composited_presentation",
@@ -1733,6 +1757,7 @@ filegroup(
 
 donner_cc_test(
     name = "rnr_replay_tests",
+    renderer_backend = "tiny_skia",
     size = "small",
     srcs = ["RnrReplay_tests.cc"],
     data = [
@@ -1905,6 +1930,7 @@ donner_cc_test(
 # icon creates another WebGPU instance, adapter, and device.
 donner_cc_test(
     name = "embedded_svg_icon_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["EmbeddedSvgIcon_tests.cc"],
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
@@ -1932,6 +1958,7 @@ donner_cc_test(
 # cross-toolchain rounding on the splash's antialiased curves.
 donner_cc_test(
     name = "showcase_asset_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["ShowcaseAssetFixture_tests.cc"],
     data = [
         "testdata/showcase_asset_tiny_skia.png",
@@ -1950,6 +1977,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "session_svg_recording_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["SessionSvgRecording_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -1965,6 +1993,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "viewport_svg_export_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["ViewportSvgExport_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -2005,6 +2034,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_element_to_bitmap_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["RenderElementToBitmap_tests.cc"],
     data = ["//:donner_splash.svg"],
     opens_gpu_device = True,
@@ -2021,6 +2051,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "layer_thumbnail_golden_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["LayerThumbnailGolden_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -2094,10 +2125,28 @@ donner_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "layers_panel_thumbnail_golden_tests",
+    srcs = ["LayersPanelThumbnailGolden_tests.cc"],
+    data = [
+        "//:donner_splash.svg",
+    ] + glob(["testdata/layer_thumbnails/*.png"]),
+    renderer_backend = "tiny_skia",
+    deps = [
+        ":bitmap_golden_compare",
+        "//donner/base:base_test_utils",
+        "//donner/editor:editor_app",
+        "//donner/editor:layers_panel",
+        "//donner/svg/renderer:renderer_interface",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # INVARIANT: Use the embedded font so outline fixtures do not depend on host font
 # installation.
 donner_cc_test(
     name = "text_outline_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["TextToOutlines_tests.cc"],
     data = [
         "//third_party/resvg-test-suite:fonts/case-scoped/text/color-font/sbix/CFF-and-SBIX.otf",
@@ -2131,6 +2180,7 @@ donner_cc_test(
 # document after a committed editor operation.
 donner_cc_test(
     name = "preview_source_coherence_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["PreviewSourceCoherence_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -2148,6 +2198,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_widget_unit_tests",
+    renderer_backend = "tiny_skia",
     # INVARIANT: Share link and test actions for small editor units. Keep cases needing
     # per-target runfiles, configuration, or an independently consumed label standalone.
     srcs = [
@@ -2218,6 +2269,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "svg_suite_animation_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["SvgSuiteAnimation_tests.cc"],
     data = glob(["svg_suite_animation/*"]),
     opens_gpu_device = True,
@@ -2289,6 +2341,7 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "optical_pill_editor_round_trip_tests",
+    renderer_backend = "tiny_skia",
     srcs = ["OpticalPillEditorRoundTrip_tests.cc"],
     data = ["//donner/svg/renderer/testdata:regressions/optical_pill_button.svg"],
     deps = [
@@ -2304,6 +2357,7 @@ donner_cc_test(
 
 donner_cc_binary(
     name = "optical_pill_browser_oracle_helper",
+    renderer_backend = "inherit",
     testonly = True,
     srcs = ["OpticalPillBrowserOracleHelper.cc"],
     visibility = ["//donner/editor/wasm/tests:__pkg__"],

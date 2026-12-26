@@ -143,7 +143,7 @@ struct PresentationCoverageDiagnostics {
 [[nodiscard]] std::uint64_t TexturePayloadBytes(const Vector2i& dimensions);
 
 /**
- * Compute upload-cost counters for a composited preview without touching GL/WGPU state.
+ * Compute upload-cost counters for a composited preview without touching GPU state.
  *
  * @param preview Composited preview to inspect.
  */
@@ -214,8 +214,7 @@ public:
   /// failure returns a zero texture handle.
   ThumbnailTextureView uploadThumbnail(std::uint64_t key, const svg::RendererBitmap& bitmap);
 
-  /// Retain a renderer-owned GPU snapshot as a Layers thumbnail on Geode builds.
-  /// The OpenGL path returns an empty view; use `uploadThumbnail` there.
+  /// Retain a renderer-owned GPU snapshot as a Layers thumbnail.
   /// @param key Stable id of the Layers row.
   /// @param textureSnapshot Renderer snapshot to retain until replacement or eviction.
   /// @param alphaMask Present sampled alpha through the UI tint, ignoring authored RGB.
@@ -227,7 +226,7 @@ public:
 
   /// Whether a retained snapshot needs another registration attempt for the current UI renderer.
   /// Same-generation terminal failures remain settled; pending attempts and renderer replacement
-  /// return true. The OpenGL path always returns false.
+  /// return true.
   /// @param key Stable id of the thumbnail.
   /// @param textureSnapshot Snapshot the caller wants presented under @p key.
   /// @param alphaMask Whether the snapshot is presented as an alpha mask.
@@ -238,7 +237,7 @@ public:
   /// Report bytes retained by the non-WGPU explicit document compositor.
   void setDocumentCompositeBytes(std::uint64_t bytes) { documentCompositeBytes_ = bytes; }
   /// Evict every cached thumbnail texture whose key is not in @p liveKeys,
-  /// freeing the backing GL/WGPU texture. Called after each Layers-panel render
+  /// freeing the backing GPU texture. Called after each Layers-panel render
   /// so thumbnails for removed rows do not leak across refreshes.
   ///
   /// @param liveKeys Stable ids of the rows currently shown by the panel.
@@ -508,7 +507,7 @@ private:
   VectorMap<ImTextureID, std::weak_ptr<const void>> registeredBackings_;
 
   /// Tile payload cache keyed on `CompositedTile::id`; unchanged identities reuse their
-  /// GL texture or Geode UI registration across frames.
+  /// Geode UI registration across frames.
   VectorMap<std::string, CachedTextureEntry> tileTextures_;
   /// Separately-owned copy of the last unbounded tile set. Active
   /// high-zoom uploads may reuse the same tile ids at a smaller raster
@@ -516,7 +515,7 @@ private:
   VectorMap<std::string, CachedTextureEntry> overviewTileTextures_;
 
   /// Layers-panel thumbnail texture cache keyed on the row stable id. Each
-  /// entry owns one GL/WGPU texture, reuploaded only when the row's thumbnail
+  /// entry owns one GPU texture, reuploaded only when the row's thumbnail
   /// bitmap changes (tracked via `CachedTextureEntry::uploadedGeneration`
   /// holding a content fingerprint plus the cached width/height). Evicted by
   /// `retainThumbnailsOnly` when a row leaves the panel.
