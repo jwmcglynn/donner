@@ -14,7 +14,6 @@
 
 namespace donner::editor {
 
-#ifdef DONNER_EDITOR_WGPU
 namespace {
 
 double ElapsedMs(std::chrono::steady_clock::time_point start) {
@@ -23,7 +22,6 @@ double ElapsedMs(std::chrono::steady_clock::time_point start) {
 }
 
 }  // namespace
-#endif
 
 PresentedFrameTileGeometry PresentedGeometryFromTileView(const GlTextureCache::TileView& tile) {
   PresentedFrameTileGeometry geometry{
@@ -35,8 +33,6 @@ PresentedFrameTileGeometry PresentedGeometryFromTileView(const GlTextureCache::T
   };
   return geometry;
 }
-
-#ifdef DONNER_EDITOR_WGPU
 
 namespace {
 
@@ -300,7 +296,5 @@ int FramebufferCheckerboardRenderer::draw(const gui::EditorWindowWgpuRenderTarge
              ? 1
              : 0;
 }
-
-#endif
 
 }  // namespace donner::editor

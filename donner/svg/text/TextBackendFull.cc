@@ -25,6 +25,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
+#include "donner/svg/text/CbdtGlyph.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
 
@@ -1288,6 +1289,9 @@ std::optional<TextBackend::BitmapGlyphMetrics> TextBackendFull::bitmapGlyphMetri
   if (const auto sbix = SbixGlyphMetrics(fontManager_, font, glyphIndex, requestedScale)) {
     return sbix;
   }
+  if (const auto cbdt = CbdtGlyphMetrics(fontManager_, font, glyphIndex, requestedScale)) {
+    return cbdt;
+  }
   if (!CanDecodeBitmapGlyph(fontManager_, font, glyphIndex, requestedScale)) {
     return std::nullopt;
   }
@@ -1354,6 +1358,11 @@ std::optional<TextBackend::BitmapGlyph> TextBackendFull::bitmapGlyph(
   if (const auto sbix = SbixGlyphMetrics(fontManager_, font, glyphIndex, scale)) {
     return *sbix == admitted && sbix->rgbaBytes <= maximumRgbaBytes
                ? DecodeSbixGlyph(fontManager_, font, glyphIndex, scale, admitted, maximumRgbaBytes)
+               : std::nullopt;
+  }
+  if (const auto cbdt = CbdtGlyphMetrics(fontManager_, font, glyphIndex, scale)) {
+    return *cbdt == admitted && cbdt->rgbaBytes <= maximumRgbaBytes
+               ? DecodeCbdtGlyph(fontManager_, font, glyphIndex, scale, admitted, maximumRgbaBytes)
                : std::nullopt;
   }
   const auto current = bitmapGlyphMetrics(font, glyphIndex, scale);

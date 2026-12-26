@@ -15,7 +15,39 @@
 namespace donner::css {
 
 /// Descriptors supported by Donner's @font-face parser.
-enum class FontFaceDescriptor { Unknown, Family, Source, Weight, Width, Style };
+enum class FontFaceDescriptor {
+  Unknown,
+  Family,
+  Source,
+  Weight,
+  Width,
+  Style,
+  UnicodeRange,
+  Display
+};
+
+/// Values of the `@font-face` `font-display` descriptor (CSS Fonts 4).
+enum class FontDisplay : uint8_t {
+  Auto,
+  Block,
+  Swap,
+  Fallback,
+  Optional,
+};
+
+/// Inclusive Unicode code point interval from `@font-face` `unicode-range`.
+struct UnicodeRange {
+  uint32_t start = 0;       ///< Inclusive start code point (0..0x10FFFF).
+  uint32_t end = 0x10FFFF;  ///< Inclusive end code point (start..0x10FFFF).
+
+  /// Returns true if @p codepoint is within [start, end].
+  constexpr bool contains(uint32_t codepoint) const {
+    return codepoint >= start && codepoint <= end;
+  }
+
+  /// Equality comparison.
+  bool operator==(const UnicodeRange& other) const = default;
+};
 
 /// Look up an ASCII case-insensitive descriptor, including the font-stretch alias for font-width.
 FontFaceDescriptor IdentifyFontFaceDescriptor(std::string_view name);
@@ -82,6 +114,17 @@ struct FontFace {
   bool fontWeightDeclared = false;
   /// Whether the rule has a valid font-width (font-stretch) descriptor; see fontWeightDeclared.
   bool fontStretchDeclared = false;
+
+  /// Optional `unicode-range` intervals restricting the code points this face participates in.
+  /// Empty means the initial value `U+0-10FFFF` (all Unicode code points).
+  std::vector<UnicodeRange> unicodeRange;
+
+  /// `font-display` descriptor value (initial `auto`).
+  FontDisplay fontDisplay = FontDisplay::Auto;
+
+  /// Returns true if @p codepoint falls within \ref unicodeRange (or if \ref unicodeRange is
+  /// empty).
+  bool coversCodepoint(uint32_t codepoint) const;
 
   /**
    * Convert a legacy named width to its CSS percentage: normal (5) becomes 100.0.

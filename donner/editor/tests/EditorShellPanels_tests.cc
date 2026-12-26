@@ -446,7 +446,6 @@ TEST(EditorShellTest, TerminalSampleThumbnailFailuresSettleTheVisibleCard) {
   }
 }
 
-#ifdef DONNER_EDITOR_WGPU
 TEST(EditorShellTest, SampleThumbnailRecoveryRegistersOneCardPerFrame) {
   gui::EditorWindow window = MakeHiddenWindow();
   ASSERT_THAT(window.valid(), testing::IsTrue());
@@ -560,7 +559,6 @@ TEST(EditorShellTest, SampleThumbnailRegistrationRecoversAcrossUiRendererGenerat
   EXPECT_THAT(retained.texture, testing::Eq(replaced.texture));
   EXPECT_THAT(replacementRegistry->liveCount(), testing::Eq(registrations));
 }
-#endif
 
 TEST(EditorShellTest, CancelledSampleThumbnailRemainsEligibleForRetry) {
   gui::EditorWindow window = MakeHiddenWindow();

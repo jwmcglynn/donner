@@ -15,6 +15,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BidiParagraph.h"
+#include "donner/svg/text/CbdtGlyph.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SbixGlyph.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -804,7 +805,10 @@ bool TextBackendSimple::hasSmallCapsFeatureForRun(FontHandle font, std::string_v
 
 std::optional<TextBackend::BitmapGlyphMetrics> TextBackendSimple::bitmapGlyphMetrics(
     FontHandle font, int glyphIndex, float scale) const {
-  return SbixGlyphMetrics(fontManager_, font, glyphIndex, scale);
+  if (const auto sbix = SbixGlyphMetrics(fontManager_, font, glyphIndex, scale)) {
+    return sbix;
+  }
+  return CbdtGlyphMetrics(fontManager_, font, glyphIndex, scale);
 }
 
 std::optional<TextBackend::BitmapGlyph> TextBackendSimple::bitmapGlyph(FontHandle font,
@@ -818,7 +822,12 @@ std::optional<TextBackend::BitmapGlyph> TextBackendSimple::bitmapGlyph(FontHandl
 std::optional<TextBackend::BitmapGlyph> TextBackendSimple::bitmapGlyph(
     FontHandle font, int glyphIndex, float scale, const BitmapGlyphMetrics& admitted,
     std::size_t maximumRgbaBytes) const {
-  return DecodeSbixGlyph(fontManager_, font, glyphIndex, scale, admitted, maximumRgbaBytes);
+  if (const auto sbix = SbixGlyphMetrics(fontManager_, font, glyphIndex, scale)) {
+    return *sbix == admitted && sbix->rgbaBytes <= maximumRgbaBytes
+               ? DecodeSbixGlyph(fontManager_, font, glyphIndex, scale, admitted, maximumRgbaBytes)
+               : std::nullopt;
+  }
+  return DecodeCbdtGlyph(fontManager_, font, glyphIndex, scale, admitted, maximumRgbaBytes);
 }
 
 TextBackend::ShapedRun TextBackendSimple::shapeRun(FontHandle font, float fontSizePx,

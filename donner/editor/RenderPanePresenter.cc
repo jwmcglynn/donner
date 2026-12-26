@@ -591,14 +591,6 @@ void RenderPanePresenter::render(const RenderPanePresenterState& state) const {
     }
     return tileQuad;
   };
-#ifndef DONNER_EDITOR_WGPU
-  const DocumentCompositeTextureView& documentComposite = state.documentComposite;
-  if (documentComposite.texture != 0 && !state.documentPresentedDirectly) {
-    paneDrawList->AddImage(
-        documentComposite.texture, ToImVec2(documentComposite.screenRect.topLeft),
-        ToImVec2(documentComposite.screenRect.bottomRight), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f));
-  }
-#endif
   if (state.compositorTileOverlay && imageClipRect.has_value()) {
     paneDrawList->PushClipRect(ToImVec2(imageClipRect->topLeft),
                                ToImVec2(imageClipRect->bottomRight),

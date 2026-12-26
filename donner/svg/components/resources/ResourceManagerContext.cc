@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseDiagnostic.h"
@@ -199,23 +200,6 @@ bool HasExternalFontFacesToLoad(std::span<const css::FontFace> fontFaces,
     for (const css::FontFaceSource& source : fontFaces[index].sources) {
       if (source.kind == css::FontFaceSource::Kind::Url &&
           NeedsExternalLoader(StripUrlWhitespace(std::get<RcString>(source.payload)))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/// Whether loading \p indexes would ask the application's loader for a font.
-bool HasUnfetchedFontFaces(std::span<const css::FontFace> fontFaces,
-                           std::span<const size_t> indexes, const ExternalFetchCache& cache) {
-  for (const size_t index : indexes) {
-    for (const css::FontFaceSource& source : fontFaces[index].sources) {
-      if (source.kind != css::FontFaceSource::Kind::Url) {
-        continue;
-      }
-      const RcString& url = std::get<RcString>(source.payload);
-      if (NeedsExternalLoader(url) && cache.find(url) == cache.end()) {
         return true;
       }
     }
@@ -587,34 +571,114 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
   }
 }
 
-void LoadFontFaces(std::vector<css::FontFace>& fontFaces, std::span<const size_t> indexes,
-                   bool loaderAvailable, ResourceLoaderInterface& loader,
-                   size_t& remainingResourceBytes, ParseWarningSink& warningSink) {
-  UrlLoader urlLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes);
-  for (const size_t index : indexes) {
-    for (css::FontFaceSource& source : fontFaces[index].sources) {
-      if (source.kind == css::FontFaceSource::Kind::Url) {
-        const RcString url = StripUrlWhitespace(std::get<RcString>(source.payload));
-        if (!loaderAvailable && NeedsExternalLoader(url)) {
-          continue;
-        }
-        auto maybeFontData = urlLoader.fromUri(url);
-        if (const auto* error = std::get_if<UrlLoaderError>(&maybeFontData)) {
-          warningSink.add(
-              ParseDiagnostic::Error(RcString(std::string("Could not load font ") + url + ": " +
-                                              std::string(ToString(*error))),
-                                     FileOffset::Offset(0)));
-          continue;
-        }
-        UrlLoader::Result fontData = std::get<UrlLoader::Result>(std::move(maybeFontData));
-        source.kind = css::FontFaceSource::Kind::Data;
-        source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(fontData.data));
-      } else if (source.kind != css::FontFaceSource::Kind::Data) {
-        warningSink.add(
-            ParseDiagnostic::Error("Unsupported font face source kind", FileOffset::Offset(0)));
-      }
+/**
+ * The next entry of the `src` list of \p face that can be tried. This is the only place that
+ * decides whether to try an entry. It does not look at the `format()` and `tech()` hints yet.
+ *
+ * @param face Font face to search.
+ * @param first Index of the first entry to look at.
+ * @param loaderAvailable Whether external entries can be loaded.
+ * @return Index of the entry, or the number of entries if there is none.
+ */
+std::size_t NextFontSource(const css::FontFace& face, std::size_t first, bool loaderAvailable) {
+  const auto canTry = [loaderAvailable](const css::FontFaceSource& source) {
+    switch (source.kind) {
+      case css::FontFaceSource::Kind::Local: return false;
+      case css::FontFaceSource::Kind::Url:
+        return loaderAvailable ||
+               !NeedsExternalLoader(StripUrlWhitespace(std::get<RcString>(source.payload)));
+      case css::FontFaceSource::Kind::Data: return true;
+    }
+    UTILS_UNREACHABLE();
+  };
+  const auto begin = face.sources.begin();
+  return static_cast<std::size_t>(
+      std::find_if(begin + static_cast<std::ptrdiff_t>(first), face.sources.end(), canTry) - begin);
+}
+
+/// Whether an entry from \p first on still has to be loaded if the entries before it are no fonts.
+bool HasFontSourceToLoad(const css::FontFace& face, std::size_t first, bool loaderAvailable) {
+  for (std::size_t i = NextFontSource(face, first, loaderAvailable); i < face.sources.size();
+       i = NextFontSource(face, i + 1, loaderAvailable)) {
+    if (face.sources[i].kind == css::FontFaceSource::Kind::Url) {
+      return true;
     }
   }
+  return false;
+}
+
+/// Replace the URL of \p source by the bytes that it names. Returns false if that fails.
+bool LoadFontSource(css::FontFaceSource& source, const RcString& url, UrlLoader& urlLoader,
+                    ParseWarningSink& warningSink) {
+  auto maybeFontData = urlLoader.fromUri(url);
+  if (const auto* error = std::get_if<UrlLoaderError>(&maybeFontData)) {
+    warningSink.add(ParseDiagnostic::Error(
+        RcString(std::string("Could not load font ") + url + ": " + std::string(ToString(*error))),
+        FileOffset::Offset(0)));
+    return false;
+  }
+  UrlLoader::Result fontData = std::get<UrlLoader::Result>(std::move(maybeFontData));
+  source.kind = css::FontFaceSource::Kind::Data;
+  source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(fontData.data));
+  return true;
+}
+
+/**
+ * Load the `src` entries of \p face in order, up to the first one that is a font.
+ *
+ * An entry is checked only if a later one could still be loaded. An entry that is no font is then
+ * removed, and so are the entries after the first font, so loading the same face again does not
+ * check them again.
+ *
+ * @param face Font face to load.
+ * @param urlLoader Loader for the entries.
+ * @param loaderAvailable Whether external entries can be loaded.
+ * @param fetched If not null, only external entries in this cache can be loaded.
+ * @param checkFont Decides whether a loaded entry is a font.
+ * @param warningSink Sink to collect warnings.
+ * @return False if the next entry is external and not in \p fetched.
+ */
+bool LoadFontFace(css::FontFace& face, UrlLoader& urlLoader, bool loaderAvailable,
+                  const ExternalFetchCache* fetched, const FontSourceCheck& checkFont,
+                  ParseWarningSink& warningSink) {
+  const auto count = std::ranges::count(face.sources, css::FontFaceSource::Kind::Local,
+                                        &css::FontFaceSource::kind);
+  for (std::ptrdiff_t i = 0; i < count; ++i) {
+    warningSink.add(
+        ParseDiagnostic::Error("Unsupported font face source kind", FileOffset::Offset(0)));
+  }
+
+  std::size_t index = NextFontSource(face, 0, loaderAvailable);
+  while (index < face.sources.size()) {
+    css::FontFaceSource& source = face.sources[index];
+    if (source.kind == css::FontFaceSource::Kind::Url) {
+      const RcString url = StripUrlWhitespace(std::get<RcString>(source.payload));
+      if (fetched && NeedsExternalLoader(url) && fetched->find(url) == fetched->end()) {
+        return false;
+      }
+      if (!LoadFontSource(source, url, urlLoader, warningSink)) {
+        index = NextFontSource(face, index + 1, loaderAvailable);
+        continue;
+      }
+    }
+    if (!HasFontSourceToLoad(face, index + 1, loaderAvailable)) {
+      return true;
+    }
+
+    const auto entry = face.sources.begin() + static_cast<std::ptrdiff_t>(index);
+    if (checkFont(source) != FontSourceVerdict::NotAFont) {
+      // If the check has no answer, more requests would not help. Text can still try the bytes.
+      face.sources.erase(entry + 1, face.sources.end());
+      return true;
+    }
+    warningSink.add(ParseDiagnostic::Warning(
+        RcString("A src entry of the font face '" + std::string(std::string_view(face.familyName)) +
+                 "' is not a supported font, trying the next one"),
+        FileOffset::Offset(0)));
+    face.sources.erase(entry);
+    index = NextFontSource(face, index, loaderAvailable);
+  }
+  return true;
 }
 
 /// Whether \p stylesheet is an applied author stylesheet that declares imports.
@@ -681,8 +745,7 @@ ResourceManagerContext::ResourceManagerContext(Registry& registry,
       this);
 }
 
-void ResourceManagerContext::onStylesheetDestroy(Registry&, Entity entity) {
-  stylesheetFontFaceRegistrations_.erase(entity);
+void ResourceManagerContext::onStylesheetDestroy(Registry&, Entity) {
   layeredFontOrderRevision_.reset();
   importRootsChanged_ = true;
 }
@@ -708,7 +771,8 @@ void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInt
   loader_ = std::move(loader);
 }
 
-void ResourceManagerContext::loadResources(ParseWarningSink& warningSink) {
+void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
+                                           const FontSourceCheck& checkFont) {
   NullResourceLoader nullLoader;
   if (processingMode_ == ProcessingMode::SecureStatic ||
       processingMode_ == ProcessingMode::SecureAnimated) {
@@ -734,41 +798,46 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink) {
 
   LoadImages(registry_, cachedLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
              fetchSecurityStats_, true, warningSink);
-  loadPendingFontFaces(cachedLoader, warningSink);
+  loadPendingFontFaces(cachedLoader, false, checkFont, warningSink);
 }
 
-bool ResourceManagerContext::loadResourcesForFontQuery(ParseWarningSink& warningSink) {
+bool ResourceManagerContext::loadResourcesForFontQuery(ParseWarningSink& warningSink,
+                                                       const FontSourceCheck& checkFont) {
   const auto* context = registry_.ctx().find<SVGDocumentContext>();
   if (context == nullptr || !context->currentThreadHasWriteAccess()) {
-    loadResources(warningSink);
+    loadResources(warningSink, checkFont);
     return true;
   }
   if (processingMode_ == ProcessingMode::SecureStatic ||
       processingMode_ == ProcessingMode::SecureAnimated) {
     return true;
   }
-  if (loader_ && HasUnfetchedFontFaces(fontFaces_, fontFaceIndexesToLoad_, externalFetchCache_)) {
-    return false;
-  }
 
-  // Every font that the application could provide has a cached result here.
+  // This thread holds write access, so use only what the application already provided.
   NullResourceLoader nullLoader;
   BudgetedCachingResourceLoader cachedLoader(
       nullLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
       UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_);
-  loadPendingFontFaces(cachedLoader, warningSink);
-  return true;
+  return loadPendingFontFaces(cachedLoader, true, checkFont, warningSink);
 }
 
-void ResourceManagerContext::loadPendingFontFaces(ResourceLoaderInterface& loader,
+bool ResourceManagerContext::loadPendingFontFaces(ResourceLoaderInterface& loader, bool onlyFetched,
+                                                  const FontSourceCheck& checkFont,
                                                   ParseWarningSink& warningSink) {
-  LoadFontFaces(fontFaces_, fontFaceIndexesToLoad_, loader_ != nullptr, loader,
-                remainingResourceBytes_, warningSink);
+  UrlLoader urlLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes_);
+  const ExternalFetchCache* fetched = onlyFetched ? &externalFetchCache_ : nullptr;
+  for (const std::size_t index : fontFaceIndexesToLoad_) {
+    if (!LoadFontFace(fontFaces_[index], urlLoader, loader_ != nullptr, fetched, checkFont,
+                      warningSink)) {
+      return false;
+    }
+  }
 
   for (std::size_t index : fontFaceIndexesToLoad_) {
     fontFaceQueued_[index] = false;
   }
   fontFaceIndexesToLoad_.clear();
+  return true;
 }
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
@@ -1001,22 +1070,6 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
   }
 }
 
-void ResourceManagerContext::synchronizeStylesheetFontFaces(
-    Entity stylesheetEntity, std::span<const css::FontFace> fontFaces, std::uint64_t revision) {
-  auto& registration = stylesheetFontFaceRegistrations_[stylesheetEntity];
-  if (registration.data == fontFaces.data() && registration.size == fontFaces.size() &&
-      registration.revision == revision) {
-    return;
-  }
-  registration = {.data = fontFaces.data(), .size = fontFaces.size(), .revision = revision};
-
-  for (const auto& face : fontFaces) {
-    if (!registerStylesheetFontFace(face)) {
-      break;
-    }
-  }
-}
-
 std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
     const css::FontFace& face) {
   std::string identity = css::FontFaceIdentityKey(face);
@@ -1035,6 +1088,53 @@ std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
   fontFaces_.push_back(face);
   ++stylesheetFontFaceCount_;
   return index;
+}
+
+bool ResourceManagerContext::removeUnusedStylesheetFontFaces(std::span<const std::size_t> used) {
+  std::vector<bool> keep(fontFaces_.size());
+  for (const std::size_t index : used) {
+    keep[index] = true;
+  }
+  for (const std::size_t index : programmaticFontFaces_) {
+    keep[index] = true;
+  }
+  const auto removed = static_cast<std::size_t>(std::ranges::count(keep, false));
+  if (removed == 0) {
+    return false;
+  }
+
+  std::vector<std::size_t> newIndex(fontFaces_.size());
+  std::vector<css::FontFace> kept;
+  for (std::size_t index = 0; index < fontFaces_.size(); ++index) {
+    if (keep[index]) {
+      newIndex[index] = kept.size();
+      kept.push_back(std::move(fontFaces_[index]));
+    }
+  }
+  fontFaces_ = std::move(kept);
+  stylesheetFontFaceCount_ -= removed;
+  stylesheetFontFaceLimitRejected_ = false;
+
+  VectorMap<std::string, size_t> indexByIdentity;
+  for (auto& [identity, index] : fontFaceIndexByIdentity_) {
+    if (keep[index]) {
+      indexByIdentity.tryEmplace(std::move(identity), newIndex[index]);
+    }
+  }
+  fontFaceIndexByIdentity_ = std::move(indexByIdentity);
+  for (std::size_t& index : programmaticFontFaces_) {
+    index = newIndex[index];
+  }
+  const std::vector<size_t> queued = std::exchange(fontFaceIndexesToLoad_, {});
+  fontFaceQueued_.clear();
+  for (const std::size_t index : queued) {
+    if (keep[index]) {
+      queueFontFace(newIndex[index]);
+    }
+  }
+  layeredFontFaceOrder_.reset();
+  layeredFontOrderRevision_.reset();
+  return true;
 }
 
 void ResourceManagerContext::setLayeredStylesheetFontOrder(

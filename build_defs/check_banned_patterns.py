@@ -927,8 +927,6 @@ _GPU_READBACK_REMEDIATION = (
 # Audited production readback sites, capped per file. The cap must equal the file's current count:
 # growth fails, and a stale cap after a site is removed fails so the list only ratchets down.
 _GPU_READBACK_ALLOWLIST: Dict[str, int] = {
-    # Overlay chrome rasterization via CreateSerialRenderer() before GL texture upload.
-    "donner/editor/DocumentPresentationCompositor.cc": 1,
     # Non-texture-compositing icon raster fallback and explicit atlas CPU bitmap materialization.
     "donner/editor/EmbeddedSvgIcon.cc": 3,
     # Explicit interruptible CPU thumbnail capture (including test readback) and planned snapshot.

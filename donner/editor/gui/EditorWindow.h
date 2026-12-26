@@ -1,20 +1,16 @@
 #pragma once
 /// @file
 ///
-/// `EditorWindow` - RAII wrapper around GLFW + OpenGL + Dear ImGui. Keeps
+/// `EditorWindow` - RAII wrapper around GLFW + Geode + Dear ImGui. Keeps
 /// the main binary thin by encapsulating everything that would otherwise
-/// be boilerplate: GLFW init, window creation, context current, glad
-/// loader, ImGui context, imgui_impl_glfw + imgui_impl_opengl3 setup,
-/// plus texture upload from a `RendererBitmap`.
+/// be boilerplate: GLFW init, window creation, WebGPU/Geode surface and
+/// device setup, ImGui context, and imgui_impl_glfw + runtime UI renderer setup.
 ///
 /// The class is intentionally narrow - it exposes only what the main
 /// binary needs:
 ///   - construct/destruct (RAII handles cleanup)
 ///   - `shouldClose()` / `pollEvents()` / `waitEvents()` / `waitEventsTimeout()` - event loop hooks
-///   - `beginFrame()` / `endFrame()` - ImGui frame bracketing + swap
-///   - `uploadBitmap()` - moves a CPU-side RGBA buffer into a GL texture
-///     (reuses the same texture ID across frames to avoid churn)
-///   - `textureId()` - exposes the current texture for `ImGui::Image`
+///   - `beginFrame()` / `endFrame()` - ImGui frame bracketing + present
 ///
 /// Any code that wants to draw ImGui widgets happens *between*
 /// `beginFrame()` and `endFrame()` on the caller's side - this class
@@ -36,14 +32,11 @@
 #include <string_view>
 #include <vector>
 
-#ifdef DONNER_EDITOR_WGPU
-#include "donner/gpu/Descriptors.h"
-#include "donner/gpu/Handles.h"
-#endif
-
 #include "donner/base/PackagedResource.h"
 #include "donner/base/Vector2.h"
+#include "donner/gpu/Descriptors.h"
 #include "donner/gpu/DeviceLost.h"
+#include "donner/gpu/Handles.h"
 #include "donner/svg/renderer/RendererInterface.h"
 
 struct GLFWwindow;
@@ -103,7 +96,6 @@ enum class WgpuSurfaceFailureKind {
   Fatal,
 };
 
-#ifdef DONNER_EDITOR_WGPU
 /// What the frame loop does about a status its presentation surface reported.
 enum class SurfaceFrameAction {
   Draw,                 //!< The acquired frame is usable; draw into it.
@@ -420,7 +412,6 @@ struct PresentationFrameOutcome {
   }
   return WgpuSurfaceFailureKind::Fatal;
 }
-#endif
 
 /// Frame scheduling and reconfiguration actions after surface acquisition fails.
 struct WgpuSurfaceRetryDecision {
@@ -723,7 +714,7 @@ struct EditorWindowOptions {
   int initialHeight = 720;                  //!< Requested initial window height.
 
   /// Whether the native desktop window should be shown. Hidden windows still
-  /// create a real OpenGL context and are useful for framebuffer replay tests.
+  /// create a real GPU device and are useful for framebuffer replay tests.
   /// They are additionally created undecorated: a titled window's frame is
   /// constrained to the display it lands on, and a silently shrunk replay
   /// window changes the editor's layout. See the constructor for details.
@@ -741,7 +732,7 @@ struct EditorWindowOptions {
   /// surface - the offscreen arm is otherwise unreachable and untestable. This
   /// flag makes it reachable anywhere a WebGPU device exists, so a single test
   /// can cover the offscreen target creation, resize, and readback path on both
-  /// the Linux and macOS lanes. No effect in non-WebGPU (OpenGL) builds.
+  /// the Linux and macOS lanes.
   bool forceOffscreenRenderTarget = false;
   /// Content/display scale an `offscreen` window emulates. Replay sets this to
   /// the recorded scale so framebuffer readback reproduces the pixel geometry
@@ -840,7 +831,6 @@ struct EditorWindowInputOverride {
   std::vector<std::uint32_t> inputCharacters;
 };
 
-#ifdef DONNER_EDITOR_WGPU
 /// Host framebuffer target exposed to direct Geode passes against the editor surface.
 struct EditorWindowWgpuRenderTarget {
   /// This frame's target, named on the framebuffer device. Borrowed: the frame keeps the texture
@@ -857,9 +847,8 @@ using WgpuUnderlayRenderCallback = std::function<void(const EditorWindowWgpuRend
 
 /// Callback invoked after ImGui has submitted its draw data and before the surface is presented.
 using WgpuDirectRenderCallback = std::function<void(const EditorWindowWgpuRenderTarget& target)>;
-#endif
 
-/// Initializes GLFW + GL + ImGui when constructed, tears everything down
+/// Initializes GLFW + Geode + ImGui when constructed, tears everything down
 /// in the destructor. One instance per process - ImGui's global state
 /// means we can't easily have two at once.
 class EditorWindow {
@@ -1010,26 +999,9 @@ public:
   /// configured color, and swaps. Must be called once per `beginFrame()`.
   void endFrame();
 
-  /// Flushes the current ImGui frame, reads the GL backbuffer before swap,
-  /// then swaps. Must be called once per `beginFrame()`.
+  /// Flushes the current ImGui frame, reads the rendered framebuffer before
+  /// present, then presents. Must be called once per `beginFrame()`.
   [[nodiscard]] svg::RendererBitmap endFrameAndReadPixels();
-
-  /// Uploads `bitmap` to the GL texture owned by this window. The
-  /// texture is reused across calls - later calls replace the contents.
-  /// No-op on empty bitmaps. After upload, `textureId()` returns a handle
-  /// suitable for `ImGui::Image((void*)(intptr_t)textureId(), ...)`.
-  void uploadBitmap(const svg::RendererBitmap& bitmap);
-
-  /// Raw GL texture name for the most recent bitmap upload. Zero when no
-  /// upload has happened yet.
-  [[nodiscard]] uint32_t textureId() const { return textureId_; }
-
-  /// Dimensions of the most recently uploaded bitmap. (0, 0) before the
-  /// first upload.
-  [[nodiscard]] int textureWidth() const { return textureWidth_; }
-
-  /// Return the height of the most recently uploaded bitmap, or zero before the first upload.
-  [[nodiscard]] int textureHeight() const { return textureHeight_; }
 
   /// Update the native window title.
   void setTitle(std::string_view title);
@@ -1083,12 +1055,11 @@ public:
   /// Shared Geode/WebGPU device for renderer instances in Geode editor builds.
   [[nodiscard]] std::shared_ptr<geode::GeodeDevice> geodeDevice() const;
 
-#ifdef DONNER_EDITOR_WGPU
   /// True when frames render into an offscreen WebGPU texture rather than a
   /// presentable window surface. That is the case for headless/offscreen Linux
   /// replay (GLFW's null platform) and whenever
   /// \ref EditorWindowOptions::forceOffscreenRenderTarget was requested.
-  /// False in OpenGL builds and before the WebGPU device came up.
+  /// False before the WebGPU device came up.
   [[nodiscard]] bool usingOffscreenRenderTarget() const;
 
   /// Whether \ref donner::editor::gui::EditorWindow::endFrameAndReadPixels "endFrameAndReadPixels"
@@ -1167,9 +1138,7 @@ public:
   void clearLastFullyPresentedDocumentFrame() {
     lastFullyPresentedDocumentFrame_.reset();
     pendingPresentedDocumentWake_.reset();
-#ifdef DONNER_EDITOR_WGPU
     ++presentationProducerGeneration_;
-#endif
   }
 
   /// Request one event-loop wake after @p identity is fully presented.
@@ -1219,29 +1188,23 @@ public:
   /// Make the next native window-surface acquire report loss, for lifecycle regression tests.
   void forcePresentationSurfaceLossForTesting();
 #endif
-#endif
 
 private:
   struct WgpuState;
-#ifdef DONNER_EDITOR_WGPU
   struct GpuFrameSubmission;
-#endif
 
   /// Releases the native window and its process-wide GLFW claim after GPU surface retirement.
   void closeWindow();
   void wakeEventLoopForPresentedDocument();
 
-#ifdef DONNER_EDITOR_WGPU
   /// Selects this window's runtime root and settles its presentation format before pipelines.
   /// @param offscreen Whether this window draws into its own texture.
   /// @param enableReadback Whether copied frame pixels are requested.
   std::shared_ptr<geode::GeodeGpuRoot> selectGpuRootForWindow(bool offscreen, bool enableReadback);
-#endif
 
   void beginFrameImpl(const EditorWindowInputOverride* inputOverride);
   void endFrameImpl(svg::RendererBitmap* readback);
 
-#ifdef DONNER_EDITOR_WGPU
   /**
    * Acquires this frame's texture from the presentation surface, routing what the surface
    * reported: a configuration that has drifted out of date is followed and the frame retried
@@ -1318,25 +1281,13 @@ private:
   /// @return Whether the draw data was submitted.
   [[nodiscard]] bool recordFrameUi(const gpu::Texture& frameTarget, Vector2i framebufferSizePx,
                                    bool loadExisting, EditorWindowFrameTiming& timing);
-#else
-  /// Draws this frame's UI through GL and swaps it in, reading it back first when asked.
-  /// @param readback Bitmap to fill, or null. @param displayW Framebuffer width in pixels.
-  /// @param displayH Framebuffer height in pixels. @param timing Frame timing to record into.
-  void endFrameGl(svg::RendererBitmap* readback, int displayW, int displayH,
-                  EditorWindowFrameTiming& timing);
-#endif
 
   EditorWindowOptions options_;
   GLFWwindow* window_ = nullptr;
   bool glfwClaimed_ = false;
   std::unique_ptr<WgpuState> wgpuState_;
-#ifdef DONNER_EDITOR_WGPU
   WgpuUnderlayRenderCallback wgpuUnderlayRenderCallback_;
   WgpuDirectRenderCallback wgpuDirectRenderCallback_;
-#endif
-  uint32_t textureId_ = 0;
-  int textureWidth_ = 0;
-  int textureHeight_ = 0;
   UiScaleConfig uiScaleConfig_;
   EditorWindowFonts editorFonts_;
   double lastBeginFrameMs_ = 0.0;
@@ -1360,7 +1311,6 @@ private:
   /// Cross-thread wake gate for the event-driven Wasm main loop.
   std::atomic_bool wasmFrameRequested_{true};
 #endif
-#ifdef DONNER_EDITOR_WGPU
   /// Whether the window has an attached framebuffer GPU device.
   bool hasPresentationDevice() const;
   /// Active pending-submission ceiling for the browser held-drag experiment.
@@ -1422,7 +1372,6 @@ private:
   PresentedDocumentFrameIdentity presentationDocumentIdentity_;
   std::uint64_t presentationProducerGeneration_ = 0;
   std::function<std::uint64_t()> presentationCompletionProbeForTesting_;
-#endif
   std::optional<PresentedDocumentFrameIdentity> lastFullyPresentedDocumentFrame_;
   std::optional<PresentedDocumentFrameIdentity> pendingPresentedDocumentWake_;
   std::atomic<std::uint64_t> presentedDocumentWakeSerial_{0};

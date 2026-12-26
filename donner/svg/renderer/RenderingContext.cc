@@ -63,7 +63,6 @@
 #include "donner/svg/graph/Reference.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/resources/FontManager.h"
-#include "donner/svg/text/TextEngine.h"
 #endif
 #include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
@@ -89,6 +88,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg::components {
 
@@ -4212,8 +4212,12 @@ RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesF
 bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler,
                                                  const std::function<bool()>& shouldCancel) {
+  // Synchronize document @font-face rules so removed or edited stylesheets are reflected before
+  // loading font resources.
+  StyleSystem::synchronizeDocumentFontFaces(registry_);
   // After styles are computed, we can load fonts and other embedded resources.
-  registry_.ctx().get<components::ResourceManagerContext>().loadResources(warningSink);
+  registry_.ctx().get<components::ResourceManagerContext>().loadResources(
+      warningSink, TextEngine::fontSourceCheck(registry_));
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }
@@ -4225,11 +4229,23 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
   {
     auto& resourceManager = registry_.ctx().get<components::ResourceManagerContext>();
     auto& fontManager = registry_.ctx().emplace<FontManager>(registry_);
+    bool fontFacesChanged = false;
     if (const auto& order = resourceManager.layeredFontFaceOrder()) {
-      fontManager.synchronizeLayeredResourceFaces(resourceManager.fontFaces(), *order);
+      fontFacesChanged =
+          fontManager.synchronizeLayeredResourceFaces(resourceManager.fontFaces(), *order);
     } else {
       for (const auto& face : resourceManager.fontFaces()) {
         fontManager.addFontFace(face);
+      }
+    }
+    if (fontFacesChanged) {
+      const auto roots = registry_.view<const components::ComputedTextComponent>();
+      const std::vector<Entity> invalidated(roots.begin(), roots.end());
+      for (const Entity root : invalidated) {
+        const Entity owner = components::InvalidateTextLayout(EntityHandle(registry_, root));
+        if (owner != entt::null) {
+          registry_.remove<components::ComputedTextComponent>(owner);
+        }
       }
     }
     auto& textEngine = registry_.ctx().emplace<TextEngine>(fontManager, registry_);

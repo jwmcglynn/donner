@@ -9,11 +9,6 @@
 #include <type_traits>
 #include <vector>
 
-// The browser tier is Geode-only, so the OpenGL presentation path is desktop-only.
-#ifndef DONNER_EDITOR_WGPU
-#include "glad/glad.h"
-#endif
-
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
@@ -22,9 +17,7 @@
 #include "donner/editor/FrameCostBreakdown.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/RenderWorker.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
-#endif
 
 namespace donner::geode {
 class GeodeDevice;
@@ -150,7 +143,7 @@ struct PresentationCoverageDiagnostics {
 [[nodiscard]] std::uint64_t TexturePayloadBytes(const Vector2i& dimensions);
 
 /**
- * Compute upload-cost counters for a composited preview without touching GL/WGPU state.
+ * Compute upload-cost counters for a composited preview without touching GPU state.
  *
  * @param preview Composited preview to inspect.
  */
@@ -162,13 +155,13 @@ struct PresentationCoverageDiagnostics {
  *
  * Stable tile ids and generations let metadata-only previews reuse prior payloads. Geode builds
  * register renderer snapshots with the UI texture registry and upload CPU bitmaps into runtime
- * textures; the desktop OpenGL path owns GL textures. Removed tiles and superseded GPU snapshots
- * are released after their presentation lifetime, while thumbnail entries are retained by row key.
+ * textures. Removed tiles and superseded GPU snapshots are released after their presentation
+ * lifetime, while thumbnail entries are retained by row key.
  */
 class GlTextureCache {
 public:
-  /// Construct a cache for the selected presentation backend.
-  /// @param geodeDevice Shared Geode context, or null for the OpenGL path.
+  /// Construct a cache for the Geode presentation backend.
+  /// @param geodeDevice Shared Geode context, or null when no GPU device is attached.
   explicit GlTextureCache(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice = nullptr);
   ~GlTextureCache();
 
@@ -221,8 +214,7 @@ public:
   /// failure returns a zero texture handle.
   ThumbnailTextureView uploadThumbnail(std::uint64_t key, const svg::RendererBitmap& bitmap);
 
-  /// Retain a renderer-owned GPU snapshot as a Layers thumbnail on Geode builds.
-  /// The OpenGL path returns an empty view; use `uploadThumbnail` there.
+  /// Retain a renderer-owned GPU snapshot as a Layers thumbnail.
   /// @param key Stable id of the Layers row.
   /// @param textureSnapshot Renderer snapshot to retain until replacement or eviction.
   /// @param alphaMask Present sampled alpha through the UI tint, ignoring authored RGB.
@@ -234,7 +226,7 @@ public:
 
   /// Whether a retained snapshot needs another registration attempt for the current UI renderer.
   /// Same-generation terminal failures remain settled; pending attempts and renderer replacement
-  /// return true. The OpenGL path always returns false.
+  /// return true.
   /// @param key Stable id of the thumbnail.
   /// @param textureSnapshot Snapshot the caller wants presented under @p key.
   /// @param alphaMask Whether the snapshot is presented as an alpha mask.
@@ -245,7 +237,7 @@ public:
   /// Report bytes retained by the non-WGPU explicit document compositor.
   void setDocumentCompositeBytes(std::uint64_t bytes) { documentCompositeBytes_ = bytes; }
   /// Evict every cached thumbnail texture whose key is not in @p liveKeys,
-  /// freeing the backing GL/WGPU texture. Called after each Layers-panel render
+  /// freeing the backing GPU texture. Called after each Layers-panel render
   /// so thumbnails for removed rows do not leak across refreshes.
   ///
   /// @param liveKeys Stable ids of the rows currently shown by the panel.
@@ -272,13 +264,7 @@ public:
     Vector2d dragTranslationDoc =
         Vector2d::Zero();  //!< Document-space drag offset for presentation.
     std::shared_ptr<const svg::RendererTextureSnapshot>
-        textureSnapshot;  //!< Retained GPU snapshot backing a Geode tile.
-#ifndef DONNER_EDITOR_WGPU
-    /// Shared GL allocation retained by every frame referencing this tile.
-    std::shared_ptr<const GLuint> glTextureLifetime;
-    /// Alpha encoding of the uploaded GL texture pixels.
-    svg::AlphaType alphaType = svg::AlphaType::Unpremultiplied;
-#endif
+        textureSnapshot;                          //!< Retained GPU snapshot backing a Geode tile.
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);  //!< Bottom-right UV of valid texture content.
     Transform2d documentFromCachedDocument =
         Transform2d();          //!< Transform from cached-document to current-document space.
@@ -374,14 +360,9 @@ public:
   [[nodiscard]] PresentationCoverageDiagnostics coverageDiagnostics() const;
 
 private:
-#ifdef DONNER_EDITOR_WGPU
   using NativeTextureHandle = ImTextureID;
-#else
-  using NativeTextureHandle = GLuint;
-#endif
 
   static ImTextureID ToImTextureId(NativeTextureHandle texture);
-#ifdef DONNER_EDITOR_WGPU
   /// Registers \p snapshot as a UI texture and retains the handles backing it until the
   /// registration is retired. Returns zero when it cannot be registered.
   /// @param snapshot Snapshot to register.
@@ -406,25 +387,15 @@ private:
   /// @param bitmap Payload to upload.
   std::shared_ptr<svg::RendererGeodeTextureSnapshot> uploadBitmapToWgpu(
       const svg::RendererBitmap& bitmap);
-#endif
-#ifndef DONNER_EDITOR_WGPU
-  static void UploadBitmap(GLuint texture, const svg::RendererBitmap& bitmap, int* outWidth,
-                           int* outHeight, int* outAllocatedWidth, int* outAllocatedHeight,
-                           Vector2d* outUvBottomRight);
-  static void InitializeTexture(GLuint texture);
-#endif
 
   struct CachedTextureEntry {
     std::shared_ptr<const void> uiTextureLifetime;  //!< Registration owned by all published users.
-#ifdef DONNER_EDITOR_WGPU
-    std::uint64_t uiDeviceId = 0;  //!< UI device that accepted the texture handle.
+    std::uint64_t uiDeviceId = 0;                   //!< UI device that accepted the texture handle.
     std::weak_ptr<const void>
         uiRendererLifetime;  //!< Installed UI renderer generation that accepted the texture handle.
-#endif
 
     NativeTextureHandle texture = 0;
     std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot;
-#ifdef DONNER_EDITOR_WGPU
     struct PendingThumbnailRegistration {
       std::shared_ptr<const svg::RendererTextureSnapshot> snapshot;
       std::weak_ptr<const svg::RendererTextureSnapshot> failedSnapshot;
@@ -454,11 +425,6 @@ private:
     static_assert(!std::is_copy_constructible_v<PendingThumbnailRegistration>);
     static_assert(std::is_nothrow_move_constructible_v<PendingThumbnailRegistration>);
     std::shared_ptr<PendingThumbnailRegistration> pendingThumbnailRegistration;
-#endif
-#ifndef DONNER_EDITOR_WGPU
-    std::shared_ptr<const GLuint> glTextureLifetime;
-    svg::AlphaType alphaType = svg::AlphaType::Unpremultiplied;
-#endif
     CompositedTileTextureIdentity identity;
     std::uint64_t uploadedGeneration = 0;
     bool alphaMask = false;
@@ -469,7 +435,6 @@ private:
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);
   };
 
-#ifdef DONNER_EDITOR_WGPU
   CachedTextureEntry::PendingThumbnailRegistration& preparePendingThumbnailRegistration(
       CachedTextureEntry& entry,
       const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot, bool alphaMask);
@@ -487,7 +452,6 @@ private:
       CachedTextureEntry& entry,
       std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot, bool alphaMask,
       NativeTextureHandle texture, std::shared_ptr<const void> lifetime);
-#endif
 
   using TextureEntries = VectorMap<std::string, CachedTextureEntry>;
   void releaseCachedEntry(const CachedTextureEntry& entry);
@@ -521,7 +485,6 @@ private:
   void commitTileSet(PreparedTileSet prepared, TextureEntries& entries,
                      std::vector<TileView>& views);
 
-#ifdef DONNER_EDITOR_WGPU
   struct RetiredSnapshot {
     std::shared_ptr<const void> uiTextureLifetime;
     NativeTextureHandle texture = 0;
@@ -542,10 +505,9 @@ private:
   std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice_;
   /// Handles backing each live registration, dropped when that registration is retired.
   VectorMap<ImTextureID, std::weak_ptr<const void>> registeredBackings_;
-#endif
 
   /// Tile payload cache keyed on `CompositedTile::id`; unchanged identities reuse their
-  /// GL texture or Geode UI registration across frames.
+  /// Geode UI registration across frames.
   VectorMap<std::string, CachedTextureEntry> tileTextures_;
   /// Separately-owned copy of the last unbounded tile set. Active
   /// high-zoom uploads may reuse the same tile ids at a smaller raster
@@ -553,7 +515,7 @@ private:
   VectorMap<std::string, CachedTextureEntry> overviewTileTextures_;
 
   /// Layers-panel thumbnail texture cache keyed on the row stable id. Each
-  /// entry owns one GL/WGPU texture, reuploaded only when the row's thumbnail
+  /// entry owns one GPU texture, reuploaded only when the row's thumbnail
   /// bitmap changes (tracked via `CachedTextureEntry::uploadedGeneration`
   /// holding a content fingerprint plus the cached width/height). Evicted by
   /// `retainThumbnailsOnly` when a row leaves the panel.
@@ -580,10 +542,8 @@ private:
   std::uint64_t documentCompositeBytes_ = 0;
   mutable std::uint64_t peakTrackedResourceBytes_ = 0;
 
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch pendingRetiredSnapshots_;
   std::deque<RetiredSnapshotBatch> retiredSnapshotFrames_;
-#endif
 };
 
 }  // namespace donner::editor

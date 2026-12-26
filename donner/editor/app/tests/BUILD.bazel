@@ -9,6 +9,7 @@ load(
 donner_cc_test(
     name = "render_session_tests",
     srcs = ["EditorApp_tests.cc"],
+    renderer_backend = "inherit",
     target_compatible_with = renderer_backend_compatible_with([
         "tiny_skia",
         "geode",
