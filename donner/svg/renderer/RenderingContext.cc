@@ -2615,6 +2615,14 @@ bool IsPreparationCancelled(const std::function<bool()>& shouldCancel) {
   return shouldCancel && shouldCancel();
 }
 
+/// Keep detached nodes alive while the document is prepared. A callback of the application can
+/// release the last handle to one.
+std::optional<DetachedNodeCollectionDeferral> DeferDetachedNodeCollection(Registry& registry) {
+  const auto* context = registry.ctx().find<SVGDocumentContext>();
+  return context != nullptr ? std::make_optional(context->deferDetachedNodeCollection())
+                            : std::nullopt;
+}
+
 }  // namespace
 
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
@@ -2626,6 +2634,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
                                                           ParseWarningSink& warningSink,
                                                           const std::function<bool()>& shouldCancel,
                                                           StylePassScheduler scheduler) {
+  const auto deferral = DeferDetachedNodeCollection(registry_);
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }
@@ -2694,6 +2703,7 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
 bool RenderingContext::ensureComputedComponentsInterruptibly(
     ParseWarningSink& warningSink, StylePassScheduler scheduler,
     const std::function<bool()>& shouldCancel) {
+  const auto deferral = DeferDetachedNodeCollection(registry_);
   if (shouldCancel && shouldCancel()) {
     return false;
   }

@@ -72,6 +72,10 @@ struct NodeLifetimeComponent {
   TreeState treeState = TreeState::Detached;  //!< Current tree reachability.
   Entity detachedRoot = entt::null;           //!< Detached subtree root, or null if attached.
   std::uint32_t generation = 0;               //!< Reserved for future lifetime-aware handles.
+  /// For the root of a detached tree: a node of the tree that had a public handle at the last
+  /// check, or null. The next check starts there, so that releasing many handles does not walk the
+  /// tree each time.
+  Entity heldNode = entt::null;
   std::shared_ptr<NodeExternalRefState> externalRefs =
       std::make_shared<NodeExternalRefState>();  //!< Public DOM wrapper control block.
 
@@ -108,6 +112,14 @@ struct NodeLifetimeComponent {
     return refs > 1 ? static_cast<std::uint32_t>(refs - 1) : 0;
   }
 };
+
+/**
+ * Marks an element that was created through the SVG API and has never had a parent, so it is the
+ * root of a tree that was never inserted into the document. Such a tree is freed when the last
+ * public handle to a node in it goes away. A tree whose root was created as an \ref
+ * donner::xml::XMLNode has no mark and stays until the document is destroyed.
+ */
+struct CreatedRootComponent {};
 
 /**
  * Returns true when an entity is currently part of the live document tree.

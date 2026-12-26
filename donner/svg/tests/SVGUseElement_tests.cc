@@ -6,11 +6,16 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGCircleElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -928,6 +933,114 @@ TEST(SVGUseElementTests, InstanceReferenceIsEmptyWithoutAnInstance) {
     EXPECT_THAT(document.querySelector(id)->cast<SVGUseElement>().instanceReference(),
                 Eq(std::nullopt));
   }
+}
+
+/// Whether the element outside the document was never inserted. Otherwise, it was removed.
+class SVGUseElementOutsideDocumentTests : public testing::TestWithParam<bool> {};
+
+TEST_P(SVGUseElementOutsideDocumentTests, IsMeasured) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <rect id="r" x="10" y="10" width="20" height="20" stroke="black" stroke-width="2"/>
+    <use id="shared" href="#r" x="100"/>
+    <pattern id="pattern" width="4" height="4"><rect width="2" height="2"/></pattern>
+    <g id="g" transform="translate(1 2)">
+      <use id="use" href="#r" x="5" fill="url(#pattern)" transform="rotate(90)"
+           style="transform-box: fill-box; transform-origin: center"/>
+      <path id="path" d="M0 0H10"/>
+    </g>
+  )svg");
+  SVGElement group = document.querySelector("#g").value();
+  SVGElement original = group;
+  if (GetParam()) {
+    group = original.cloneNode(/*deep=*/true);
+  }
+  original.remove();
+  SVGUseElement use = group.querySelector("#use")->cast<SVGUseElement>();
+  SVGPathElement path = group.querySelector("#path")->cast<SVGPathElement>();
+  const std::vector<SVGElement> sources = {document.querySelector("#r").value()};
+
+  const auto bounds = BoxEq(Vector2d(15, 11), Vector2d(37, 33));
+  EXPECT_THAT(use.worldBounds(), Optional(bounds));
+  EXPECT_THAT(use.elementFromWorld(), TransformIs(0.0, 1.0, -1.0, 0.0, 46.0, 2.0));
+  const auto reference = use.instanceReference();
+  ASSERT_THAT(reference, Ne(std::nullopt));
+  EXPECT_THAT(reference->source, Eq(sources[0]));
+  EXPECT_THAT(reference->instanceFromSource, TransformIs(0.0, 1.0, -1.0, 0.0, 46.0, 2.0));
+  EXPECT_THAT(use.sharedInstanceWorldBounds(),
+              testing::ElementsAre(BoxEq(Vector2d(109, 9), Vector2d(131, 31))));
+  EXPECT_THAT(use.sharedInstanceTransforms(),
+              testing::ElementsAre(TransformIs(1.0, 0.0, 0.0, 1.0, 100.0, 0.0)));
+
+  DonnerController controller(document);
+  EXPECT_THAT(controller.occurrenceWorldBounds(use, sources),
+              testing::ElementsAre(Optional(bounds)));
+  EXPECT_THAT(
+      controller.sharedOccurrenceWorldBounds(use, sources),
+      testing::ElementsAre(Optional(bounds), Optional(BoxEq(Vector2d(109, 9), Vector2d(131, 31)))));
+
+  // The box of a parent depends on the instance, and with it the place of the parent's children.
+  group.setAttribute("style", "transform-box: fill-box; transform-origin: right bottom");
+  group.setAttribute("transform", "scale(2)");
+  EXPECT_THAT(path.elementFromWorld(), TransformIs(2.0, 0.0, 0.0, 2.0, -35.0, -30.0));
+}
+
+INSTANTIATE_TEST_SUITE_P(, SVGUseElementOutsideDocumentTests, testing::Bool(),
+                         [](const auto& info) { return info.param ? "NeverInserted" : "Removed"; });
+
+TEST(SVGUseElementTests, IsDrawnRightAfterItsInsertion) {
+  SVGDocument document = instantiateSubtree(R"(<rect id="r" width="4" height="4" fill="red"/>)");
+  SVGUseElement use = SVGUseElement::Create(document);
+  use.setHref("#r");
+  use.setX(Lengthd(8));
+  Renderer renderer;
+  renderer.draw(document);
+
+  document.svgElement().appendChild(use);
+  renderer.draw(document);
+
+  SVGDocument expected = instantiateSubtree(R"(
+    <rect width="4" height="4" fill="red"/>
+    <rect x="8" width="4" height="4" fill="red"/>
+  )");
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expected);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRenderer.takeSnapshot(),
+                                       "use_drawn_after_insertion",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGUseElementTests, InstanceGoesAwayAfterTheLastHandle) {
+  SVGDocument document = instantiateSubtree(R"(
+    <rect id="r" width="4" height="4" fill="red"/>
+    <rect id="other" y="8" width="4" height="4"/>
+  )");
+  const auto copies = [&]() {
+    return document.registry().view<components::ShadowEntityComponent>().size();
+  };
+  Renderer renderer;
+  {
+    SVGUseElement use = SVGUseElement::Create(document);
+    use.setHref("#r");
+    renderer.draw(document);
+    EXPECT_THAT(copies(), Eq(1u));
+  }
+
+  // An update that keeps the instances of the last frame, and one that builds all of them again.
+  document.querySelector("#other")->setAttribute("transform", "translate(8 0)");
+  renderer.draw(document);
+  document.querySelector("#r")->setAttribute("width", "6");
+  renderer.draw(document);
+  EXPECT_THAT(copies(), Eq(0u));
+
+  SVGDocument expected = instantiateSubtree(R"(
+    <rect width="6" height="4" fill="red"/>
+    <rect x="8" y="8" width="4" height="4"/>
+  )");
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expected);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRenderer.takeSnapshot(),
+                                       "use_freed_after_drawing",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace donner::svg

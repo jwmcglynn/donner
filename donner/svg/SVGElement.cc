@@ -734,10 +734,14 @@ void ElementAnchor::release() noexcept {
     return;
   }
 
-  const bool lastPublicHandle = externalRefs_.use_count() == 2;
-  const bool potentiallyDetached = externalRefs_->isDetached.load(std::memory_order_acquire);
+  std::weak_ptr<components::NodeExternalRefState> state;
+  if (externalRefs_->isDetached.load(std::memory_order_acquire)) {
+    state = externalRefs_;
+  }
   externalRefs_.reset();
-  if (!lastPublicHandle || !potentiallyDetached || !documentHandle_ || entity_ == entt::null) {
+  // Count after the release. If two threads release the last two handles at the same time, at least
+  // one of them sees that only the reference of the element's component is left.
+  if (state.use_count() != 1 || !documentHandle_ || entity_ == entt::null) {
     return;
   }
 
@@ -750,7 +754,7 @@ void ElementAnchor::release() noexcept {
     if (auto* lifetime = handle.try_get<components::NodeLifetimeComponent>()) {
       if (lifetime->generation == generation_ && !lifetime->isAttached() &&
           lifetime->externalRefCount() == 0) {
-        components::NodeLifetimeCollector::Collect(registry);
+        components::NodeLifetimeCollector::CollectReleased(handle);
       }
     }
   };
@@ -761,6 +765,8 @@ void ElementAnchor::release() noexcept {
     auto writeAccess = readAccess.tryUpgrade();
     if (writeAccess) {
       collectIfUnreferenced(writeAccess->registry());
+    } else {
+      documentHandle_->requestCreatedNodeSearch();
     }
     return;
   }
@@ -1796,9 +1802,6 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   if (const SVGDocument document = result.ownerDocument(); deep && document.hasSourceStore()) {
     details::CopyTextNodes(document.xmlDocument(), clones);
   }
-  // Destroy the copy if its last handle goes away before it is inserted.
-  components::NodeLifetimeCollector::EnqueueDetachedRoot(*result.handle_.registry(),
-                                                         clones.front().second.entity());
   return result;
 }
 
@@ -2122,12 +2125,14 @@ EntityHandle SVGElement::CreateEmptyEntity(SVGDocument& document) {
 EntityHandle SVGElement::CreateEmptyEntity(DocumentWriteAccess& access) {
   Registry& registry = access.registry();
   Entity entity = registry.create();
+  registry.emplace<components::CreatedRootComponent>(entity);
 
   return EntityHandle(registry, entity);
 }
 
 void SVGElement::CreateEntityOn(EntityHandle handle, const xml::XMLQualifiedNameRef& tagName,
                                 ElementType type) {
+  // An element of an XML node already has a tree component.
   if (!handle.all_of<donner::components::TreeComponent>()) {
     handle.emplace<donner::components::TreeComponent>(tagName);
   }

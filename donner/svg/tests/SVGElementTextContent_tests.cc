@@ -4,6 +4,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <pthread.h>
 
 #include <cstdint>
 #include <optional>
@@ -107,6 +108,32 @@ TEST(SVGElementTextContent, ReadsCreatedElements) {
   EXPECT_THAT(text.textContent(), Eq("abc"));
 }
 
+/// Read the text content on a thread with a stack of 256 KiB.
+std::string TextContentOnSmallStack(const SVGElement& element) {
+  struct Read {
+    const SVGElement& element;
+    std::string result;
+  };
+  Read read{.element = element, .result = {}};
+  const auto run = [](void* argument) -> void* {
+    auto& state = *static_cast<Read*>(argument);
+    state.result = state.element.textContent().str();
+    return nullptr;
+  };
+
+  pthread_attr_t attributes;
+  EXPECT_THAT(pthread_attr_init(&attributes), Eq(0));
+  EXPECT_THAT(pthread_attr_setstacksize(&attributes, 256 * 1024), Eq(0));
+  pthread_t thread;
+  const int started = pthread_create(&thread, &attributes, run, &read);
+  pthread_attr_destroy(&attributes);
+  EXPECT_THAT(started, Eq(0));
+  if (started == 0) {
+    EXPECT_THAT(pthread_join(thread, nullptr), Eq(0));
+  }
+  return read.result;
+}
+
 TEST(SVGElementTextContent, ReadsDeeplyNestedElements) {
   // An insertion visits every ancestor of the parent and every descendant of the child, so join
   // short chains instead of adding one element at a time to a deep tree.
@@ -130,7 +157,9 @@ TEST(SVGElementTextContent, ReadsDeeplyNestedElements) {
   title.setTextContent("deep");
   parent.appendChild(title);
 
-  EXPECT_THAT(top.textContent(), Eq("deep"));
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);  // The read is on another thread.
+  // A read that recursed once per level would overflow this stack.
+  EXPECT_THAT(TextContentOnSmallStack(top), Eq("deep"));
 }
 
 TEST(SVGElementTextContent, SetterReplacesChildrenAndTheSource) {
