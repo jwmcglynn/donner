@@ -203,6 +203,10 @@ struct ComputedTextComponent {
     std::optional<double> pseudoOpacity;
     /// True when `::first-line` / `::first-letter` directly declared `text-decoration`.
     bool hasPseudoTextDecoration = false;
+    /// True when a pseudo-element rule explicitly replaced this span's `fill` paint.
+    bool pseudoOverridesFill = false;
+    /// True when a pseudo-element rule explicitly replaced this span's `stroke` paint.
+    bool pseudoOverridesStroke = false;
     /// True when this span currently carries `::first-line` pseudo-element styling.
     bool hasFirstLinePseudoStyle = false;
     /// True when this span currently carries `::first-letter` pseudo-element styling.

@@ -4657,6 +4657,8 @@ bool ClearFirstLinePseudoStylesFrom(components::ComputedTextComponent& text,
       target.pseudoStyle.reset();
       target.pseudoOpacity.reset();
       target.hasPseudoTextDecoration = false;
+      target.pseudoOverridesFill = false;
+      target.pseudoOverridesStroke = false;
       target.hasFirstLinePseudoStyle = false;
       clearedAny = true;
     }

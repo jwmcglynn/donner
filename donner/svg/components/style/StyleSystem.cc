@@ -71,6 +71,7 @@
 #include "donner/svg/components/style/StyleElementView.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/properties/PropertyParsing.h"
@@ -5139,18 +5140,98 @@ bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
   return true;
 }
 
-PropertyRegistry BuildPseudoInheritanceBase(const PropertyRegistry& base,
+bool HasNonWhitespaceText(std::string_view text) {
+  return std::ranges::any_of(text, [](unsigned char ch) {
+    return ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '\f' && ch != '\v';
+  });
+}
+
+Entity FindFirstLetterContainingEntityRecursive(Registry& registry, Entity current) {
+  if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
+      style && style->properties() && style->properties()->display.get().value() == Display::None) {
+    return entt::null;
+  }
+  const auto* text = registry.try_get<TextComponent>(current);
+  if (!text) {
+    return entt::null;
+  }
+  if (text->textChunks.empty() && HasNonWhitespaceText(text->text)) {
+    return current;
+  }
+  Entity found = entt::null;
+  std::size_t chunkBegin = 0;
+  ForAllChildrenSplittingText(EntityHandle(registry, current), [&](EntityHandle child) {
+    if (found != entt::null) {
+      return;
+    }
+    const std::size_t chunkEnd = FirstChunkAfterChild(*text, child, chunkBegin);
+    if (HasNonWhitespaceText(JoinTextChunks(*text, chunkBegin, chunkEnd))) {
+      found = current;
+      return;
+    }
+    found = FindFirstLetterContainingEntityRecursive(registry, child.entity());
+    chunkBegin = chunkEnd;
+  });
+  if (found != entt::null) {
+    return found;
+  }
+  return HasNonWhitespaceText(JoinTextChunks(*text, chunkBegin, text->textChunks.size()))
+             ? current
+             : entt::null;
+}
+
+Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
+  const Entity found = FindFirstLetterContainingEntityRecursive(registry, rootEntity);
+  return found != entt::null ? found : rootEntity;
+}
+
+template <typename Prop, typename Getter>
+bool DescendantSpecifiedPseudoProperty(const Registry& registry, Entity rootEntity,
+                                       Entity spanEntity, Getter&& getProp) {
+  Entity current = spanEntity;
+  while (current != entt::null && current != rootEntity) {
+    if (const auto* authored = registry.try_get<StyleComponent>(current);
+        authored && getProp(authored->properties()).isSpecified()) {
+      return true;
+    }
+    if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
+        style && style->properties() &&
+        getProp(*style->properties()).specificity != css::Specificity()) {
+      return true;
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    current = tree ? tree->parent() : entt::null;
+  }
+  return false;
+}
+
+PropertyRegistry BuildPseudoInheritanceBase(const Registry& registry, Entity rootEntity,
+                                            Entity containerEntity, const PropertyRegistry& base,
                                             const PropertyRegistry& overlay) {
   PropertyRegistry merged = base;
   const auto overlayTuple = overlay.allProperties();
   auto mergedTuple = merged.allPropertiesMutable();
+  const bool isDescendant = containerEntity != rootEntity;
   [&]<std::size_t... index>(std::index_sequence<index...>) {
     (
         [&]() {
           const auto& src = std::get<index>(overlayTuple);
-          if (src.isSpecified()) {
-            std::get<index>(mergedTuple) = src;
+          if (!src.isSpecified()) {
+            return;
           }
+          using PropType = std::decay_t<decltype(src)>;
+          if (isDescendant) {
+            if constexpr (PropType::kCascadeMode == PropertyCascade::None) {
+              return;
+            } else if (DescendantSpecifiedPseudoProperty<PropType>(
+                           registry, rootEntity, containerEntity,
+                           [](const PropertyRegistry& props) -> const PropType& {
+                             return std::get<index>(props.allProperties());
+                           })) {
+              return;
+            }
+          }
+          std::get<index>(mergedTuple) = src;
         }(),
         ...);
   }(std::make_index_sequence<PropertyRegistry::numProperties()>{});
@@ -5158,8 +5239,8 @@ PropertyRegistry BuildPseudoInheritanceBase(const PropertyRegistry& base,
 }
 
 std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
-    Registry& registry, Entity entity, css::PseudoElementKind pseudoElement,
-    const PropertyRegistry& inheritedProperties,
+    Registry& registry, Entity entity, Entity inheritanceEntity,
+    css::PseudoElementKind pseudoElement, const PropertyRegistry& inheritedProperties,
     const std::shared_ptr<const CustomPropertyMap>& inheritedCustomProperties,
     const DocumentLayerOrder* layers, ParseWarningSink& warningSink,
     std::shared_ptr<const CustomPropertyMap>* outCustomProperties = nullptr) {
@@ -5213,7 +5294,7 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
     *outCustomProperties = rawRecord.customProperties;
   }
 
-  return FilterAllowedTextPseudoProperties(registry, entity, rawRecord.properties,
+  return FilterAllowedTextPseudoProperties(registry, inheritanceEntity, rawRecord.properties,
                                            inheritedProperties);
 }
 
@@ -5228,19 +5309,26 @@ void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entit
   std::shared_ptr<const CustomPropertyMap> firstLineCustomProperties =
       baseStyle->style->customProperties;
   auto firstLine = ComputePseudoElementProperties(
-      registry, entity, css::PseudoElementKind::FirstLine, *baseStyle->properties(),
+      registry, entity, entity, css::PseudoElementKind::FirstLine, *baseStyle->properties(),
       baseStyle->style->customProperties, layers, warningSink, &firstLineCustomProperties);
 
+  const Entity containerEntity = FindFirstLetterContainingEntity(registry, entity);
+  const auto* containerStyle = registry.try_get<ComputedStyleComponent>(containerEntity);
+  const ComputedStyleComponent& effectiveContainerStyle =
+      (containerStyle && containerStyle->style) ? *containerStyle : *baseStyle;
   std::optional<PropertyRegistry> firstLetterBaseStorage;
   if (firstLine) {
-    firstLetterBaseStorage.emplace(
-        BuildPseudoInheritanceBase(*baseStyle->properties(), *firstLine));
+    firstLetterBaseStorage.emplace(BuildPseudoInheritanceBase(
+        registry, entity, containerEntity, *effectiveContainerStyle.properties(), *firstLine));
   }
   const PropertyRegistry& firstLetterBase =
-      firstLetterBaseStorage ? *firstLetterBaseStorage : *baseStyle->properties();
+      firstLetterBaseStorage ? *firstLetterBaseStorage : *effectiveContainerStyle.properties();
+  const auto& firstLetterCustomProperties = containerEntity == entity
+                                                ? firstLineCustomProperties
+                                                : effectiveContainerStyle.style->customProperties;
   auto firstLetter = ComputePseudoElementProperties(
-      registry, entity, css::PseudoElementKind::FirstLetter, firstLetterBase,
-      firstLineCustomProperties, layers, warningSink);
+      registry, entity, containerEntity, css::PseudoElementKind::FirstLetter, firstLetterBase,
+      firstLetterCustomProperties, layers, warningSink);
   if (firstLine || firstLetter) {
     registry.emplace_or_replace<ComputedTextPseudoStylesComponent>(
         entity, ComputedTextPseudoStylesComponent{std::move(firstLine), std::move(firstLetter)});

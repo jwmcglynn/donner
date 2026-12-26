@@ -1076,19 +1076,36 @@ private:
     return false;
   }
 
+  const PropertyRegistry* resolveBasePropertiesForSpan(
+      const ComputedTextComponent::TextSpan& span) const {
+    if (span.pseudoStyle) {
+      return span.pseudoStyle.get();
+    }
+    const auto* style = registry_.try_get<ComputedStyleComponent>(span.sourceEntity);
+    if (!style || !style->properties()) {
+      style = rootHandle_.try_get<ComputedStyleComponent>();
+    }
+    return (style && style->properties()) ? style->properties() : nullptr;
+  }
+
+  template <typename PropType>
+  static void RecordPseudoPaintOverride(ComputedTextComponent::TextSpan& span,
+                                        const PropertyRegistry& pseudoProps, const PropType& src) {
+    if constexpr (std::is_same_v<PropType, decltype(pseudoProps.fill)>) {
+      if (&src == &pseudoProps.fill) {
+        span.pseudoOverridesFill = true;
+      } else if (&src == &pseudoProps.stroke) {
+        span.pseudoOverridesStroke = true;
+      }
+    }
+  }
+
   std::shared_ptr<const PropertyRegistry> mergeSpanPseudoStyle(
-      const ComputedTextComponent::TextSpan& span, const PropertyRegistry& pseudoProps,
+      ComputedTextComponent::TextSpan& span, const PropertyRegistry& pseudoProps,
       bool isFirstLine) const {
-    const PropertyRegistry* baseProps = span.pseudoStyle.get();
+    const PropertyRegistry* baseProps = resolveBasePropertiesForSpan(span);
     if (!baseProps) {
-      const auto* style = registry_.try_get<ComputedStyleComponent>(span.sourceEntity);
-      if (!style || !style->properties()) {
-        style = rootHandle_.try_get<ComputedStyleComponent>();
-      }
-      if (!style || !style->properties()) {
-        return nullptr;
-      }
-      baseProps = style->properties();
+      return nullptr;
     }
 
     PropertyRegistry merged = *baseProps;
@@ -1115,6 +1132,7 @@ private:
           }
         }
       }
+      RecordPseudoPaintOverride(span, pseudoProps, src);
       std::get<index.value>(dstTuple) = src;
     });
     return std::make_shared<const PropertyRegistry>(std::move(merged));

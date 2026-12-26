@@ -5669,6 +5669,37 @@ TEST(RendererPublicApiTest, ExternalUseTextSpanHostGradientIgnoresCollidingChild
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, ExternalUseTextSpanTypographyOnlyFirstLetterPreservesHostGradient) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto actual = RenderExternalUse(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">
+        <defs><linearGradient id="paint" gradientUnits="userSpaceOnUse" x1="0" x2="64">
+          <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </linearGradient></defs>
+        <use href="external.svg#label" fill="url(#paint)"/>
+      </svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">
+        <defs><linearGradient id="paint"><stop stop-color="lime"/></linearGradient></defs>
+        <style>text::first-letter { font-weight: bold; }</style>
+        <text id="label" x="4" y="28" font-size="24"><tspan>M</tspan></text>
+      </svg>)svg");
+  SVGDocument inlineDocument = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40">
+        <defs><linearGradient id="paint" gradientUnits="userSpaceOnUse" x1="0" x2="64">
+          <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </linearGradient></defs>
+        <style>text::first-letter { font-weight: bold; }</style>
+        <text x="4" y="28" font-size="24" fill="url(#paint)"><tspan>M</tspan></text>
+      </svg>)svg");
+  const auto expected = RenderPublicDocument(inlineDocument);
+  ASSERT_FALSE(expected.empty());
+  EXPECT_THAT(expected.pixels, testing::Contains(Gt(0)));
+  EXPECT_THAT(actual.requests, ElementsAre("external.svg"));
+  editor::tests::CompareBitmapToBitmap(actual.bitmap, expected,
+                                       "external-span-first-letter-preserves-host-gradient",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, ExternalUseTextSpanExplicitChildGradientWins) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto actual = RenderExternalUse(

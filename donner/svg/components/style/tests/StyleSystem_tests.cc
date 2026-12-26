@@ -4927,6 +4927,29 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesRelativeStrokeWithoutFontDe
                                       Field(&Lengthd::value, testing::DoubleNear(6.0, 1e-6)))));
 }
 
+TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesAgainstContainingTspan) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; fill: black; }
+        text::first-letter { font-size: 200%; fill: inherit; }
+      </style>
+      <text id="t"><tspan font-size="24" fill="blue">Hello</tspan></text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(48.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(

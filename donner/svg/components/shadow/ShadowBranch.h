@@ -20,14 +20,18 @@ namespace donner::svg::components {
  * Main being an offscreen branch.
  */
 enum class ShadowBranchType {
-  Main,                  //!< For entities enumerated in the main render graph.
-  OffscreenFill,         //!< For 'fill' attributes.
-  OffscreenStroke,       //!< For 'stroke' attributes.
-  OffscreenMask,         //!< For mask contents, used for the 'mask' attribute.
-  OffscreenMarkerStart,  //!< For the 'marker-start' attribute.
-  OffscreenMarkerMid,    //!< For the 'marker-mid' attribute.
-  OffscreenMarkerEnd,    //!< For the 'marker-end' attribute.
-  OffscreenFeImage,      //!< For feImage fragment references.
+  Main,                        //!< For entities enumerated in the main render graph.
+  OffscreenFill,               //!< For 'fill' attributes.
+  OffscreenStroke,             //!< For 'stroke' attributes.
+  OffscreenFirstLineFill,      //!< For `::first-line` 'fill' patterns.
+  OffscreenFirstLineStroke,    //!< For `::first-line` 'stroke' patterns.
+  OffscreenFirstLetterFill,    //!< For `::first-letter` 'fill' patterns.
+  OffscreenFirstLetterStroke,  //!< For `::first-letter` 'stroke' patterns.
+  OffscreenMask,               //!< For mask contents, used for the 'mask' attribute.
+  OffscreenMarkerStart,        //!< For the 'marker-start' attribute.
+  OffscreenMarkerMid,          //!< For the 'marker-mid' attribute.
+  OffscreenMarkerEnd,          //!< For the 'marker-end' attribute.
+  OffscreenFeImage,            //!< For feImage fragment references.
 };
 
 }  // namespace donner::svg::components

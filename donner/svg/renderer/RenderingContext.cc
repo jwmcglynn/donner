@@ -768,6 +768,7 @@ public:
 
   /// Records a direct `url(#...)` pattern reference on a text span.
   void collectDirectSpanPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
+                                ShadowBranchType branch,
                                 const PaintServer::ElementReference& elementRef,
                                 TextSpanWalk& walk) {
     const auto resolved = elementRef.reference.resolve(registry_);
@@ -783,8 +784,6 @@ public:
                            SpanPatternKey(pattern, forStroke, SpanPatternSource::OwnReference))) {
       return;
     }
-    const ShadowBranchType branch =
-        forStroke ? ShadowBranchType::OffscreenStroke : ShadowBranchType::OffscreenFill;
     walk.patterns.push_back(SpanPatternPaint{
         PaintResolvedReference{*resolved, elementRef.fallback,
                                instantiateSpanPatternSubtree(styleEntity, dataEntity, branch),
@@ -810,6 +809,57 @@ public:
     walk.patterns.push_back(SpanPatternPaint{*contextRef, forStroke, source});
   }
 
+  void collectSpanPaintPattern(Entity styleEntity, Entity dataEntity, bool forStroke,
+                               ShadowBranchType branch, const PaintServer& paint,
+                               TextSpanWalk& walk) {
+    if (paint.is<PaintServer::ElementReference>()) {
+      collectDirectSpanPattern(styleEntity, dataEntity, forStroke, branch,
+                               paint.get<PaintServer::ElementReference>(), walk);
+      return;
+    }
+    if (paint.is<PaintServer::ContextFill>()) {
+      collectContextSpanPattern(forStroke, SpanPatternSource::ContextFill, walk.spanContextFill,
+                                walk);
+      return;
+    }
+    if (paint.is<PaintServer::ContextStroke>()) {
+      collectContextSpanPattern(forStroke, SpanPatternSource::ContextStroke, walk.spanContextStroke,
+                                walk);
+    }
+  }
+
+  /// Records any pattern referenced by `::first-line` or `::first-letter` pseudo-element paints
+  /// on \p textRootDataEntity so its tile is staged before drawing.
+  void collectPseudoSpanPatterns(Entity styleRootEntity, Entity textRootDataEntity,
+                                 TextSpanWalk& walk) {
+    const auto* pseudo = registry_.try_get<ComputedTextPseudoStylesComponent>(textRootDataEntity);
+    if (pseudo == nullptr) {
+      return;
+    }
+    const auto collectForPseudo = [&](const std::shared_ptr<const PropertyRegistry>& props,
+                                      ShadowBranchType fillBranch, ShadowBranchType strokeBranch) {
+      if (!props) {
+        return;
+      }
+      if (props->fill.isSpecified()) {
+        if (const auto fill = props->fill.get()) {
+          collectSpanPaintPattern(styleRootEntity, textRootDataEntity, /*forStroke=*/false,
+                                  fillBranch, *fill, walk);
+        }
+      }
+      if (props->stroke.isSpecified()) {
+        if (const auto stroke = props->stroke.get()) {
+          collectSpanPaintPattern(styleRootEntity, textRootDataEntity, /*forStroke=*/true,
+                                  strokeBranch, *stroke, walk);
+        }
+      }
+    };
+    collectForPseudo(pseudo->firstLine, ShadowBranchType::OffscreenFirstLineFill,
+                     ShadowBranchType::OffscreenFirstLineStroke);
+    collectForPseudo(pseudo->firstLetter, ShadowBranchType::OffscreenFirstLetterFill,
+                     ShadowBranchType::OffscreenFirstLetterStroke);
+  }
+
   /// Records the pattern that \p styleEntity's own fill or stroke references (directly or via
   /// `context-fill` / `context-stroke`) in \p walk, and instantiates its tile content if needed,
   /// unless the instance's own paint or an earlier span of the walk already stages that exact
@@ -825,20 +875,9 @@ public:
     if (!paint.has_value()) {
       return;
     }
-    if (paint->is<PaintServer::ElementReference>()) {
-      collectDirectSpanPattern(styleEntity, dataEntity, forStroke,
-                               paint->get<PaintServer::ElementReference>(), walk);
-      return;
-    }
-    if (paint->is<PaintServer::ContextFill>()) {
-      collectContextSpanPattern(forStroke, SpanPatternSource::ContextFill, walk.spanContextFill,
-                                walk);
-      return;
-    }
-    if (paint->is<PaintServer::ContextStroke>()) {
-      collectContextSpanPattern(forStroke, SpanPatternSource::ContextStroke, walk.spanContextStroke,
-                                walk);
-    }
+    const ShadowBranchType branch =
+        forStroke ? ShadowBranchType::OffscreenStroke : ShadowBranchType::OffscreenFill;
+    collectSpanPaintPattern(styleEntity, dataEntity, forStroke, branch, *paint, walk);
   }
 
   /// Visit the text content below \p parent for \p walk. Content that the text system hides, by
@@ -910,6 +949,11 @@ public:
     walk.spanContextStroke = instance->spanContextStroke;
     const Entity walkRoot =
         registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
+    if (walk.collectsPatterns) {
+      const Entity pseudoRoot =
+          instance->textSpanRoot != entt::null ? instance->textSpanRoot : dataHandle.entity();
+      collectPseudoSpanPatterns(walkRoot, pseudoRoot, walk);
+    }
     walkTextSpans(walkRoot, walk);
 
     if (!walk.patterns.empty()) {
@@ -3729,6 +3773,27 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
                                StyleSystem::localPaintForInstantiation(styleComponent, true),
                                warningSink);
+    const auto* pseudoStyles = registry.try_get<ComputedTextPseudoStylesComponent>(entity);
+    const auto pseudoPaint = [](const std::shared_ptr<const PropertyRegistry>& props,
+                                bool forStroke) -> std::optional<PaintServer> {
+      if (!props) {
+        return std::nullopt;
+      }
+      const auto& prop = forStroke ? props->stroke : props->fill;
+      return prop.isSpecified() ? prop.get() : std::nullopt;
+    };
+    InstantiatePaintShadowTree(
+        registry, entity, ShadowBranchType::OffscreenFirstLineFill,
+        pseudoStyles ? pseudoPaint(pseudoStyles->firstLine, false) : std::nullopt, warningSink);
+    InstantiatePaintShadowTree(
+        registry, entity, ShadowBranchType::OffscreenFirstLineStroke,
+        pseudoStyles ? pseudoPaint(pseudoStyles->firstLine, true) : std::nullopt, warningSink);
+    InstantiatePaintShadowTree(
+        registry, entity, ShadowBranchType::OffscreenFirstLetterFill,
+        pseudoStyles ? pseudoPaint(pseudoStyles->firstLetter, false) : std::nullopt, warningSink);
+    InstantiatePaintShadowTree(
+        registry, entity, ShadowBranchType::OffscreenFirstLetterStroke,
+        pseudoStyles ? pseudoPaint(pseudoStyles->firstLetter, true) : std::nullopt, warningSink);
     InstantiateMaskShadowTree(registry, entity, properties.mask.get(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
                                 properties.markerStart.get(), warningSink);

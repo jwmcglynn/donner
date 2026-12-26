@@ -809,6 +809,70 @@ TEST_F(RendererDriverTest, FirstLetterPseudoDecorationUsesPseudoPaintAndFont) {
   driver.draw(document);
 }
 
+TEST_F(RendererDriverTest, FirstLetterPseudoPatternStagesPatternSlot) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">
+        <rect width="4" height="4" fill="red"/>
+      </pattern>
+    </defs>
+    <style>
+      text { fill: black; font-size: 24px; }
+      text::first-letter { fill: url(#p); }
+    </style>
+    <text x="10" y="50">Abc</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  int beginPatternCount = 0;
+  std::vector<std::uint64_t> spanSlots;
+  int drawPathInPattern = 0;
+
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, beginPatternTile(_, _))
+      .WillRepeatedly([&](const Box2d&, const Transform2d&) {
+        ++beginPatternCount;
+        return true;
+      });
+  EXPECT_CALL(renderer, endPatternTile(_, _))
+      .WillRepeatedly([&](bool, std::optional<std::uint64_t> spanSlot) {
+        if (spanSlot.has_value()) {
+          spanSlots.push_back(*spanSlot);
+        }
+      });
+  EXPECT_CALL(renderer, drawPath(_, _))
+      .Times(AtLeast(1))
+      .WillRepeatedly([&](const PathShape&, const StrokeParams&) {
+        if (beginPatternCount > 0 && spanSlots.empty()) {
+          ++drawPathInPattern;
+        }
+      });
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+        const auto firstIt =
+            std::find_if(text.spans.begin(), text.spans.end(), [](const auto& span) {
+              return std::string_view(span.text).substr(span.start, span.end - span.start) == "A";
+            });
+        const auto restIt =
+            std::find_if(text.spans.begin(), text.spans.end(), [](const auto& span) {
+              return std::string_view(span.text).substr(span.start, span.end - span.start) == "bc";
+            });
+        ASSERT_NE(firstIt, text.spans.end());
+        ASSERT_NE(restIt, text.spans.end());
+        ASSERT_THAT(spanSlots, SizeIs(1));
+        EXPECT_THAT(firstIt->fillPatternSlot, testing::Optional(spanSlots[0]));
+        EXPECT_THAT(restIt->fillPatternSlot, Eq(std::nullopt));
+      });
+
+  driver.draw(document);
+  EXPECT_EQ(beginPatternCount, 1);
+  EXPECT_GE(drawPathInPattern, 1);
+}
+
 TEST_F(RendererDriverTest, EmitsImageDrawCallsWithClipAndTransform) {
   SVGDocument document = makeDocument(R"svg(
     <image x="1" y="1" width="4" height="2" href="dummy.png"
