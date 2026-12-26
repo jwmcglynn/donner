@@ -81,12 +81,13 @@ struct CompoundSelector {
                const SelectorMatchOptions<T>& options) const {
     SelectorMatchOptions<T> nestedOptions = options;
     nestedOptions.allowScopeOnlyMatch = !requirePrimary;
+    nestedOptions.pseudoElement = PseudoElementKind::None;
     for (const auto& entry : entries) {
       if (options.traversalBudget != nullptr && !options.traversalBudget->consume()) {
         return false;
       }
       if (!std::visit(
-              [&element, &nestedOptions, requirePrimary](auto&& selector) -> bool {
+              [&element, &options, &nestedOptions, requirePrimary](auto&& selector) -> bool {
                 using SelectorType = std::remove_cvref_t<decltype(selector)>;
                 if constexpr (std::is_same_v<SelectorType, PseudoClassSelector>) {
                   const PseudoClassSelector::PseudoMatchResult result =
@@ -96,6 +97,8 @@ struct CompoundSelector {
                   }
 
                   return result.matches;
+                } else if constexpr (std::is_same_v<SelectorType, PseudoElementSelector>) {
+                  return selector.matches(element, options);
                 } else if constexpr (std::is_same_v<SelectorType, ClassSelector> ||
                                      std::is_same_v<SelectorType, AttributeSelector>) {
                   return selector.matches(element, nestedOptions.traversalBudget);

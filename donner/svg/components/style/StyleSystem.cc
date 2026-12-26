@@ -2701,7 +2701,13 @@ const ComputedStyleComponent& StyleSystem::computeStyle(EntityHandle handle,
   if (!handle.registry()->ctx().contains<ViewportFontSizeState>()) {
     handle.registry()->ctx().emplace<ViewportFontSizeState>();
   }
-  return SerialCascade(*handle.registry(), warningSink, nullptr, false).compute(handle.entity());
+  const ComputedStyleComponent& result =
+      SerialCascade(*handle.registry(), warningSink, nullptr, false).compute(handle.entity());
+  if (const auto* type = handle.try_get<ElementTypeComponent>();
+      type && type->type() == ElementType::Text && result.style) {
+    computeTextPseudoStylesForEntity(*handle.registry(), handle.entity(), warningSink);
+  }
+  return result;
 }
 
 void StyleSystem::computePreparedStyle(const Registry& registry, Entity entity,
@@ -4838,6 +4844,247 @@ void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
   }
 }
 
+namespace {
+
+bool HasAnyPseudoElementRules(const Registry& registry) {
+  for (const auto view = registry.view<const StylesheetComponent>(); const Entity entity : view) {
+    const auto& sheet = view.get<const StylesheetComponent>(entity);
+    if (!sheet.isActive() || !HasSvgNamespace(registry, entity)) {
+      continue;
+    }
+    if (sheet.ruleIndex.hasPseudoElementRules()) {
+      return true;
+    }
+    for (const RuleIndex& importedIndex : sheet.importedRuleIndexes) {
+      if (importedIndex.hasPseudoElementRules()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+template <typename Prop>
+void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, bool& anySet) {
+  if (!src.isSpecified()) {
+    return;
+  }
+  Prop resolved = src;
+  if (resolved.state == PropertyState::Inherit || (resolved.state == PropertyState::ExplicitUnset &&
+                                                   Prop::kCascadeMode != PropertyCascade::None)) {
+    resolved.value = base.get();
+    resolved.state = PropertyState::Set;
+  } else if (resolved.state == PropertyState::ExplicitInitial ||
+             resolved.state == PropertyState::ExplicitUnset) {
+    resolved.value = resolved.getInitialFn();
+    resolved.state = PropertyState::Set;
+  }
+  dst = resolved;
+  anySet = true;
+}
+
+std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
+    const PropertyRegistry& raw, const PropertyRegistry& base) {
+  PropertyRegistry filtered;
+  bool anySet = false;
+  auto copy = [&](const auto& src, const auto& baseProp, auto& dst) {
+    CopyAllowedPseudoProperty(src, baseProp, dst, anySet);
+  };
+
+  // Color, paint, and opacity properties.
+  copy(raw.color, base.color, filtered.color);
+  copy(raw.opacity, base.opacity, filtered.opacity);
+  copy(raw.fill, base.fill, filtered.fill);
+  copy(raw.fillRule, base.fillRule, filtered.fillRule);
+  copy(raw.fillOpacity, base.fillOpacity, filtered.fillOpacity);
+  copy(raw.stroke, base.stroke, filtered.stroke);
+  copy(raw.strokeOpacity, base.strokeOpacity, filtered.strokeOpacity);
+  copy(raw.strokeWidth, base.strokeWidth, filtered.strokeWidth);
+  copy(raw.strokeLinecap, base.strokeLinecap, filtered.strokeLinecap);
+  copy(raw.strokeLinejoin, base.strokeLinejoin, filtered.strokeLinejoin);
+  copy(raw.strokeMiterlimit, base.strokeMiterlimit, filtered.strokeMiterlimit);
+  copy(raw.strokeDasharray, base.strokeDasharray, filtered.strokeDasharray);
+  copy(raw.strokeDashoffset, base.strokeDashoffset, filtered.strokeDashoffset);
+  copy(raw.paintOrder, base.paintOrder, filtered.paintOrder);
+
+  // Font properties.
+  copy(raw.fontFamily, base.fontFamily, filtered.fontFamily);
+  copy(raw.fontSize, base.fontSize, filtered.fontSize);
+  copy(raw.lineHeight, base.lineHeight, filtered.lineHeight);
+  copy(raw.fontWeight, base.fontWeight, filtered.fontWeight);
+  copy(raw.fontStyle, base.fontStyle, filtered.fontStyle);
+  copy(raw.fontStretch, base.fontStretch, filtered.fontStretch);
+  copy(raw.fontOpticalSizing, base.fontOpticalSizing, filtered.fontOpticalSizing);
+  copy(raw.fontVariationSettings, base.fontVariationSettings, filtered.fontVariationSettings);
+  copy(raw.fontVariant, base.fontVariant, filtered.fontVariant);
+  copy(raw.fontSynthesisSmallCaps, base.fontSynthesisSmallCaps, filtered.fontSynthesisSmallCaps);
+  copy(raw.fontSynthesisStyle, base.fontSynthesisStyle, filtered.fontSynthesisStyle);
+  copy(raw.fontKerning, base.fontKerning, filtered.fontKerning);
+  copy(raw.fontSizeAdjust, base.fontSizeAdjust, filtered.fontSizeAdjust);
+
+  // Text properties.
+  copy(raw.textTransform, base.textTransform, filtered.textTransform);
+  copy(raw.textDecoration, base.textDecoration, filtered.textDecoration);
+  copy(raw.textDecorationStyle, base.textDecorationStyle, filtered.textDecorationStyle);
+  copy(raw.textDecorationColor, base.textDecorationColor, filtered.textDecorationColor);
+  copy(raw.textDecorationThickness, base.textDecorationThickness, filtered.textDecorationThickness);
+  copy(raw.dominantBaseline, base.dominantBaseline, filtered.dominantBaseline);
+  copy(raw.letterSpacing, base.letterSpacing, filtered.letterSpacing);
+  copy(raw.wordSpacing, base.wordSpacing, filtered.wordSpacing);
+  copy(raw.baselineShift, base.baselineShift, filtered.baselineShift);
+  copy(raw.alignmentBaseline, base.alignmentBaseline, filtered.alignmentBaseline);
+
+  if (!anySet) {
+    return nullptr;
+  }
+  return std::make_shared<const PropertyRegistry>(std::move(filtered));
+}
+
+bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
+                           bool isUserAgentStylesheet, const DocumentLayerOrder* layers,
+                           const ShadowedElementAdapter& adapter,
+                           const RuleIndexElementView& elementKeys,
+                           const css::SelectorMatchOptions<ShadowedElementAdapter>& options,
+                           StyleResourceBudget& styleBudget, std::vector<std::uint32_t>& candidates,
+                           ComputedStyle& rawRecord, bool& anyMatched,
+                           ParseWarningSink& warningSink) {
+  if (!index.hasPseudoElementRules()) {
+    return true;
+  }
+  const RuleLayerRanks ranks(layers, isUserAgentStylesheet, sheet);
+  const std::span<const css::SelectorRule> rules = sheet.rules();
+  CollectCandidateRules(rules, index, elementKeys, false, candidates);
+  for (const std::uint32_t position : candidates) {
+    const css::SelectorRule& rule = rules[position];
+    const auto rank = ranks.rank(rule.layer);
+    if (!rank) {
+      continue;
+    }
+    if (!styleBudget.reserveRuleElementMatch()) {
+      return false;
+    }
+    const css::SelectorMatchResult match = rule.selector.matches(adapter, options);
+    if (!match) {
+      continue;
+    }
+    anyMatched = true;
+    const css::Specificity specificity =
+        CascadeSpecificity(match.specificity.withLayerRank(*rank), isUserAgentStylesheet);
+    for (const css::Declaration& declaration : rule.declarations) {
+      if (auto error = rawRecord.properties.parseProperty(declaration, specificity)) {
+        warningSink.add(std::move(*error));
+      }
+    }
+  }
+  return true;
+}
+
+std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
+    Registry& registry, Entity entity, css::PseudoElementKind pseudoElement,
+    const ComputedStyleComponent& baseStyle, const DocumentLayerOrder* layers,
+    ParseWarningSink& warningSink) {
+  auto& styleBudget = GetStyleResourceBudget(registry);
+  StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
+  const ShadowedElementAdapter adapter(registry, entity, entity);
+  const RuleIndexElementView elementKeys(registry, entity, entity);
+  css::SelectorMatchOptions<ShadowedElementAdapter> options;
+  options.traversalBudget = &styleBudget.selectorTraversal();
+  options.pseudoElement = pseudoElement;
+
+  ComputedStyle rawRecord;
+  rawRecord.customProperties = baseStyle.style->customProperties;
+  bool anyMatched = false;
+
+  std::vector<std::uint32_t> candidates;
+  const auto applySheet = [&](const css::Stylesheet& sheet, const RuleIndex& index,
+                              bool isUserAgentStylesheet) {
+    return ApplyPseudoSheetRules(sheet, index, isUserAgentStylesheet, layers, adapter, elementKeys,
+                                 options, styleBudget, candidates, rawRecord, anyMatched,
+                                 warningSink);
+  };
+
+  VisitCascadeStylesheets(registry, layers, [&](const StylesheetComponent& stylesheet, Entity se) {
+    if (!IsApplicableStylesheet(registry, stylesheet, se, entity)) {
+      return true;
+    }
+    for (std::size_t i = 0; i < stylesheet.importedStylesheets.size(); ++i) {
+      if (i < stylesheet.importedRuleIndexes.size() &&
+          !applySheet(stylesheet.importedStylesheets[i], stylesheet.importedRuleIndexes[i],
+                      stylesheet.isUserAgentStylesheet)) {
+        return false;
+      }
+    }
+    return applySheet(stylesheet.stylesheet, stylesheet.ruleIndex,
+                      stylesheet.isUserAgentStylesheet);
+  });
+
+  if (!anyMatched) {
+    return nullptr;
+  }
+
+  if (!rawRecord.properties.unparsedProperties.empty()) {
+    MatchedPropertiesCache tempCache;
+    StyleSystem::CascadePass pass{
+        .budget = styleBudget,
+        .counters = metrics.counters,
+        .cache = tempCache,
+        .layers = layers,
+    };
+    ResolveCustomProperties(rawRecord, pass, warningSink);
+  }
+
+  return FilterAllowedTextPseudoProperties(rawRecord.properties, *baseStyle.properties());
+}
+
+void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entity,
+                                                const DocumentLayerOrder* layers,
+                                                ParseWarningSink& warningSink) {
+  const auto* baseStyle = registry.try_get<ComputedStyleComponent>(entity);
+  if (!baseStyle || !baseStyle->style) {
+    registry.remove<ComputedTextPseudoStylesComponent>(entity);
+    return;
+  }
+  auto firstLine = ComputePseudoElementProperties(
+      registry, entity, css::PseudoElementKind::FirstLine, *baseStyle, layers, warningSink);
+  auto firstLetter = ComputePseudoElementProperties(
+      registry, entity, css::PseudoElementKind::FirstLetter, *baseStyle, layers, warningSink);
+  if (firstLine || firstLetter) {
+    registry.emplace_or_replace<ComputedTextPseudoStylesComponent>(
+        entity, ComputedTextPseudoStylesComponent{std::move(firstLine), std::move(firstLetter)});
+  } else {
+    registry.remove<ComputedTextPseudoStylesComponent>(entity);
+  }
+}
+
+void ComputeAllTextPseudoStyles(Registry& registry, ParseWarningSink& warningSink) {
+  if (!HasAnyPseudoElementRules(registry)) {
+    registry.clear<ComputedTextPseudoStylesComponent>();
+    return;
+  }
+  const auto layers = DocumentLayerOrder::Build(registry);
+  const DocumentLayerOrder* activeLayers = layers && layers->hasRanks() ? layers.get() : nullptr;
+  for (auto view = registry.view<const ElementTypeComponent, const ComputedStyleComponent>();
+       const Entity entity : view) {
+    if (view.get<const ElementTypeComponent>(entity).type() != ElementType::Text) {
+      continue;
+    }
+    ComputeTextPseudoStylesForEntityWithLayers(registry, entity, activeLayers, warningSink);
+  }
+}
+
+}  // namespace
+
+void StyleSystem::computeTextPseudoStylesForEntity(Registry& registry, Entity entity,
+                                                   ParseWarningSink& warningSink) const {
+  if (!HasAnyPseudoElementRules(registry)) {
+    registry.remove<ComputedTextPseudoStylesComponent>(entity);
+    return;
+  }
+  const auto layers = DocumentLayerOrder::Build(registry);
+  const DocumentLayerOrder* activeLayers = layers && layers->hasRanks() ? layers.get() : nullptr;
+  ComputeTextPseudoStylesForEntityWithLayers(registry, entity, activeLayers, warningSink);
+}
+
 void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warningSink,
                                    FullRestyle fullRestyle, StylePassScheduler scheduler) {
   if (!registry.ctx().contains<FontMetricFontSizeState>()) {
@@ -4879,6 +5126,7 @@ void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warning
     computeMissingStyles(registry, warningSink, scheduler);
   }
 
+  ComputeAllTextPseudoStyles(registry, warningSink);
   synchronizeDocumentFontFaces(registry);
 }
 
@@ -4925,6 +5173,7 @@ void StyleSystem::discardComputedStyles(Registry& registry) {
     viewportState->present.store(false, std::memory_order_relaxed);
     viewportState->needsOwnerReplay.store(false, std::memory_order_relaxed);
   }
+  registry.clear<ComputedTextPseudoStylesComponent>();
   MatchedPropertiesCache::discardComputedStyles(registry);
 }
 

@@ -1250,8 +1250,16 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.fontSize = properties.fontSize.get().value();
   span.hasResolvedFontSize = true;
   ResolveSpanTextLength(registry, span);
-  span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
-  span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
+  if (span.pseudoStyle) {
+    FontMetrics fm = *metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
+    fm.fontSize = span.fontSize.toPixels(viewBox, fm, Lengthd::Extent::Mixed);
+    span.fontMetrics = std::make_shared<const FontMetrics>(fm);
+    span.fontFamilies =
+        std::make_shared<const SmallVector<RcString, 1>>(properties.fontFamily.get().value());
+  } else {
+    span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
+    span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
+  }
   span.visibility = properties.visibility.get().value();
   span.letterSpacingPx = properties.letterSpacing.get().value().toPixels(viewBox, *span.fontMetrics,
                                                                          Lengthd::Extent::X);
@@ -1346,10 +1354,13 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
     }
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
-    if (!resolved.style || !resolved.style->properties()) {
+    const PropertyRegistry* propertiesPtr =
+        span.pseudoStyle ? span.pseudoStyle.get()
+                         : (resolved.style ? resolved.style->properties() : nullptr);
+    if (!propertiesPtr) {
       continue;
     }
-    const PropertyRegistry& properties = *resolved.style->properties();
+    const PropertyRegistry& properties = *propertiesPtr;
     ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
 
     ResolveSpanTypography(registry, span, resolved.entity, properties, viewBox, fontFamilyLists,

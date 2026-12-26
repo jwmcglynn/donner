@@ -3,11 +3,19 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 #include "donner/base/element/ElementLike.h"
 
 namespace donner::css {
+
+/// Supported pseudo-element kinds for targeted selector matching.
+enum class PseudoElementKind : uint8_t {
+  None,         ///< Ordinary element (no pseudo-element).
+  FirstLine,    ///< `::first-line` (or legacy `:first-line`).
+  FirstLetter,  ///< `::first-letter` (or legacy `:first-letter`).
+};
 
 /** Aggregate bound on selector work: element visits and bounded chunks of text inspection. */
 class SelectorTraversalBudget {
@@ -154,6 +162,8 @@ struct SelectorMatchOptions {
                                     ///< matched directly, but can be used for relative matching.
   SelectorTraversalBudget* traversalBudget = nullptr;  ///< Shared selector-work budget.
   bool allowScopeOnlyMatch = false;  ///< Permit scope-only ancestor and filter matching.
+  PseudoElementKind pseudoElement =
+      PseudoElementKind::None;  ///< Pseudo-element target being matched, or None for elements.
 };
 
 namespace details {

@@ -6,6 +6,7 @@
 #include "donner/base/RcString.h"
 #include "donner/base/element/ElementLike.h"  // IWYU pragma: keep, for ElementLike
 #include "donner/css/ComponentValue.h"
+#include "donner/css/selectors/SelectorMatchOptions.h"
 
 namespace donner::css {
 
@@ -47,20 +48,49 @@ struct PseudoElementSelector {
   PseudoElementSelector& operator=(const PseudoElementSelector&) = default;
 
   /**
-   * Returns true if this selector is valid and supported by this implementation. This is always
-   * false for donner.
+   * Returns the supported pseudo-element kind, or \ref PseudoElementKind::None if unsupported.
+   */
+  PseudoElementKind kind() const {
+    if (argsIfFunction.has_value()) {
+      return PseudoElementKind::None;
+    }
+    if (ident.equalsLowercase("first-line")) {
+      return PseudoElementKind::FirstLine;
+    }
+    if (ident.equalsLowercase("first-letter")) {
+      return PseudoElementKind::FirstLetter;
+    }
+    return PseudoElementKind::None;
+  }
+
+  /**
+   * Returns true if this selector is valid and supported by this implementation.
    *
    * @see https://www.w3.org/TR/selectors-4/#invalid
    */
-  bool isValid() const { return false; }
+  bool isValid() const { return kind() != PseudoElementKind::None; }
 
   /**
-   * Returns true if the provided element matches this selector. This is always false for donner.
+   * Returns true if the provided element matches this selector for the requested pseudo-element.
+   *
+   * @param element The element to check.
+   * @param options Matching options carrying the requested pseudo-element kind.
+   */
+  template <ElementLike T>
+  bool matches(const T& element, const SelectorMatchOptions<T>& options) const {
+    (void)element;
+    const PseudoElementKind pseudoKind = kind();
+    return pseudoKind != PseudoElementKind::None && options.pseudoElement == pseudoKind;
+  }
+
+  /**
+   * Returns false when matched without pseudo-element options (ordinary element matching).
    *
    * @param element The element to check.
    */
   template <ElementLike T>
   bool matches(const T& element) const {
+    (void)element;
     return false;
   }
 

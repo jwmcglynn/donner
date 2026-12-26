@@ -789,6 +789,16 @@ public:
   };
 
   /**
+   * Compute `::first-line` and `::first-letter` pseudo-element styles for one `<text>` entity.
+   *
+   * @param registry Registry containing stylesheets and element styles.
+   * @param entity `<text>` entity to inspect.
+   * @param warningSink Containing any warnings found.
+   */
+  void computeTextPseudoStylesForEntity(Registry& registry, Entity entity,
+                                        ParseWarningSink& warningSink) const;
+
+  /**
    * Computes the style for all entities in the registry.
    *
    * @param registry Registry to compute the styles, used to query for all entities in the tree.

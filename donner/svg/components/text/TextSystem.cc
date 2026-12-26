@@ -21,6 +21,7 @@
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
@@ -29,6 +30,7 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/text/BidiControl.h"
+#include "donner/svg/text/GraphemeBreak.h"
 
 namespace donner::svg::components {
 
@@ -762,6 +764,7 @@ public:
     collectSpans(rootHandle_, 0, false, InheritedLanguage(registry_, rootHandle_.entity()));
     NormalizePendingSpaces(pendingSpans_);
     materializeSpans();
+    applyTextPseudoElementStyles();
     ResolveSpanWhitespaceBoundaries(registry_, computed_);
   }
 
@@ -1029,6 +1032,304 @@ private:
       } else {
         appendVisibleSpan(pending);
       }
+    }
+  }
+
+  static bool IsFirstLetterWhitespace(char32_t cp) {
+    return cp == U' ' || cp == U'\t' || cp == U'\r' || cp == U'\f' || cp == U'\v';
+  }
+
+  /// Unicode general categories Ps, Pe, Pi, Pf, Po that CSS Pseudo-Elements 4 §2.2.1 attaches to
+  /// `::first-letter` when immediately preceding or following the first typographic letter unit.
+  static bool IsFirstLetterPunctuation(char32_t cp) {
+    // Sorted table of ASCII Ps/Pe/Po (excludes '-' Pd, '_' Pc, and symbols) and common
+    // Latin-1 / General / CJK / Fullwidth Ps/Pe/Pi/Pf/Po codepoints.
+    static constexpr std::array<char32_t, 47> kPunctuation = {
+        U'!',   U'"',   U'#',   U'%',   U'&',   U'\'',  U'(',   U')',   U'*',   U',',
+        U'.',   U'/',   U':',   U';',   U'?',   U'@',   U'[',   U'\\',  U']',   U'{',
+        U'}',   0x00A1, 0x00AB, 0x00B7, 0x00BB, 0x00BF, 0x2018, 0x2019, 0x201A, 0x201B,
+        0x201C, 0x201D, 0x201E, 0x201F, 0x2026, 0x2039, 0x203A, 0x3001, 0x3002, 0xFF08,
+        0xFF09, 0xFF3B, 0xFF3D, 0xFF5B, 0xFF5D, 0xFF5F, 0xFF60,
+    };
+    return std::ranges::binary_search(kPunctuation, cp) || cp == 0xFF62 || cp == 0xFF63 ||
+           (cp >= 0x3008 && cp <= 0x3011) || (cp >= 0x3014 && cp <= 0x301B) ||
+           (cp >= 0x301D && cp <= 0x301F);
+  }
+
+  template <typename Prop, typename Getter>
+  bool DescendantSpecifiedProperty(Entity spanEntity, Getter&& getProp) const {
+    Entity current = spanEntity;
+    while (current != entt::null && current != rootHandle_.entity()) {
+      if (const auto* authored = registry_.try_get<StyleComponent>(current);
+          authored && getProp(authored->properties()).isSpecified()) {
+        return true;
+      }
+      if (const auto* style = registry_.try_get<ComputedStyleComponent>(current);
+          style && style->properties()) {
+        if (getProp(*style->properties()).specificity != css::Specificity()) {
+          return true;
+        }
+      }
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
+      current = tree ? tree->parent() : entt::null;
+    }
+    return false;
+  }
+
+  std::shared_ptr<const PropertyRegistry> mergeSpanPseudoStyle(
+      const ComputedTextComponent::TextSpan& span, const PropertyRegistry& pseudoProps,
+      bool isFirstLine) const {
+    const PropertyRegistry* baseProps = span.pseudoStyle.get();
+    if (!baseProps) {
+      const auto* style = registry_.try_get<ComputedStyleComponent>(span.sourceEntity);
+      if (!style || !style->properties()) {
+        style = rootHandle_.try_get<ComputedStyleComponent>();
+      }
+      if (!style || !style->properties()) {
+        return nullptr;
+      }
+      baseProps = style->properties();
+    }
+
+    PropertyRegistry merged = *baseProps;
+    const auto srcTuple = pseudoProps.allProperties();
+    auto dstTuple = merged.allPropertiesMutable();
+    const bool isDescendant = span.sourceEntity != rootHandle_.entity();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      const auto& src = std::get<index.value>(srcTuple);
+      if (!src.isSpecified()) {
+        return;
+      }
+      using PropType = std::decay_t<decltype(src)>;
+      if (isFirstLine && isDescendant) {
+        if constexpr (PropType::kCascadeMode == PropertyCascade::None) {
+          return;
+        } else {
+          constexpr std::size_t kPropIndex = decltype(index)::value;
+          const bool overriddenByDescendant = DescendantSpecifiedProperty<PropType>(
+              span.sourceEntity, [](const PropertyRegistry& props) -> const PropType& {
+                return std::get<kPropIndex>(props.allProperties());
+              });
+          if (overriddenByDescendant) {
+            return;
+          }
+        }
+      }
+      std::get<index.value>(dstTuple) = src;
+    });
+    return std::make_shared<const PropertyRegistry>(std::move(merged));
+  }
+
+  void splitSpanAtByte(std::size_t spanIndex, std::size_t splitByte) {
+    ComputedTextComponent::TextSpan& original = computed_.spans[spanIndex];
+    const RcString savedText = original.text;
+    const std::string_view fullText(savedText);
+    if (splitByte == 0 || splitByte >= fullText.size()) {
+      return;
+    }
+
+    const std::size_t splitCodepoints = countCodepoints(fullText.substr(0, splitByte));
+    ComputedTextComponent::TextSpan right = original;
+
+    original.text = RcString(fullText.substr(0, splitByte));
+    original.start = 0;
+    original.end = original.text.size();
+
+    right.text = RcString(fullText.substr(splitByte));
+    right.start = 0;
+    right.end = right.text.size();
+
+    auto sliceVec = [splitCodepoints](auto& leftVec, auto& rightVec) {
+      const std::size_t cut = std::min(splitCodepoints, leftVec.size());
+      rightVec.assign(leftVec.begin() + static_cast<std::ptrdiff_t>(cut), leftVec.end());
+      leftVec.resize(cut);
+    };
+    sliceVec(original.xList, right.xList);
+    sliceVec(original.yList, right.yList);
+    sliceVec(original.dxList, right.dxList);
+    sliceVec(original.dyList, right.dyList);
+    sliceVec(original.xListOwners, right.xListOwners);
+    sliceVec(original.yListOwners, right.yListOwners);
+    sliceVec(original.dxListOwners, right.dxListOwners);
+    sliceVec(original.dyListOwners, right.dyListOwners);
+
+    if (!original.rotateList.empty()) {
+      if (splitCodepoints < original.rotateList.size()) {
+        right.rotateList.assign(
+            original.rotateList.begin() + static_cast<std::ptrdiff_t>(splitCodepoints),
+            original.rotateList.end());
+        original.rotateList.resize(splitCodepoints);
+      } else {
+        right.rotateList.clear();
+        right.rotateList.push_back(original.rotateList.back());
+      }
+    }
+
+    right.startsNewChunk = !right.xList.empty() &&
+                           (right.xList.front().has_value() || right.yList.front().has_value());
+
+    computed_.spans.insert(computed_.spans.begin() + static_cast<std::ptrdiff_t>(spanIndex + 1),
+                           std::move(right));
+    for (auto& [owner, range] : computed_.ownerSpanRanges) {
+      (void)owner;
+      if (range.begin > spanIndex) {
+        ++range.begin;
+      }
+      if (range.end > spanIndex) {
+        ++range.end;
+      }
+    }
+  }
+
+  void applyPseudoStyleToSpan(ComputedTextComponent::TextSpan& span,
+                              const PropertyRegistry& pseudoProps, bool isFirstLine) const {
+    span.pseudoStyle = mergeSpanPseudoStyle(span, pseudoProps, isFirstLine);
+    if (pseudoProps.opacity.isSpecified() &&
+        (!isFirstLine || span.sourceEntity == rootHandle_.entity())) {
+      const double pseudoAlpha = pseudoProps.opacity.get().value();
+      span.pseudoOpacity = span.pseudoOpacity ? (*span.pseudoOpacity * pseudoAlpha) : pseudoAlpha;
+    }
+    if (pseudoProps.textDecoration.isSpecified() &&
+        pseudoProps.textDecoration.get().value() != TextDecoration::None) {
+      span.hasPseudoTextDecoration = true;
+    }
+  }
+
+  void applyFirstLinePseudoStyle(const PropertyRegistry& firstLineProps) {
+    for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
+      if (computed_.spans[i].hidden) {
+        continue;
+      }
+      const std::string_view text(computed_.spans[i].text);
+      const std::size_t newlinePos = text.find('\n');
+      if (newlinePos != std::string_view::npos) {
+        if (newlinePos > 0) {
+          splitSpanAtByte(i, newlinePos);
+          applyPseudoStyleToSpan(computed_.spans[i], firstLineProps, /*isFirstLine=*/true);
+        }
+        return;
+      }
+      applyPseudoStyleToSpan(computed_.spans[i], firstLineProps, /*isFirstLine=*/true);
+    }
+  }
+
+  struct FirstLetterScanState {
+    struct CharPos {
+      std::size_t spanIndex = 0;
+      std::size_t byteOffset = 0;
+    };
+
+    enum class StepResult : uint8_t { Continue, Done, Abort };
+
+    bool foundStart = false;
+    bool foundLetter = false;
+    bool inLetterGrapheme = false;
+    CharPos startPos{};
+    CharPos endPos{};
+    GraphemeBreaker graphemeBreaker;
+
+    StepResult stepBeforeLetter(char32_t cp, std::size_t spanIndex, std::size_t offset,
+                                std::size_t step) {
+      if (IsFirstLetterWhitespace(cp)) {
+        return foundStart ? StepResult::Abort : StepResult::Continue;
+      }
+      if (!foundStart) {
+        foundStart = true;
+        startPos = {spanIndex, offset};
+      }
+      if (IsFirstLetterPunctuation(cp)) {
+        return StepResult::Continue;
+      }
+      foundLetter = true;
+      inLetterGrapheme = true;
+      (void)graphemeBreaker.breakBefore(cp);
+      endPos = {spanIndex, offset + step};
+      return StepResult::Continue;
+    }
+
+    StepResult stepAfterLetter(char32_t cp, std::size_t spanIndex, std::size_t offset,
+                               std::size_t step) {
+      if (inLetterGrapheme) {
+        if (!graphemeBreaker.breakBefore(cp)) {
+          endPos = {spanIndex, offset + step};
+          return StepResult::Continue;
+        }
+        inLetterGrapheme = false;
+      }
+      if (IsFirstLetterPunctuation(cp)) {
+        endPos = {spanIndex, offset + step};
+        return StepResult::Continue;
+      }
+      return StepResult::Done;
+    }
+
+    StepResult step(char32_t cp, std::size_t spanIndex, std::size_t offset, std::size_t step) {
+      if (cp == U'\n') {
+        return StepResult::Done;
+      }
+      if (IsBidiControlCodepoint(cp)) {
+        return StepResult::Continue;
+      }
+      return foundLetter ? stepAfterLetter(cp, spanIndex, offset, step)
+                         : stepBeforeLetter(cp, spanIndex, offset, step);
+    }
+  };
+
+  void applyFirstLetterPseudoStyle(const PropertyRegistry& firstLetterProps) {
+    FirstLetterScanState scan;
+    for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
+      if (computed_.spans[i].hidden) {
+        continue;
+      }
+      const std::string_view text(computed_.spans[i].text);
+      for (std::size_t offset = 0; offset < text.size();) {
+        const auto [cp, len] = Utf8::NextCodepoint(text.substr(offset));
+        const std::size_t step = static_cast<std::size_t>(len);
+        const auto status = scan.step(cp, i, offset, step);
+        if (status == FirstLetterScanState::StepResult::Abort) {
+          return;
+        }
+        if (status == FirstLetterScanState::StepResult::Done) {
+          i = computed_.spans.size();
+          break;
+        }
+        offset += step;
+      }
+    }
+
+    if (!scan.foundLetter) {
+      return;
+    }
+
+    // Split the end first so startPos indices remain valid.
+    if (scan.endPos.byteOffset < computed_.spans[scan.endPos.spanIndex].text.size()) {
+      splitSpanAtByte(scan.endPos.spanIndex, scan.endPos.byteOffset);
+    }
+    std::size_t firstSpan = scan.startPos.spanIndex;
+    std::size_t lastSpan = scan.endPos.spanIndex;
+    if (scan.startPos.byteOffset > 0) {
+      splitSpanAtByte(scan.startPos.spanIndex, scan.startPos.byteOffset);
+      ++firstSpan;
+      ++lastSpan;
+    }
+
+    for (std::size_t i = firstSpan; i <= lastSpan; ++i) {
+      if (!computed_.spans[i].hidden) {
+        applyPseudoStyleToSpan(computed_.spans[i], firstLetterProps, /*isFirstLine=*/false);
+      }
+    }
+  }
+
+  void applyTextPseudoElementStyles() {
+    const auto* pseudoStyles = rootHandle_.try_get<ComputedTextPseudoStylesComponent>();
+    if (!pseudoStyles) {
+      return;
+    }
+    if (pseudoStyles->firstLine) {
+      applyFirstLinePseudoStyle(*pseudoStyles->firstLine);
+    }
+    if (pseudoStyles->firstLetter) {
+      applyFirstLetterPseudoStyle(*pseudoStyles->firstLetter);
     }
   }
 

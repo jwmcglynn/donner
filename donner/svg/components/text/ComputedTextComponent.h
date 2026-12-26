@@ -38,6 +38,7 @@
 #include "donner/svg/core/UnicodeBidi.h"
 #include "donner/svg/core/Visibility.h"
 #include "donner/svg/core/WhiteSpace.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/text/TextTypes.h"
 
 namespace donner::svg {
@@ -193,6 +194,15 @@ struct ComputedTextComponent {
     /// Used by the renderer to look up ComputedStyleComponent for per-span properties
     /// (fill, opacity, font-weight, clip-path, mask, filter, baseline-shift, etc.).
     entt::entity sourceEntity = entt::null;
+
+    /// Optional computed property override for `::first-line` / `::first-letter` pseudo-elements.
+    /// When set, layout and paint resolution use these properties instead of `sourceEntity`'s
+    /// `ComputedStyleComponent`.
+    std::shared_ptr<const PropertyRegistry> pseudoStyle;
+    /// Optional opacity declared directly on `::first-line` / `::first-letter`.
+    std::optional<double> pseudoOpacity;
+    /// True when `::first-line` / `::first-letter` directly declared `text-decoration`.
+    bool hasPseudoTextDecoration = false;
 
     /// The text content element whose rendering instance paints this span, or `entt::null` when
     /// the text root's own instance paints it. Set when an ancestor-or-self span declares

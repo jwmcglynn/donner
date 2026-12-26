@@ -7,13 +7,38 @@ bool ComplexSelector::isValid() const {
     return false;
   }
 
-  for (const auto& entry : entries) {
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    const auto& entry = entries[i];
     if (!entry.compoundSelector.isValid()) {
+      return false;
+    }
+    std::size_t pseudoElementCount = 0;
+    for (const auto& simple : entry.compoundSelector.entries) {
+      if (std::holds_alternative<PseudoElementSelector>(simple)) {
+        if (i + 1 != entries.size()) {
+          return false;
+        }
+        ++pseudoElementCount;
+      }
+    }
+    if (pseudoElementCount > 1) {
       return false;
     }
   }
 
   return true;
+}
+
+PseudoElementKind ComplexSelector::pseudoElement() const {
+  if (entries.empty()) {
+    return PseudoElementKind::None;
+  }
+  for (const auto& simple : entries.back().compoundSelector.entries) {
+    if (const auto* pseudo = std::get_if<PseudoElementSelector>(&simple)) {
+      return pseudo->kind();
+    }
+  }
+  return PseudoElementKind::None;
 }
 
 Specificity::ABC ComplexSelector::computeSpecificity() const {

@@ -174,7 +174,8 @@ public:
       skipWhitespace();
 
       if (auto complexSelector = handleComplexSelector()) {
-        if (complexSelector->isValid()) {
+        if (complexSelector->isValid() &&
+            complexSelector->pseudoElement() == PseudoElementKind::None) {
           result.entries.emplace_back(std::move(*complexSelector));
         }
       } else {
@@ -365,76 +366,83 @@ private:
     return complexSelector;
   }
 
+  std::optional<CompoundSelector::Entry> handleColonCompoundEntry() {
+    // If there is a second <colon-token>, then it's a <pseudo-element-selector>.
+    // CSS Selectors Level 4 also permits single-colon `:first-line` and `:first-letter`.
+    if (nextTokenIs<Token::Colon>(1)) {
+      if (auto pseudo = handlePseudoElementSelector()) {
+        return CompoundSelector::Entry(std::move(*pseudo));
+      }
+      return std::nullopt;
+    }
+    if (isLegacySingleColonPseudoElement()) {
+      if (auto pseudo = handleLegacySingleColonPseudoElement()) {
+        return CompoundSelector::Entry(std::move(*pseudo));
+      }
+      return std::nullopt;
+    }
+    return subclassToCompoundEntry(handleSubclassSelector());
+  }
+
+  std::optional<CompoundSelector::Entry> handleDelimCompoundEntry(char delim, bool& matchedToken) {
+    if (delim == '|' || delim == '*') {
+      if (auto type = handleTypeSelector()) {
+        return CompoundSelector::Entry(std::move(*type));
+      }
+      return std::nullopt;
+    }
+    if (delim == '.') {
+      return subclassToCompoundEntry(handleSubclassSelector());
+    }
+    matchedToken = false;
+    return std::nullopt;
+  }
+
+  std::optional<CompoundSelector::Entry> handleNextCompoundEntry(bool& matchedToken) {
+    matchedToken = true;
+    if (const Token* token = next<Token>()) {
+      if (token->is<Token::Ident>()) {
+        if (auto type = handleTypeSelector()) {
+          return CompoundSelector::Entry(std::move(*type));
+        }
+        return std::nullopt;
+      }
+      if (token->is<Token::Delim>()) {
+        return handleDelimCompoundEntry(token->get<Token::Delim>().value, matchedToken);
+      }
+      if (token->is<Token::Colon>()) {
+        return handleColonCompoundEntry();
+      }
+      if (token->is<Token::Hash>()) {
+        return subclassToCompoundEntry(handleSubclassSelector());
+      }
+    } else if (nextIs<SimpleBlock>()) {
+      return subclassToCompoundEntry(handleSubclassSelector());
+    }
+    matchedToken = false;
+    return std::nullopt;
+  }
+
   std::optional<CompoundSelector> handleCompoundSelector() {
     // [ <type-selector>? <subclass-selector>*
     //                    [ <pseudo-element-selector> <pseudo-class-selector>* ]* ]!
-    /* Use the following mapping to predict what rule is next:
-     *  <ident-token> | '|' | '*' -> PREDICT <type-selector>
-     *  <hash-token> | '.' | <simple-block> | ':' -> PREDICT <subclass-selector>
-     *  ':' then ':' -> PREDICT <pseudo-element-selector>
-     */
     CompoundSelector result;
-
-    bool hadError = false;
-    bool addedEntry = false;
-    auto handleResult = [&](auto&& value) {
-      if (value.has_value()) {
-        result.entries.emplace_back(std::move(value.value()));
-        addedEntry = true;
-      } else {
-        hadError = true;
+    for (bool first = true;; first = false) {
+      bool matchedToken = false;
+      auto entry = handleNextCompoundEntry(matchedToken);
+      if (entry.has_value()) {
+        result.entries.emplace_back(std::move(*entry));
+        continue;
       }
-    };
-
-    bool nextIsFirst = true;
-
-    while (true) {
-      const bool first = nextIsFirst;
-      nextIsFirst = false;
-
-      hadError = false;
-      addedEntry = false;
-
-      if (const Token* token = next<Token>()) {
-        if (token->is<Token::Ident>()) {
-          handleResult(handleTypeSelector());
-        } else if (token->is<Token::Delim>()) {
-          const char delim = token->get<Token::Delim>().value;
-          if (delim == '|' || delim == '*') {
-            handleResult(handleTypeSelector());
-          } else if (delim == '.') {
-            handleResult(subclassToCompoundEntry(handleSubclassSelector()));
-          }
-        } else if (token->is<Token::Colon>()) {
-          // If there is a second <colon-token>, then it's a <pseudo-element-selector>.
-          if (nextTokenIs<Token::Colon>(1)) {
-            handleResult(handlePseudoElementSelector());
-          } else {
-            handleResult(subclassToCompoundEntry(handleSubclassSelector()));
-          }
-        } else if (token->is<Token::Hash>()) {
-          handleResult(subclassToCompoundEntry(handleSubclassSelector()));
-        }
-      } else if (nextIs<SimpleBlock>()) {
-        handleResult(subclassToCompoundEntry(handleSubclassSelector()));
-      }
-
-      if (hadError) {
+      if (matchedToken) {
         return std::nullopt;
       }
-
-      if (!addedEntry) {
-        // If we get here, then we've reached the end of the compound selector. If we failed on the
-        // first iteration, generate an error. Otherwise silently exit.
-        if (first) {
-          setError("Unexpected token when parsing compound selector");
-          return std::nullopt;
-        } else {
-          break;
-        }
+      if (first) {
+        setError("Unexpected token when parsing compound selector");
+        return std::nullopt;
       }
+      break;
     }
-
     return result;
   }
 
@@ -648,6 +656,25 @@ private:
     }
 
     UTILS_UNREACHABLE();  // LCOV_EXCL_LINE: All cases should be handled above.
+  }
+
+  bool isLegacySingleColonPseudoElement() const {
+    if (const Token* identToken = next<Token>(1); identToken && identToken->is<Token::Ident>()) {
+      const RcString& ident = identToken->get<Token::Ident>().value;
+      return ident.equalsLowercase("first-line") || ident.equalsLowercase("first-letter");
+    }
+    return false;
+  }
+
+  std::optional<PseudoElementSelector> handleLegacySingleColonPseudoElement() {
+    if (insideHas_) {
+      setError("Pseudo-elements are not allowed within :has()");
+      return std::nullopt;
+    }
+    if (auto maybePseudoClass = handlePseudoClassSelector()) {
+      return PseudoElementSelector(maybePseudoClass.value().ident);
+    }
+    return std::nullopt;
   }
 
   std::optional<PseudoElementSelector> handlePseudoElementSelector() {
