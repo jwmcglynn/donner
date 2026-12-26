@@ -214,6 +214,8 @@ donner_cc_test(
     shard_count = 4,
     defines = _COMPOSITOR_GOLDEN_TEST_DEFINES,
     opens_gpu_device = True,
+    # Compiles with DONNER_COMPOSITOR_TEST_GEODE in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
 )
@@ -256,6 +258,8 @@ donner_cc_test(
         "manual",
         "perf",
     ],
+    # Compiles with DONNER_COMPOSITOR_TEST_GEODE in geode.
+    variant_neutral = False,
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
 )
 

@@ -3132,7 +3132,13 @@ donner_cc_test(
 donner_cc_test(
     name = "shared_geode_test_device_tests",
     srcs = ["SharedGeodeTestDevice_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
     opens_gpu_device = True,
+    # Compiles with DONNER_GEODE_BACKEND_AVAILABLE and pulls Geode device headers in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = [
         ":renderer_test_backend",
