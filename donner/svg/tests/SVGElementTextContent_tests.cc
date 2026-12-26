@@ -108,13 +108,23 @@ TEST(SVGElementTextContent, ReadsCreatedElements) {
 }
 
 TEST(SVGElementTextContent, ReadsDeeplyNestedElements) {
+  // An insertion visits every ancestor of the parent and every descendant of the child, so join
+  // short chains instead of adding one element at a time to a deep tree.
+  constexpr int kChains = 200;
+  constexpr int kChainLength = 100;
   SVGDocument document;
-  SVGElement parent = SVGGElement::Create(document);
-  const SVGElement top = parent;
-  for (int i = 0; i < 20'000; ++i) {
-    const SVGElement child = SVGGElement::Create(document);
-    parent.appendChild(child);
-    parent = child;
+  const SVGElement top = SVGGElement::Create(document);
+  SVGElement parent = top;
+  for (int i = 0; i < kChains; ++i) {
+    const SVGElement chain = SVGGElement::Create(document);
+    SVGElement last = chain;
+    for (int j = 1; j < kChainLength; ++j) {
+      const SVGElement child = SVGGElement::Create(document);
+      last.appendChild(child);
+      last = child;
+    }
+    parent.appendChild(chain);
+    parent = last;
   }
   SVGTitleElement title = SVGTitleElement::Create(document);
   title.setTextContent("deep");
