@@ -10630,8 +10630,14 @@ TEST_F(RendererRegressionTests, LargePatternTilesAreDrawn) {
                                        "<rect width='30' height='60' fill='green'/>"
                                        "<rect x='30' width='30' height='60' fill='blue'/>",
                                        "url(#p) red", backend);
-    EXPECT_THAT(PixelAt(halves, 26, 30), testing::ElementsAre(0, 128, 0, 255));
-    EXPECT_THAT(PixelAt(halves, 34, 30), testing::ElementsAre(0, 0, 255, 255));
+    SVGDocument expectedHalvesDoc = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<rect width='30' height='60' fill='green'/>"
+        "<rect x='30' width='30' height='60' fill='blue'/></svg>");
+    const RendererBitmap expectedHalves = RenderDocumentWithBackend(expectedHalvesDoc, backend);
+    AssertVisibleFixture(expectedHalves, "large_pattern_tile_halves_expected");
+    editor::tests::CompareBitmapToBitmap(halves, expectedHalves, "large_pattern_tile_halves",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -11154,19 +11160,34 @@ TEST_F(RendererRegressionTests, ConditionalProcessingOfReferencedResources) {
 TEST_F(RendererRegressionTests, ConditionalProcessingChangeUpdatesClipPath) {
   for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
     SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    SVGDocument expectedBothDoc = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<rect width='20' height='60' fill='green'/>"
+        "<rect width='60' height='20' fill='green'/></svg>");
+    SVGDocument expectedLeftDoc = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<rect width='20' height='60' fill='green'/></svg>");
+    const RendererBitmap expectedBoth = RenderDocumentWithBackend(expectedBothDoc, backend);
+    const RendererBitmap expectedLeft = RenderDocumentWithBackend(expectedLeftDoc, backend);
+    AssertVisibleFixture(expectedBoth, "conditional_clip_both_expected");
+    AssertVisibleFixture(expectedLeft, "conditional_clip_left_expected");
+
     SVGDocument document = ParseSvg(
         "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'><clipPath id='c'>"
         "<rect width='20' height='60'/><rect id='tested' width='60' height='20'/></clipPath>"
         "<rect width='60' height='60' fill='green' clip-path='url(#c)'/></svg>");
-    const auto pixel = [&] {
-      return PixelAt(RenderDocumentWithBackend(document, backend), 50, 10);
-    };
     SVGElement tested = document.querySelector("#tested").value();
-    EXPECT_THAT(pixel(), testing::ElementsAre(0, 128, 0, 255));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expectedBoth,
+                                         "conditional_clip_before_mutation",
+                                         editor::tests::PixelmatchIdentityParams());
     tested.setAttribute("systemLanguage", "xx");
-    EXPECT_THAT(pixel(), testing::ElementsAre(0, 0, 0, 0));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expectedLeft,
+                                         "conditional_clip_during_mutation",
+                                         editor::tests::PixelmatchIdentityParams());
     tested.removeAttribute("systemLanguage");
-    EXPECT_THAT(pixel(), testing::ElementsAre(0, 128, 0, 255));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expectedBoth,
+                                         "conditional_clip_after_mutation",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
