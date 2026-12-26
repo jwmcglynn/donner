@@ -4053,6 +4053,10 @@ struct TextGeometryWork {
   // storage and the number of distinct bitmap checks across every span of one text root.
   std::size_t bitmapBytesLeft = components::GeometryPreparationResourceBudget::kMaximumBytes;
   std::size_t bitmapChecksLeft = 4096;
+  // Cap COLR layer outline decoding across every span of one text root.
+  std::size_t colrLayerDecodesLeft = 4096;
+  std::size_t colrWorkLeft = 1u << 20;
+  bool colrBudgetExhausted = false;
 };
 
 /// An sbix strike and a scalable outline can occupy different parts of the same glyph cell.
@@ -10323,10 +10327,37 @@ Transform2d ColrLayerPixelFromDesign(const Transform2d& glyphFromLayer, float gl
   return pixelFromDesign;
 }
 
-bool AddColrLayerExtent(TextEngine& engine, FontHandle font, const TextRun& run,
-                        const TextGlyph& glyph, float glyphScale, const ColrGlyphLayer& layer,
+bool ReserveColrLayerWork(const TextEngine& engine, const FontManager& fonts, FontHandle font,
+                          int layerGlyphIndex, const FontVariationSettings& variations,
+                          TextGeometryWork& work) {
+  if (work.colrLayerDecodesLeft == 0) {
+    work.colrBudgetExhausted = true;
+    return false;
+  }
+  const auto complexity = engine.glyphOutlineComplexity(font, layerGlyphIndex, variations);
+  if (complexity) {
+    if (complexity->work > work.colrWorkLeft) {
+      work.colrBudgetExhausted = true;
+      return false;
+    }
+    work.colrWorkLeft -= complexity->work;
+  } else if (!fonts.isTrustedFont(font)) {
+    work.colrBudgetExhausted = true;
+    return false;
+  }
+  --work.colrLayerDecodesLeft;
+  return true;
+}
+
+bool AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
+                        const TextRun& run, const TextGlyph& glyph, float glyphScale,
+                        const ColrGlyphLayer& layer, TextGeometryWork& work,
                         components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
                         components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+  if (!ReserveColrLayerWork(engine, fonts, font, layer.glyphIndex, run.fontVariationSettings,
+                            work)) {
+    return false;
+  }
   Path raw = engine.glyphOutline(font, layer.glyphIndex, glyphScale, glyph.allowSyntheticOblique,
                                  run.fontVariationSettings);
   if (raw.empty()) {
@@ -10347,10 +10378,14 @@ bool AddColrLayerExtent(TextEngine& engine, FontHandle font, const TextRun& run,
 
 bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHandle font,
                             const TextRun& run, const TextGlyph& glyph, float scale,
+                            TextGeometryWork& work,
                             components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
                             components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
   if (glyph.glyphIndex == 0) {
     return false;
+  }
+  if (work.colrBudgetExhausted) {
+    return fonts.sfntTable(font, "COLR").has_value();
   }
   const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex);
   if (!colrLayers) {
@@ -10359,9 +10394,12 @@ bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHa
   const float glyphScale = scale * glyph.fontSizeScale;
   bool hasLayerBounds = false;
   for (const ColrGlyphLayer& layer : *colrLayers) {
-    hasLayerBounds = AddColrLayerExtent(engine, font, run, glyph, glyphScale, layer, charGeom,
-                                        cache, hasInkBounds) ||
+    hasLayerBounds = AddColrLayerExtent(engine, fonts, font, run, glyph, glyphScale, layer, work,
+                                        charGeom, cache, hasInkBounds) ||
                      hasLayerBounds;
+    if (work.colrBudgetExhausted) {
+      return true;
+    }
   }
   return hasLayerBounds;
 }
@@ -10391,7 +10429,7 @@ bool CacheIntrinsicGlyphGeometry(
       return true;
     }
   }
-  if (CacheColrGlyphGeometry(engine, fonts, font, run, glyph, scale, charGeom, cache,
+  if (CacheColrGlyphGeometry(engine, fonts, font, run, glyph, scale, work, charGeom, cache,
                              hasInkBounds)) {
     return true;
   }

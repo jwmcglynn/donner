@@ -1060,6 +1060,130 @@ TEST(FontSelection, ColrV1TranslatedLayerIncludedInInkBounds) {
   EXPECT_NEAR(colrBounds.bottomRight.x, plainBounds.bottomRight.x + 20.0, 1e-3);
 }
 
+TEST(FontSelection, RepeatedColrV1GlyphStopsAtGeometryWorkBudget) {
+  auto appendBe24 = [](std::vector<std::uint8_t>& out, std::uint32_t value) {
+    out.push_back(static_cast<std::uint8_t>((value >> 16u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+  };
+  auto findFallbackGlyphA = []() -> std::uint16_t {
+    Registry tmp;
+    FontManager fm(tmp);
+    TextEngine te(fm, tmp);
+    TextLayoutParams p;
+    p.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    components::ComputedTextComponent dummy;
+    dummy.spans.push_back(
+        {.text = RcString("A"), .start = 0, .end = 1, .sourceEntity = entt::null});
+    const auto runs = te.layout(dummy, p);
+    return (!runs.empty() && !runs[0].glyphs.empty())
+               ? static_cast<std::uint16_t>(runs[0].glyphs[0].glyphIndex)
+               : std::uint16_t{0};
+  };
+  const std::uint16_t glyphA = findFallbackGlyphA();
+  ASSERT_GT(glyphA, 0u);
+
+  // Build a COLR v1 font where glyph 'A' has 255 layers: layers 0..253 at dx=0, layer 254 at
+  // dx=2000 (40px at 40px/2000upem). 20 repeated 'A's require 5100 layer decodes > 4096 cap, so
+  // the final occurrences stop before decoding layer 254.
+  constexpr std::uint32_t kLayers = 255u;
+  constexpr std::uint32_t kLayerListOff = 44u;
+  const std::uint32_t kPayloadStart = kLayerListOff + 4u + kLayers * 4u;
+  std::vector<std::uint8_t> cpal;
+  tests::AppendBe16(cpal, 0u);
+  tests::AppendBe16(cpal, 1u);
+  tests::AppendBe16(cpal, 1u);
+  tests::AppendBe16(cpal, 1u);
+  tests::AppendBe32(cpal, 14u);
+  tests::AppendBe16(cpal, 0u);
+  cpal.push_back(0x00u);
+  cpal.push_back(0x00u);
+  cpal.push_back(0xFFu);
+  cpal.push_back(0xFFu);
+
+  std::vector<std::uint8_t> payload;
+  const std::uint32_t plainPaintRel =
+      kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(10u);
+  appendBe24(payload, 6u);
+  tests::AppendBe16(payload, glyphA);
+  payload.push_back(2u);
+  tests::AppendBe16(payload, 0u);
+  tests::AppendBe16(payload, 0x4000u);
+
+  const std::uint32_t shiftedPaintRel =
+      kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(14u);
+  appendBe24(payload, 8u);
+  tests::AppendBe16(payload, 2000u);
+  tests::AppendBe16(payload, 0u);
+  payload.push_back(10u);
+  appendBe24(payload, 6u);
+  tests::AppendBe16(payload, glyphA);
+  payload.push_back(2u);
+  tests::AppendBe16(payload, 0u);
+  tests::AppendBe16(payload, 0x4000u);
+
+  const std::uint32_t rootPaintAbs = kPayloadStart + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(1u);
+  payload.push_back(static_cast<std::uint8_t>(kLayers));
+  tests::AppendBe32(payload, 0u);
+
+  std::vector<std::uint8_t> colr;
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe32(colr, 34u);
+  tests::AppendBe32(colr, kLayerListOff);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, glyphA);
+  tests::AppendBe32(colr, rootPaintAbs - 34u);
+  tests::AppendBe32(colr, kLayers);
+  for (std::uint32_t i = 0; i + 1u < kLayers; ++i) {
+    tests::AppendBe32(colr, plainPaintRel);
+  }
+  tests::AppendBe32(colr, shiftedPaintRel);
+  colr.insert(colr.end(), payload.begin(), payload.end());
+
+  auto measureRepeated = [&](std::string_view text) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1000' height='80'>"
+        "<text id='label' x='10' y='45' font-family='ColrMany' font-size='40'>" +
+            std::string(text) + "</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument doc = std::move(parsed.result());
+    auto& fm = doc.registry().ctx().emplace<FontManager>(doc.registry());
+    const auto baseBytes = fm.fontData(fm.fallbackFont());
+    std::vector<std::uint8_t> bytes(baseBytes.begin(), baseBytes.end());
+    bytes = tests::WithSfntTable(bytes, "CPAL", cpal);
+    bytes = tests::WithSfntTable(bytes, "COLR", colr);
+    css::FontFace face;
+    face.familyName = RcString("ColrMany");
+    face.sources.push_back(css::FontFaceSource{
+        .kind = css::FontFaceSource::Kind::Data,
+        .payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes)),
+        .trusted = true,
+    });
+    fm.addFontFace(face);
+    doc.registry().ctx().emplace<TextEngine>(fm, doc.registry());
+    return doc.querySelector("#label").value().cast<SVGTextElement>().inkBoundingBox();
+  };
+
+  // With 16 'A's (4080 <= 4096 decodes), the 16th glyph still decodes its dx=2000 layer (40px
+  // right). With 20 'A's (5100 > 4096), the budget stops before the 17th-20th glyphs reach layer
+  // 254, so bottomRight.x does not grow past the 16th glyph's shifted edge.
+  const Box2d sixteenBounds = measureRepeated("AAAAAAAAAAAAAAAA");
+  const Box2d twentyBounds = measureRepeated("AAAAAAAAAAAAAAAAAAAA");
+  EXPECT_NEAR(twentyBounds.bottomRight.x, sixteenBounds.bottomRight.x, 1e-3);
+}
+
 /// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.
 class FontRuleLoader final : public ResourceLoaderInterface {
 public:
