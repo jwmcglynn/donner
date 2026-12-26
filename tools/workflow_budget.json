@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 5614,
-    "comment_lines": 563,
+    "lines": 5690,
+    "comment_lines": 571,
     "multiline_runs": 69,
     "longest_run": 225,
     "run_expressions": 12,
@@ -65,12 +65,12 @@
       "longest_if": 342
     },
     ".github/workflows/editor_wasm.yml": {
-      "lines": 177,
-      "comment_lines": 20,
+      "lines": 253,
+      "comment_lines": 28,
       "multiline_runs": 1,
       "longest_run": 3,
       "run_expressions": 0,
-      "longest_if": 70
+      "longest_if": 115
     },
     ".github/workflows/fuzz.yml": {
       "lines": 131,

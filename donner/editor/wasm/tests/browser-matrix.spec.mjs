@@ -1095,7 +1095,7 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   const normalizedLane = lane.replace(/\\\s*\n\s*/g, " ").replace(/\s+/g, " ");
   assert.ok(
     workflow.includes("PAYLOAD_BUDGET_MODE: enforce"),
-    "the nightly and manual Editor WASM workflow must enforce numeric size ceilings",
+    "every Editor WASM workflow run must enforce numeric size ceilings",
   );
   assert.ok(lane.includes("budget_suite=//tools/ci:hosted_wasm_budgets"));
   assert.ok(lane.includes("report) budget_suite+=_report"));
