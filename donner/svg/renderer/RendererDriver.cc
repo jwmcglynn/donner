@@ -847,7 +847,6 @@ void RetainSpanDecorations(Registry& registry, components::ComputedTextComponent
     if (!family.budget) {
       family.budget = std::make_shared<components::DocumentResourceFamilyBudget>();
     }
-    std::reverse(origins.begin(), origins.begin() + count);
     span.decorations =
         components::TextDecorationData::Create(family.budget, std::span(origins).first(count));
     if (span.decorations) {
@@ -866,7 +865,29 @@ Entity DecorationProvider(Registry& registry, Entity origin, Entity nearestText)
 }
 
 template <typename ResolvePaint>
-void AppendPseudoSpanDecoration(
+void AppendPseudoDecorationOrigin(
+    Registry& registry, Entity provider,
+    const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
+    const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+    const ResolvePaint& resolveSpanPaint,
+    std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
+        origins,
+    std::size_t& count) {
+  if (!decStyle.style || count >= origins.size() ||
+      decStyle.style->textDecoration.get().value() == TextDecoration::None) {
+    return;
+  }
+  if (const auto origin =
+          BuildDecorationOrigin(registry, provider, *decStyle.style, viewBox, baseFm, strokeScale,
+                                patternSlots, resolveSpanPaint, decStyle.style.get(),
+                                decStyle.overridesFill, decStyle.overridesStroke)) {
+    origins[count++] = *origin;
+  }
+}
+
+template <typename ResolvePaint>
+void AppendPseudoSpanDecorations(
     Registry& registry, Entity styleEntity, Entity nearestTextStyleEntity,
     const components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
     const FontMetrics& baseFm, double strokeScale,
@@ -875,17 +896,14 @@ void AppendPseudoSpanDecoration(
     std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
         origins,
     std::size_t& count) {
-  if (!span.pseudoStyle || !span.hasPseudoTextDecoration || count >= origins.size() ||
-      span.pseudoStyle->textDecoration.get().value() == TextDecoration::None) {
+  if (!span.firstLineDecorationStyle.style && !span.firstLetterDecorationStyle.style) {
     return;
   }
   const Entity provider = DecorationProvider(registry, styleEntity, nearestTextStyleEntity);
-  if (const auto origin =
-          BuildDecorationOrigin(registry, provider, *span.pseudoStyle, viewBox, baseFm, strokeScale,
-                                patternSlots, resolveSpanPaint, span.pseudoStyle.get(),
-                                span.pseudoOverridesFill, span.pseudoOverridesStroke)) {
-    origins[count++] = *origin;
-  }
+  AppendPseudoDecorationOrigin(registry, provider, span.firstLineDecorationStyle, viewBox, baseFm,
+                               strokeScale, patternSlots, resolveSpanPaint, origins, count);
+  AppendPseudoDecorationOrigin(registry, provider, span.firstLetterDecorationStyle, viewBox, baseFm,
+                               strokeScale, patternSlots, resolveSpanPaint, origins, count);
 }
 
 template <typename ResolvePaint>
@@ -923,8 +941,9 @@ void ResolveSpanDecorations(Registry& registry, Entity styleEntity,
     const auto* tree = registry.try_get<donner::components::TreeComponent>(walkEntity);
     walkEntity = tree ? tree->parent() : entt::null;
   }
-  AppendPseudoSpanDecoration(registry, styleEntity, nearestTextStyleEntity, span, viewBox, baseFm,
-                             strokeScale, patternSlots, resolveSpanPaint, origins, count);
+  std::reverse(origins.begin(), origins.begin() + count);
+  AppendPseudoSpanDecorations(registry, styleEntity, nearestTextStyleEntity, span, viewBox, baseFm,
+                              strokeScale, patternSlots, resolveSpanPaint, origins, count);
   RetainSpanDecorations(registry, span, origins, count);
 }
 

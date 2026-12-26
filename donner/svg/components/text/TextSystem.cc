@@ -1215,7 +1215,8 @@ private:
     }
     if (pseudoProps.textDecoration.isSpecified() &&
         pseudoProps.textDecoration.get().value() != TextDecoration::None) {
-      span.hasPseudoTextDecoration = true;
+      auto& target = isFirstLine ? span.firstLineDecorationStyle : span.firstLetterDecorationStyle;
+      target = {span.pseudoStyle, span.pseudoOverridesFill, span.pseudoOverridesStroke};
     }
   }
 

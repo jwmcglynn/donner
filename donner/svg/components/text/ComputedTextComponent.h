@@ -195,14 +195,24 @@ struct ComputedTextComponent {
     /// (fill, opacity, font-weight, clip-path, mask, filter, baseline-shift, etc.).
     entt::entity sourceEntity = entt::null;
 
+    /// Snapshot of a pseudo-element's computed style when it declares `text-decoration`, kept
+    /// separately for `::first-line` and `::first-letter` so the first letter preserves both
+    /// decoration origins with their own paint and font metrics.
+    struct PseudoDecorationStyle {
+      std::shared_ptr<const PropertyRegistry> style;
+      bool overridesFill = false;
+      bool overridesStroke = false;
+    };
+
     /// Optional computed property override for `::first-line` / `::first-letter` pseudo-elements.
     /// When set, layout and paint resolution use these properties instead of `sourceEntity`'s
     /// `ComputedStyleComponent`.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
     /// Optional opacity declared directly on `::first-line` / `::first-letter`.
     std::optional<double> pseudoOpacity;
-    /// True when `::first-line` / `::first-letter` directly declared `text-decoration`.
-    bool hasPseudoTextDecoration = false;
+    /// Separate decoration origin styles for `::first-line` and `::first-letter` when declared.
+    PseudoDecorationStyle firstLineDecorationStyle;
+    PseudoDecorationStyle firstLetterDecorationStyle;
     /// True when a pseudo-element rule explicitly replaced this span's `fill` paint.
     bool pseudoOverridesFill = false;
     /// True when a pseudo-element rule explicitly replaced this span's `stroke` paint.

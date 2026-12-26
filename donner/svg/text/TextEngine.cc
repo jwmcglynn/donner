@@ -4656,7 +4656,8 @@ bool ClearFirstLinePseudoStylesFrom(components::ComputedTextComponent& text,
     if (target.hasFirstLinePseudoStyle && !target.hasFirstLetterPseudoStyle) {
       target.pseudoStyle.reset();
       target.pseudoOpacity.reset();
-      target.hasPseudoTextDecoration = false;
+      target.firstLineDecorationStyle = {};
+      target.firstLetterDecorationStyle = {};
       target.pseudoOverridesFill = false;
       target.pseudoOverridesStroke = false;
       target.hasFirstLinePseudoStyle = false;
