@@ -842,6 +842,8 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
         return ParseDiagnostic::Error("Stylesheet has too many content chunks",
                                       FileOffset::Offset(0));
       }
+    } else if (child->type() == xml::XMLNode::Type::Comment) {
+      continue;
     }
   }
   if (!foundContentChild) {
@@ -900,6 +902,8 @@ ParseResult<ProjectedStyleContents> ReadStyleProjection(const xml::XMLNode& node
 
         AddProjectedSourceSegment(sourceMap, childValueLocation, cssStartOffset, value->size());
       }
+    } else if (child->type() == xml::XMLNode::Type::Comment) {
+      continue;
     } else {
       return ParseDiagnostic::Error(
           "Unexpected <style> element contents",

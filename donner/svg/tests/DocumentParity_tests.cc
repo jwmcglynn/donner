@@ -768,17 +768,15 @@ TEST(DocumentParityTests, Issue3568_MovingElementAddsWhitespaceNodesToXmlTree) {
 }
 
 TEST(DocumentParityTests, Issue3604_StyleSetTextContentIgnoredWhileNonCss) {
-  ExpectKnownFailure(3604, "Issue3604_StyleSetTextContentIgnoredWhileNonCss", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }</style><rect/></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    auto style = doc.querySelector("style")->cast<SVGStyleElement>();
-    style.setType("text/x");
-    (void)style.setTextContent("");
-    style.setType("text/css");
-    EXPECT_THAT(style.textContent(), Eq(""));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }</style><rect/></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  auto style = doc.querySelector("style")->cast<SVGStyleElement>();
+  style.setType("text/x");
+  (void)style.setTextContent("");
+  style.setType("text/css");
+  EXPECT_THAT(style.textContent(), Eq(""));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3611_WhitespaceEditInEmptyGroupReportsError) {

@@ -40,10 +40,7 @@ TextStorage StorageOf(EntityHandle element) {
     case ElementType::Title:
     case ElementType::Desc:
     case ElementType::Metadata: return TextStorage::Descriptive;
-    case ElementType::Style: {
-      const auto* style = element.try_get<components::StylesheetComponent>();
-      return style == nullptr || style->isCssType() ? TextStorage::Stylesheet : TextStorage::None;
-    }
+    case ElementType::Style: return TextStorage::Stylesheet;
     default: return TextStorage::None;
   }
 }

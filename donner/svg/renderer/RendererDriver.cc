@@ -318,7 +318,16 @@ bool HasCompleteFragmentRange(const Registry& registry, Entity target,
     return true;
   }
   const auto* tree = registry.try_get<donner::components::TreeComponent>(target);
-  return tree && tree->firstChild() == entt::null;
+  if (!tree) {
+    return false;
+  }
+  for (Entity child = tree->firstChild(); child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (registry.all_of<components::ElementTypeComponent>(child)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool SameChildFontEvidence(const components::ChildFontPaintDependencies& a,

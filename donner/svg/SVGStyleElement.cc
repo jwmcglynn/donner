@@ -68,7 +68,14 @@ void SVGStyleElement::setContents(std::string_view style) {
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
   auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
   if (!stylesheetComponent.isCssType()) {
-    mutation.cancel();
+    components::ResetSelectorTextContent(unsafeEntityHandle());
+    stylesheetComponent = stylesheetComponent.withoutContents();
+    stylesheetComponent.text = RcString(style);
+    if (auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>()) {
+      (void)budget->reserve(handle_.entity(), 0,
+                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    }
+    components::RenderingContext(*handle_.registry()).invalidateRenderTree();
     return;
   }
 

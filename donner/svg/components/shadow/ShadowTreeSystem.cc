@@ -608,6 +608,9 @@ Entity ShadowTreeSystem::createShadowAndChildren(
     for (auto child = registry.get<donner::components::TreeComponent>(lightTarget).firstChild();
          child != entt::null;
          child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+      if (!registry.all_of<ElementTypeComponent>(child)) {
+        continue;
+      }
       // The guard tracks href targets, not ordinary source-tree traversal. Adding a child here
       // makes a legal descent back through a referenced container look like a duplicate before
       // the nested href can be checked, and RecursionGuard::with() asserts. The nested-shadow path

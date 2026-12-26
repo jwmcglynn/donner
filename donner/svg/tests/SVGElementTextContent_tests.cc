@@ -642,7 +642,9 @@ TEST(SVGElementTextContent, SetterOnCreatedElements) {
   EXPECT_THAT(style.textContent(), Eq("rect { fill: red }"));
 
   style.setType("text/other");
-  EXPECT_THAT(style.setTextContent("x"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(style.setTextContent("x"), Succeeds());
+  EXPECT_THAT(style.textContent(), Eq("x"));
+  EXPECT_THAT(style.contents(), Eq(""));
 }
 
 TEST(SVGElementTextContent, SetterOnAStyleElementChangesTheRules) {

@@ -16,6 +16,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/AllSVGElements.h"
+#include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -31,7 +32,6 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
-#include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/parser/details/SVGParserContext.h"
 
 namespace donner::svg::parser {
@@ -224,6 +224,8 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
         if (auto value = child->value(); value && !CheckedAdd(contentBytes, value->size())) {
           return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
         }
+      } else if (child->type() == XMLNode::Type::Comment) {
+        continue;
       } else {
         ParseDiagnostic err;
         err.reason = "Unexpected <style> element contents, expected text or CDATA, found '" +
@@ -585,14 +587,13 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
     AttributeParseContext attrContext;
     attrContext.warningSink = &context.warningSink();
     attrContext.userData = &context;
-    attrContext.remapDiagnostic = [](void* userData, ParseDiagnostic&& err,
-                                     std::string_view val) {
+    attrContext.remapDiagnostic = [](void* userData, ParseDiagnostic&& err, std::string_view val) {
       auto* ctx = static_cast<SVGParserContext*>(userData);
       return ctx->fromSubparser(std::move(err), ctx->parserOriginFrom(val));
     };
-    attrContext.attributeLocation = [](void* userData, const SVGElement& el,
-                                       const XMLQualifiedNameRef& attrName)
-        -> std::optional<SourceRange> {
+    attrContext.attributeLocation =
+        [](void* userData, const SVGElement& el,
+           const XMLQualifiedNameRef& attrName) -> std::optional<SourceRange> {
       return static_cast<SVGParserContext*>(userData)->getAttributeLocation(el, attrName);
     };
     attrContext.disableUserAttributes = context.options().disableUserAttributes;

@@ -72,14 +72,16 @@ bool HasNoStructuralChildren(EntityHandle handle) {
   const auto& tree = handle.get<donner::components::TreeComponent>();
   for (auto cur = tree.firstChild(); cur != entt::null;
        cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
-    // Descriptive elements (<title>, <desc>, <metadata>) are never rendered and do not count as
-    // structural content per https://www.w3.org/TR/SVG2/pservers.html#PaintServerTemplates.
-    if (const auto* elementType = registry.try_get<ElementTypeComponent>(cur)) {
-      const ElementType type = elementType->type();
-      if (type == ElementType::Title || type == ElementType::Desc ||
-          type == ElementType::Metadata) {
-        continue;
-      }
+    // Non-element nodes (whitespace, comments) and descriptive elements (<title>, <desc>,
+    // <metadata>) are never rendered and do not count as structural content per
+    // https://www.w3.org/TR/SVG2/pservers.html#PaintServerTemplates.
+    const auto* elementType = registry.try_get<ElementTypeComponent>(cur);
+    if (!elementType) {
+      continue;
+    }
+    const ElementType type = elementType->type();
+    if (type == ElementType::Title || type == ElementType::Desc || type == ElementType::Metadata) {
+      continue;
     }
 
     return false;

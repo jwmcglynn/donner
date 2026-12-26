@@ -85,7 +85,7 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [x] Delete `ReapplyTypedAttribute`, the attribute routers and `DemoteEditedPatternLength`
   - [x] Closes #3269, #3278, #3280, #3309, #3679
 - [ ] Milestone 3: Text only in the tree
-  - [ ] First make the code that walks children accept text, white space and comments, with no
+  - [x] First make the code that walks children accept text, white space and comments, with no
         change in behavior (see [Text in the tree](#text-in-the-tree))
   - [ ] Keep text in the tree at load; one `applyContents` for text, `<style>` and descriptive
         elements; delete `TextInTreeTag`, the stored-text readers in `SVGDocument.cc` and
