@@ -22,6 +22,17 @@ exports_files(
     ],
 )
 
+# The theme of the documentation site, for the version selector's browser test.
+filegroup(
+    name = "doxygen_theme_css",
+    srcs = [
+        "doxygen-awesome-css/doxygen-awesome.css",
+        "doxygen-awesome-css/doxygen-awesome-sidebar-only.css",
+        "doxygen-awesome-css/doxygen-awesome-sidebar-only-darkmode-toggle.css",
+    ],
+    visibility = ["//tools:__pkg__"],
+)
+
 # A file under a third_party directory with no BUILD file of its own belongs to this package. The
 # release notice fixture `//tools:closure_notice_fixture_root_package_file_tests` checks that the
 # closure walk still attributes such a file to its directory's component.

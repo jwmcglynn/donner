@@ -173,11 +173,13 @@ def _navigation(versions: list[str], current: str, base: str, identity: dict,
         ("main (recovery snapshot from " + recovery_release + ")" if recovery_release else "main (development)")
         if key == "main" else key + " (stable)" if key == versions[0] else key)
         for key in versions)
-    links = " ".join('<a href="%s%s/index.html">%s</a>' % (base, key, key) for key in versions)
+    links = " ".join('<a href="%s%s/index.html"%s>%s</a>' % (
+        base, key, ' aria-current="true"' if key == current else "", key) for key in versions)
     return ('<div class="docs-version"><label for="docs-version-select">Documentation version</label>'
             '<select id="docs-version-select" disabled="disabled">' + options + '</select>'
             '<span class="docs-source">' + identity['version'] + ' · ' + identity['source_commit'][:8]
-            + '</span><span class="docs-version-links">' + links + '</span></div>')
+            + '</span><span class="docs-version-links" role="group" aria-label="Index of each version">'
+            + links + '</span></div>')
 
 
 def version_links(text: str, current: str, versions: list[str], base: str) -> str:
@@ -194,6 +196,15 @@ def version_links(text: str, current: str, versions: list[str], base: str) -> st
                 return match[1] + base + ("" if named else current + "/") + remainder + match[3]
         return match[0]
     return re.sub(r'((?:href|src)=["\'])(.*?)(["\'])', replace, text)
+
+
+# On a page with an outline, the browser can paint the content before it has read the outline at the
+# end of the page, and Doxygen applies the outline width that a reader chose even later. With the
+# class and the width, selector.css reserves the right space from the start.
+OUTLINE_SCRIPT = (
+    "<script>document.documentElement.classList.add('docs-outline');try{const width=parseInt(localStorage.getItem('doxygen_pagenav'));"
+    "if(width>0)document.documentElement.style.setProperty('--docs-outline-width',width+'px')}"
+    "catch(error){}</script>")
 
 
 def decorate(root: Path, current: str, identity: dict, versions: list[str], base: str,
@@ -218,10 +229,13 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
         require(number is not None, "Doxygen version span is malformed")
         text = NUMBER.sub(lambda m: m[1] + "&#160;" + label + m[3]
                           + _navigation(versions, current, base, identity, recovery_release), text, count=1)
-        metadata = ('<link rel="stylesheet" href="' + base + '_docs/selector.css" />'
+        metadata = ((OUTLINE_SCRIPT if 'id="page-nav"' in text else "") +
+                    '<link rel="stylesheet" href="' + base + '_docs/selector.css" />'
                     '<script defer="defer" src="' + base + '_docs/selector.js"'
                     ' data-docs-current="' + current + '" data-docs-base="' + base + '"'
-                    ' data-docs-page="' + html.escape(relative, quote=True) + '"></script>')
+                    ' data-docs-page="' + html.escape(relative, quote=True) + '"'
+                    # Without the script the select cannot act, so show the links.
+                    ' onerror="document.documentElement.classList.add(\'docs-version-failed\')"></script>')
         if current == "main":
             metadata += '<meta name="docs-source" content="' + identity["version"] + ' ' + identity["source_commit"] + '" />'
         text = text.replace("</head>", metadata + "</head>", 1)

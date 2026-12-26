@@ -1,4 +1,4 @@
-import {test, expect} from '@playwright/test';
+import {test, expect, type Page} from '@playwright/test';
 import fs from 'node:fs';
 
 // The fixture names the path that it composed the site for.
@@ -6,7 +6,7 @@ const {base, files}: {base: string; files: Record<string, string>} =
   JSON.parse(fs.readFileSync(process.env.DONNER_DOCS_FIXTURE!, 'utf8'));
 const site = `http://localhost${base}`;
 
-test.beforeEach(async ({page}) => {
+async function serveSite(page: Page) {
   await page.route(`${site}**`, async route => {
     const key = new URL(route.request().url()).pathname.replace(base, '');
     const body = files[key];
@@ -14,7 +14,40 @@ test.beforeEach(async ({page}) => {
       : key.endsWith('.json') ? 'application/json' : 'text/html';
     await route.fulfill({status: body === undefined ? 404 : 200, contentType, body: body ?? 'Missing'});
   });
-});
+}
+
+// Without a verified version list the links take the place of the select, which cannot act.
+async function expectUsableLinks(page: Page) {
+  const link = page.locator('.docs-version-links').getByRole('link', {name: '0.8.0', exact: true});
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', `${base}0.8.0/index.html`);
+  await expect(page.locator('#docs-version-select')).toBeHidden();
+}
+
+// Draws the page from scratch first: repainting only a part of it can round the antialiased corners
+// of the select differently.
+async function fullScreenshot(page: Page): Promise<Buffer> {
+  await page.evaluate(() => {
+    document.body.style.display = 'none';
+    void document.body.offsetWidth;
+    document.body.style.display = '';
+  });
+  return page.screenshot({animations: 'disabled'});
+}
+
+type Box = {x: number; y: number; width: number; height: number};
+
+function overlaps(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+async function boxOf(page: Page, selector: string): Promise<Box> {
+  const box = await page.locator(selector).first().boundingBox();
+  expect(box, selector).not.toBeNull();
+  return box!;
+}
+
+test.beforeEach(async ({page}) => serveSite(page));
 
 test('switches the same nested page and preserves a valid section', async ({page}) => {
   await page.goto(`${site}main/api/type.html#member`);
@@ -52,7 +85,24 @@ test('failed metadata keeps usable index navigation', async ({page}) => {
   await page.route('**/_docs/versions.json', route => route.fulfill({status: 503, body: 'Unavailable'}));
   await page.goto(`${site}main/index.html`);
   await expect(page.getByLabel('Documentation version')).toBeDisabled();
-  await expect(page.locator('.docs-version-links').getByRole('link', {name: '0.8.0', exact: true})).toHaveAttribute('href', `${base}0.8.0/index.html`);
+  await expectUsableLinks(page);
+});
+
+test('an unusable version list, a missing script and disabled scripts keep usable index navigation', async ({page, browser}) => {
+  await page.route('**/_docs/versions.json', route => route.fulfill({contentType: 'application/json', body: '{"schema":1,"versions":{}}'}));
+  await page.goto(`${site}main/outline.html`);
+  await expectUsableLinks(page);
+
+  await page.route('**/_docs/selector.js', route => route.fulfill({status: 404, body: 'Missing'}));
+  await page.goto(`${site}main/outline.html`);
+  await expectUsableLinks(page);
+
+  const context = await browser.newContext({javaScriptEnabled: false});
+  const plain = await context.newPage();
+  await serveSite(plain);
+  await plain.goto(`${site}main/outline.html`);
+  await expectUsableLinks(plain);
+  await context.close();
 });
 
 test('changed page inventories fall back safely', async ({page}) => {
@@ -111,3 +161,149 @@ test('mobile code wraps between tokens without changing source text', async ({pa
     }
   }
 });
+
+for (const width of [1401, 1600, 1920]) {
+  test(`the selector never covers the edge of the page outline at a window width of ${width}`, async ({page}) => {
+    await page.setViewportSize({width, height: 900});
+    await page.goto(`${site}main/outline.html`);
+    for (const stored of [6, 150, 230, 259, 275, 335, 500]) {
+      await page.evaluate(value => localStorage.setItem('doxygen_pagenav', String(value)), stored);
+      await page.reload();
+      await expect(page.locator('#page-nav-contents a').first()).toBeVisible();
+      const selector = await boxOf(page, '.docs-version');
+      const handle = await boxOf(page, '#page-nav-resize-handle');
+      const outline = await boxOf(page, '#page-nav');
+      const where = `stored outline width ${stored}`;
+      expect(selector.x, where).toBeGreaterThan(handle.x + handle.width);
+      expect(outline.x + outline.width, where).toBeCloseTo(width, 0);
+      expect(overlaps(selector, await boxOf(page, '.github-corner svg')), where).toBe(false);
+      expect(overlaps(selector, await boxOf(page, '#page-nav-contents .item')), where).toBe(false);
+      expect(overlaps(selector, await boxOf(page, '.headertitle .title')), where).toBe(false);
+    }
+    // Dragging the edge under the selector stops before it.
+    const handle = await boxOf(page, '#page-nav-resize-handle');
+    await page.mouse.move(handle.x + 3, 400);
+    await page.mouse.down();
+    await page.mouse.move(width - 40, 400, {steps: 5});
+    await page.mouse.up();
+    const dragged = await boxOf(page, '#page-nav-resize-handle');
+    expect(dragged.x).toBeGreaterThan(handle.x);
+    expect((await boxOf(page, '.docs-version')).x).toBeGreaterThan(dragged.x + dragged.width);
+  });
+}
+
+test('the content has its final place before the outline is read', async ({page}) => {
+  await page.setViewportSize({width: 1600, height: 900});
+  await page.goto(`${site}main/outline.html`);
+  for (const stored of [150, 230, 335, 500]) {
+    await page.evaluate(value => localStorage.setItem('doxygen_pagenav', String(value)), stored);
+    await page.reload();
+    await expect(page.locator('#page-nav-contents a').first()).toBeVisible();
+    const places = () => page.evaluate(() => ['.headertitle', '.contents'].map(name =>
+      document.querySelector(name)!.getBoundingClientRect()).map(({x, width}) => ({x, width})));
+    const complete = await places();
+    // The page as it is before the browser has read the outline and Doxygen's script has run.
+    await page.evaluate(() => {
+      document.getElementById('page-nav')!.remove();
+      document.getElementById('container')!.removeAttribute('style');
+    });
+    expect(await places(), `stored outline width ${stored}`).toEqual(complete);
+  }
+});
+
+test('the bar of a visible outline entry is centered on its text', async ({page}) => {
+  await page.setViewportSize({width: 1600, height: 900});
+  await page.goto(`${site}main/outline.html`);
+  await expect(page.locator('#page-nav-contents a').first()).toBeVisible();
+  const entries = await page.locator('#page-nav li.vis').evaluateAll(items => items.map(item => {
+    const line = item.querySelector('.item')!;
+    const link = line.querySelector('a')!;
+    // The bar is a pseudo-element of the entry, or of its line when the entry contains others.
+    const owner = [item, line].find(element => getComputedStyle(element, '::after').content !== 'none')!;
+    const bar = getComputedStyle(owner, '::after');
+    // The text's lines fill the link inside of its padding.
+    const style = getComputedStyle(link);
+    const outer = link.getBoundingClientRect();
+    const text = {x: outer.x + parseFloat(style.paddingLeft), y: outer.y + parseFloat(style.paddingTop),
+      height: outer.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)};
+    const box = line.getBoundingClientRect();
+    return {
+      name: link.textContent, lines: Math.round(text.height / parseFloat(style.lineHeight)),
+      barLeft: owner.getBoundingClientRect().x + parseFloat(bar.left),
+      barCenter: owner.getBoundingClientRect().y + parseFloat(bar.top) + parseFloat(bar.height) / 2,
+      textLeft: text.x, textCenter: text.y + text.height / 2, top: box.y, bottom: box.y + box.height,
+      space: box.height - text.height,
+    };
+  }));
+  expect(entries.map(({lines}) => lines)).toEqual([1, 1, 1, 2, 2, 1, 1, 1, 1]);
+  for (const [index, entry] of entries.entries()) {
+    expect(Math.abs(entry.barCenter - entry.textCenter), `bar of "${entry.name}"`).toBeLessThanOrEqual(1);
+    expect(entry.barLeft, `bar of "${entry.name}"`).toBeCloseTo(entries[0].barLeft, 1);
+    // Entries follow each other without gaps and have the same space around their text.
+    if (index) expect(entry.top, entry.name!).toBeCloseTo(entries[index - 1].bottom, 1);
+    expect(entry.space, entry.name!).toBeCloseTo(entries[0].space, 0);
+  }
+  // Each level is indented further than the one that contains it.
+  const left = (name: string) => entries.find(entry => entry.name === name)!.textLeft;
+  expect(left('Nested section')).toBeGreaterThan(left('Section'));
+  expect(left('Deeper section')).toBeGreaterThan(left('Nested section'));
+  expect(left('First member')).toBeGreaterThan(left('Member group'));
+});
+
+test('the selector stays at the right of the header without a page outline', async ({page}) => {
+  for (const [name, width] of [['outline', 1280], ['no-outline', 1280], ['no-outline', 1600], ['outline', 768]] as const) {
+    await page.setViewportSize({width, height: 900});
+    await page.goto(`${site}main/${name}.html`);
+    await expect(page.locator('#page-nav')).toBeHidden();
+    const selector = await boxOf(page, '.docs-version');
+    const corner = await boxOf(page, '.github-corner svg');
+    const where = `${name} at ${width}`;
+    expect(overlaps(selector, corner), where).toBe(false);
+    expect(corner.x - (selector.x + selector.width), where).toBeLessThan(32);
+    // The content fills the window up to its right edge.
+    const content = await boxOf(page, '#doc-content');
+    expect(content.x + content.width, where).toBeCloseTo(width, 0);
+  }
+});
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  for (const [width, stored] of [[390, 335], [1280, 335], [1600, 335], [1600, 230], [1600, 500]]) {
+    test(`a refresh moves nothing around the selector: ${colorScheme}, ${width}, outline ${stored}`, async ({page}) => {
+      await page.setViewportSize({width, height: 900});
+      await page.emulateMedia({colorScheme});
+      await page.addInitScript(value => {
+        if (value !== 335) localStorage.setItem('doxygen_pagenav', String(value));
+        const shifts: string[] = [];
+        Object.assign(window, {selectorShifts: shifts});
+        new PerformanceObserver(list => {
+          for (const entry of list.getEntries() as (PerformanceEntry & {sources: {node?: Node}[]})[]) {
+            for (const {node} of entry.sources) {
+              const element = node instanceof Element ? node : node?.parentElement;
+              if (element?.closest('.docs-version, #page-nav, #projectname')) shifts.push(element.outerHTML.slice(0, 80));
+            }
+          }
+        }).observe({type: 'layout-shift', buffered: true});
+      }, stored);
+      // The list arrives only after the page was looked at.
+      let release = () => {};
+      const released = new Promise<void>(resolve => { release = resolve; });
+      await page.route('**/_docs/versions.json', async route => { await released; await route.fallback(); });
+      await page.goto(`${site}main/outline.html`);
+      const select = page.locator('#docs-version-select');
+      await expect(select).toBeDisabled();
+      // Doxygen's script has set up the layout when it has filled the outline.
+      await expect(page.locator('#page-nav-contents a').first()).toBeAttached();
+      const visible = () => page.locator('.docs-version').evaluate(root => [root, ...root.querySelectorAll('*')]
+        .map(element => ({name: element.id || element.className || element.tagName, box: element.getBoundingClientRect().toJSON()}))
+        .filter(({box}) => box.width && box.height));
+      const before = await visible();
+      const imageBefore = await fullScreenshot(page);
+      release();
+      await expect(select).toBeEnabled();
+      expect(await visible()).toEqual(before);
+      await expect(page.locator('.docs-version-links')).toBeHidden();
+      expect(await page.evaluate(() => (window as unknown as {selectorShifts: string[]}).selectorShifts)).toEqual([]);
+      expect((await fullScreenshot(page)).equals(imageBefore), 'same picture').toBe(true);
+    });
+  }
+}

@@ -4,8 +4,12 @@
   const script = document.querySelector("script[data-docs-current]");
   const select = document.getElementById("docs-version-select");
   if (!script || !select) return;
+  const showLinks = () => select.closest(".docs-version")?.classList.add("docs-version-failed");
   const base = new URL(script.dataset.docsBase, location.origin);
-  if (base.origin !== location.origin || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base.pathname)) return;
+  if (base.origin !== location.origin || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base.pathname)) {
+    showLinks();
+    return;
+  }
   const safePage = value => typeof value === "string" && value.length < 4096 &&
     !/[\\\s%?#:]/.test(value) && !value.startsWith("/") &&
     value.split("/").every(part => part && part !== "." && part !== "..") &&
@@ -49,10 +53,10 @@
   mobileCode.addEventListener("change", wrapCodeTokens);
   const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   const sha = text => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(hex);
-  async function read(path, limit, expected) {
+  async function read(path, limit, expected, signal) {
     const url = new URL(path, base);
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) throw new Error("Invalid docs URL");
-    const response = await fetch(url, {cache: "no-store", redirect: "error"});
+    const response = await fetch(url, {cache: "no-store", redirect: "error", signal});
     if (!response.ok || !response.body) throw new Error("Docs inventory unavailable");
     const reader = response.body.getReader();
     const parts = [];
@@ -89,16 +93,19 @@
   } else if (parameters.has("docs-anchor-missing")) {
     notice("The selected version does not contain the section you were viewing.");
   }
-  read("_docs/versions.json", 65536).then(manifest => {
+  read("_docs/versions.json", 65536, undefined, AbortSignal.timeout(10000)).then(manifest => {
     const keys = Object.keys(manifest.versions || {});
     if (manifest.schema !== 1 || keys.length < 2 || keys.length > 32 || !keys.includes("main") ||
-        !keys.includes(manifest.stable) || keys.some(key => key !== "main" && !/^\d+\.\d+\.\d+$/.test(key))) return;
-    if (keys.some(key => !/^[0-9a-f]{64}$/.test(manifest.versions[key]?.pages_sha256 || ""))) return;
+        !keys.includes(manifest.stable) || keys.some(key => key !== "main" && !/^\d+\.\d+\.\d+$/.test(key)) ||
+        keys.some(key => !/^[0-9a-f]{64}$/.test(manifest.versions[key]?.pages_sha256 || ""))) {
+      throw new Error("Invalid docs inventory");
+    }
     const available = new Set(keys);
-    if (!available.has(script.dataset.docsCurrent)) return;
-    for (const option of select.options) if (!available.has(option.value)) return;
+    if (!available.has(script.dataset.docsCurrent) ||
+        Array.from(select.options).some(option => !available.has(option.value))) {
+      throw new Error("Docs inventory does not match this page");
+    }
     select.disabled = false;
-    select.closest(".docs-version")?.classList.add("docs-version-ready");
     select.addEventListener("change", async () => {
       const target = select.value;
       if (!available.has(target)) return;
@@ -128,5 +135,5 @@
       }
       location.assign(destination.href);
     });
-  }).catch(() => { /* The visible version-index links remain usable. */ });
+  }).catch(showLinks);
 })();

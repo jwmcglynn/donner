@@ -51,6 +51,17 @@ class DocsSiteTest(unittest.TestCase):
         self.assertEqual(site.Page((output / "0.8.0/index.html").read_text()).versions, ["0.8.0"])
         self.assertIn('Documentation version', (output / "api/type.html").read_text())
 
+    def test_only_pages_with_an_outline_reserve_its_space(self):
+        extra = {"outline.html": b'<html><head></head><body><span id="projectnumber">0.8.0</span>'
+                                 b'<div id="container"><div id="page-nav"></div></div></body></html>'}
+        output = self.root / "outline-site"
+        site.compose({"0.8.0": self.source(extra=extra), "main": self.source("development", extra=extra)},
+                     "0.8.0", output)
+        for version in ("0.8.0", "main"):
+            head = (output / version / "outline.html").read_text().split("</head>")[0]
+            self.assertIn("classList.add('docs-outline')", head)
+            self.assertNotIn("docs-outline", (output / version / "index.html").read_text())
+
     def test_recovery_composition_labels_main_as_a_release_snapshot(self):
         source = self.source()
         output = self.root / "recovery-site"

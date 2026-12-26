@@ -1517,6 +1517,11 @@ py_test(
 py_binary(
     name = "docs_selector_fixture",
     srcs = ["docs_fixture.py"],
+    data = [
+        "support/doxygen_css.css",
+        "support/doxygen_header.html",
+        "//third_party:doxygen_theme_css",
+    ],
     main = "docs_fixture.py",
     deps = [
         ":docs_site",
