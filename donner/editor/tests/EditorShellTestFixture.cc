@@ -65,10 +65,18 @@ void ExpectTestWindowScale(const gui::EditorWindow& window, const Vector2i& logi
 
 namespace {
 
+struct ReusableHiddenWindowDefaults {
+  bool trickleEventQueue = true;
+  bool macOSXBehaviors = false;
+  int nativeWindowWidth = 0;
+  int nativeWindowHeight = 0;
+};
+
 /// Resets per-test window callbacks and ImGui input/focus/popup state before reusing a window.
 void ResetReusableHiddenWindow(gui::EditorWindow& window,
                                const ReusableHiddenWindowOptions& options,
-                               bool defaultTrickleEventQueue) {
+                               const ReusableHiddenWindowDefaults& defaults,
+                               ImGuiRuntimeRenderer* uiRenderer) {
   window.setWgpuUnderlayRenderCallback({});
   window.setWgpuDirectRenderCallback({});
   window.setPresentationCompletionProbeForTesting({});
@@ -77,6 +85,16 @@ void ResetReusableHiddenWindow(gui::EditorWindow& window,
   window.clearLastFullyPresentedDocumentFrame();
   if (window.rawHandle() != nullptr) {
     glfwSetWindowShouldClose(window.rawHandle(), GLFW_FALSE);
+    if (defaults.nativeWindowWidth > 0 && defaults.nativeWindowHeight > 0) {
+      int currentWidth = 0;
+      int currentHeight = 0;
+      glfwGetWindowSize(window.rawHandle(), &currentWidth, &currentHeight);
+      if (currentWidth != defaults.nativeWindowWidth ||
+          currentHeight != defaults.nativeWindowHeight) {
+        glfwSetWindowSize(window.rawHandle(), defaults.nativeWindowWidth,
+                          defaults.nativeWindowHeight);
+      }
+    }
   }
   ImGuiContext* context = ImGui::GetCurrentContext();
   if (context != nullptr) {
@@ -85,14 +103,20 @@ void ResetReusableHiddenWindow(gui::EditorWindow& window,
     io.ClearInputKeys();
     io.ClearInputMouse();
     io.WantTextInput = false;
-    io.ConfigMacOSXBehaviors = false;
-    io.ConfigInputTrickleEventQueue = defaultTrickleEventQueue;
+    io.ConfigMacOSXBehaviors = defaults.macOSXBehaviors;
+    io.ConfigInputTrickleEventQueue = defaults.trickleEventQueue;
     io.DisplaySize = ImVec2(static_cast<float>(options.width), static_cast<float>(options.height));
     ImGui::ClearActiveID();
     ImGui::FocusWindow(nullptr);
-    if (!context->OpenPopupStack.empty()) {
+    if (!context->OpenPopupStack.empty() && !context->WithinFrameScope) {
+      if (io.DeltaTime <= 0.0f) {
+        io.DeltaTime = 1.0f / 60.0f;
+      }
       if (!io.Fonts->IsBuilt()) {
         io.Fonts->Build();
+        if (uiRenderer != nullptr) {
+          (void)uiRenderer->buildFontAtlas(*io.Fonts);
+        }
       }
       ImGui::NewFrame();
       ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
@@ -132,8 +156,15 @@ public:
           options.contentScale));
       imguiContext_ = ImGui::GetCurrentContext();
       uiRenderer_ = CurrentImGuiRuntimeRenderer();
+      defaults_ = ReusableHiddenWindowDefaults{};
       if (imguiContext_ != nullptr) {
-        defaultTrickleEventQueue_ = ImGui::GetIO().ConfigInputTrickleEventQueue;
+        const ImGuiIO& io = ImGui::GetIO();
+        defaults_.trickleEventQueue = io.ConfigInputTrickleEventQueue;
+        defaults_.macOSXBehaviors = io.ConfigMacOSXBehaviors;
+      }
+      if (window_->rawHandle() != nullptr) {
+        glfwGetWindowSize(window_->rawHandle(), &defaults_.nativeWindowWidth,
+                          &defaults_.nativeWindowHeight);
       }
     } else {
       // INVARIANT: Intervening MakeHiddenWindow() tests create and destroy their own ImGui
@@ -142,7 +173,7 @@ public:
       if (uiRenderer_ != nullptr) {
         uiRenderer_->install();
       }
-      ResetReusableHiddenWindow(*window_, options, defaultTrickleEventQueue_);
+      ResetReusableHiddenWindow(*window_, options, defaults_, uiRenderer_);
     }
     return *window_;
   }
@@ -172,7 +203,7 @@ private:
   ImGuiContext* imguiContext_ = nullptr;
   ImGuiRuntimeRenderer* uiRenderer_ = nullptr;
   ReusableHiddenWindowOptions options_;
-  bool defaultTrickleEventQueue_ = true;
+  ReusableHiddenWindowDefaults defaults_;
 };
 
 class ReusableHiddenWindowTestListener final : public testing::EmptyTestEventListener {
