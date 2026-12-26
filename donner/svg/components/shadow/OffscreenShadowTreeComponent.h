@@ -2,7 +2,9 @@
 /// @file
 
 #include <map>
+#include <memory>
 #include <span>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
@@ -84,21 +86,30 @@ public:
   const std::map<ShadowBranchType, Reference>& branches() const { return branches_; }
 
   /// Set additional `<mask>` layer references beyond the primary `OffscreenMask` branch.
-  void setExtraMaskBranches(std::vector<Reference> refs) { extraMaskBranches_ = std::move(refs); }
+  void setExtraMaskBranches(std::shared_ptr<const std::vector<Reference>> refs) {
+    extraMaskBranches_ = std::move(refs);
+  }
 
   /// Remove any additional `<mask>` layer references.
-  void clearExtraMaskBranches() { extraMaskBranches_.clear(); }
+  void clearExtraMaskBranches() { extraMaskBranches_.reset(); }
 
   /// Additional `<mask>` layer references beyond the primary `OffscreenMask` branch.
-  const std::vector<Reference>& extraMaskBranches() const UTILS_LIFETIME_BOUND {
+  [[nodiscard]] std::span<const Reference> extraMaskBranches() const UTILS_LIFETIME_BOUND {
+    return extraMaskBranches_ ? std::span<const Reference>(*extraMaskBranches_)
+                              : std::span<const Reference>{};
+  }
+
+  /// Shared immutable storage for additional `<mask>` layer references.
+  [[nodiscard]] const std::shared_ptr<const std::vector<Reference>>& sharedExtraMaskBranches() const
+      UTILS_LIFETIME_BOUND {
     return extraMaskBranches_;
   }
 
 private:
   /// Contains all of the branches for this shadow tree.
   std::map<ShadowBranchType, Reference> branches_;
-  /// Additional `<mask>` references for multi-layer CSS masks.
-  std::vector<Reference> extraMaskBranches_;
+  /// Shared immutable additional `<mask>` references for multi-layer CSS masks.
+  std::shared_ptr<const std::vector<Reference>> extraMaskBranches_;
 };
 
 }  // namespace donner::svg::components

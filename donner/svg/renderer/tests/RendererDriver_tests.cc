@@ -29,6 +29,7 @@
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -3698,6 +3699,46 @@ TEST_F(RendererDriverTest, MultiMaskUrlFanoutStopsImmediatelyAfterShadowBudgetRe
             components::ShadowTreeResourceBudget::kMaximumGeneratedEntities);
   // Early exit on rejection prevents emitting one diagnostic per remaining mask URL/host.
   EXPECT_LE(warnings.warnings().size(), 2u);
+}
+
+TEST_F(RendererDriverTest, SharedMultiUrlMaskRuleSharesExtraOffscreenMaskBranches) {
+  std::string body = "<defs>";
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) +
+            R"svg("><rect width="8" height="8" fill="white"/></mask>)svg";
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m" + std::to_string(i) + ")";
+  }
+  body += "</defs><style>rect.masked { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 128; ++i) {
+    body += R"svg(<rect class="masked" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const void* sharedExtraPtr = nullptr;
+  int hostsWithExtras = 0;
+  for (auto view = document.registry().view<components::OffscreenShadowTreeComponent>();
+       auto entity : view) {
+    const auto& offscreen = view.get<components::OffscreenShadowTreeComponent>(entity);
+    if (offscreen.extraMaskBranches().empty()) {
+      continue;
+    }
+    EXPECT_EQ(offscreen.extraMaskBranches().size(), 63u);
+    ASSERT_NE(offscreen.sharedExtraMaskBranches(), nullptr);
+    if (sharedExtraPtr == nullptr) {
+      sharedExtraPtr = offscreen.sharedExtraMaskBranches().get();
+    } else {
+      EXPECT_EQ(offscreen.sharedExtraMaskBranches().get(), sharedExtraPtr);
+    }
+    ++hostsWithExtras;
+  }
+  EXPECT_EQ(hostsWithExtras, 128);
 }
 
 }  // namespace

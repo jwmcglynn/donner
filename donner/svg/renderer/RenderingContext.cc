@@ -2578,42 +2578,95 @@ void InstantiatePaintShadowTree(Registry& registry, Entity entity, ShadowBranchT
   SyncOffscreenBranch<PatternComponent>(registry, entity, branchType, reference);
 }
 
-void InstantiateMaskShadowTree(Registry& registry, Entity entity,
-                               const std::vector<MaskImageSource>* maskImages,
-                               ParseWarningSink& warningSink) {
+struct CachedMaskShadowBranches {
+  std::optional<RcString> primaryHref;
+  std::shared_ptr<const std::vector<Reference>> extraRefs;
+};
+
+struct MaskShadowBranchState {
+  /// Maximum newly allocated extra `<mask>` branch references retained per rebuild pass.
+  static constexpr std::size_t kMaximumExtraBranchRefs =
+      ShadowTreeResourceBudget::kMaximumGeneratedEntities;
+  /// Maximum uncached `<mask>` URL resolutions performed per rebuild pass.
+  static constexpr std::size_t kMaximumMaskResolutions = 64 * 1024;
+
+  std::unordered_map<std::shared_ptr<const void>, CachedMaskShadowBranches> cache;
+  std::size_t allocatedExtraRefs = 0;
+  std::size_t maskResolutions = 0;
+};
+
+CachedMaskShadowBranches ResolveUniqueMaskBranches(Registry& registry,
+                                                   const std::vector<MaskImageSource>& maskImages,
+                                                   MaskShadowBranchState& state) {
   std::vector<Reference> uniqueMaskRefs;
   std::set<Entity> seenTargets;
-  if (maskImages != nullptr) {
-    for (const MaskImageSource& src : *maskImages) {
-      const auto* ref = std::get_if<Reference>(&src.value);
-      if (ref == nullptr) {
-        continue;
-      }
-      if (auto resolved = ref->resolve(registry);
-          resolved && resolved->handle.all_of<MaskComponent>()) {
-        if (seenTargets.insert(resolved->handle.entity()).second) {
-          uniqueMaskRefs.push_back(*ref);
-        }
+  for (const MaskImageSource& src : maskImages) {
+    const auto* ref = std::get_if<Reference>(&src.value);
+    if (ref == nullptr) {
+      continue;
+    }
+    if (state.maskResolutions >= MaskShadowBranchState::kMaximumMaskResolutions) {
+      break;
+    }
+    ++state.maskResolutions;
+    if (auto resolved = ref->resolve(registry);
+        resolved && resolved->handle.all_of<MaskComponent>()) {
+      if (seenTargets.insert(resolved->handle.entity()).second) {
+        uniqueMaskRefs.push_back(*ref);
       }
     }
   }
 
+  CachedMaskShadowBranches result;
   if (uniqueMaskRefs.empty()) {
+    return result;
+  }
+  result.primaryHref = uniqueMaskRefs[0].href;
+  if (uniqueMaskRefs.size() > 1) {
+    const std::size_t extraCount = uniqueMaskRefs.size() - 1;
+    if (extraCount <= MaskShadowBranchState::kMaximumExtraBranchRefs - state.allocatedExtraRefs) {
+      state.allocatedExtraRefs += extraCount;
+      result.extraRefs = std::make_shared<const std::vector<Reference>>(uniqueMaskRefs.begin() + 1,
+                                                                        uniqueMaskRefs.end());
+    }
+  }
+  return result;
+}
+
+void ApplyMaskShadowBranches(Registry& registry, Entity entity,
+                             const CachedMaskShadowBranches& branches) {
+  if (!branches.primaryHref.has_value()) {
     if (auto* offscreen = registry.try_get<OffscreenShadowTreeComponent>(entity)) {
       offscreen->clearBranch(ShadowBranchType::OffscreenMask);
       offscreen->clearExtraMaskBranches();
     }
     return;
   }
-
   auto& offscreen = registry.get_or_emplace<OffscreenShadowTreeComponent>(entity);
-  offscreen.setBranchHref(ShadowBranchType::OffscreenMask, uniqueMaskRefs[0].href);
-  if (uniqueMaskRefs.size() > 1) {
-    std::vector<Reference> extras(uniqueMaskRefs.begin() + 1, uniqueMaskRefs.end());
-    offscreen.setExtraMaskBranches(std::move(extras));
-  } else {
-    offscreen.clearExtraMaskBranches();
+  offscreen.setBranchHref(ShadowBranchType::OffscreenMask, *branches.primaryHref);
+  offscreen.setExtraMaskBranches(branches.extraRefs);
+}
+
+void InstantiateMaskShadowTree(Registry& registry, Entity entity,
+                               const ComputedStyleComponent& styleComponent,
+                               MaskShadowBranchState& state) {
+  const auto* maskImages = styleComponent.properties()->maskImage.getStoredValue();
+  if (maskImages == nullptr || maskImages->empty()) {
+    ApplyMaskShadowBranches(registry, entity, {});
+    return;
   }
+  if (styleComponent.style != nullptr) {
+    if (const auto it = state.cache.find(styleComponent.style); it != state.cache.end()) {
+      ApplyMaskShadowBranches(registry, entity, it->second);
+      return;
+    }
+    auto resolved = ResolveUniqueMaskBranches(registry, *maskImages, state);
+    auto [inserted, _] = state.cache.emplace(styleComponent.style, std::move(resolved));
+    ApplyMaskShadowBranches(registry, entity, inserted->second);
+    return;
+  }
+  ApplyMaskShadowBranches(registry, entity,
+                          ResolveUniqueMaskBranches(registry, *maskImages, state));
 }
 
 void InstantiateMarkerShadowTree(Registry& registry, Entity entity, ShadowBranchType branchType,
@@ -4021,8 +4074,13 @@ bool RenderingContext::setMedia(const css::MediaSettings& settings,
 // 8. Resolve filter references
 namespace {
 
-void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
+bool InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSink,
+                                 const std::function<bool()>& shouldCancel) {
+  MaskShadowBranchState maskBranchState;
   for (auto view = registry.view<ComputedStyleComponent>(); auto entity : view) {
+    if (shouldCancel && shouldCancel()) {
+      return false;
+    }
     auto [styleComponent] = view.get(entity);
 
     const auto& properties = *styleComponent.properties();
@@ -4033,7 +4091,7 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiatePaintShadowTree(registry, entity, ShadowBranchType::OffscreenStroke,
                                StyleSystem::localPaintForInstantiation(styleComponent, true),
                                warningSink);
-    InstantiateMaskShadowTree(registry, entity, properties.maskImage.getStoredValue(), warningSink);
+    InstantiateMaskShadowTree(registry, entity, styleComponent, maskBranchState);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerStart,
                                 properties.markerStart.get(), warningSink);
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerMid,
@@ -4041,6 +4099,7 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
     InstantiateMarkerShadowTree(registry, entity, ShadowBranchType::OffscreenMarkerEnd,
                                 properties.markerEnd.get(), warningSink);
   }
+  return true;
 }
 
 void PopulateAndStyleOffscreenBranch(Registry& registry, Entity entity, ShadowBranchType branchType,
@@ -4374,9 +4433,13 @@ void DropCachedTextLayouts(Registry& registry) {
 
 bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
                                                      const std::function<bool()>& shouldCancel) {
+  if (!InstantiateStyledPaintTrees(registry_, warningSink, shouldCancel) ||
+      IsPreparationCancelled(shouldCancel)) {
+    return false;
+  }
+
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
-  constexpr std::array<PhaseFn, 9> kPhases = {
-      &InstantiateStyledPaintTrees,
+  constexpr std::array<PhaseFn, 8> kPhases = {
       &PopulateOffscreenPaintTrees,
       &InstantiateNestedMarkerTrees,
       [](Registry& reg, ParseWarningSink& sink) {
