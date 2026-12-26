@@ -1480,6 +1480,10 @@ TEST_F(SelectorTests, FirstLetterAndFirstLinePseudoElementValidityAndMatching) {
   EXPECT_TRUE(isValidComplex("text:first-line"));
   EXPECT_FALSE(isValidComplex("text::first-letter tspan"));
   EXPECT_FALSE(isValidComplex("text::first-letter::first-line"));
+  EXPECT_FALSE(isValidComplex("text::first-letter.foo"));
+  EXPECT_FALSE(isValidComplex("text::first-letter#bar"));
+  EXPECT_FALSE(isValidComplex("text::first-letter[a=b]"));
+  EXPECT_FALSE(isValidComplex("text::first-letter:first-child"));
   EXPECT_FALSE(isValidComplex("text:not(text::first-letter)"));
 
   FakeElement text("text");

@@ -1165,7 +1165,8 @@ private:
       }
     }
 
-    right.startsNewChunk = !right.xList.empty() &&
+    const bool isTextPath = registry_.all_of<TextPathComponent>(original.sourceEntity);
+    right.startsNewChunk = !isTextPath && !right.xList.empty() &&
                            (right.xList.front().has_value() || right.yList.front().has_value());
 
     computed_.spans.insert(computed_.spans.begin() + static_cast<std::ptrdiff_t>(spanIndex + 1),

@@ -2,26 +2,35 @@
 
 namespace donner::css {
 
+namespace {
+
+bool IsValidCompoundPosition(const CompoundSelector& compound, bool isLast) {
+  if (!compound.isValid()) {
+    return false;
+  }
+  bool seenPseudoElement = false;
+  for (const auto& simple : compound.entries) {
+    if (std::holds_alternative<PseudoElementSelector>(simple)) {
+      if (!isLast || seenPseudoElement) {
+        return false;
+      }
+      seenPseudoElement = true;
+    } else if (seenPseudoElement) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool ComplexSelector::isValid() const {
   if (entries.empty()) {
     return false;
   }
 
   for (std::size_t i = 0; i < entries.size(); ++i) {
-    const auto& entry = entries[i];
-    if (!entry.compoundSelector.isValid()) {
-      return false;
-    }
-    std::size_t pseudoElementCount = 0;
-    for (const auto& simple : entry.compoundSelector.entries) {
-      if (std::holds_alternative<PseudoElementSelector>(simple)) {
-        if (i + 1 != entries.size()) {
-          return false;
-        }
-        ++pseudoElementCount;
-      }
-    }
-    if (pseudoElementCount > 1) {
+    if (!IsValidCompoundPosition(entries[i].compoundSelector, i + 1 == entries.size())) {
       return false;
     }
   }

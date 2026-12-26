@@ -215,7 +215,8 @@ public:
       skipWhitespace();
 
       if (auto relativeSelector = handleRelativeSelector()) {
-        if (relativeSelector->isValid()) {
+        if (relativeSelector->isValid() &&
+            relativeSelector->pseudoElement() == PseudoElementKind::None) {
           result.entries.emplace_back(std::move(*relativeSelector));
         }
       } else {

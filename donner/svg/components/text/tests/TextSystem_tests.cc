@@ -2027,4 +2027,24 @@ TEST_F(TextSystemTest, FirstLineSplitsAtPreservedNewlineAndRespectsTspanPreceden
   EXPECT_THAT(computed.spans[3].pseudoStyle, testing::IsNull());
 }
 
+TEST_F(TextSystemTest, FirstLetterOnTextPathDoesNotStartNewChunkOnSplitSpan) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <path id="p" d="M 0 20 L 200 20"/>
+      </defs>
+      <style>text::first-letter { fill: green; }</style>
+      <text id="t" x="10 20 30"><textPath href="#p">ABC</textPath></text>
+    </svg>
+  )");
+
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  ASSERT_THAT(computed.spans, SizeIs(3));
+  EXPECT_THAT(computed.spans[1], TextSpanTextIs("A"));
+  EXPECT_THAT(computed.spans[2], TextSpanTextIs("BC"));
+  EXPECT_FALSE(computed.spans[1].startsNewChunk);
+  EXPECT_FALSE(computed.spans[2].startsNewChunk);
+}
+
 }  // namespace donner::svg::components

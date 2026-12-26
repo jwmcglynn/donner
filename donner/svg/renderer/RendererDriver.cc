@@ -1050,18 +1050,17 @@ void ClearSpanPatternSlotPair(components::ComputedTextComponent::TextSpan& span)
 
 /// Points \p span's fill and stroke pattern slots at their staged entries in \p patternSlots.
 void AssignSpanPatternSlotPair(
-    components::ComputedTextComponent::TextSpan& span,
-    const components::ComputedStyleComponent& style, const PaintServer& fillPaint,
-    const PaintServer& strokePaint,
+    components::ComputedTextComponent::TextSpan& span, bool externalFill, bool externalStroke,
+    const PaintServer& fillPaint, const PaintServer& strokePaint,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots) {
-  span.fillPatternSlot = !style.externalFill
+  span.fillPatternSlot = !externalFill
                              ? SpanPatternSlot(patternSlots, span.resolvedFill, /*forStroke=*/false,
                                                SpanPatternSourceForPaint(fillPaint))
                              : std::nullopt;
   span.strokePatternSlot =
-      !style.externalStroke ? SpanPatternSlot(patternSlots, span.resolvedStroke, /*forStroke=*/true,
-                                              SpanPatternSourceForPaint(strokePaint))
-                            : std::nullopt;
+      !externalStroke ? SpanPatternSlot(patternSlots, span.resolvedStroke, /*forStroke=*/true,
+                                        SpanPatternSourceForPaint(strokePaint))
+                      : std::nullopt;
 }
 
 /// Resolves one span paint property against external-host and `context-fill` / `context-stroke`.
@@ -1109,8 +1108,9 @@ void ApplySpanComputedStyle(components::ComputedTextComponent::TextSpan& span, E
   span.strokeOpacity = properties->strokeOpacity.get().value();
   ResolveSpanStroke(*properties, styleEntity, viewBox, strokeScale, strokeLengths, span);
   span.paintOrder = properties->paintOrder.get().value();
-  if (updatePatternSlots && style != nullptr) {
-    AssignSpanPatternSlotPair(span, *style, fillPaint, strokePaint, patternSlots);
+  if (updatePatternSlots) {
+    AssignSpanPatternSlotPair(span, externalFill, externalStroke, fillPaint, strokePaint,
+                              patternSlots);
   }
 }
 

@@ -4873,14 +4873,14 @@ void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, boo
   if (resolved.state == PropertyState::Inherit || (resolved.state == PropertyState::ExplicitUnset &&
                                                    Prop::kCascadeMode != PropertyCascade::None)) {
     resolved.value = base.get();
-    resolved.state = PropertyState::Set;
+    resolved.state = resolved.value.has_value() ? PropertyState::Set : PropertyState::NotSet;
   } else if (resolved.state == PropertyState::ExplicitInitial ||
              resolved.state == PropertyState::ExplicitUnset) {
     resolved.value = resolved.getInitialFn();
-    resolved.state = PropertyState::Set;
+    resolved.state = resolved.value.has_value() ? PropertyState::Set : PropertyState::NotSet;
   }
   dst = resolved;
-  anySet = true;
+  anySet = anySet || resolved.isSpecified();
 }
 
 std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
@@ -4994,13 +4994,18 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   ComputedStyle rawRecord;
   rawRecord.customProperties = baseStyle.style->customProperties;
   bool anyMatched = false;
+  bool budgetExhausted = false;
 
   std::vector<std::uint32_t> candidates;
   const auto applySheet = [&](const css::Stylesheet& sheet, const RuleIndex& index,
                               bool isUserAgentStylesheet) {
-    return ApplyPseudoSheetRules(sheet, index, isUserAgentStylesheet, layers, adapter, elementKeys,
-                                 options, styleBudget, candidates, rawRecord, anyMatched,
-                                 warningSink);
+    if (!ApplyPseudoSheetRules(sheet, index, isUserAgentStylesheet, layers, adapter, elementKeys,
+                               options, styleBudget, candidates, rawRecord, anyMatched,
+                               warningSink)) {
+      budgetExhausted = true;
+      return false;
+    }
+    return true;
   };
 
   VisitCascadeStylesheets(registry, layers, [&](const StylesheetComponent& stylesheet, Entity se) {
@@ -5018,7 +5023,7 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
                       stylesheet.isUserAgentStylesheet);
   });
 
-  if (!anyMatched) {
+  if (budgetExhausted || styleBudget.rejected() || !anyMatched) {
     return nullptr;
   }
 
