@@ -2541,6 +2541,79 @@ TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
   }
 }
 
+TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
+  // Initial `mask-position` is `0% 0%` (both unset and when omitted in `mask` shorthand).
+  const MaskPosition topLeft{
+      RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+      RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+  };
+  const MaskPosition centered = MaskPosition::Center();
+  {
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(topLeft)));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m)");
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(topLeft)));
+  }
+  // Single-value `<position>` defaults the omitted axis to `50%`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-position: left, top, 10px");
+    EXPECT_THAT(
+        registry.maskPosition.get(),
+        Optional(testing::ElementsAre(
+            MaskPosition{RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+                         RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}},
+            MaskPosition{RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+                         RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false}},
+            MaskPosition{RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+                         RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}})));
+  }
+  // Radial-gradient centers default to `50% 50%`, and single-value `at left` keeps `y = 50%`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "mask-image: radial-gradient(white, transparent), "
+        "radial-gradient(at left, white, transparent)");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
+    const auto& grad0 = std::get<CssRadialGradient>((*registry.maskImage.get())[0].value);
+    const auto& grad1 = std::get<CssRadialGradient>((*registry.maskImage.get())[1].value);
+    EXPECT_EQ(grad0.center, centered);
+    EXPECT_EQ(
+        grad1.center,
+        (MaskPosition{RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+                      RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}}));
+  }
+  // Negative literal lengths/percentages are rejected in `mask-size`, `mask` shorthand size, and
+  // radial-gradient explicit radii.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-size: 32px 16px; mask-image: url(#ok)");
+    for (const std::string_view decl : {
+             "mask-size: -1px 32px",
+             "mask-size: 32px -10%",
+             "mask-size: -5px",
+             "mask: url(#bad) 0 0 / -1px 32px",
+             "mask-image: radial-gradient(circle -10px, white, transparent)",
+             "mask-image: radial-gradient(ellipse -10px 20px, white, transparent)",
+             "mask-image: radial-gradient(ellipse 10px -20%, white, transparent)",
+         }) {
+      SCOPED_TRACE(decl);
+      const css::Declaration parsed = css::CSS::ParseStyleAttribute(decl).at(0);
+      EXPECT_TRUE(registry.parseProperty(parsed, Specificity::Override()).has_value());
+    }
+    EXPECT_THAT(registry.maskSize.get(),
+                Optional(testing::ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                                       Lengthd(32.0, Lengthd::Unit::Px),
+                                                       Lengthd(16.0, Lengthd::Unit::Px)})));
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::ElementsAre(MaskImageSource(Reference("#ok"))));
+  }
+}
+
 TEST(PropertyRegistry, MarkerShorthandAcceptsNoneAndQuotedUrls) {
   PropertyRegistry quoted;
   quoted.parseStyle("marker: url(\"#m\")");

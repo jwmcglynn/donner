@@ -66,6 +66,9 @@ std::optional<Lengthd> ParseFiniteLength(const Component& component, bool nonNeg
       (!parsed.result().hasMathExpr() && !std::isfinite(parsed.result().value))) {
     return std::nullopt;
   }
+  if (nonNegative && !parsed.result().hasMathExpr() && parsed.result().value < 0.0) {
+    return std::nullopt;
+  }
   return parsed.result();
 }
 
@@ -137,7 +140,7 @@ bool IsPositionToken(const Component& component) {
 }
 
 std::optional<MaskPosition> ParseSingleTokenPosition(const Component& token) {
-  MaskPosition pos;
+  MaskPosition pos = MaskPosition::Center();
   const int axis = PositionAxis(token);
   const auto value = ParseSimplePosition(token, axis == 1 ? 1 : 0);
   if (!value) {

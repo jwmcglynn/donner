@@ -357,7 +357,7 @@ public:
         return std::vector<MaskRepeat>{MaskRepeat{}};
       }};
 
-  /// `mask-position` property, positioning each mask image layer. Defaults to `center`.
+  /// `mask-position` property, positioning each mask image layer. Defaults to `0% 0%`.
   Property<std::vector<MaskPosition>, PropertyCascade::None> maskPosition{
       "mask-position", []() -> std::optional<std::vector<MaskPosition>> {
         return std::vector<MaskPosition>{MaskPosition{}};

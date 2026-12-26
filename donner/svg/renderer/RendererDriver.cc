@@ -3298,6 +3298,12 @@ void RendererDriver::resetOwnedSecurityBudgets() {
       securityStats_->clipGeometryCopyRejected = false;
     }
   }
+  if (cssMaskRasterWorkBudget_ == &ownedCssMaskRasterWorkBudget_) {
+    ownedCssMaskRasterWorkBudget_.reset();
+    if (securityStats_) {
+      securityStats_->cssMaskRasterRejected = false;
+    }
+  }
 }
 
 void RendererDriver::draw(SVGDocument& document) {
@@ -3942,6 +3948,13 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   // A nested glyph can observe a one-shot cancellation even on the last entity. Latch the
   // result and let this iteration balance its layers before leaving the traversal.
   std::function<bool()> cancelText = cancellation.nestedPredicate();
+  const std::function<bool()>* const savedCancelPoll = activeCancelPoll_;
+  activeCancelPoll_ = &cancelText;
+  struct ScopedRestoreCancelPoll {
+    const std::function<bool()>*& slot;
+    const std::function<bool()>* previous;
+    ~ScopedRestoreCancelPoll() { slot = previous; }
+  } restoreCancelPoll{activeCancelPoll_, savedCancelPoll};
   while (completed && RangeDrawContinues(view, reachedLast, lastDrawOrder)) {
     if (cancelled()) {
       break;
@@ -6239,8 +6252,7 @@ struct ResolvedStop {
 };
 
 ResolvedStop ConvertCssGradientStop(const CssGradientStop& stop, double gradientLengthPx,
-                                    const Box2d& refBox, const FontMetrics& fontMetrics,
-                                    css::RGBA currentColor) {
+                                    const FontMetrics& fontMetrics, css::RGBA currentColor) {
   const css::RGBA rgba = stop.color.resolve(currentColor, 1.0f);
   ResolvedStop rs;
   rs.r = static_cast<double>(rgba.r) / 255.0;
@@ -6252,7 +6264,8 @@ ResolvedStop ConvertCssGradientStop(const CssGradientStop& stop, double gradient
   } else if (!stop.position->hasMathExpr() && stop.position->unit == Lengthd::Unit::Percent) {
     rs.pos = stop.position->value / 100.0;
   } else if (std::isfinite(gradientLengthPx) && gradientLengthPx > 0.0) {
-    const double px = stop.position->toPixels(refBox, fontMetrics);
+    const Box2d gradBox = Box2d::FromXYWH(0.0, 0.0, gradientLengthPx, gradientLengthPx);
+    const double px = stop.position->toPixels(gradBox, fontMetrics, Lengthd::Extent::X);
     rs.pos = std::isfinite(px) ? px / gradientLengthPx : 0.0;
   } else {
     rs.pos = 0.0;
@@ -6292,14 +6305,13 @@ void InterpolateMissingStopPositions(std::vector<ResolvedStop>& resolved) {
 }
 
 std::vector<ResolvedStop> ResolveGradientStops(const std::vector<CssGradientStop>& stops,
-                                               double gradientLengthPx, const Box2d& refBox,
+                                               double gradientLengthPx,
                                                const FontMetrics& fontMetrics,
                                                css::RGBA currentColor) {
   std::vector<ResolvedStop> resolved;
   resolved.reserve(stops.size());
   for (const CssGradientStop& stop : stops) {
-    resolved.push_back(
-        ConvertCssGradientStop(stop, gradientLengthPx, refBox, fontMetrics, currentColor));
+    resolved.push_back(ConvertCssGradientStop(stop, gradientLengthPx, fontMetrics, currentColor));
   }
   if (resolved.empty()) {
     return resolved;
@@ -6332,23 +6344,24 @@ std::array<double, 4> SampleResolvedStops(const std::vector<ResolvedStop>& stops
   if (t >= last) {
     return {stops.back().r, stops.back().g, stops.back().b, stops.back().a};
   }
-  for (std::size_t i = 1; i < stops.size(); ++i) {
-    if (t <= stops[i].pos) {
-      const ResolvedStop& a = stops[i - 1];
-      const ResolvedStop& b = stops[i];
-      const double denom = b.pos - a.pos;
-      const double u = denom > 0.0 ? (t - a.pos) / denom : 1.0;
-      // Interpolate in premultiplied alpha space per CSS Images 4.
-      const double pa = a.a + (b.a - a.a) * u;
-      if (pa <= 0.0) {
-        return {0.0, 0.0, 0.0, 0.0};
-      }
-      const double pr = (a.r * a.a) + (b.r * b.a - a.r * a.a) * u;
-      const double pg = (a.g * a.a) + (b.g * b.a - a.g * a.a) * u;
-      const double pb = (a.b * a.a) + (b.b * b.a - a.b * a.a) * u;
-      return {std::clamp(pr / pa, 0.0, 1.0), std::clamp(pg / pa, 0.0, 1.0),
-              std::clamp(pb / pa, 0.0, 1.0), std::clamp(pa, 0.0, 1.0)};
+  const auto it =
+      std::lower_bound(stops.begin() + 1, stops.end(), t,
+                       [](const ResolvedStop& stop, double value) { return stop.pos < value; });
+  if (it != stops.end()) {
+    const ResolvedStop& a = *(it - 1);
+    const ResolvedStop& b = *it;
+    const double denom = b.pos - a.pos;
+    const double u = denom > 0.0 ? (t - a.pos) / denom : 1.0;
+    // Interpolate in premultiplied alpha space per CSS Images 4.
+    const double pa = a.a + (b.a - a.a) * u;
+    if (pa <= 0.0) {
+      return {0.0, 0.0, 0.0, 0.0};
     }
+    const double pr = (a.r * a.a) + (b.r * b.a - a.r * a.a) * u;
+    const double pg = (a.g * a.a) + (b.g * b.a - a.g * a.a) * u;
+    const double pb = (a.b * a.a) + (b.b * b.a - a.b * a.a) * u;
+    return {std::clamp(pr / pa, 0.0, 1.0), std::clamp(pg / pa, 0.0, 1.0),
+            std::clamp(pb / pa, 0.0, 1.0), std::clamp(pa, 0.0, 1.0)};
   }
   return {stops.back().r, stops.back().g, stops.back().b, stops.back().a};
 }
@@ -6362,15 +6375,17 @@ double MaskCoverageFromRgba(const std::array<double, 4>& rgba, MaskMode mode) {
 }
 
 double ResolvePositionAxis(const RadialClipPath::Position& pos, double containerSize,
-                           double tileSize, const Box2d& refBox, const FontMetrics& fontMetrics,
+                           double tileSize, const FontMetrics& fontMetrics,
                            Lengthd::Extent extent) {
+  const double available = containerSize - tileSize;
   double offset = 0.0;
   if (!pos.offset.hasMathExpr() && pos.offset.unit == Lengthd::Unit::Percent) {
-    offset = (containerSize - tileSize) * (pos.offset.value / 100.0);
+    offset = available * (pos.offset.value / 100.0);
   } else {
-    offset = pos.offset.toPixels(refBox, fontMetrics, extent);
+    const Box2d availableBox = Box2d::FromXYWH(0.0, 0.0, available, available);
+    offset = pos.offset.toPixels(availableBox, fontMetrics, extent);
   }
-  return pos.fromFarEdge ? (containerSize - tileSize - offset) : offset;
+  return pos.fromFarEdge ? (available - offset) : offset;
 }
 
 double ResolveCenterAxis(const RadialClipPath::Position& pos, double size, const Box2d& refBox,
@@ -6437,8 +6452,7 @@ Vector2d ResolveRadialGradientRadii(const CssRadialGradient& rad, double cx, dou
 }
 
 PreparedCssGradient PrepareLinearCssGradient(const CssLinearGradient& lin, double tileW,
-                                             double tileH, const Box2d& tileBox,
-                                             const FontMetrics& fontMetrics,
+                                             double tileH, const FontMetrics& fontMetrics,
                                              css::RGBA currentColor) {
   PreparedCssGradient prepared;
   const Vector2d dir = ResolveLinearGradientDirection(lin, tileW, tileH);
@@ -6450,7 +6464,7 @@ PreparedCssGradient PrepareLinearCssGradient(const CssLinearGradient& lin, doubl
   prepared.repeating = lin.repeating;
   prepared.dir = dir;
   prepared.gradLen = gradLen;
-  prepared.stops = ResolveGradientStops(lin.stops, gradLen, tileBox, fontMetrics, currentColor);
+  prepared.stops = ResolveGradientStops(lin.stops, gradLen, fontMetrics, currentColor);
   return prepared;
 }
 
@@ -6476,7 +6490,7 @@ PreparedCssGradient PrepareRadialCssGradient(const CssRadialGradient& rad, doubl
   prepared.cx = cx;
   prepared.cy = cy;
   prepared.radii = radii;
-  prepared.stops = ResolveGradientStops(rad.stops, radii.x, tileBox, fontMetrics, currentColor);
+  prepared.stops = ResolveGradientStops(rad.stops, radii.x, fontMetrics, currentColor);
   return prepared;
 }
 
@@ -6488,7 +6502,7 @@ PreparedCssGradient PrepareCssGradient(
   }
   const Box2d tileBox = Box2d::FromXYWH(0.0, 0.0, tileW, tileH);
   if (const auto* lin = std::get_if<CssLinearGradient>(&cssImage)) {
-    return PrepareLinearCssGradient(*lin, tileW, tileH, tileBox, fontMetrics, currentColor);
+    return PrepareLinearCssGradient(*lin, tileW, tileH, fontMetrics, currentColor);
   }
   if (const auto* rad = std::get_if<CssRadialGradient>(&cssImage)) {
     return PrepareRadialCssGradient(*rad, tileW, tileH, tileBox, fontMetrics, currentColor);
@@ -6606,10 +6620,10 @@ MaskLayerTileLayout ResolveMaskLayerTileLayout(
   }
   layout.posX =
       originBox.topLeft.x + ResolvePositionAxis(layer.position.x, originBox.width(), layout.tileW,
-                                                originBox, fontMetrics, Lengthd::Extent::X);
+                                                fontMetrics, Lengthd::Extent::X);
   layout.posY =
       originBox.topLeft.y + ResolvePositionAxis(layer.position.y, originBox.height(), layout.tileH,
-                                                originBox, fontMetrics, Lengthd::Extent::Y);
+                                                fontMetrics, Lengthd::Extent::Y);
   return layout;
 }
 
@@ -6652,10 +6666,40 @@ double SampleMaskLayerAtLocalPoint(const components::ResolvedMaskLayer& layer,
   return MaskCoverageFromRgba(rgba, layer.mode);
 }
 
-void RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
+std::uint64_t CssMaskLayerStopCount(const components::ResolvedMaskLayer& layer) {
+  if (const auto* lin = std::get_if<CssLinearGradient>(&layer.cssImage)) {
+    return std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(lin->stops.size()));
+  }
+  if (const auto* rad = std::get_if<CssRadialGradient>(&layer.cssImage)) {
+    return std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(rad->stops.size()));
+  }
+  return 1u;
+}
+
+std::uint64_t EstimateCssMaskRasterWorkUnits(std::span<const components::ResolvedMaskLayer> layers,
+                                             std::uint64_t pixelCount) {
+  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t total = 0;
+  for (const auto& layer : layers) {
+    const std::uint64_t stops = CssMaskLayerStopCount(layer);
+    const std::uint64_t layerWork = (pixelCount > kMax / stops) ? kMax : (pixelCount * stops);
+    if (layerWork > kMax - total) {
+      return kMax;
+    }
+    total += layerWork;
+  }
+  return total;
+}
+
+bool IsCancelRequested(const std::function<bool()>* shouldCancel) {
+  return shouldCancel != nullptr && *shouldCancel && (*shouldCancel)();
+}
+
+bool RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
                                  const MaskLayerTileLayout& layout, const Box2d& outLocalRect,
                                  int pixelW, int pixelH, const FontMetrics& fontMetrics,
                                  css::RGBA currentColor, bool isBottom,
+                                 const std::function<bool()>* shouldCancel,
                                  std::vector<double>& accum) {
   const PreparedCssGradient prepared =
       (!layer.isNone && layer.isCssImage() && HasFinitePositiveTile(layout))
@@ -6665,6 +6709,9 @@ void RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
   const double stepX = outLocalRect.width() / static_cast<double>(pixelW);
   const double stepY = outLocalRect.height() / static_cast<double>(pixelH);
   for (int py = 0; py < pixelH; ++py) {
+    if (IsCancelRequested(shouldCancel)) {
+      return false;
+    }
     const double localY = outLocalRect.topLeft.y + (static_cast<double>(py) + 0.5) * stepY;
     for (int px = 0; px < pixelW; ++px) {
       const double localX = outLocalRect.topLeft.x + (static_cast<double>(px) + 0.5) * stepX;
@@ -6674,6 +6721,7 @@ void RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
       accum[off] = isBottom ? srcAlpha : CompositeMaskAlpha(srcAlpha, accum[off], layer.composite);
     }
   }
+  return true;
 }
 
 MaskCompositeMode ToMaskCompositeMode(MaskComposite op) {
@@ -6710,11 +6758,22 @@ css::RGBA MaskElementCurrentColor(Registry& registry,
                                         : css::RGBA::RGB(0, 0, 0);
 }
 
+struct CssMaskRasterContext {
+  RendererDriver::CssMaskRasterWorkBudget* workBudget = nullptr;
+  RendererDriver::SecurityStats* securityStats = nullptr;
+  const std::function<bool()>* shouldCancel = nullptr;
+};
+
 ImageResource RasterizeCssMaskLayers(Registry& registry,
                                      const components::RenderingInstanceComponent& instance,
                                      std::span<const components::ResolvedMaskLayer> layers,
                                      const Box2d& fillBox, const Box2d& strokeBox,
-                                     const Transform2d& surfaceFromEntity, Box2d& outLocalRect) {
+                                     const Transform2d& surfaceFromEntity,
+                                     const CssMaskRasterContext& context, Box2d& outLocalRect) {
+  if (IsCancelRequested(context.shouldCancel)) {
+    outLocalRect = Box2d();
+    return {};
+  }
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
   const FontMetrics fontMetrics = components::LayoutSystem::resolveFontMetrics(
       registry, instance.styleHandle(registry).entity(), viewBox);
@@ -6738,13 +6797,27 @@ ImageResource RasterizeCssMaskLayers(Registry& registry,
     return {};
   }
 
-  std::vector<double> accum(static_cast<std::size_t>(pixelW) * static_cast<std::size_t>(pixelH),
-                            0.0);
+  const std::uint64_t pixelCount =
+      static_cast<std::uint64_t>(pixelW) * static_cast<std::uint64_t>(pixelH);
+  const std::uint64_t workUnits = EstimateCssMaskRasterWorkUnits(layers, pixelCount);
+  if (context.workBudget != nullptr && !context.workBudget->reserve(workUnits)) {
+    if (context.securityStats != nullptr) {
+      context.securityStats->cssMaskRasterRejected = true;
+    }
+    outLocalRect = Box2d();
+    return {};
+  }
+
+  std::vector<double> accum(static_cast<std::size_t>(pixelCount), 0.0);
   for (std::size_t idx = layers.size(); idx-- > 0;) {
     const auto layout = ResolveMaskLayerTileLayout(registry, instance, layers[idx], fillBox,
                                                    strokeBox, fontMetrics);
-    RasterizeSingleCssMaskLayer(layers[idx], layout, outLocalRect, pixelW, pixelH, fontMetrics,
-                                currentColor, idx + 1 == layers.size(), accum);
+    if (!RasterizeSingleCssMaskLayer(layers[idx], layout, outLocalRect, pixelW, pixelH, fontMetrics,
+                                     currentColor, idx + 1 == layers.size(), context.shouldCancel,
+                                     accum)) {
+      outLocalRect = Box2d();
+      return {};
+    }
   }
   return BuildAlphaMaskImageResource(pixelW, pixelH, accum);
 }
@@ -6809,8 +6882,10 @@ int RendererDriver::renderCssImageMask(Registry& registry,
                                        const Box2d& fillBox, const Box2d& strokeBox,
                                        const Transform2d& surfaceFromEntity) {
   Box2d localRect;
+  const CssMaskRasterContext rasterContext{cssMaskRasterWorkBudget_, securityStats_,
+                                           activeCancelPoll_};
   const ImageResource image = RasterizeCssMaskLayers(registry, instance, layers, fillBox, strokeBox,
-                                                     surfaceFromEntity, localRect);
+                                                     surfaceFromEntity, rasterContext, localRect);
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
   if (!localRect.isEmpty() && image.width > 0 && image.height > 0) {
     renderer_.setTransform(surfaceFromEntity);
@@ -6844,11 +6919,13 @@ void RendererDriver::replayMaskSubtree(RenderingInstanceView& view, Registry& re
 void DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry,
                                  const components::RenderingInstanceComponent& instance,
                                  const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
-                                 const Box2d& strokeBox, const Transform2d& surfaceFromEntity) {
+                                 const Box2d& strokeBox, const Transform2d& surfaceFromEntity,
+                                 const CssMaskRasterContext& rasterContext) {
   Box2d localRect;
   const std::span<const components::ResolvedMaskLayer> singleSpan(&layer, 1);
-  const ImageResource image = RasterizeCssMaskLayers(registry, instance, singleSpan, fillBox,
-                                                     strokeBox, surfaceFromEntity, localRect);
+  const ImageResource image =
+      RasterizeCssMaskLayers(registry, instance, singleSpan, fillBox, strokeBox, surfaceFromEntity,
+                             rasterContext, localRect);
   if (!localRect.isEmpty() && image.width > 0 && image.height > 0) {
     renderer.setTransform(surfaceFromEntity);
     ImageParams params;
@@ -6867,8 +6944,10 @@ void RendererDriver::renderMaskLayerIntoActiveTarget(
     return;
   }
   if (layer.isCssImage()) {
+    const CssMaskRasterContext rasterContext{cssMaskRasterWorkBudget_, securityStats_,
+                                             activeCancelPoll_};
     DrawSingleCssMaskLayerImage(renderer_, registry, instance, layer, fillBox, strokeBox,
-                                surfaceFromEntity);
+                                surfaceFromEntity, rasterContext);
     return;
   }
   if (!layer.isMaskElement()) {
@@ -8469,6 +8548,8 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
   subDriver.preparedFilterImageCacheWrites_ = preparedFilterImageCacheWrites_;
   subDriver.preparedFilterImageDependencyObservations_ = preparedFilterImageDependencyObservations_;
   subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
+  subDriver.cssMaskRasterWorkBudget_ = cssMaskRasterWorkBudget_;
+  subDriver.activeCancelPoll_ = activeCancelPoll_;
   subDriver.securityStats_ = securityStats_;
   (void)fontCollectionCache();
   subDriver.fontCollectionCache_ = fontCollectionCache_;
@@ -8774,6 +8855,8 @@ void RendererDriver::renderFeImageFragmentNode(
   subDriver.preparedFilterImageCacheWrites_ = preparedFilterImageCacheWrites_;
   subDriver.preparedFilterImageDependencyObservations_ = preparedFilterImageDependencyObservations_;
   subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
+  subDriver.cssMaskRasterWorkBudget_ = cssMaskRasterWorkBudget_;
+  subDriver.activeCancelPoll_ = activeCancelPoll_;
   subDriver.securityStats_ = securityStats_;
   (void)fontCollectionCache();
   subDriver.fontCollectionCache_ = fontCollectionCache_;

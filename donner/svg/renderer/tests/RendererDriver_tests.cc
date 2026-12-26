@@ -3478,5 +3478,46 @@ TEST_F(RendererDriverTest, DrawInterruptiblyAbortsMidPrepareBeforeDrawing) {
   }
 }
 
+TEST_F(RendererDriverTest, CssMaskRasterWorkBudgetRejectsExcessiveGradientWorkAndFailsClosed) {
+  std::string stops;
+  for (int i = 0; i < 256; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string body;
+  for (int i = 0; i < 64; ++i) {
+    body +=
+        R"svg(<rect width="1024" height="1024" fill="green" style="mask-image: linear-gradient()svg";
+    body += stops;
+    body += R"svg()"/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(1024, 1024));
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+
+  boundedDriver.draw(document);
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+}
+
+TEST_F(RendererDriverTest, CssMaskRasterPollsCancellationCallback) {
+  SVGDocument document = makeDocument(
+      R"svg(<rect width="512" height="512" fill="green"
+                  style="mask-image: linear-gradient(to right, white, transparent)"/>)svg",
+      Vector2i(512, 512));
+
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+
+  int polls = 0;
+  const bool completed =
+      driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(512, 512)}, Transform2d(),
+                               [&polls]() { return ++polls >= 50; });
+  EXPECT_FALSE(completed);
+  EXPECT_GE(polls, 50);
+}
+
 }  // namespace
 }  // namespace donner::svg

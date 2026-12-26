@@ -64,11 +64,22 @@ enum class MaskGeometryBox : std::uint8_t {
   NoClip,      //!< `no-clip` (valid only for `mask-clip`).
 };
 
-/// `mask-position` for one layer; defaults to `center` (`50% 50%`).
+/// `mask-position` for one layer; defaults to `0% 0%` (top-left) per CSS Masking 1.
 struct MaskPosition {
-  RadialClipPath::Position x;  //!< Horizontal position (default 50% from left).
-  RadialClipPath::Position y;  //!< Vertical position (default 50% from top).
+  /// Horizontal position (default 0% from left).
+  RadialClipPath::Position x{Lengthd(0.0, Lengthd::Unit::Percent), false};
+  /// Vertical position (default 0% from top).
+  RadialClipPath::Position y{Lengthd(0.0, Lengthd::Unit::Percent), false};
   bool operator==(const MaskPosition&) const = default;
+
+  /// Construct a centered position (`50% 50%`), used as the default for radial-gradient centers
+  /// and omitted axes in single-value `<position>` syntax.
+  static MaskPosition Center() {
+    return MaskPosition{
+        RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+        RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+    };
+  }
 };
 
 /// `mask-size` for one layer; defaults to `auto auto`.
@@ -127,13 +138,13 @@ struct CssRadialGradient {
     Explicit,        //!< Explicit length/percentage radii.
   };
 
-  bool repeating = false;                  //!< True for `repeating-radial-gradient()`.
-  Shape shape = Shape::Ellipse;            //!< Ending shape.
-  Extent extent = Extent::FarthestCorner;  //!< Extent mode.
-  std::optional<Lengthd> radiusX;          //!< Horizontal radius when `Explicit`.
-  std::optional<Lengthd> radiusY;          //!< Vertical radius when `Explicit` ellipse.
-  MaskPosition center;                     //!< Center position (default 50% 50%).
-  std::vector<CssGradientStop> stops;      //!< Color stops (at least 2).
+  bool repeating = false;                        //!< True for `repeating-radial-gradient()`.
+  Shape shape = Shape::Ellipse;                  //!< Ending shape.
+  Extent extent = Extent::FarthestCorner;        //!< Extent mode.
+  std::optional<Lengthd> radiusX;                //!< Horizontal radius when `Explicit`.
+  std::optional<Lengthd> radiusY;                //!< Vertical radius when `Explicit` ellipse.
+  MaskPosition center = MaskPosition::Center();  //!< Center position (default 50% 50%).
+  std::vector<CssGradientStop> stops;            //!< Color stops (at least 2).
   bool operator==(const CssRadialGradient&) const = default;
 };
 

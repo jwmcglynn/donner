@@ -14073,6 +14073,83 @@ TEST_F(RendererRegressionTests, CssMaskCurrentColorInLinearAndRadialGradients) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskDefaultPositionAndCalcPercentageBases) {
+  // Default `mask-position` is `0% 0%` (top-left), not centered (`50% 50%`).
+  const RendererBitmap defaultPos = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white); mask-size: 32px 32px;
+                   mask-repeat: no-repeat"/>
+    </svg>
+  )svg");
+  const RendererBitmap explicitTopLeft = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white); mask-size: 32px 32px;
+                   mask-repeat: no-repeat; mask-position: 0% 0%"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(explicitTopLeft, "css_mask_default_pos_visible");
+  editor::tests::CompareBitmapToBitmap(defaultPos, explicitTopLeft, "css_mask_default_pos_0_0",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // `calc()` in `mask-position` resolves percentages against `containerSize - tileSize` (32px),
+  // so `calc(50% + 0px)` equals `16px` rather than `32px`.
+  const RendererBitmap calcPos = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white); mask-size: 32px 32px;
+                   mask-repeat: no-repeat; mask-position: calc(50% + 0px) calc(50% + 0px)"/>
+    </svg>
+  )svg");
+  const RendererBitmap explicit16 = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white); mask-size: 32px 32px;
+                   mask-repeat: no-repeat; mask-position: 16px 16px"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(calcPos, explicit16,
+                                       "css_mask_calc_position_available_space",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Linear gradient stop `calc()` resolves percentages against `gradientLengthPx` (64px on a
+  // 64x16 non-square tile with `to right`), not the normalized tile diagonal.
+  const RendererBitmap linearCalcStop = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="16" fill="green"
+            style="mask-image: linear-gradient(to right, white calc(50% + 0px), transparent calc(50% + 0px))"/>
+    </svg>
+  )svg");
+  const RendererBitmap linearPercentStop = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="16" fill="green"
+            style="mask-image: linear-gradient(to right, white 50%, transparent 50%)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(linearCalcStop, linearPercentStop,
+                                       "css_mask_linear_calc_stop_basis",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Radial gradient stop `calc()` resolves percentages against the radial gradient length
+  // (`radii.x`), not the normalized tile diagonal.
+  const RendererBitmap radialCalcStop = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: radial-gradient(circle 32px, white calc(50% + 0px), transparent calc(50% + 0px))"/>
+    </svg>
+  )svg");
+  const RendererBitmap radialPercentStop = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: radial-gradient(circle 32px, white 50%, transparent 50%)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(radialCalcStop, radialPercentStop,
+                                       "css_mask_radial_calc_stop_basis",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathCloses) {
   for (const std::string_view shape :
        {R"(<circle cx="32" cy="32" r="1")", R"(<ellipse cx="32" cy="32" rx="1" ry="0.5")"}) {

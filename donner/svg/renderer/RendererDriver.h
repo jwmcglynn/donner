@@ -73,11 +73,36 @@ public:
       .points = 8 * 1024 * 1024,
       .bytes = 64ULL * 1024 * 1024,
       .decodeWork = 64 * 1024 * 1024};
+  /// Per-frame aggregate work budget for CPU rasterization of CSS mask image layers
+  /// (charged as `pixels * stopCount` across all masked elements and sub-documents in a frame).
+  static constexpr std::uint64_t kMaxCssMaskRasterWorkUnitsPerFrame = 16ULL * 1024 * 1024;
+
+  /// Per-frame aggregate budget for CPU CSS mask rasterization work.
+  struct CssMaskRasterWorkBudget {
+    std::uint64_t remainingUnits = kMaxCssMaskRasterWorkUnitsPerFrame;
+    bool exhausted = false;
+
+    void reset() {
+      remainingUnits = kMaxCssMaskRasterWorkUnitsPerFrame;
+      exhausted = false;
+    }
+
+    bool reserve(std::uint64_t units) {
+      if (exhausted || units > remainingUnits) {
+        exhausted = true;
+        remainingUnits = 0;
+        return false;
+      }
+      remainingUnits -= units;
+      return true;
+    }
+  };
 
   /// Optional diagnostics for structured fuzzers and embedders auditing rejected preparation.
   struct SecurityStats {
     std::size_t clipGeometryPathsPreflighted = 0;
     bool clipGeometryCopyRejected = false;
+    bool cssMaskRasterRejected = false;
     /// Instances scanned or skipped while measuring scale-invariant range bounds, with repeats.
     std::size_t boundsInstancesReached = 0;
     /// Clip records expanded while measuring scale-invariant range bounds.
@@ -994,6 +1019,9 @@ private:
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
+  CssMaskRasterWorkBudget ownedCssMaskRasterWorkBudget_;
+  CssMaskRasterWorkBudget* cssMaskRasterWorkBudget_ = &ownedCssMaskRasterWorkBudget_;
+  const std::function<bool()>* activeCancelPoll_ = nullptr;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
 
