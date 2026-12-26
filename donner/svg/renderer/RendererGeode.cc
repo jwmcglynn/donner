@@ -661,8 +661,9 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   //                    = Scale(size) · Translate(topLeft) · gradientTransform
   // (post-multiply because the gradientTransform is applied first in the
   // gradient's own local frame.)
+  const Box2d& userSpaceViewBox = computedGradient.userSpaceViewBox.value_or(viewBox);
   const std::optional<Transform2d> maybePathFromGradient = resolveGradientPathTransform(
-      handle, objectBoundingBox, referenceBounds, viewBox, contextRemap);
+      handle, objectBoundingBox, referenceBounds, userSpaceViewBox, contextRemap);
   if (!maybePathFromGradient.has_value()) {
     return std::nullopt;
   }
@@ -677,7 +678,7 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
     return std::nullopt;
   }
-  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   frame.numbersArePercent = objectBoundingBox;
   return frame;
 }

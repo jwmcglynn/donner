@@ -6998,12 +6998,44 @@ TEST_F(RendererRegressionTests, FractionalStrokeUnionPreservesClipMaskCoverage) 
   }
 }
 
-TEST_F(RendererRegressionTests, MarkerPercentResolvesAgainstReferencingViewport) {
-  const char* svg = "donner/svg/renderer/testdata/marker_percent_nested_viewport.svg";
-  const char* golden = "donner/svg/renderer/testdata/golden/marker_percent_nested_viewport.png";
+TEST_F(RendererRegressionTests, MarkerPercentResolvesAgainstDefinitionViewport) {
+  const auto render100 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(100, 100);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
 
-  SVGDocument document = loadSVG(svg, ResvgResourceRoot());
-  renderAndCompare(document, svg, golden, GoldenParams());
+  // Marker `m` is defined in the root 100x100 viewport, so markerWidth="20%" resolves to 20 user
+  // units even when referenced by a path inside a nested 10x10 viewBox.
+  const RendererBitmap actual = render100(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+      <defs>
+        <marker id="m" markerWidth="20%" markerHeight="20%" refX="0" refY="0"
+                markerUnits="userSpaceOnUse" orient="0">
+          <rect width="100%" height="100%" fill="red"/>
+        </marker>
+      </defs>
+      <svg x="0" y="0" width="100" height="100" viewBox="0 0 10 10">
+        <path d="M 5 5 L 9 5" stroke="black" stroke-width="0.5" marker-start="url(#m)"/>
+      </svg>
+    </svg>
+  )svg");
+  const RendererBitmap expected = render100(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+      <defs>
+        <marker id="m" markerWidth="20" markerHeight="20" refX="0" refY="0"
+                markerUnits="userSpaceOnUse" orient="0">
+          <rect width="100%" height="100%" fill="red"/>
+        </marker>
+      </defs>
+      <svg x="0" y="0" width="100" height="100" viewBox="0 0 10 10">
+        <path d="M 5 5 L 9 5" stroke="black" stroke-width="0.5" marker-start="url(#m)"/>
+      </svg>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "marker_percent_definition_viewport_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "marker_percent_definition_viewport",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 /// Renders a stroked, unfilled underlined text with \p attributes, holding \p content, in a
@@ -14838,6 +14870,541 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+// Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
+// around their definition, ignoring any enclosing <symbol> definition.
+TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
+  const auto render128 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(128, 128);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    std::string_view actual;
+    std::string_view expected;
+  };
+
+  const Case kCases[] = {
+      {"linear_gradient_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </linearGradient>
+         </svg>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="4" y2="0" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </linearGradient>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg"},
+      {"linear_gradient_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </linearGradient>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="url(#g)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="16" y2="0" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </linearGradient>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="url(#g)"/>
+         </svg>
+       </svg>)svg"},
+      {"radial_gradient_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="12.5%" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </radialGradient>
+         </svg>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="4" spreadMethod="repeat">
+           <stop offset=".5" stop-color="blue"/>
+           <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+         </radialGradient>
+         <rect width="128" height="128" fill="url(#g)"/>
+       </svg>)svg"},
+      {"linear_gradient_symbol_to_same_symbol",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </linearGradient>
+           <rect width="32" height="32" fill="url(#g)"/>
+         </symbol>
+         <use href="#s" width="128" height="128"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="16" y2="0" spreadMethod="repeat">
+             <stop offset=".5" stop-color="blue"/>
+             <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+           </linearGradient>
+           <rect width="32" height="32" fill="url(#g)"/>
+         </symbol>
+         <use href="#s" width="128" height="128"/>
+       </svg>)svg"},
+      {"pattern_symbol_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <pattern id="p" patternUnits="userSpaceOnUse" width="12.5%" height="12.5%">
+             <rect width="4" height="4" fill="blue"/>
+           </pattern>
+         </symbol>
+         <rect width="128" height="128" fill="url(#p)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+           <rect width="4" height="4" fill="blue"/>
+         </pattern>
+         <rect width="128" height="128" fill="url(#p)"/>
+       </svg>)svg"},
+      {"pattern_symbol_to_same_symbol_scaled_doc_viewbox",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+         <symbol id="s" viewBox="0 0 32 32">
+           <pattern id="p" patternUnits="userSpaceOnUse" width="12.5%" height="12.5%">
+             <rect width="2" height="2" fill="blue"/>
+           </pattern>
+           <rect width="32" height="32" fill="url(#p)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+         <symbol id="s" viewBox="0 0 32 32">
+           <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+             <rect width="2" height="2" fill="blue"/>
+           </pattern>
+           <rect width="32" height="32" fill="url(#p)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg"},
+      {"marker_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <marker id="m" markerUnits="userSpaceOnUse" markerWidth="12.5%" markerHeight="12.5%">
+             <rect width="999" height="999" fill="blue"/>
+           </marker>
+         </svg>
+         <path d="M 16 16 L 64 16" marker-start="url(#m)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <marker id="m" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="4">
+           <rect width="999" height="999" fill="blue"/>
+         </marker>
+         <path d="M 16 16 L 64 16" marker-start="url(#m)"/>
+       </svg>)svg"},
+      {"marker_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <marker id="m" markerUnits="userSpaceOnUse" markerWidth="12.5%" markerHeight="12.5%">
+           <rect width="999" height="999" fill="blue"/>
+         </marker>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
+           <rect width="999" height="999" fill="blue"/>
+         </marker>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </svg>
+       </svg>)svg"},
+      {"marker_symbol_to_same_symbol",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <marker id="m" markerUnits="userSpaceOnUse" markerWidth="12.5%" markerHeight="12.5%">
+             <rect width="999" height="999" fill="blue"/>
+           </marker>
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
+             <rect width="999" height="999" fill="blue"/>
+           </marker>
+           <path d="M 4 4 L 24 4" marker-start="url(#m)"/>
+         </symbol>
+         <use href="#s" width="64" height="64"/>
+       </svg>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap expected = render128(testCase.expected);
+    ExpectVisibleBitmap(expected, std::string("def_viewport_expected_") + testCase.name);
+    editor::tests::CompareBitmapToBitmap(render128(testCase.actual), expected,
+                                         std::string("def_viewport_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// Percentages in x, y, width and height of a userSpaceOnUse <mask> resolve against the viewport
+// around the mask's definition, ignoring any enclosing <symbol> definition.
+TEST_F(RendererRegressionTests, MaskRegionPercentagesUseDefinitionViewport) {
+  const auto render128 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(128, 128);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    std::string_view actual;
+    std::string_view expected;
+  };
+
+  const Case kCases[] = {
+      {"size_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="50%" height="50%">
+             <rect width="999" height="999" fill="white"/>
+           </mask>
+         </svg>
+         <rect width="128" height="128" fill="blue" mask="url(#m)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect width="16" height="16" fill="blue"/>
+       </svg>)svg"},
+      {"size_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="50%" height="50%">
+           <rect width="999" height="999" fill="white"/>
+         </mask>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="blue" mask="url(#m)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect width="128" height="128" fill="blue"/>
+       </svg>)svg"},
+      {"position_nested_to_doc",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <mask id="m" maskUnits="userSpaceOnUse" x="25%" y="25%" width="100" height="100">
+             <rect width="999" height="999" fill="white"/>
+           </mask>
+         </svg>
+         <rect width="128" height="128" fill="blue" mask="url(#m)"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect x="8" y="8" width="100" height="100" fill="blue"/>
+       </svg>)svg"},
+      {"position_doc_to_nested",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <mask id="m" maskUnits="userSpaceOnUse" x="12.5%" y="12.5%" width="100" height="100">
+           <rect width="999" height="999" fill="white"/>
+         </mask>
+         <svg width="128" height="128" viewBox="0 0 32 32">
+           <rect width="32" height="32" fill="blue" mask="url(#m)"/>
+         </svg>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect x="64" y="64" width="64" height="64" fill="blue"/>
+       </svg>)svg"},
+      {"size_symbol_to_same_symbol",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <symbol id="s" viewBox="0 0 32 32">
+           <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="12.5%" height="12.5%">
+             <rect width="999" height="999" fill="white"/>
+           </mask>
+           <rect width="32" height="32" fill="blue" mask="url(#m)"/>
+         </symbol>
+         <use href="#s" width="128" height="128"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+         <rect width="64" height="64" fill="blue"/>
+       </svg>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap expected = render128(testCase.expected);
+    ExpectVisibleBitmap(expected, std::string("mask_region_expected_") + testCase.name);
+    editor::tests::CompareBitmapToBitmap(render128(testCase.actual), expected,
+                                         std::string("mask_region_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Serves an in-memory map of external SVG documents by URL.
+class MapSvgResourceLoader final : public ResourceLoaderInterface {
+public:
+  explicit MapSvgResourceLoader(std::vector<std::pair<std::string, std::string>> files)
+      : files_(std::move(files)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    for (const auto& [name, content] : files_) {
+      if (url == name) {
+        return std::vector<uint8_t>(content.begin(), content.end());
+      }
+    }
+    return ResourceLoaderError::NotFound;
+  }
+
+private:
+  std::vector<std::pair<std::string, std::string>> files_;
+};
+
+// Percentages on elements inside a <g> referenced by an external <use> resolve against the
+// viewport around the <use>, including when one external file is used in two different viewports.
+TEST_F(RendererRegressionTests, ExternalUseGroupPercentagesResolveAgainstHostViewport) {
+  constexpr std::string_view kExternal = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <g id="a"><rect width="50%" height="25%" fill="blue"/></g>
+      <g id="b"><rect width="16" height="8" fill="blue" style="transform: translate(25%, 50%)"/></g>
+      <g id="c">
+        <g transform="scale(.5)" transform-origin="50% 50%"><rect width="16" height="8" fill="blue"/></g>
+      </g>
+    </svg>
+  )svg";
+
+  const auto renderExternal = [&](std::string_view hostSource) {
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::DynamicInteractive;
+    settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+        std::vector<std::pair<std::string, std::string>>{{"external.svg", std::string(kExternal)}});
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(hostSource, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    if (parsed.hasError()) {
+      return RendererBitmap{};
+    }
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    const char* fragment;
+    std::string_view expected;
+  };
+  constexpr Case kCases[] = {
+      {"rect_size", "a",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="0" y="0" width="32" height="16" fill="blue"/>
+       </svg>)svg"},
+      {"css_translate", "b",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="32" width="16" height="8" fill="blue"/>
+       </svg>)svg"},
+      {"transform_origin", "c",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="16" width="8" height="4" fill="blue"/>
+       </svg>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string host =
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><use href="external.svg#)svg") +
+        testCase.fragment + R"svg("/></svg>)svg";
+    const RendererBitmap expected = RenderFullSvgDocument64(testCase.expected);
+    ExpectVisibleBitmap(expected, std::string("ext_use_group_expected_") + testCase.name);
+    editor::tests::CompareBitmapToBitmap(renderExternal(host), expected,
+                                         std::string("ext_use_group_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // One external file used in two viewports of different sizes in the same host document.
+  const std::string dualHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="external.svg#a"/>
+      <svg y="32" width="32" height="32">
+        <use href="external.svg#a"/>
+      </svg>
+    </svg>
+  )svg";
+  const RendererBitmap dualExpected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="0" y="0" width="32" height="16" fill="blue"/>
+      <rect x="0" y="32" width="16" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(renderExternal(dualHost), dualExpected,
+                                       "ext_use_group_two_viewports",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Percentages in the transform of an element in a third file reached through two external <use>
+// links resolve against the viewport around the first <use>.
+TEST_F(RendererRegressionTests, ChainedExternalUseTransformPercentagesResolveAgainstHostViewport) {
+  struct TargetCase {
+    const char* name;
+    std::string_view targetMarkup;
+    std::string_view expected;
+  };
+  constexpr TargetCase kTargets[] = {
+      {"group_transform_origin",
+       R"svg(<g id="y" transform="scale(.5)" transform-origin="50% 50%">
+         <rect width="16" height="8" fill="blue"/>
+       </g>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="16" width="8" height="4" fill="blue"/>
+       </svg>)svg"},
+      {"group_translate",
+       R"svg(<g id="y" style="transform: translate(25%, 50%)">
+         <rect width="16" height="8" fill="blue"/>
+       </g>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="32" width="16" height="8" fill="blue"/>
+       </svg>)svg"},
+      {"svg_transform_origin",
+       R"svg(<svg id="y" width="16" height="16" transform="scale(.5)" transform-origin="50% 50%">
+         <rect width="16" height="8" fill="blue"/>
+       </svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+         <rect x="16" y="16" width="8" height="4" fill="blue"/>
+       </svg>)svg"},
+  };
+  struct MiddleCase {
+    const char* name;
+    std::string_view middleMarkup;
+  };
+  constexpr MiddleCase kMiddles[] = {
+      {"direct_use", R"svg(<use id="x" href="b.svg#y"/>)svg"},
+      {"group_wrapped_use", R"svg(<g id="x"><use href="b.svg#y"/></g>)svg"},
+  };
+
+  constexpr std::string_view kHost =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><use href="a.svg#x"/></svg>)svg";
+
+  for (const TargetCase& target : kTargets) {
+    const std::string bSvg =
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg") +
+        std::string(target.targetMarkup) + "</svg>";
+    const RendererBitmap expected = RenderFullSvgDocument64(target.expected);
+    ExpectVisibleBitmap(expected, std::string("chained_ext_use_expected_") + target.name);
+
+    for (const MiddleCase& middle : kMiddles) {
+      const std::string label = std::string(target.name) + "_" + middle.name;
+      SCOPED_TRACE(label);
+      const std::string aSvg =
+          std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg") +
+          std::string(middle.middleMarkup) + "</svg>";
+
+      const std::vector<std::pair<std::string, std::string>> files = {{"a.svg", aSvg},
+                                                                      {"b.svg", bSvg}};
+      auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+      auto makeParseCallback =
+          [](auto& self, const std::vector<std::pair<std::string, std::string>>& allFiles,
+             const std::shared_ptr<components::DocumentResourceFamilyBudget>& budget)
+          -> std::function<std::optional<SVGDocumentHandle>(const std::vector<uint8_t>&,
+                                                            ParseWarningSink&)> {
+        return [self, allFiles, budget](
+                   const std::vector<uint8_t>& bytes,
+                   ParseWarningSink& subWarnings) -> std::optional<SVGDocumentHandle> {
+          SVGDocument::Settings subSettings;
+          subSettings.processingMode = ProcessingMode::DynamicInteractive;
+          subSettings.resourceFamilyBudget = budget;
+          subSettings.resourceLoader = std::make_unique<MapSvgResourceLoader>(allFiles);
+          subSettings.svgParseCallback = self(self, allFiles, budget);
+          auto subParsed = parser::SVGParser::ParseSVG(
+              std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+              subWarnings, parser::SVGParser::Options(), std::move(subSettings));
+          if (subParsed.hasError()) {
+            return std::nullopt;
+          }
+          return subParsed.result().handle();
+        };
+      };
+
+      SVGDocument::Settings settings;
+      settings.processingMode = ProcessingMode::DynamicInteractive;
+      settings.resourceFamilyBudget = family;
+      settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(files);
+      settings.svgParseCallback = makeParseCallback(makeParseCallback, files, family);
+      ParseWarningSink warnings;
+      auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                                std::move(settings));
+      ASSERT_THAT(parsed, NoParseError());
+      SVGDocument document = std::move(parsed.result());
+      document.setCanvasSize(64, 64);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+          "chained_ext_use_" + label, editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Percentages in a visible <feImage> target resolve against the viewport of the filtered element
+// rather than the target's own enclosing viewport.
+TEST_F(RendererRegressionTests, VisibleFeImageTargetPercentagesUseFilteredElementViewport) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+
+  const auto render128 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(128, 128);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  const RendererBitmap expected = render128(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+      <rect width="32" height="16" fill="white"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "visible_feimage_expected");
+
+  struct Case {
+    const char* name;
+    std::string_view content;
+  };
+  constexpr Case kCases[] = {
+      {"rect", R"svg(<rect width="50%" height="25%" fill="white"/>)svg"},
+      {"svg",
+       R"svg(<svg width="50%" height="25%"><rect width="100%" height="100%" fill="white"/></svg>)svg"},
+      {"use", R"svg(<use width="50%" height="25%" href="#s"/>)svg"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    std::string svg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
+        <defs>
+          <symbol id="s"><rect width="100%" height="100%" fill="white"/></symbol>
+        </defs>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <feImage href="#c"/>
+        </filter>
+        <svg width="32" height="32" overflow="visible">
+          <g id="c">)svg";
+    svg += testCase.content;
+    svg += R"svg(</g>
+        </svg>
+        <rect width="64" height="64" filter="url(#f)"/>
+      </svg>
+    )svg";
+    editor::tests::CompareBitmapToBitmap(render128(svg), expected,
+                                         std::string("visible_feimage_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathCloses) {
   for (const std::string_view shape :
        {R"(<circle cx="32" cy="32" r="1")", R"(<ellipse cx="32" cy="32" rx="1" ry="0.5")"}) {
@@ -15185,6 +15752,86 @@ TEST_F(RendererRegressionTests, TransformBoxRendersTextElement) {
   const RendererBitmap actualBitmap = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
   ExpectVisibleBitmap(actualBitmap, "transform_box_text_visible");
   editor::tests::CompareBitmapToBitmap(actualBitmap, expectedBitmap, "transform_box_text_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// A child with `transform-box: view-box` inside an externally `<use>`d `<symbol viewBox="...">`
+// resolves its transform percentages against the symbol's `viewBox`, not the host viewport.
+TEST_F(RendererRegressionTests, TransformBoxViewBoxInsideExternalSymbolUsesSymbolViewBox) {
+  constexpr std::string_view kExternal = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <symbol id="s" viewBox="0 0 32 32">
+        <rect width="16" height="8" fill="blue"
+              style="transform-box: view-box; transform-origin: 50% 50%; transform: scale(0.5)"/>
+      </symbol>
+    </svg>
+  )svg";
+  constexpr std::string_view kHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="external.svg#s" width="64" height="64"/>
+    </svg>
+  )svg";
+  // In the symbol's 32x32 viewBox, 50% 50% is (16, 16); scaling (0,0)..(16,8) by 0.5 around
+  // (16, 16) yields (8, 8)..(16, 12), which scales 2x to (16, 16)..(32, 24) on the 64x64 canvas.
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="16" y="16" width="16" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "transform_box_ext_symbol_expected");
+
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+      std::vector<std::pair<std::string, std::string>>{{"external.svg", std::string(kExternal)}});
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 64);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       expected, "transform_box_ext_symbol",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Dynamically updating the `viewBox` of a nested `<svg>` enclosing a `userSpaceOnUse` gradient
+// updates the gradient's resolved percentage coordinates on the next render.
+TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradient) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+      <svg id="inner" width="128" height="128" viewBox="0 0 32 32">
+        <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0"
+                        spreadMethod="repeat">
+          <stop offset=".5" stop-color="blue"/>
+          <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+        </linearGradient>
+      </svg>
+      <rect width="128" height="128" fill="url(#g)"/>
+    </svg>
+  )svg");
+  document.setCanvasSize(128, 128);
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+  auto inner = document.querySelector("#inner");
+  ASSERT_THAT(inner, testing::Optional(testing::_));
+  inner->setAttribute("viewBox", "0 0 64 64");
+
+  SVGDocument expectedDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+      <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="8" y2="0"
+                      spreadMethod="repeat">
+        <stop offset=".5" stop-color="blue"/>
+        <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+      </linearGradient>
+      <rect width="128" height="128" fill="url(#g)"/>
+    </svg>
+  )svg");
+  expectedDoc.setCanvasSize(128, 128);
+  const RendererBitmap expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+  ExpectVisibleBitmap(expected, "dynamic_nested_viewport_gradient_expected");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       expected, "dynamic_nested_viewport_gradient",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
