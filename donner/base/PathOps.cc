@@ -1849,7 +1849,7 @@ int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
 
   // Test in the space of the rectangle, where the transform does not magnify the tolerance.
   constexpr double kRelativeBoundaryTolerance = 1e-5;
-  const Path pathInDocument = TransformPath(path, documentFromPath);
+  const Path pathInDocument = path.transformed(documentFromPath);
   const double tolerance = kRelativeBoundaryTolerance * BoxMaxExtent(pathInDocument.bounds());
   int insideCount = 0;
   const std::array corners{

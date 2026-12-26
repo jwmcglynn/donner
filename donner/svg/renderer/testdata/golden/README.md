@@ -1132,6 +1132,32 @@ UPDATE_GOLDEN_IMAGES_DIR=$(bazel info workspace) bazel run \
   //donner/svg/renderer/tests:resvg_test_suite_default_text -- '--gtest_filter=FiltersFeColorMatrix*without_attributes*'
 ```
 
+### `filters/feConvolveMatrix` pass-through rows
+
+Disposition: reference disagreement. `donner-feConvolveMatrix-passthrough.png` is a Donner CPU
+rendering of the corpus file `empty-kernelMatrix.svg`, at the 500x500 size of the vendored
+references, rendered by the resvg suite harness when issue #3581 added pass-through handling. Seven
+rows share it because each draws the same blue-and-yellow pattern rectangle inside a black frame
+through an `feConvolveMatrix` primitive with an invalid `kernelMatrix` entry count or non-positive
+`order`: `empty-kernelMatrix`, `kernelMatrix-with-not-enough-values`,
+`kernelMatrix-with-too-many-values`, `no-kernelMatrix`, `order-with-a-negative-value-1`,
+`order-with-a-negative-value-2`, and `order=0`. Every backend compares with it at default settings.
+
+Filter Effects 1 section 9.9 defines mismatched `kernelMatrix` entry counts as passing the filter
+input through unchanged (non-positive `order` values fall back to default `3x3`, which also passes
+through when `kernelMatrix` does not have 9 values), whereas the vendored resvg references draw
+transparent black.
+
+PNG SHA-256: `dda237100d81eb3c454fd5a5f502d5bcce20e43a8ec2420c31635279e871e433`.
+
+To regenerate, delete the file and run from the repository root:
+
+```sh
+UPDATE_GOLDEN_IMAGES_DIR="$(bazel info workspace)" \
+  bazel run //donner/svg/renderer/tests:resvg_test_suite_default_text -- \
+  --gtest_filter='FiltersFeConvolveMatrix/*empty_kernelMatrix*'
+```
+
 ### `filters/filter-functions/drop-shadow-function*`
 
 Disposition: reference disagreement; whether to carry Donner renderings for these rows rests on
@@ -1727,11 +1753,21 @@ are resampled bitmap glyphs. `donner-tb-and-punctuation.png` measures 0.30 of 55
 and Geode differs from it on glyph edges by 128 pixels, 104 with the rule. Their rows keep their
 Geode comparison disabled.
 
-## Geode painting/stroke/control-points-clamping-1 golden
+## Donner filters/feConvolveMatrix/divisor=0 golden
 
-`geode/painting_stroke_control-points-clamping-1.png` is the Geode rendering of the unchanged corpus
-file `painting/stroke/control-points-clamping-1` at 500x500, written by the resvg suite harness on
-software Vulkan (Mesa lavapipe, aarch64). Only the `GeodeGolden` comparison uses it.
+`donner-feconvolvematrix-divisor-0.png` is a copy of the vendored resvg-test-suite reference
+`third_party/resvg-test-suite/tests/filters/feConvolveMatrix/unset-order.png`. `divisor=0.svg` is
+identical to `unset-order.svg` except for `divisor="0"`. SVG 1.1 treated `divisor="0"` as an error
+(producing an unfiltered transparent output in the vendored `divisor=0.png`), whereas Filter Effects
+1 section 9.9 specifies that a `divisor` of `0` uses the default divisor (the sum of the kernel
+entries, identical to omitting `divisor`). Both `TinyGolden` and `GeodeGolden` compare against this
+golden.
+
+## Donner painting/stroke/control-points-clamping-1 golden
+
+`donner-control-points-clamping-1.png` is the Donner rendering of the unchanged corpus file
+`painting/stroke/control-points-clamping-1` at 500x500, written by the resvg suite harness on
+software Vulkan (Mesa lavapipe, aarch64). Both `TinyGolden` and `GeodeGolden` compare against it.
 
 Each path is a curve that turns by 90 degrees within its last 0.1 units, and a line that continues in
 the end direction of the curve. The joins are bevels. SVG 2 [builds a stroke][svg2-stroke-shape] from
@@ -1745,14 +1781,12 @@ stroke, in three directions between the outward sides of the curve and of the li
 | Rendering | 10 degrees | 45 degrees | 80 degrees |
 | --- | --- | --- | --- |
 | Chromium 159, with bevel, miter or round joins | 10.0 | 9.9 | 10.0 |
-| Geode | 10.0 | 9.9 | 10.0 |
+| Geode and TinySkia | 10.0 | 9.9 | 10.0 |
 | Vendored image | 8.7 | 7.1 | 8.7 |
-| TinySkia | 8.7 | 7.1 | 8.7 |
 | Chromium 159, bevel join at a real corner | 8.7 | 7.1 | 8.7 |
 
-The vendored image draws the bend as if it were a corner between two lines. Geode differs from it by
-190 pixels. TinySkia draws the same bevel as the vendored image, because it strokes these curves as
-straight lines (#3589). Its comparison with the vendored image does not show that.
+The vendored image draws the bend as if it were a corner between two lines. Both Geode and TinySkia
+draw the round bend matching Chromium 159 and differ from the vendored bevel by ~190 pixels.
 
 [svg2-stroke-shape]: https://www.w3.org/TR/SVG2/painting.html#StrokeShape
 
@@ -2053,6 +2087,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-embedded-svg-with-text.png` | `0f0c328a6c2c99e3ff09b3e4e0c8173d0720737fcafee7c4dbfb8f316cff0bf8` | structure/image: embedded SVG with text |
 | `donner-emojis.png` | `dd0f1fe2b2c53a07e40c49b029e44d783dce9b2f2f54c87d33622711f7f4ffd6` | Donner renderings of the color emoji rows |
 | `donner-feColorMatrix-identity.png` | `da52a1059a66c0ae3155dd5b3b5d5d155e6f6d4b88fab102e538f4183bc04916` | `filters/feColorMatrix` identity rows |
+| `donner-feConvolveMatrix-passthrough.png` | `dda237100d81eb3c454fd5a5f502d5bcce20e43a8ec2420c31635279e871e433` | `filters/feConvolveMatrix` pass-through rows |
 | `donner-font-simple-case.png` | `f4a40c7b0fe7dbc476eda3ce0fff92a35a00a38249b14dafa22625ba1120473c` | Donner renderings of disputed rows |
 | `donner-font-size-adjust-simple-case.png` | `7493132a5ca79910e11d3ece3c025cab71a14360162feb6e1e550df1c2762abb` | Donner-rendered font-size-adjust reference |
 | `donner-font-size-ex-nested.png` | `219e2fcf57533854c3a0fcb0626903c0400272358ffec083ce4be79bf7a3bc55` | Noto Sans explicit-size control `font-size-ex-nested-explicit.svg`: 36px, then `3 * 36 * 536 / 1000 = 57.888px`, then `57.888 * 536 / 1000 = 31.027968px` |
@@ -2106,7 +2141,8 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `geode/donner-svg-font-mixed-text-rtl.png` | `6855ae26215ace4b47e9010701ae984aa5561bf59285fb6d2cdcd13b741a85ce` | SVG color glyph placement references |
 | `geode/filters_feGaussianBlur_complex-transform.png` | `871da8f754631be06f0c5dd6d81ac07b4ca10287845f67ecc29f3796a131a718` | Geode feGaussianBlur complex-transform golden |
 | `geode/painting_marker_with-an-image-child.png` | `d61a148c5d254fd839e2c543fb38650169f177d30b80a61c174957b1617afaab` | Geode painting/marker/with-an-image-child golden |
-| `geode/painting_stroke_control-points-clamping-1.png` | `fd47de8eecfc562321a4751523ea655a0667dd815e377ee60240d1ce4dc69d79` | Geode painting/stroke/control-points-clamping-1 golden |
+| `donner-control-points-clamping-1.png` | `fd47de8eecfc562321a4751523ea655a0667dd815e377ee60240d1ce4dc69d79` | Donner painting/stroke/control-points-clamping-1 golden |
+| `donner-feconvolvematrix-divisor-0.png` | `ad777c7d170f00d7b0b77d44cddbb78d88f93f033c16fa5549d7752182c685de` | Donner filters/feConvolveMatrix/divisor=0 golden |
 | `geode/painting_stroke_linear-gradient-on-text.png` | `abb34a4510ae98c4c7545d8149d0a819e3f5fcd01037c4e08d8ac8e0a7c7ea5c` | Gradient strokes on text |
 | `geode/painting_stroke_radial-gradient-on-text.png` | `d80fc8c1d88df9e57484ebf839243fef522fcdd5872079903e1ce07046bc1891` | Gradient strokes on text |
 | `geode/text_textPath_with-filter.png` | `42b144c626434a72eb5dc95936854ee1582a7cd041385cefe891f98c4a57671f` | Geode goldens for translucent text over unfiltered edges |

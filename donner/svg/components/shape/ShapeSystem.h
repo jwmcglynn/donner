@@ -61,6 +61,18 @@ public:
   /// @param instance Style/tree entity. @return Instance geometry or its light-tree fallback.
   static EntityHandle geometryHandle(EntityHandle instance);
 
+  /// Register the \ref TransformReferenceBoxProvider callback on \p registry if not already set,
+  /// enabling `LayoutSystem` to resolve `transform-box: fill-box` and `stroke-box`.
+  /// @param registry Document storage.
+  static void ensureTransformReferenceBoxProvider(Registry& registry);
+
+  /// Return the local object bounding box (`includeStroke == false`) or stroke bounding box
+  /// (`includeStroke == true`) in \p handle's own coordinate space without evaluating \p handle's
+  /// own `transform`, or `std::nullopt` when nothing contributes.
+  /// @param handle Element whose transform reference box is required.
+  /// @param includeStroke Whether to include stroke outlines in the returned box.
+  std::optional<Box2d> getLocalTransformReferenceBox(EntityHandle handle, bool includeStroke);
+
   /// Prepare newly created shadow instances without resampling the rest of the document.
   /// @param registry Document storage. @param entities Admitted shadow entity span.
   /// @param warningSink Diagnostic sink.

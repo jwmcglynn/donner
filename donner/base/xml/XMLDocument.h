@@ -383,6 +383,17 @@ public:
   ApplySourceEditResult setElementText(XMLNode element, std::string_view text);
 
   /**
+   * Replace everything between the tags of an element with text, and update owned source text.
+   *
+   * Like \ref setElementText, but also removes child elements. An \ref XMLNode does not keep its
+   * node alive, so do not use one of a removed node after this call.
+   *
+   * @param element Element whose content to replace.
+   * @param text New raw (unescaped) text; empty removes all content.
+   */
+  ApplySourceEditResult replaceElementContent(XMLNode element, std::string_view text);
+
+  /**
    * Replace targeted byte spans within an element's text or CDATA content while preserving
    * untouched surrounding XML bytes (such as CDATA sections, comments, and formatting).
    *

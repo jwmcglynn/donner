@@ -19,6 +19,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/ElementText.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -200,6 +201,26 @@ bool IsDescriptiveElement(EntityHandle handle) {
   }
 }
 
+/// Drop the XML text nodes of \p handle after \p result replaced all of its content with one text,
+/// or with nothing if \p emptied.
+/// @return Whether the mutations of \p result still have to be applied.
+bool DropReplacedText(EntityHandle handle, const xml::ApplySourceEditResult& result, bool emptied) {
+  const bool storesText =
+      handle.all_of<components::TextComponent>() || IsDescriptiveElement(handle) ||
+      handle.get<components::ElementTypeComponent>().type() == ElementType::Style;
+  if (storesText) {
+    if (result.applied && !result.diagnostic) {
+      components::ResetSelectorTextContent(handle);
+    }
+    return true;
+  }
+  if (emptied && result.applied) {
+    components::ResetSelectorTextContent(handle);
+    components::TreeMutation::InvalidateTextContentStyles(handle);
+  }
+  return !emptied;
+}
+
 /// Whether \p node is a `<title>`, `<desc>` or `<metadata>` element whose text the parser that
 /// built the document can parse again.
 bool CanReparseDescriptiveText(const xml::XMLNode& node) {
@@ -269,6 +290,16 @@ std::optional<ParseDiagnostic> ApplyTextValueChanged(EntityHandle handle, std::s
   return std::nullopt;
 }
 
+/// Whether \p handle has a stylesheet. A `<style>` that has none yet gets one, because the parser
+/// stores nothing for an empty `<style>`. An `<svg>` has the user agent stylesheet.
+bool EnsureStylesheet(EntityHandle handle) {
+  const auto* type = handle.try_get<components::ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::Style) {
+    (void)components::GetOrCreateStylesheet(handle);
+  }
+  return handle.all_of<components::StylesheetComponent>();
+}
+
 std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
                                                      const xml::XMLMutation& mutation,
                                                      std::span<const xml::XMLSourceDelta> deltas) {
@@ -296,7 +327,7 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
     return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
 
-  if (targetHandle->all_of<components::StylesheetComponent>() && targetNode.has_value()) {
+  if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
     return ApplyStylesheetValueChanged(*targetHandle, *targetNode, deltas);
   }
 
@@ -458,7 +489,8 @@ SourceRange FallbackRange() {
 }
 
 /// The direct text that \p element stores, split at its child elements, or std::nullopt if it does
-/// not store any. An element that does not record where its text was returns one piece.
+/// not store any. An element that does not record where its text was returns one piece. The
+/// function with this name in ElementClone.cc relies on what this returns for a copy.
 std::optional<std::vector<RcString>> StoredDirectText(EntityHandle element) {
   if (const auto* text = element.try_get<components::TextComponent>()) {
     std::vector<RcString> pieces;
@@ -519,6 +551,44 @@ void MarkTextInTree(const xml::XMLNode& node) {
   for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
     MarkTextInTree(*child);
   }
+}
+
+/// The source and the text of an element before an edit that may leave both as they are.
+struct ContentsBeforeEdit {
+  std::string source;    ///< Source of the document.
+  RcString textContent;  ///< Text of the element, which can differ from the source.
+
+  /// Read the source \p documentSource and the text of \p element.
+  ContentsBeforeEdit(std::string_view documentSource, const SVGElement& element)
+      : source(documentSource), textContent(element.textContent()) {}
+};
+
+/// Whether \p intent replaces a part of \p source with the same bytes.
+bool KeepsSource(std::string_view source, const xml::XMLEditIntent& intent) {
+  const std::optional<std::size_t> start = intent.range.start.offset;
+  const std::optional<std::size_t> end = intent.range.end.offset;
+  return start && end && *start <= *end && *end <= source.size() &&
+         source.substr(*start, *end - *start) == intent.replacement;
+}
+
+/// Whether no edit in \p edits changes the length of the text.
+bool KeepLength(std::span<const xml::XMLTextSpanEdit> edits) {
+  return std::ranges::all_of(edits, [](const xml::XMLTextSpanEdit& edit) {
+    return edit.startOffset <= edit.endOffset &&
+           edit.endOffset - edit.startOffset == edit.replacement.size();
+  });
+}
+
+/// Whether a source edit inside \p element with \p result changed the document, which has the
+/// source \p source now, also if the edit stopped halfway. An edit that keeps the source can still
+/// replace text that is only in the document.
+bool HasChangedContents(std::string_view source, const SVGElement& element,
+                        const xml::ApplySourceEditResult& result,
+                        const std::optional<ContentsBeforeEdit>& before) {
+  if (result.sourceDeltas.empty()) {
+    return false;
+  }
+  return !before || before->source != source || before->textContent != element.textContent();
 }
 
 /// In a document with entities or at a limit, deleting the last piece of text of an element in
@@ -2338,7 +2408,7 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
   // §concurrent-dom: applySourceEdit drives a tree-shaped mutation (insertions, removes, attribute
   // changes) through `xmlDocument().applySourceEdit` and `applyXMLMutation`; acquire write access
   // up front so all of that runs under one guard under ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_);
 
   xml::ApplySourceEditResult result;
   {
@@ -2351,6 +2421,10 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     // Collect below once the deferral ends.
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    std::optional<ContentsBeforeEdit> before;
+    if (KeepsSource(source(), intent)) {
+      before.emplace(source(), svgElement());
+    }
     xml::XMLDocument document = xmlDocument();
     result = document.applySourceEdit(intent);
     if (const std::optional<std::size_t> offset = intent.range.start.offset;
@@ -2362,6 +2436,9 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
       }
     }
     applyXMLMutations(result, true);
+    if (HasChangedContents(source(), svgElement(), result, before)) {
+      mutation.access().bumpMutationRevision();
+    }
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
 
@@ -2469,6 +2546,9 @@ bool SVGDocument::prepareInsertionOutsideSource(const SVGElement& parent, const 
   if (IsInSource(element.handle_) && removeElement(element).diagnostic) {
     return false;
   }
+  // Without the deferral, each handle to a child of a detached element would also search all of
+  // that element.
+  DetachedNodeCollectionDeferral collectionDeferral = documentState_->deferDetachedNodeCollection();
   xml::XMLDocument document = xmlDocument();
   (void)EnsureXMLSubtreeForSVGElement(document, element);
   return true;
@@ -2554,9 +2634,16 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
   }
 
   xml::XMLDocument document = xmlDocument();
-  const xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
   const std::optional<SVGElement> oldParent = element.parentElement();
-  result = insertNodeIntoSource(*parentNode, insertedNode, referenceNode);
+  {
+    // The insertion reads the element's children after it detaches them. Without the deferral,
+    // each handle to a child of a detached element would also search all of that element.
+    DetachedNodeCollectionDeferral collectionDeferral =
+        documentState_->deferDetachedNodeCollection();
+    const xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
+    result = insertNodeIntoSource(*parentNode, insertedNode, referenceNode);
+  }
+  components::NodeLifetimeCollector::Collect(documentState_->registry());
 
   if (result.applied) {
     if (oldParent.has_value() && *oldParent != parent) {
@@ -2582,35 +2669,28 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   const Entity treeOnlyParent =
       IsInSource(parentHandle) && !IsInSource(handle) ? tree.parent() : Entity(entt::null);
 
-  xml::ApplySourceEditResult result;
-  {
-    // The insertion reads the element's children after it detaches them.
-    DetachedNodeCollectionDeferral collectionDeferral =
-        documentState_->deferDetachedNodeCollection();
-    if (treeOnlyParent != entt::null) {
-      components::TreeMutation::Remove(handle);
-    }
-    std::vector<xml::XMLNode> writtenText;
-    if (!IsInSource(handle)) {
-      WriteDomTextToXML(node, writtenText);
-    }
-    xml::XMLDocument document = xmlDocument();
-    result = document.insertNode(parent, node, sourceReference);
-    applyXMLMutations(result);
-    // An applied insertion can still have a diagnostic, such as for an invalid attribute.
-    const bool inserted = result.applied || !result.diagnostic;
-    if (!inserted) {
-      // Otherwise a later insertion would write this text instead of a newer one.
-      std::ranges::for_each(writtenText, &xml::XMLNode::remove);
-    }
-    if (!inserted && treeOnlyParent != entt::null) {
-      components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
-                                           EntityHandle(*handle.registry(), oldNextSibling));
-    } else if (inserted && reference != sourceReference) {
-      components::TreeMutation::InsertBefore(parentHandle, handle, reference->entityHandle());
-    }
+  if (treeOnlyParent != entt::null) {
+    components::TreeMutation::Remove(handle);
   }
-  components::NodeLifetimeCollector::Collect(documentState_->registry());
+  std::vector<xml::XMLNode> writtenText;
+  if (!IsInSource(handle)) {
+    WriteDomTextToXML(node, writtenText);
+  }
+  xml::XMLDocument document = xmlDocument();
+  xml::ApplySourceEditResult result = document.insertNode(parent, node, sourceReference);
+  applyXMLMutations(result);
+  // An applied insertion can still have a diagnostic, such as for an invalid attribute.
+  const bool inserted = result.applied || !result.diagnostic;
+  if (!inserted) {
+    // Otherwise a later insertion would write this text instead of a newer one.
+    std::ranges::for_each(writtenText, &xml::XMLNode::remove);
+  }
+  if (!inserted && treeOnlyParent != entt::null) {
+    components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
+                                         EntityHandle(*handle.registry(), oldNextSibling));
+  } else if (inserted && reference != sourceReference) {
+    components::TreeMutation::InsertBefore(parentHandle, handle, reference->entityHandle());
+  }
   return result;
 }
 
@@ -2831,7 +2911,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
   // `EntityHandle` conversions of `element.handle_` below don't fire the scoped-access assert
   // under ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
   result.scope = xml::ReparseScope::TextNode;
   if (!hasSourceStore()) {
@@ -2839,38 +2919,41 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   }
 
   std::optional<xml::XMLNode> elementNode = xml::XMLNode::TryCast(element.handle_);
-  if (!elementNode.has_value()) {
+  if (!elementNode.has_value() || !IsInSource(element.handle_)) {
     result.diagnostic = ParseDiagnostic::Error(
         "Cannot set text content on an element without XML source identity", FallbackRange());
     return result;
   }
 
-  // Text-only content: replacing the tracked text range under an element with
-  // element children (`<tspan>`) would splice only the leading chunk while the
-  // component mirror carries the full text. Callers that need the source
-  // mirrored clear element children first (the editor's SetTextContent flows
-  // do); otherwise the edit stays component-only, matching the pre-structured
-  // behavior, and is reported as unapplied without a diagnostic.
-  if (element.firstChild().has_value()) {
-    return result;
+  const EntityHandle handle = elementNode->entityHandle();
+  const bool hasChildElements = element.firstChild().has_value();
+  if (hasChildElements) {
+    // The edit removes the children, so refuse text that cannot take their place.
+    if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(handle, text.size())) {
+      result.diagnostic = ParseDiagnostic::Error(
+          std::move(*refusal), elementNode->getNodeLocation().value_or(FallbackRange()));
+      return result;
+    }
   }
 
-  result = xmlDocument().setElementText(*elementNode, text);
-  const EntityHandle handle = elementNode->entityHandle();
-  const bool typedText =
-      handle.all_of<components::TextComponent>() || IsDescriptiveElement(handle) ||
-      handle.get<components::ElementTypeComponent>().type() == ElementType::Style;
-  // This setter replaces all text; its parent-value receipt supersedes any old raw snapshot.
-  if (result.applied && !result.diagnostic && typedText) {
-    components::ResetSelectorTextContent(handle);
+  {
+    DetachedNodeCollectionDeferral collectionDeferral =
+        documentState_->deferDetachedNodeCollection();
+    result = xmlDocument().replaceElementContent(*elementNode, text);
+    if (DropReplacedText(handle, result, text.empty())) {
+      applyXMLMutations(result);
+    }
+    if (result.applied) {
+      mutation.access().bumpMutationRevision();
+    }
   }
-  applyXMLMutations(result);
+  components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;
 }
 
 xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
     const SVGElement& element, std::span<const xml::XMLTextSpanEdit> edits) {
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
   result.scope = xml::ReparseScope::TextNode;
   if (!hasSourceStore() || edits.empty()) {
@@ -2887,9 +2970,16 @@ xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
   {
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
+    std::optional<ContentsBeforeEdit> before;
+    if (KeepLength(edits)) {
+      before.emplace(source(), element);
+    }
     result = xmlDocument().replaceElementTextSpans(*elementNode, edits);
     MarkTextDeletedInSource(result, elementNode);
     applyXMLMutations(result, /*sourceEdit=*/true);
+    if (HasChangedContents(source(), element, result, before)) {
+      mutation.access().bumpMutationRevision();
+    }
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;

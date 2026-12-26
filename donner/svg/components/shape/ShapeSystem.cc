@@ -34,6 +34,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/NonScalingStroke.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
@@ -834,19 +835,56 @@ Path BuildClosedPathClip(const Path& path, const Vector2d& origin) {
   return builder.closePath().build();
 }
 
+struct ActiveTransformBoxEntities {
+  SmallVector<Entity, 8> entities;
+};
+
+class ScopedActiveTransformBox {
+public:
+  ScopedActiveTransformBox(Registry& registry, Entity entity)
+      : state_(registry.ctx().contains<ActiveTransformBoxEntities>()
+                   ? registry.ctx().get<ActiveTransformBoxEntities>()
+                   : registry.ctx().emplace<ActiveTransformBoxEntities>()) {
+    for (Entity active : state_.entities) {
+      if (active == entity) {
+        return;
+      }
+    }
+    state_.entities.push_back(entity);
+    active_ = true;
+  }
+
+  ~ScopedActiveTransformBox() {
+    if (active_) {
+      state_.entities.pop_back();
+    }
+  }
+
+  ScopedActiveTransformBox(const ScopedActiveTransformBox&) = delete;
+  ScopedActiveTransformBox& operator=(const ScopedActiveTransformBox&) = delete;
+
+  bool entered() const { return active_; }
+
+private:
+  ActiveTransformBoxEntities& state_;
+  bool active_ = false;
+};
+
 class ReferenceBoundsAccumulator {
 public:
   /// With @p collector, the accumulator collects geometry there instead of bounding it.
   ReferenceBoundsAccumulator(ShapeSystem& shapes, EntityHandle root,
                              const Transform2d& targetFromWorld, bool includeStroke,
                              CircleClipGeometryBudget* budget,
-                             const BoundsGeometryCollector* collector = nullptr)
+                             const BoundsGeometryCollector* collector = nullptr,
+                             bool relativeToRoot = false)
       : shapes_(shapes),
         root_(root),
         targetFromWorld_(targetFromWorld),
         includeStroke_(includeStroke),
         budget_(budget),
-        collector_(collector) {
+        collector_(collector),
+        relativeToRoot_(relativeToRoot) {
     if (const auto* document = root.registry()->ctx().find<SVGDocumentContext>()) {
       conditionalContext_ = {.userLanguages = document->userLanguages,
                              .supportedExtensions = document->supportedExtensions};
@@ -884,6 +922,47 @@ public:
     }
   }
 
+  void runRelativeToRoot(EntityHandle root) {
+    Registry& registry = *root.registry();
+    struct StackEntry {
+      Entity entity;
+      Transform2d rootFromEntity;
+    };
+    SmallVector<StackEntry, 8> stack;
+    stack.push_back({root.entity(), Transform2d()});
+    while (!stack.empty()) {
+      const StackEntry entry = stack[stack.size() - 1];
+      stack.pop_back();
+      const EntityHandle current(registry, entry.entity);
+      if (!visitRelative(current, entry.rootFromEntity)) {
+        continue;
+      }
+      const Transform2d rootFromContent =
+          LayoutSystem().getEntityContentFromEntityTransform(current) * entry.rootFromEntity;
+      pushRelativeChildren(current, rootFromContent, stack);
+    }
+  }
+
+  bool visitRelative(EntityHandle child, const Transform2d& rootFromChild) {
+    if (failed_ || (budget_ && !budget_->reserve(1))) {
+      failed_ = true;
+      return false;
+    }
+    const EntityHandle light = LightElement(child);
+    if (shouldSkipForBounds(child, light)) {
+      return false;
+    }
+    accumulatePath(child, rootFromChild);
+    if (failed_) {
+      return false;
+    }
+    accumulateSizedElement(child, rootFromChild);
+    if (failed_ || accumulateText(child, &rootFromChild) || failed_) {
+      return false;
+    }
+    return !RendersWithoutChildren(light.try_get<RenderingBehaviorComponent>());
+  }
+
   bool visit(EntityHandle child) {
     if (failed_ || (budget_ && !budget_->reserve(1))) {
       failed_ = true;
@@ -916,6 +995,44 @@ public:
   bool failed() const { return failed_; }
 
 private:
+  template <typename Stack>
+  void pushRelativeChild(Registry& registry, Entity childEntity, const Transform2d& rootFromContent,
+                         Stack& stack) const {
+    const EntityHandle childHandle(registry, childEntity);
+    const EntityHandle childLight = LightElement(childHandle);
+    const auto* behavior = childLight.try_get<RenderingBehaviorComponent>();
+    Transform2d parentFromChild;
+    if (!behavior || behavior->appliesSelfTransform) {
+      const std::optional<Transform2d> maybeParentFromChild =
+          LayoutSystem().tryGetEntityFromParentTransform(childHandle);
+      if (!maybeParentFromChild.has_value()) {
+        return;
+      }
+      parentFromChild = *maybeParentFromChild;
+    }
+    stack.push_back({childEntity, parentFromChild * rootFromContent});
+  }
+
+  template <typename Stack>
+  void pushRelativeChildren(EntityHandle current, const Transform2d& rootFromContent,
+                            Stack& stack) const {
+    Registry& registry = *current.registry();
+    const EntityHandle light = LightElement(current);
+    const auto* type = light.try_get<ElementTypeComponent>();
+    if (type && type->type() == ElementType::Switch) {
+      const Entity selected = SelectSwitchChild(registry, current.entity(), conditionalContext_);
+      if (selected != entt::null) {
+        pushRelativeChild(registry, selected, rootFromContent, stack);
+      }
+      return;
+    }
+    const auto& tree = current.get<donner::components::TreeComponent>();
+    for (Entity child = tree.lastChild(); child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      pushRelativeChild(registry, child, rootFromContent, stack);
+    }
+  }
+
   bool shouldSkipForBounds(EntityHandle child, EntityHandle light) {
     const bool isRoot = child.entity() == root_.entity();
     if (IsNonrenderedForBounds(child, light, isRoot) || IsDisplayNone(child, warningSink_)) {
@@ -1005,7 +1122,7 @@ private:
       return;
     }
     if (const auto bounds = StrokeBounds(child, path->spline, worldFromChild, targetFromWorld_,
-                                         budget_, false, failed_)) {
+                                         budget_, relativeToRoot_, failed_)) {
       add(*bounds);
     }
   }
@@ -1090,7 +1207,7 @@ private:
     }
   }
 
-  bool accumulateText(EntityHandle entity) {
+  bool accumulateText(EntityHandle entity, const Transform2d* rootFromChild = nullptr) {
 #ifdef DONNER_TEXT_ENABLED
     auto* textEngine = entity.registry()->ctx().find<TextEngine>();
     if (!textEngine) {
@@ -1126,20 +1243,28 @@ private:
       transformEntity = EntityHandle(*entity.registry(), textRoot);
     }
     accumulateTextGeometry(*textEngine, geometryEntity, transformEntity, std::move(styleContext),
-                           remainingWork);
+                           remainingWork, rootFromChild);
     return true;
 #else
     (void)entity;
+    (void)rootFromChild;
     return false;
 #endif
   }
 
 #ifdef DONNER_TEXT_ENABLED
+  static Transform2d ResolveTextTransform(EntityHandle transformEntity,
+                                          const Transform2d* rootFromChild) {
+    return rootFromChild ? *rootFromChild
+                         : LayoutSystem().getEntityFromWorldTransform(transformEntity);
+  }
+
   void accumulateTextGeometry(TextEngine& textEngine, EntityHandle geometryEntity,
                               EntityHandle transformEntity,
                               std::optional<TextStyleContext> styleContext,
-                              std::size_t& remainingWork) {
-    const Transform2d worldFromText = LayoutSystem().getEntityFromWorldTransform(transformEntity);
+                              std::size_t& remainingWork,
+                              const Transform2d* rootFromChild = nullptr) {
+    const Transform2d worldFromText = ResolveTextTransform(transformEntity, rootFromChild);
     if (!budget_ && !includeStroke_ && !styleContext) {
       // Preserve the existing public object-bounds query; circle reference queries always carry
       // a budget and must not enter this painted-cache construction path.
@@ -1178,6 +1303,7 @@ private:
   bool includeStroke_;
   CircleClipGeometryBudget* budget_;
   const BoundsGeometryCollector* collector_;
+  bool relativeToRoot_;
   ConditionalProcessingContext conditionalContext_;
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();
   std::optional<Box2d> bounds_;
@@ -1265,7 +1391,38 @@ void ShapeSystem::preparePendingGeometryForPublicQuery(Registry& registry) {
   }
 }
 
+void ShapeSystem::ensureTransformReferenceBoxProvider(Registry& registry) {
+  if (!registry.ctx().contains<TransformReferenceBoxProvider>()) {
+    registry.ctx().emplace<TransformReferenceBoxProvider>(TransformReferenceBoxProvider{
+        .resolve = [](Registry& reg, Entity entity, bool includeStroke) -> std::optional<Box2d> {
+          return ShapeSystem().getLocalTransformReferenceBox(EntityHandle(reg, entity),
+                                                             includeStroke);
+        },
+    });
+  }
+}
+
+std::optional<Box2d> ShapeSystem::getLocalTransformReferenceBox(EntityHandle handle,
+                                                                bool includeStroke) {
+  ScopedActiveTransformBox activeGuard(*handle.registry(), handle.entity());
+  if (!activeGuard.entered()) {
+    return std::nullopt;
+  }
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  if (IsDisplayNone(handle, disabledSink)) {
+    return std::nullopt;
+  }
+  const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
+  const Transform2d identity;
+  ReferenceBoundsAccumulator accumulator(*this, handle, identity, includeStroke,
+                                         /*budget=*/nullptr, /*collector=*/nullptr,
+                                         /*relativeToRoot=*/true);
+  accumulator.runRelativeToRoot(handle);
+  return accumulator.result();
+}
+
 void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSink& warningSink) {
+  ensureTransformReferenceBoxProvider(registry);
   for (auto [entity, state] : registry.view<ComputedInstanceGeometryComponent>().each()) {
     state.prepared = false;
   }

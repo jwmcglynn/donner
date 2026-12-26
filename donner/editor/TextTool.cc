@@ -263,6 +263,7 @@ bool CanRebuildExistingText(const svg::SVGTextElement& text) {
         ParseNumericAttribute(text, "font-size").value_or(TextTool::kDefaultFontSize) *
         TextTool::kLineHeightFactor;
     bool sawTspan = false;
+    std::size_t spanTextSize = 0;
     for (auto child = text.firstChild(); child.has_value(); child = child->nextSibling()) {
       if (child->type() != svg::ElementType::TSpan || child->firstChild().has_value() ||
           !HasSupportedTspanAttributes(*child)) {
@@ -272,8 +273,10 @@ bool CanRebuildExistingText(const svg::SVGTextElement& text) {
         return false;
       }
       sawTspan = true;
+      spanTextSize += child->textContent().size();
     }
-    return !sawTspan || text.textContent().empty();
+    // Text outside the spans would be lost.
+    return !sawTspan || text.textContent().size() == spanTextSize;
   });
 }
 

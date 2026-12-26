@@ -1396,10 +1396,6 @@ TEST(AttributeParserTest, ExperimentalFilterPrimitiveVariantMatricesAndWarnings)
               testing::Contains(testing::Field(&ParseDiagnostic::reason,
                                                testing::HasSubstr("Invalid filterUnits value"))));
   EXPECT_THAT(warningSink.warnings(),
-              testing::Contains(testing::Field(
-                  &ParseDiagnostic::reason,
-                  testing::HasSubstr("Unexpected additional data in stdDeviation"))));
-  EXPECT_THAT(warningSink.warnings(),
               testing::Contains(testing::Field(&ParseDiagnostic::reason,
                                                testing::HasSubstr("Invalid stdDeviation value"))));
   // markerWidth/markerHeight/refX/refY now accept length units (e.g. "5px"), so a non-numeric
@@ -1556,8 +1552,8 @@ TEST(AttributeParserTest, ExperimentalFilterNumericFallbackBranches) {
   EXPECT_THAT(trailing->tableValues, testing::ElementsAre(0.0, 0.5));
 
   const auto& shadow = QueryComponent<components::FEDropShadowComponent>(document, "#shadow");
-  EXPECT_DOUBLE_EQ(shadow.stdDeviationX, 4.0);
-  EXPECT_DOUBLE_EQ(shadow.stdDeviationY, 4.0);
+  EXPECT_DOUBLE_EQ(shadow.stdDeviationX, 2.0);
+  EXPECT_DOUBLE_EQ(shadow.stdDeviationY, 2.0);
 
   const auto& erodeOne = QueryComponent<components::FEMorphologyComponent>(document, "#erode-one");
   EXPECT_EQ(erodeOne.op, components::FEMorphologyComponent::Operator::Erode);
@@ -1795,7 +1791,7 @@ TEST(AttributeParserTest, ExperimentalFilterAdditionalVariantBranches) {
   EXPECT_THAT(
       QueryComponent<components::FEConvolveMatrixComponent>(document, "#conv-partial-kernel")
           .kernelMatrix,
-      testing::ElementsAre(1.0));
+      testing::IsEmpty());
 
   const auto& turbulence =
       QueryComponent<components::FETurbulenceComponent>(document, "#turb-full");
@@ -1951,7 +1947,7 @@ TEST(AttributeParserTest, ExperimentalFilterInvalidNumberBranchesPreserveDefault
       QueryComponent<components::FEConvolveMatrixComponent>(document, "#conv-invalid");
   EXPECT_EQ(convolve.orderX, 3);
   EXPECT_EQ(convolve.orderY, 3);
-  EXPECT_THAT(convolve.kernelMatrix, testing::ElementsAre(1.0));
+  EXPECT_THAT(convolve.kernelMatrix, testing::IsEmpty());
   EXPECT_EQ(convolve.divisor, std::nullopt);
   EXPECT_DOUBLE_EQ(convolve.bias, 0.0);
   EXPECT_EQ(convolve.targetX, std::nullopt);
@@ -1961,8 +1957,8 @@ TEST(AttributeParserTest, ExperimentalFilterInvalidNumberBranchesPreserveDefault
 
   const auto& turbulence =
       QueryComponent<components::FETurbulenceComponent>(document, "#turb-invalid");
-  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyX, 0.5);
-  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyY, 0.5);
+  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyX, 0.0);
+  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyY, 0.0);
   EXPECT_EQ(turbulence.numOctaves, 1);
   EXPECT_DOUBLE_EQ(turbulence.seed, 0.0);
   EXPECT_EQ(turbulence.type, components::FETurbulenceComponent::Type::Turbulence);
@@ -2093,15 +2089,15 @@ TEST(AttributeParserTest, ExperimentalFilterSeparatorAndInvalidEnumFallbackBranc
   }
   ASSERT_NE(func, nullptr);
   EXPECT_EQ(func->type, components::FEFuncComponent::FuncType::Identity);
-  EXPECT_THAT(func->tableValues, testing::ElementsAre(0.0, 1.0));
+  EXPECT_THAT(func->tableValues, testing::IsEmpty());
 
   EXPECT_THAT(QueryComponent<components::FEColorMatrixComponent>(document, "#cm-separators").values,
-              testing::ElementsAre(1.0, 2.0));
+              testing::IsEmpty());
 
   const auto& morphology =
       QueryComponent<components::FEMorphologyComponent>(document, "#morph-second-bad");
-  EXPECT_DOUBLE_EQ(morphology.radiusX, 5.0);
-  EXPECT_DOUBLE_EQ(morphology.radiusY, 5.0);
+  EXPECT_DOUBLE_EQ(morphology.radiusX, 0.0);
+  EXPECT_DOUBLE_EQ(morphology.radiusY, 0.0);
 
   const auto& displacement =
       QueryComponent<components::FEDisplacementMapComponent>(document, "#disp-invalid-channels");
@@ -2110,16 +2106,16 @@ TEST(AttributeParserTest, ExperimentalFilterSeparatorAndInvalidEnumFallbackBranc
 
   const auto& convolve =
       QueryComponent<components::FEConvolveMatrixComponent>(document, "#conv-order-second-bad");
-  EXPECT_EQ(convolve.orderX, 2);
-  EXPECT_EQ(convolve.orderY, 2);
-  EXPECT_THAT(convolve.kernelMatrix, testing::ElementsAre(1.0, 2.0));
+  EXPECT_EQ(convolve.orderX, 3);
+  EXPECT_EQ(convolve.orderY, 3);
+  EXPECT_THAT(convolve.kernelMatrix, testing::IsEmpty());
   EXPECT_EQ(convolve.edgeMode, components::FEConvolveMatrixComponent::EdgeMode::Duplicate);
   EXPECT_FALSE(convolve.preserveAlpha);
 
   const auto& turbulence =
       QueryComponent<components::FETurbulenceComponent>(document, "#turb-second-bad");
-  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyX, 0.25);
-  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyY, 0.25);
+  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyX, 0.0);
+  EXPECT_DOUBLE_EQ(turbulence.baseFrequencyY, 0.0);
   EXPECT_EQ(turbulence.type, components::FETurbulenceComponent::Type::Turbulence);
   EXPECT_FALSE(turbulence.stitchTiles);
 }
@@ -2383,6 +2379,7 @@ TEST(AttributeParserTest, FilterSeparatorAndInvalidFirstNumberBranches) {
   const auto& conv = QueryComponent<components::FEConvolveMatrixComponent>(document, "#conv");
   EXPECT_EQ(conv.orderX, 4);
   EXPECT_EQ(conv.orderY, 2);
+  EXPECT_EQ(conv.kernelUnitLength, std::nullopt);
 
   // An invalid first number leaves the defaults untouched.
   const auto& turbBad = QueryComponent<components::FETurbulenceComponent>(document, "#turb-bad");
@@ -2393,6 +2390,41 @@ TEST(AttributeParserTest, FilterSeparatorAndInvalidFirstNumberBranches) {
       QueryComponent<components::FETurbulenceComponent>(document, "#turb-comma");
   EXPECT_DOUBLE_EQ(turbComma.baseFrequencyX, 0.25);
   EXPECT_DOUBLE_EQ(turbComma.baseFrequencyY, 0.75);
+}
+
+TEST(AttributeParserTest, ConvolveMatrixKernelUnitLengthAndTrailingGarbage) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <filter id="f">
+        <feConvolveMatrix id="single" kernelUnitLength="2.5"/>
+        <feConvolveMatrix id="pair" kernelUnitLength="1.5, 3"/>
+        <feConvolveMatrix id="zero" kernelUnitLength="0"/>
+        <feConvolveMatrix id="neg" kernelUnitLength="2 -1"/>
+        <feConvolveMatrix id="extra" kernelUnitLength="1 2 3"/>
+        <feConvolveMatrix id="garbage" divisor="2px" bias="0.5px" kernelUnitLength="2px"/>
+      </filter>
+    </svg>
+  )");
+
+  const auto& single = QueryComponent<components::FEConvolveMatrixComponent>(document, "#single");
+  EXPECT_THAT(single.kernelUnitLength, testing::Optional(Vector2d(2.5, 2.5)));
+
+  const auto& pair = QueryComponent<components::FEConvolveMatrixComponent>(document, "#pair");
+  EXPECT_THAT(pair.kernelUnitLength, testing::Optional(Vector2d(1.5, 3.0)));
+
+  const auto& zero = QueryComponent<components::FEConvolveMatrixComponent>(document, "#zero");
+  EXPECT_EQ(zero.kernelUnitLength, std::nullopt);
+
+  const auto& neg = QueryComponent<components::FEConvolveMatrixComponent>(document, "#neg");
+  EXPECT_EQ(neg.kernelUnitLength, std::nullopt);
+
+  const auto& extra = QueryComponent<components::FEConvolveMatrixComponent>(document, "#extra");
+  EXPECT_EQ(extra.kernelUnitLength, std::nullopt);
+
+  const auto& garbage = QueryComponent<components::FEConvolveMatrixComponent>(document, "#garbage");
+  EXPECT_EQ(garbage.divisor, std::nullopt);
+  EXPECT_DOUBLE_EQ(garbage.bias, 0.0);
+  EXPECT_EQ(garbage.kernelUnitLength, std::nullopt);
 }
 
 // --- Animation attribute edge cases ---
@@ -2700,6 +2732,115 @@ TEST(AttributeParserTest, FilterElementHrefPrecedesXLinkHrefInBothOrders) {
   EXPECT_EQ(hrefOf("#xlink-first"), RcString("#href-filter"));
   EXPECT_EQ(hrefOf("#xlink-only"), RcString("#xlink-filter"));
   EXPECT_EQ(hrefOf("#empty-href"), std::nullopt);
+}
+
+TEST(AttributeParserTest, FilterNumberAttributesRejectInvalidAndAcceptWhitespaceAndCommas) {
+  auto document = ParseSVGExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <filter id="f">
+          <feGaussianBlur id="blur-ws" stdDeviation=" 1.5 2.5 "/>
+          <feGaussianBlur id="blur-comma" stdDeviation="1,3"/>
+          <feGaussianBlur id="blur-bad" stdDeviation="1 foo"/>
+          <feDropShadow id="shadow-bad-1" stdDeviation="1 foo"/>
+          <feDropShadow id="shadow-bad-2" stdDeviation="1 3 foo"/>
+          <feDropShadow id="shadow-bad-3" stdDeviation="1 3 3"/>
+          <feDropShadow id="shadow-overflow" stdDeviation="1 1e400"/>
+          <feMorphology id="morph-bad-1" radius="1 foo"/>
+          <feMorphology id="morph-bad-2" radius="1px"/>
+          <feTurbulence id="turb-bad-1" baseFrequency=".1 foo"/>
+          <feTurbulence id="turb-bad-2" baseFrequency=".1 .3 foo"/>
+          <feColorMatrix id="cm-trailing-bad" values="1 0 foo"/>
+          <feColorMatrix id="cm-leading-comma" values=", 1 0"/>
+          <feColorMatrix id="cm-double-comma" values="1,,0"/>
+          <feConvolveMatrix id="conv-bad-order-1" order="2 foo"/>
+          <feConvolveMatrix id="conv-bad-order-2" order="2 2 2"/>
+          <feConvolveMatrix id="conv-bad-order-3" order="2 0"/>
+          <feConvolveMatrix id="conv-bad-order-4" order="2 -1"/>
+          <feConvolveMatrix id="conv-bad-order-5" order="2px"/>
+          <feConvolveMatrix id="conv-bad-divisor" divisor="5 foo" bias=".2 foo"/>
+          <feConvolveMatrix id="conv-bad-kernel-1" kernelMatrix="1 2 foo"/>
+          <feConvolveMatrix id="conv-bad-kernel-2" kernelMatrix=", 1 2"/>
+          <feConvolveMatrix id="conv-bad-kernel-3" kernelMatrix="1,,2"/>
+          <feComponentTransfer>
+            <feFuncR id="func-leading-comma" type="table" tableValues=", 0 1"/>
+            <feFuncG id="func-double-comma" type="table" tableValues="0,,1"/>
+          </feComponentTransfer>
+        </filter>
+      </defs>
+    </svg>
+  )");
+
+  using components::FEConvolveMatrixComponent;
+  using components::FEDropShadowComponent;
+  using components::FEGaussianBlurComponent;
+  using components::FEMorphologyComponent;
+  using components::FETurbulenceComponent;
+  using testing::AllOf;
+  using testing::DoubleEq;
+  using testing::Field;
+
+  EXPECT_THAT(QueryComponent<FEGaussianBlurComponent>(document, "#blur-ws"),
+              AllOf(Field(&FEGaussianBlurComponent::stdDeviationX, DoubleEq(1.5)),
+                    Field(&FEGaussianBlurComponent::stdDeviationY, DoubleEq(2.5))));
+  EXPECT_THAT(QueryComponent<FEGaussianBlurComponent>(document, "#blur-comma"),
+              AllOf(Field(&FEGaussianBlurComponent::stdDeviationX, DoubleEq(1.0)),
+                    Field(&FEGaussianBlurComponent::stdDeviationY, DoubleEq(3.0))));
+  EXPECT_THAT(QueryComponent<FEGaussianBlurComponent>(document, "#blur-bad"),
+              AllOf(Field(&FEGaussianBlurComponent::stdDeviationX, DoubleEq(0.0)),
+                    Field(&FEGaussianBlurComponent::stdDeviationY, DoubleEq(0.0))));
+
+  for (const char* selector :
+       {"#shadow-bad-1", "#shadow-bad-2", "#shadow-bad-3", "#shadow-overflow"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(QueryComponent<FEDropShadowComponent>(document, selector),
+                AllOf(Field(&FEDropShadowComponent::stdDeviationX, DoubleEq(2.0)),
+                      Field(&FEDropShadowComponent::stdDeviationY, DoubleEq(2.0))));
+  }
+
+  for (const char* selector : {"#morph-bad-1", "#morph-bad-2"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(QueryComponent<FEMorphologyComponent>(document, selector),
+                AllOf(Field(&FEMorphologyComponent::radiusX, DoubleEq(0.0)),
+                      Field(&FEMorphologyComponent::radiusY, DoubleEq(0.0))));
+  }
+
+  for (const char* selector : {"#turb-bad-1", "#turb-bad-2"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(QueryComponent<FETurbulenceComponent>(document, selector),
+                AllOf(Field(&FETurbulenceComponent::baseFrequencyX, DoubleEq(0.0)),
+                      Field(&FETurbulenceComponent::baseFrequencyY, DoubleEq(0.0))));
+  }
+
+  for (const char* selector : {"#cm-trailing-bad", "#cm-leading-comma", "#cm-double-comma"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(QueryComponent<components::FEColorMatrixComponent>(document, selector).values,
+                testing::IsEmpty());
+  }
+
+  for (const char* selector : {"#conv-bad-order-1", "#conv-bad-order-2", "#conv-bad-order-3",
+                               "#conv-bad-order-4", "#conv-bad-order-5"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(QueryComponent<FEConvolveMatrixComponent>(document, selector),
+                AllOf(Field(&FEConvolveMatrixComponent::orderX, 3),
+                      Field(&FEConvolveMatrixComponent::orderY, 3)));
+  }
+
+  EXPECT_THAT(QueryComponent<FEConvolveMatrixComponent>(document, "#conv-bad-divisor"),
+              AllOf(Field(&FEConvolveMatrixComponent::divisor, std::nullopt),
+                    Field(&FEConvolveMatrixComponent::bias, DoubleEq(0.0))));
+
+  for (const char* selector : {"#conv-bad-kernel-1", "#conv-bad-kernel-2", "#conv-bad-kernel-3"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(
+        QueryComponent<components::FEConvolveMatrixComponent>(document, selector).kernelMatrix,
+        testing::IsEmpty());
+  }
+
+  for (const Entity entity : document.registry().view<components::FEFuncComponent>()) {
+    const auto& func = document.registry().get<components::FEFuncComponent>(entity);
+    EXPECT_THAT(func.tableValues, testing::IsEmpty());
+  }
 }
 
 }  // namespace donner::svg::parser

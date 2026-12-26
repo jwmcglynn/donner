@@ -260,6 +260,41 @@ core_cc_test(
     ],
 )
 
+_EDITOR_SHELL_TEST_DEPS = [
+    ":async_test_polling",
+    ":bitmap_golden_compare",
+    ":compositor_debug_panel_test_access",
+    ":imgui_popup_test_utils",
+    ":render_coordinator_test_access",
+    "//donner/base:base_test_utils",
+    "//donner/base:optional_test_utils",
+    "//donner/base/encoding:base64",
+    "//donner/editor:clipboard_interface",
+    "//donner/editor:embedded_svg_icon",
+    "//donner/editor:editor_shell",
+    "//donner/editor:imgui_headers",
+    "//donner/editor:layers_panel",
+    "//donner/editor/gui:editor_window",
+    "//donner/editor/gui:imgui_runtime_renderer",
+    "//donner/editor/gui:ui_texture_registry",
+    "//donner/editor/repro:repro_file",
+    "//donner/svg/renderer",
+    "//donner/svg/renderer:gif_encoder",
+    "//donner/svg/renderer:renderer_image_io",
+    "//donner/svg/renderer/tests:renderer_image_test_utils",
+    "//donner/svg/resources:font_catalog",
+    "//donner/svg/resources:font_manager",
+    "@com_google_gtest//:gtest",
+]
+
+donner_cc_library(
+    name = "editor_shell_test_fixture",
+    testonly = 1,
+    srcs = ["EditorShellTestFixture.cc"],
+    hdrs = ["EditorShellTestFixture.h"],
+    deps = _EDITOR_SHELL_TEST_DEPS,
+)
+
 donner_cc_test(
     name = "editor_shell_tests",
     # INVARIANT: Held-drag rendering at 2x content scale can exceed the small-test timeout
@@ -268,38 +303,93 @@ donner_cc_test(
     srcs = ["EditorShell_tests.cc"],
     opens_gpu_device = True,
     renderer_backend = "geode",
-    # INVARIANT: GPU framebuffer cases need short shards to stay within the test timeout.
-    shard_count = 8,
+    shard_count = 2,
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
-        ":async_test_polling",
-        ":bitmap_golden_compare",
-        ":compositor_debug_panel_test_access",
-        ":imgui_popup_test_utils",
-        ":render_coordinator_test_access",
-        "//donner/base:base_test_utils",
-        "//donner/base:optional_test_utils",
-        "//donner/base/encoding:base64",
-        "//donner/editor:clipboard_interface",
-        "//donner/editor:embedded_svg_icon",
-        "//donner/editor:editor_shell",
-        "//donner/editor:imgui_headers",
-        "//donner/editor:layers_panel",
-        "//donner/editor/gui:editor_window",
-        "//donner/editor/gui:imgui_runtime_renderer",
-        "//donner/editor/gui:ui_texture_registry",
-        "//donner/editor/repro:repro_file",
-        "//donner/svg/renderer",
-        "//donner/svg/renderer:gif_encoder",
-        "//donner/svg/renderer:renderer_image_io",
-        "//donner/svg/renderer/tests:renderer_image_test_utils",
-        "//donner/svg/resources:font_catalog",
-        "//donner/svg/resources:font_manager",
+        ":editor_shell_test_fixture",
         "@com_google_gtest//:gtest_main",
-    ] + select({
+    ] + _EDITOR_SHELL_TEST_DEPS + select({
         "@platforms//os:macos": [":session_native_cursor_test_cases"],
         "//conditions:default": [],
     }),
+)
+
+donner_cc_test(
+    name = "editor_shell_document_tests",
+    size = "medium",
+    srcs = ["EditorShellDocument_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "editor_shell_tools_tests",
+    size = "medium",
+    srcs = ["EditorShellTools_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "editor_shell_canvas_tests",
+    size = "medium",
+    srcs = ["EditorShellCanvas_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "editor_shell_panels_tests",
+    size = "medium",
+    srcs = ["EditorShellPanels_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "editor_shell_paint_tests",
+    size = "medium",
+    srcs = ["EditorShellPaint_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "editor_shell_presentation_tests",
+    size = "medium",
+    srcs = ["EditorShellPresentation_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    shard_count = 2,
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
 )
 
 donner_cc_test(
@@ -896,6 +986,14 @@ donner_cc_test(
     ],
 )
 
+donner_cc_library(
+    name = "render_worker_test_utils",
+    testonly = 1,
+    srcs = ["RenderWorkerTestMain.cc"],
+    hdrs = ["RenderWorkerTestUtils.h"],
+    deps = _RENDER_WORKER_TEST_DEPS,
+)
+
 donner_cc_test(
     name = "render_worker_tests",
     srcs = ["RenderWorker_tests.cc"],
@@ -906,9 +1004,48 @@ donner_cc_test(
     opens_gpu_device = True,
     # INVARIANT: Keep wall-clock-sensitive cases in the separate wall-clock target so
     # they do not compete with sibling shards.
-    shard_count = 4,
+    shard_count = 2,
     variants = ["geode"],
-    deps = _RENDER_WORKER_TEST_DEPS,
+    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "render_worker_compositing_tests",
+    srcs = ["RenderWorkerCompositing_tests.cc"],
+    data = [
+        "//:donner_splash.svg",
+        "//:geode_splash.svg",
+    ],
+    opens_gpu_device = True,
+    shard_count = 2,
+    variants = ["geode"],
+    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "render_worker_e2e_tests",
+    srcs = ["RenderWorkerE2E_tests.cc"],
+    data = [
+        "//:donner_splash.svg",
+        "//:geode_splash.svg",
+    ],
+    opens_gpu_device = True,
+    shard_count = 2,
+    variants = ["geode"],
+    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "render_worker_coordinator_tests",
+    srcs = ["RenderWorkerCoordinator_tests.cc"],
+    data = [
+        "//:donner_splash.svg",
+        "//:geode_splash.svg",
+    ],
+    opens_gpu_device = True,
+    shard_count = 2,
+    variants = ["geode"],
+    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
 )
 
 # INVARIANT: Count GPU owner round trips with the fake bridge so browser scheduling
@@ -958,7 +1095,10 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_wallclock_tests",
-    srcs = ["RenderWorker_tests.cc"],
+    srcs = [
+        "RenderWorkerCoordinator_tests.cc",
+        "RenderWorkerE2E_tests.cc",
+    ],
     data = [
         "//:donner_splash.svg",
     ],
@@ -967,7 +1107,7 @@ donner_cc_test(
         "manual",
         "perf",
     ],
-    deps = _RENDER_WORKER_TEST_DEPS,
+    deps = [":render_worker_test_utils"] + _RENDER_WORKER_TEST_DEPS,
 )
 
 donner_cc_test(
@@ -1434,20 +1574,49 @@ donner_cc_test(
     ],
 )
 
+_TEXT_EDITOR_TEST_DEPS = [
+    "//donner/editor:document_sync_controller",
+    "//donner/editor:editor_app",
+    "//donner/editor:select_tool",
+    "//donner/editor:structured_css_edit",
+    "//donner/editor:text_editor",
+    "//donner/editor:xml_autocomplete",
+    "@com_google_gtest//:gtest",
+    "@imgui",
+]
+
+donner_cc_library(
+    name = "text_editor_test_fixture",
+    testonly = 1,
+    hdrs = ["TextEditorTestFixture.h"],
+    deps = _TEXT_EDITOR_TEST_DEPS,
+)
+
 donner_cc_test(
     name = "text_editor_tests",
     srcs = ["TextEditor_tests.cc"],
     deps = [
-        "//donner/editor:document_sync_controller",
-        "//donner/editor:editor_app",
-        "//donner/editor:select_tool",
-        "//donner/editor:structured_css_edit",
+        ":text_editor_test_fixture",
         "//donner/base:gtest_timeout_main",
-        "//donner/editor:text_editor",
-        "//donner/editor:xml_autocomplete",
-        "@com_google_gtest//:gtest",
-        "@imgui",
-    ],
+    ] + _TEXT_EDITOR_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "text_editor_render_view_tests",
+    srcs = ["TextEditorRenderView_tests.cc"],
+    deps = [
+        ":text_editor_test_fixture",
+        "//donner/base:gtest_timeout_main",
+    ] + _TEXT_EDITOR_TEST_DEPS,
+)
+
+donner_cc_test(
+    name = "text_editor_interaction_tests",
+    srcs = ["TextEditorInteraction_tests.cc"],
+    deps = [
+        ":text_editor_test_fixture",
+        "//donner/base:gtest_timeout_main",
+    ] + _TEXT_EDITOR_TEST_DEPS,
 )
 
 donner_cc_test(

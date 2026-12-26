@@ -558,6 +558,44 @@ TEST(SelectorParser, InvalidNthChildSuffixesRejectTheSelector) {
   }
 }
 
+TEST(SelectorParser, NestingSelector) {
+  EXPECT_THAT(SelectorParser::Parse("&"),
+              ParseResultIs(ComplexSelectorIs(EntryIs(NestingSelectorIs()))));
+  EXPECT_THAT(SelectorParser::Parse("& rect"),
+              ParseResultIs(ComplexSelectorIs(EntryIs(NestingSelectorIs()),
+                                              EntryIs(TypeSelectorIs("rect")))));
+  EXPECT_THAT(
+      SelectorParser::Parse("&.foo"),
+      ParseResultIs(ComplexSelectorIs(EntryIs(NestingSelectorIs(), ClassSelectorIs("foo")))));
+  EXPECT_THAT(
+      SelectorParser::Parse("rect&"),
+      ParseResultIs(ComplexSelectorIs(EntryIs(TypeSelectorIs("rect"), NestingSelectorIs()))));
+  EXPECT_THAT(
+      SelectorParser::Parse("&rect"),
+      ParseResultIs(ComplexSelectorIs(EntryIs(NestingSelectorIs(), TypeSelectorIs("rect")))));
+  EXPECT_THAT(SelectorParser::Parse("&&"),
+              ParseResultIs(ComplexSelectorIs(EntryIs(NestingSelectorIs(), NestingSelectorIs()))));
+  const auto isNesting = SelectorParser::Parse(":is(&.a)");
+  ASSERT_THAT(isNesting,
+              ParseResultIs(ComplexSelectorIs(EntryIs(PseudoClassSelectorIs("is", testing::_)))));
+  const auto& isPseudo = std::get<PseudoClassSelector>(
+      isNesting.result().entries.front().entries.front().compoundSelector.entries.front());
+  EXPECT_THAT(isPseudo.selector, testing::Pointee(SelectorsAre(ComplexSelectorIs(
+                                     EntryIs(NestingSelectorIs(), ClassSelectorIs("a"))))));
+}
+
+TEST(SelectorParser, ParseRelativeComponents) {
+  EXPECT_THAT(
+      SelectorParser::ParseRelativeComponents(TokenizeString("> rect, + circle, ~ path, & g")),
+      ParseResultIs(SelectorsAre(
+          ComplexSelectorIs(EntryIs(Combinator::Child, TypeSelectorIs("rect"))),
+          ComplexSelectorIs(EntryIs(Combinator::NextSibling, TypeSelectorIs("circle"))),
+          ComplexSelectorIs(EntryIs(Combinator::SubsequentSibling, TypeSelectorIs("path"))),
+          ComplexSelectorIs(EntryIs(NestingSelectorIs()), EntryIs(TypeSelectorIs("g"))))));
+  EXPECT_TRUE(
+      SelectorParser::ParseRelativeComponents(TokenizeString("> rect, :unknown")).hasError());
+}
+
 // TODO: Add more tests from
 // http://test.csswg.org/suites/selectors-4_dev/nightly-unstable/html/toc.htm
 

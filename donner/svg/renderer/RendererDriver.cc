@@ -28,6 +28,7 @@
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"

@@ -130,52 +130,8 @@ std::optional<Box> computeNonTransparentBounds(const FloatPixmap& pixmap) {
              static_cast<double>(maxY)};
 }
 
-/// Apply subregion clipping on float pixmap: clear pixels outside the given rect.
-/// When filterFromDevice and userSpaceSubregion are provided, uses per-pixel point-in-rect
-/// testing for rotation-aware clipping instead of the axis-aligned bounding box.
-void applySubregionClipping(FloatPixmap& output, const PixelRect& sr, int w, int h,
-                            const AffineTransform* filterFromDevice = nullptr,
-                            const PixelRect* userSpaceSubregion = nullptr) {
-  // Rotation-aware path: transform each pixel center to user space and test against the
-  // user-space subregion rectangle.
-  if (filterFromDevice != nullptr && userSpaceSubregion != nullptr) {
-    const auto& t = *filterFromDevice;
-    const auto& usr = *userSpaceSubregion;
-    const double ux0 = usr.x;
-    const double uy0 = usr.y;
-    const double ux1 = usr.x + usr.w;
-    const double uy1 = usr.y + usr.h;
-
-    auto data = output.data();
-    for (int y = 0; y < h; ++y) {
-      for (int x = 0; x < w; ++x) {
-        const double px = x + 0.5;
-        const double py = y + 0.5;
-        const double fx = t.a * px + t.c * py + t.e;
-        const double fy = t.b * px + t.d * py + t.f;
-        if (fx < ux0 || fx >= ux1 || fy < uy0 || fy >= uy1) {
-          const auto idx = static_cast<std::size_t>((y * w + x) * 4);
-          data[idx + 0] = 0.0f;
-          data[idx + 1] = 0.0f;
-          data[idx + 2] = 0.0f;
-          data[idx + 3] = 0.0f;
-        }
-      }
-    }
-    return;
-  }
-
-  // Axis-aligned fast path. Clamp the kept-rect origin to the pixmap bounds as well as the far
-  // edge: clamping rx0/ry0 only at the low end (max(0, ...)) leaves them able to exceed w/h when
-  // the subregion maps entirely past the right/bottom edge, and the per-row "clear the left border
-  // [0, rx0)" fill would then write rx0*4 bytes into a w*4-byte row and walk past the buffer.
-  // Clamping to [0, w]/[0, h] keeps every fill in bounds; a fully-outside subregion collapses to an
-  // empty kept rect (rx0 == rx1 or ry0 == ry1) so the whole pixmap is cleared.
-  const int rx0 = std::clamp(static_cast<int>(std::floor(sr.x)), 0, w);
-  const int ry0 = std::clamp(static_cast<int>(std::floor(sr.y)), 0, h);
-  const int rx1 = std::clamp(static_cast<int>(std::ceil(sr.x + sr.w)), 0, w);
-  const int ry1 = std::clamp(static_cast<int>(std::ceil(sr.y + sr.h)), 0, h);
-
+void clearOutsideAxisAlignedRect(FloatPixmap& output, int w, int h, int rx0, int ry0, int rx1,
+                                 int ry1) {
   auto data = output.data();
   for (int y = 0; y < ry0; ++y) {
     std::fill_n(data.data() + y * w * 4, w * 4, 0.0f);
@@ -191,6 +147,64 @@ void applySubregionClipping(FloatPixmap& output, const PixelRect& sr, int w, int
   for (int y = ry1; y < h; ++y) {
     std::fill_n(data.data() + y * w * 4, w * 4, 0.0f);
   }
+}
+
+void applyRotatedSubregionClipping(FloatPixmap& output, int w, int h, const AffineTransform& t,
+                                   const PixelRect& usr) {
+  const double ux0 = usr.x;
+  const double uy0 = usr.y;
+  const double ux1 = usr.x + usr.w;
+  const double uy1 = usr.y + usr.h;
+
+  auto data = output.data();
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const double px = x + 0.5;
+      const double py = y + 0.5;
+      const double fx = t.a * px + t.c * py + t.e;
+      const double fy = t.b * px + t.d * py + t.f;
+      if (fx < ux0 || fx >= ux1 || fy < uy0 || fy >= uy1) {
+        const auto idx = static_cast<std::size_t>((y * w + x) * 4);
+        data[idx + 0] = 0.0f;
+        data[idx + 1] = 0.0f;
+        data[idx + 2] = 0.0f;
+        data[idx + 3] = 0.0f;
+      }
+    }
+  }
+}
+
+/// Apply subregion clipping on float pixmap: clear pixels outside the given rect.
+/// When filterFromDevice and userSpaceSubregion are provided, uses per-pixel point-in-rect
+/// testing for rotation-aware clipping instead of the axis-aligned bounding box.
+void applySubregionClipping(FloatPixmap& output, const PixelRect& sr, int w, int h,
+                            const AffineTransform* filterFromDevice = nullptr,
+                            const PixelRect* userSpaceSubregion = nullptr) {
+  if (filterFromDevice != nullptr && userSpaceSubregion != nullptr) {
+    applyRotatedSubregionClipping(output, w, h, *filterFromDevice, *userSpaceSubregion);
+    return;
+  }
+
+  // An empty subregion (width <= 0 or height <= 0) disables the primitive regardless of whether
+  // its edge lies on a fractional device pixel. Checking before floor/ceil prevents an empty
+  // interval like [8.5, 8.5] from expanding to [8, 9].
+  if (!(sr.w > 0.0) || !(sr.h > 0.0)) {
+    auto data = output.data();
+    std::fill_n(data.data(), static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4, 0.0f);
+    return;
+  }
+
+  // Axis-aligned fast path. Clamp the kept-rect origin to the pixmap bounds as well as the far
+  // edge: clamping rx0/ry0 only at the low end (max(0, ...)) leaves them able to exceed w/h when
+  // the subregion maps entirely past the right/bottom edge, and the per-row "clear the left border
+  // [0, rx0)" fill would then write rx0*4 bytes into a w*4-byte row and walk past the buffer.
+  // Clamping to [0, w]/[0, h] keeps every fill in bounds; a fully-outside subregion collapses to an
+  // empty kept rect (rx0 == rx1 or ry0 == ry1) so the whole pixmap is cleared.
+  const int rx0 = std::clamp(static_cast<int>(std::floor(sr.x)), 0, w);
+  const int ry0 = std::clamp(static_cast<int>(std::floor(sr.y)), 0, h);
+  const int rx1 = std::clamp(static_cast<int>(std::ceil(sr.x + sr.w)), 0, w);
+  const int ry1 = std::clamp(static_cast<int>(std::ceil(sr.y + sr.h)), 0, h);
+  clearOutsideAxisAlignedRect(output, w, h, rx0, ry0, rx1, ry1);
 }
 
 /// sRGB to linear conversion for a single channel value in [0,1].
@@ -795,6 +809,8 @@ bool executeFilterGraph(Pixmap& sourceGraphic, const FilterGraph& graph) {
               params.targetY = primitive.targetY;
               params.edgeMode = primitive.edgeMode;
               params.preserveAlpha = primitive.preserveAlpha;
+              params.kernelUnitLengthX = primitive.kernelUnitLengthX;
+              params.kernelUnitLengthY = primitive.kernelUnitLengthY;
               std::optional<ScreenIntRect> wrapRegion;
               if (params.edgeMode == ConvolveEdgeMode::Wrap) {
                 const Box inputRegion = resolveInputSubregion(inputOrDefault(node, 0));

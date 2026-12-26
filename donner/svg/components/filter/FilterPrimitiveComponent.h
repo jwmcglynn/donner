@@ -385,15 +385,16 @@ struct FEConvolveMatrixComponent {
   /// Edge mode for out-of-bounds pixels.
   using EdgeMode = FilterEdgeMode;
 
-  int orderX = 3;                           ///< Kernel width.
-  int orderY = 3;                           ///< Kernel height.
-  std::vector<double> kernelMatrix;         ///< Kernel values (orderX * orderY).
-  std::optional<double> divisor;            ///< Divisor (nullopt = sum of kernel values).
-  double bias = 0.0;                        ///< Bias added to result.
-  std::optional<int> targetX;               ///< Target X (nullopt = floor(orderX/2)).
-  std::optional<int> targetY;               ///< Target Y (nullopt = floor(orderY/2)).
-  EdgeMode edgeMode = EdgeMode::Duplicate;  ///< Edge handling mode.
-  bool preserveAlpha = false;               ///< If true, only filter RGB channels.
+  int orderX = 3;                            ///< Kernel width.
+  int orderY = 3;                            ///< Kernel height.
+  std::vector<double> kernelMatrix;          ///< Kernel values (orderX * orderY).
+  std::optional<double> divisor;             ///< Divisor (nullopt = sum of kernel values).
+  double bias = 0.0;                         ///< Bias added to result.
+  std::optional<int> targetX;                ///< Target X (nullopt = floor(orderX/2)).
+  std::optional<int> targetY;                ///< Target Y (nullopt = floor(orderY/2)).
+  EdgeMode edgeMode = EdgeMode::Duplicate;   ///< Edge handling mode.
+  std::optional<Vector2d> kernelUnitLength;  ///< Kernel step in primitiveUnits (nullopt = 1px).
+  bool preserveAlpha = false;                ///< If true, only filter RGB channels.
   /// True when `order` named a finite value above \ref kMaximumFilterConvolveOrder. The parser
   /// leaves \ref orderX and \ref orderY unchanged, and the filter fails closed.
   bool orderExceedsLimit = false;
@@ -401,7 +402,7 @@ struct FEConvolveMatrixComponent {
 
 /**
  * Active SMIL animation overrides for \ref SVGFEConvolveMatrixElement (`order`, `kernelMatrix`,
- * `divisor`, `bias`, `targetX`, `targetY`, `edgeMode`, `preserveAlpha`).
+ * `divisor`, `bias`, `targetX`, `targetY`, `edgeMode`, `kernelUnitLength`, `preserveAlpha`).
  */
 struct AnimatedFEConvolveMatrixComponent {
   /// An animated kernel order together with its over-limit flag, which override as one value.
@@ -419,8 +420,9 @@ struct AnimatedFEConvolveMatrixComponent {
   std::optional<int> targetX;     ///< Animated `targetX` override, if active.
   std::optional<int> targetY;     ///< Animated `targetY` override, if active.
   std::optional<FEConvolveMatrixComponent::EdgeMode>
-      edgeMode;                       ///< Animated `edgeMode` override, if active.
-  std::optional<bool> preserveAlpha;  ///< Animated `preserveAlpha` override, if active.
+      edgeMode;                              ///< Animated `edgeMode` override, if active.
+  std::optional<Vector2d> kernelUnitLength;  ///< Animated `kernelUnitLength` override, if active.
+  std::optional<bool> preserveAlpha;         ///< Animated `preserveAlpha` override, if active.
 };
 
 /**

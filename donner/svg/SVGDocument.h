@@ -358,8 +358,8 @@ public:
    * the tree. Inserting it with \ref SVGElement::insertBefore, \ref SVGElement::appendChild or
    * \ref SVGElement::replaceChild below an element that is in the source writes it to the source.
    * Until then, a source edit that reads its parent's contents again removes it. Text that was set
-   * with \ref SVGTextContentElement::setTextContent before that is written too. For text that was
-   * appended, see \ref SVGTextContentElement::appendText.
+   * with \ref SVGElement::setTextContent before that is written too, unless it has characters that
+   * XML cannot hold. For appended text, see \ref SVGTextContentElement::appendText.
    *
    * Moving an element directly does not change \ref source either. If it is moved into an inserted
    * element that is written later, its text is in the source twice.
@@ -379,6 +379,10 @@ public:
    * declaration, are built through the same element factory and attribute parsing as the parser,
    * so they get the element type a fresh parse of the new source would give them, at the edit's
    * incremental scope.
+   *
+   * An edit that changes the document raises its revision once. A refused edit and an edit that
+   * writes the same text again do not raise it. Writing the same markup again can raise it, and so
+   * does writing text again that was changed only in the document.
    *
    * @param intent Source edit request.
    */
@@ -469,9 +473,17 @@ public:
    *
    * This is the DOM-side structured editing entry point for text-content writes: it replaces the
    * element's text through \ref donner::xml::XMLSourceStore so source deltas are emitted, then
-   * updates the parsed text of text-content and `<style>` elements to match. Only text-only
-   * content is edited: if the element has child elements (e.g. `<tspan>`), or the document has no
-   * source text, nothing changes and the result is unapplied without a diagnostic.
+   * updates the parsed text of text-content and `<style>` elements to match. It replaces everything
+   * between the tags of the element, including child elements such as `<tspan>`. If the document
+   * has no source text, nothing changes and the result is unapplied without a diagnostic. If only
+   * the element is not in the source, nothing changes either, and the result has a diagnostic.
+   *
+   * Text can be refused because it is over a limit of the document or because the element cannot
+   * hold text. If the element has child elements, nothing changes then, and the result has a
+   * diagnostic. If it has none, the source can have the new text although the parsed text keeps the
+   * old one. The result is applied then and has a diagnostic too.
+   *
+   * Use \ref SVGElement::setTextContent unless the source deltas are needed.
    *
    * @param element Element whose text content to replace.
    * @param text New text content (raw, unescaped). An empty string clears the content.
@@ -488,6 +500,9 @@ public:
    * typed SVG components (such as `<style>` and
    * `<text>`). If the document has no source store or \p edits is empty, nothing changes and the
    * result is unapplied without a diagnostic.
+   *
+   * All spans together raise the revision of the document once. They do not raise it if none of
+   * them is applied, or if each of them writes the same text again.
    *
    * @param element Element whose text/CDATA content spans to replace.
    * @param edits Ascending non-overlapping span replacements relative to the target text/CDATA
@@ -912,7 +927,8 @@ private:
   static bool IsInSource(EntityHandle handle);
 
   /**
-   * Insert \p node into \p parent and write it to the source, if \p parent is in the source.
+   * Insert \p node into \p parent and write it to the source, if \p parent is in the source. The
+   * caller must defer the collection of detached nodes, since this detaches \p node first.
    *
    * @param parent Node that receives \p node as a child.
    * @param node Node to insert. If it is only in the tree, it is written as a new element.

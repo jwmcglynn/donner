@@ -59,6 +59,7 @@ struct ContourMeasure {
   std::vector<Point> points;
   float length = 0.0f;
   bool isClosed = false;
+  bool hasSegments = false;
   /// Donner addition: the caller's bounds, if any (see StrokeLimits).
   StrokeLimits* limits = nullptr;
 

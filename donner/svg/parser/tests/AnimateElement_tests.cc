@@ -2015,4 +2015,32 @@ TEST(SVGAnimateElement, SerializedNumberListIgnoresGlobalLocale) {
   EXPECT_THAT(getAnimatedValue(document, "#r", "stroke-dasharray", 1), testing::Eq(classicValue));
 }
 
+TEST(SVGAnimateElement, SyncbaseAlreadyBegunIntervalIsNotMovedWhenSourceCutShort) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="r" width="100" height="100">
+        <set id="a" attributeName="x" to="50" begin="0s; 2s" dur="2.5s"/>
+        <set id="b" attributeName="width" to="50" begin="a.end-1s" dur="0.25s"/>
+      </rect>
+    </svg>)svg");
+
+  // `a` plans [0, 2.5), so `b` begins at 1.5 before `a` restarts at 2.0.
+  // Cutting `a` short at 2.0 must not move `b` retroactively to [1.0, 1.25).
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.1), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 1.6), testing::Optional(std::string("50")));
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 3.6), testing::Optional(std::string("50")));
+
+  // When `b` has not begun yet at t=2.0 (begin="a.end"), it still moves to [2.0, 2.25).
+  auto unbegun = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="r" width="100" height="100">
+        <set id="a" attributeName="x" to="50" begin="0s; 2s" dur="2.5s"/>
+        <set id="b" attributeName="width" to="50" begin="a.end" dur="0.25s"/>
+      </rect>
+    </svg>)svg");
+  EXPECT_THAT(getAnimatedValue(unbegun, "#r", "width", 2.1), testing::Optional(std::string("50")));
+  EXPECT_THAT(getAnimatedValue(unbegun, "#r", "width", 2.6), testing::Eq(std::nullopt));
+  EXPECT_THAT(getAnimatedValue(unbegun, "#r", "width", 4.6), testing::Optional(std::string("50")));
+}
+
 }  // namespace donner::svg
