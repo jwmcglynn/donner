@@ -117,7 +117,7 @@ The retained LCOV contains 1,187 source records and has SHA-256 `6a9a2c08ee3576e
 
 For source checkout and PR review, [download the coverage HTML ZIP](reports/coverage.zip); it contains `coverage/index.html`. The archive is 10,272,662 bytes, SHA-256 `b88ac6cfaf74c22122d537108605136dd15a13797f7f6f8d7696b47cbd6f5563`. It contains 2,574 regular HTML/style/image members, with no raw logs, command metadata, BEP, or LCOV. HTML was generated from the retained LCOV with genhtml 2.0-1, without rerunning tests. All source paths were already repository-relative.
 
-The [published coverage view](https://jwmcglynn.github.io/donner/reports/coverage/index.html) reflects this snapshot only after documentation promotion; until then it may show an older report.
+The [published coverage view](https://jwmcglynn.github.io/donner-svg/reports/coverage/index.html) reflects this snapshot only after documentation promotion; until then it may show an older report.
 
 ## Tests
 
@@ -370,4 +370,4 @@ The Linux editor NOTICE sidecar reports zero uncovered component labels, but 11 
 
 ## Documentation
 
-[API documentation](https://jwmcglynn.github.io/donner/index.html). This link is informational; it does not claim a fresh documentation build at the measurement source.
+[API documentation](https://jwmcglynn.github.io/donner-svg/index.html). This link is informational; it does not claim a fresh documentation build at the measurement source.

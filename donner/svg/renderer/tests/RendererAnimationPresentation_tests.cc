@@ -1083,6 +1083,36 @@ void ExpectSamePresentation(SVGDocument& document, std::string_view expectedSour
       std::string(label), editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererAnimationPresentation, PatternWithASizeOnlyFromAnimationPaintsWhileItIsActive) {
+  const auto source = [](const std::string& attributes, const std::string& animations) {
+    return "<defs><pattern id='t' patternUnits='userSpaceOnUse' " + attributes +
+           "><rect width='4' height='8'/></pattern><pattern id='p' href='#t'/></defs>"
+           "<rect width='16' height='16' fill='url(#p)'/><rect x='6' width='2' height='16'/>" +
+           animations;
+  };
+  const auto set = [](const std::string& target, const std::string& attribute) {
+    return "<set href='" + target + "' attributeName='" + attribute + "' to='8' dur='1s'/>";
+  };
+  const std::string painted = source("width='8' height='8'", "");
+  const std::string blank = "<rect x='6' width='2' height='16'/>";
+  for (const std::string target : {"#p", "#t"}) {
+    SCOPED_TRACE(target);
+    const std::pair<std::string, std::string> cases[] = {
+        {"height='8'", set(target, "width")},
+        {"width='8'", set(target, "height")},
+        {"", set(target, "width") + set(target, "height")},
+    };
+    for (const auto& [attributes, animations] : cases) {
+      SCOPED_TRACE(animations);
+      auto document = ParsePresentation(source(attributes, animations));
+      document.setTime(0.5);
+      ExpectSamePresentation(document, painted, "pattern-size-animated");
+      document.setTime(2);
+      ExpectSamePresentation(document, blank, "pattern-size-after-animation");
+    }
+  }
+}
+
 TEST(RendererAnimationPresentation, EditedPatternTileRestoresAuthorCascadePriority) {
   for (const PatternTileCase& item : kPatternTileCases) {
     SCOPED_TRACE(item.attribute);

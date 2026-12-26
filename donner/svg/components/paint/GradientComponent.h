@@ -4,6 +4,7 @@
 #include <optional>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/svg/core/Gradient.h"
@@ -90,6 +91,9 @@ struct ComputedGradientComponent {
 
   /// Resolved font metrics of the gradient element for `em`/`rem` length evaluation.
   FontMetrics fontMetrics;
+
+  /// Viewport around the gradient definition for resolving `userSpaceOnUse` percentages.
+  std::optional<Box2d> userSpaceViewBox;
 
   /**
    * Resolve unspecified attributes to default values or inherit from the given base gradient

@@ -101,7 +101,7 @@ individually overridable on the command line.
 
 ```starlark
 # Downstream project's MODULE.bazel
-bazel_dep(name = "donner", version = "1.0")
+bazel_dep(name = "donner-svg", version = "1.0", repo_name = "donner")
 
 donner = use_extension("@donner//config:extensions.bzl", "donner")
 donner.configure(
@@ -181,7 +181,7 @@ This design has several properties:
   module extension defaults.
 - **Validation happens early** — `attr.string(values=["skia", "tiny_skia"])` rejects invalid
   values at module resolution time, before the build starts.
-- **Backwards compatible** — if a downstream consumer does `bazel_dep(name = "donner")` without
+- **Backwards compatible** — if a downstream consumer does `bazel_dep(name = "donner-svg")` without
   calling the extension, donner's own `donner.configure()` with defaults takes effect.
 
 #### Migration from existing flags

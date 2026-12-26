@@ -41,9 +41,9 @@ BASE_ROWS = (
     "source file @@sheenbidi+//:Source/SheenBidi.c (null)",
     "cc_library rule @donner//donner/svg/text:text_backend_simple (5a7f3c1)",
     "source file @donner//donner/svg/text:TextBackendSimple.cc (null)",
-    "cc_library rule @@donner++_repo_rules+tiny-skia-cpp//src:tiny_skia_lib (5a7f3c1)",
-    "cc_library rule @@donner++_repo_rules+entt//src:entt (5a7f3c1)",
-    "cc_library rule @@donner++_repo_rules2+stb//:stb (5a7f3c1)",
+    "cc_library rule @@donner-svg++_repo_rules+tiny-skia-cpp//src:tiny_skia_lib (5a7f3c1)",
+    "cc_library rule @@donner-svg++_repo_rules+entt//src:entt (5a7f3c1)",
+    "cc_library rule @@donner-svg++_repo_rules2+stb//:stb (5a7f3c1)",
     "toolchain_type rule @bazel_tools//tools/cpp:toolchain_type (5a7f3c1)",
     "cc_toolchain rule @@rules_cc++cc_configure_extension+local_config_cc//:cc-compiler (5a7f3c1)",
     "filegroup rule @bazel_tools//tools/def_parser:def_parser (e062f01)",
@@ -83,7 +83,8 @@ class DependencyClosureTest(unittest.TestCase):
     def test_accepts_bazel_7_and_8_canonical_repository_names(self) -> None:
         for separator in ("+", "~"):
             with self.subTest(separator=separator):
-                text = BASE.replace("@donner//", f"@@donner{separator}//")
+                closure.check_closure(parse(BASE.replace("@donner//", "@donner-svg//")), self.dev)
+                text = BASE.replace("@donner//", f"@@donner-svg{separator}//")
                 text += f"toolchain_type rule @@rules_cc{separator}//cc:toolchain_type (5a7f3c1)\n"
                 text += f"cc_library rule @@trustfall{separator}//:trust (5a7f3c1)\n"
                 closure.check_closure(parse(text), self.dev)
@@ -98,9 +99,9 @@ class DependencyClosureTest(unittest.TestCase):
     def test_rejects_dev_repos_even_when_root_consumer_has_them(self) -> None:
         for label in (
             "@com_google_gtest//:gtest",
-            "@@donner++private+sheenbidi_unicode_data//:conformance",
+            "@@donner-svg++private+sheenbidi_unicode_data//:conformance",
             "@@rules_rust+//:toolchain",
-            "@@donner++private+wgpu_native//:library",
+            "@@donner-svg++private+wgpu_native//:library",
         ):
             # Rust and WebGPU repositories are named as such before development-only membership.
             named = "rust" in label or "wgpu" in label
@@ -210,15 +211,15 @@ class DependencyClosureTest(unittest.TestCase):
     def test_reads_label_kind_query_output_with_configurations(self) -> None:
         self.assertEqual(
             closure.configured_targets(
-                "cc_library rule @@donner+//donner/svg:svg (5a7f3c1)\n"
-                "source file @@donner~//donner/svg:SVG.cc (null)\n"
+                "cc_library rule @@donner-svg+//donner/svg:svg (5a7f3c1)\n"
+                "source file @@donner-svg~//donner/svg:SVG.cc (null)\n"
                 "toolchain_type rule @bazel_tools//tools/cpp:toolchain_type\n"
-                "cc_library rule @@donner+//donner/svg:svg (5a7f3c1)\n"
+                "cc_library rule @@donner-svg+//donner/svg:svg (5a7f3c1)\n"
             ),
             (
-                closure.ConfiguredTarget("cc_library rule", "@@donner+//donner/svg:svg",
+                closure.ConfiguredTarget("cc_library rule", "@@donner-svg+//donner/svg:svg",
                                          "5a7f3c1"),
-                closure.ConfiguredTarget("source file", "@@donner~//donner/svg:SVG.cc", "null"),
+                closure.ConfiguredTarget("source file", "@@donner-svg~//donner/svg:SVG.cc", "null"),
                 closure.ConfiguredTarget("toolchain_type rule",
                                          "@bazel_tools//tools/cpp:toolchain_type", ""),
             ),
@@ -263,7 +264,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("no C++ exec tool", result.stderr)
 
     def test_closure_with_an_appended_rust_rule_fails(self) -> None:
-        result = self._run(BASE + "rust_library rule @@donner+//donner/svg:appended (5a7f3c1)\n")
+        result = self._run(BASE + "rust_library rule @@donner-svg+//donner/svg:appended (5a7f3c1)\n")
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("closure includes a Rust rule", result.stderr)

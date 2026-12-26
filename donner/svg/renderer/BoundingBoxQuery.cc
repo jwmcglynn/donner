@@ -29,6 +29,7 @@
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
@@ -331,7 +332,7 @@ private:
       Unite(box, strokeBounds(element, path->spline, targetFromElement));
     }
     if (options.markers) {
-      Unite(box, measureMarkers(element, data, path->spline, targetFromElement, options));
+      Unite(box, measureMarkers(element, path->spline, targetFromElement, options));
     }
     return box;
   }
@@ -420,8 +421,11 @@ private:
   }
 
   /// Whether a sized element (`svg`, `image`, `foreignObject`, an instanced `symbol`) has a zero
-  /// size, which disables its rendering.
+  /// size, or a `viewBox` with one, which disables its rendering.
   bool isSizedElementEmpty(EntityHandle element, EntityHandle data) const {
+    if (ViewBoxDisablesRendering(PresentedViewBox(*data.registry(), data.entity()))) {
+      return true;
+    }
     if (const auto* sized = element.try_get<ComputedShadowSizedElementComponent>()) {
       return sized->bounds.isEmpty();
     }
@@ -807,7 +811,7 @@ private:
   }
 
   /// Marker content rendered on a shape, following the placement the renderer uses.
-  OptionalBox measureMarkers(EntityHandle element, EntityHandle data, const Path& path,
+  OptionalBox measureMarkers(EntityHandle element, const Path& path,
                              const Transform2d& targetFromElement,
                              const BoundingBoxOptions& options) {
     if (path.commands().size() < 2) {
@@ -826,8 +830,8 @@ private:
       }
       const MarkerOrient::MarkerType orientType =
           isStart ? MarkerOrient::MarkerType::Start : MarkerOrient::MarkerType::Default;
-      Unite(box, measureMarker(element, data, *marker.reference, marker.lengths, vertices[i],
-                               orientType, targetFromElement, options));
+      Unite(box, measureMarker(element, *marker.reference, marker.lengths, vertices[i], orientType,
+                               targetFromElement, options));
     }
     return box;
   }
@@ -857,12 +861,12 @@ private:
    * when the marker renders nothing.
    */
   std::optional<MarkerPlacement> markerPlacement(
-      EntityHandle element, EntityHandle data, EntityHandle markerElement,
+      EntityHandle element, EntityHandle markerElement,
       const std::optional<ResolvedMarkerLengths>& lengths, const Path::Vertex& vertex,
       MarkerOrient::MarkerType orientType) {
     const MarkerComponent marker = *PresentedMarkerComponent(registry_, markerElement.entity());
-    // Marker percentages use the referencing shape's viewport.
-    const Box2d percentViewport = layout_.getViewBox(data);
+    // Marker percentages resolve against the viewport around the marker definition.
+    const Box2d percentViewport = layout_.getViewBoxAround(markerElement);
     const FontMetrics markerFontMetrics =
         LayoutSystem::resolveFontMetrics(registry_, markerElement.entity(), percentViewport);
     const Vector2d dimensions = lengths ? Vector2d(lengths->width, lengths->height)
@@ -873,7 +877,7 @@ private:
     std::optional<Box2d> viewBox;
     if (layout_.overridesViewBox(markerElement)) {
       viewBox = layout_.getViewBox(markerElement);
-      if (viewBox->isEmpty()) {
+      if (ViewBoxDisablesRendering(viewBox)) {
         return std::nullopt;
       }
     }
@@ -920,7 +924,7 @@ private:
                     marker.refY.toPixels(viewport, fontMetrics, Lengthd::Extent::Y));
   }
 
-  OptionalBox measureMarker(EntityHandle element, EntityHandle data, const Reference& reference,
+  OptionalBox measureMarker(EntityHandle element, const Reference& reference,
                             const std::optional<ResolvedMarkerLengths>& lengths,
                             const Path::Vertex& vertex, MarkerOrient::MarkerType orientType,
                             const Transform2d& targetFromElement,
@@ -930,7 +934,7 @@ private:
       return std::nullopt;
     }
     const std::optional<MarkerPlacement> placement =
-        markerPlacement(element, data, *markerElement, lengths, vertex, orientType);
+        markerPlacement(element, *markerElement, lengths, vertex, orientType);
     if (!placement || !beginReference(markerElement->entity())) {
       return std::nullopt;
     }

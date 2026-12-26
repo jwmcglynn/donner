@@ -160,7 +160,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [transforms_coordinates](../spec_audit/transforms_coordinates.md).
   - [x] Transform reference box: place the view-box reference box at the user-space origin, use the
         nearest viewport for `use` and nested `svg`, and apply `use` `x` and `y` as a translation
-        after the element's transform.
+        after the element's transform. Two cases of elements in other files are still open; see the
+        second row.
         `feat:css-transforms-1/view-box-reference-box-origin`,
         `feat:css-transforms-1/reference-box-of-sized-elements`, `val:transform-box/view-box`,
         `prop:transform-origin` in
@@ -835,7 +836,7 @@ renderers. There is no high or medium row.
 | `feat:svg2/image-object-fit-position`, `feat:svg2/image-media-fragments`                                                 | missing, partial   | low    | M to L | No `object-fit` or `object-position`; an image fragment can name a `view`, but not use `svgView()` or a media fragment.                                                                                    |
 | `feat:svg2/gradient-color-interpolation-property`                                                                        | missing            | low    | M      | Gradients always interpolate in sRGB.                                                                                                                                                                      |
 | `feat:svg2/stop-zero-stops`, `feat:svg2/gradient-zero-size-bbox`                                                         | partial            | low    | S      | The fallback color is painted for a valid but unusable reference.                                                                                                                                          |
-| `feat:svg2/pattern-attributes-not-css`, `feat:svg2/pserver-referencable-when-display-none`                               | divergent, partial | low    | S      | A style sheet `width` or `height` changes a pattern tile; `display="none"` on the pattern element itself suppresses it.                                                                                    |
+| `feat:svg2/pattern-attributes-not-css`                                                                                   | divergent          | low    | S      | A style sheet `width` or `height` changes a pattern tile.                                                                                                                                                  |
 
 ### Clipping and masking
 
@@ -1026,7 +1027,7 @@ longhands.
 | `feat:css-syntax-3/property-name-case-insensitive`                                                                                    | divergent | low    | S      | `FILL: red` is an unknown property.                                                                        |
 | `feat:svg2/styling-presattr/transform`                                                                                                | divergent | low    | S      | A plain `transform` attribute on `pattern` or a gradient changes the paint server.                         |
 | `feat:svg2/styling-presattr-extra/inline-size`, `feat:svg2/styling-presattr-extra/text-orientation`                                   | divergent | low    | S      | Accepted as presentation attributes although the CR table does not list them.                              |
-| `feat:svg2/render-display-none-on-mask-pattern-marker`                                                                                | divergent | low    | S      | `display="none"` on a `mask`, `pattern` or `marker` empties it.                                            |
+| `feat:svg2/render-display-none-on-mask-pattern-marker`                                                                                | partial   | low    | S      | `display="none"` on a `mask` empties it.                                                                   |
 | `feat:svg2/render-overflow-on-image`, `feat:svg2/render-overflow-on-pattern`, `feat:svg2/render-overflow-nested-svg-stacking-context` | divergent | low    | S to M | `overflow` is not honored on `image` and `pattern`; a nested `svg` is not a stacking context for blending. |
 | `feat:svg2/styling-presattr-svg-namespace-only`                                                                                       | divergent | low    | S      | A presentation attribute on a foreign-namespace element sets the property.                                 |
 

@@ -12,7 +12,7 @@ from tools import bcr_preflight, native_delivery, native_producer as producer
 
 COMMIT = "a" * 40
 GUARD = (
-    "${{ github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/main' && "
+    "${{ github.repository_id == '161747980' && github.ref == 'refs/heads/main' && "
     "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}"
 )
 UNWIND = {".eh_frame": "a" * 64}
@@ -74,7 +74,7 @@ def admission_errors(text):
 
 class NativeProducerPlanTest(unittest.TestCase):
     def test_native_policy_is_only_supported_main_events_in_release_repository(self):
-        owner = {"GITHUB_REPOSITORY": "jwmcglynn/donner"}
+        owner = {"GITHUB_REPOSITORY_ID": "161747980"}
         for event in ("schedule", "workflow_dispatch"):
             self.assertTrue(bcr_preflight.trusted_native_delivery({
                 **owner, "GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main"}))
@@ -82,9 +82,11 @@ class NativeProducerPlanTest(unittest.TestCase):
                            ("workflow_dispatch", "refs/heads/other"), ("workflow_call", "refs/heads/main")):
             self.assertFalse(bcr_preflight.trusted_native_delivery({
                 **owner, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}))
-        self.assertFalse(bcr_preflight.trusted_native_delivery({
-            "GITHUB_REPOSITORY": "another/donner",
-            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main"}))
+        # A fork keeps the name and has another ID; an absent or empty ID is not ours either.
+        for repository in ({"GITHUB_REPOSITORY_ID": "1"}, {"GITHUB_REPOSITORY_ID": ""}, {}):
+            self.assertFalse(bcr_preflight.trusted_native_delivery({
+                **repository, "GITHUB_REPOSITORY": "jwmcglynn/donner",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main"}))
 
     def test_default_pr_commands_remain_unstripped(self):
         for platform in producer.PLATFORMS:

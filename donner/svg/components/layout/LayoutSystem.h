@@ -26,11 +26,19 @@ namespace donner::svg::components {
  */
 struct ExternalUseInstanceContext {
   Entity root;  //!< The referenced element.
+  /// The viewport around the referencing `<use>` in its host document. Percentages on `root`, and
+  /// on descendants when `root` does not establish its own viewport, refer to this box.
+  Box2d hostViewport{};
 };
+
+/// The external `<use>` instance context installed on \p registry, or null.
+inline const ExternalUseInstanceContext* ExternalUseInstance(const Registry& registry) {
+  return registry.ctx().find<ExternalUseInstanceContext>();
+}
 
 /// The root an external `<use>` is instantiating from \p registry, or `entt::null`.
 inline Entity ExternalUseInstanceRoot(const Registry& registry) {
-  const auto* context = registry.ctx().find<ExternalUseInstanceContext>();
+  const auto* context = ExternalUseInstance(registry);
   return context ? context->root : entt::null;
 }
 
@@ -395,7 +403,9 @@ public:
   /**
    * Creates a ComputedShadowSizedElementComponent for shadow trees where a parent element's size
    * properties should override target element's size properties (e.g., use element overriding
-   * symbol element's size).
+   * symbol element's size). For the root of an external instance, also stores the size of the
+   * viewBox around \p useEntity in \ref ExternalUseInstanceContext, whether or not the element has
+   * a size.
    *
    * @param registry ECS registry.
    * @param shadowEntity The shadow entity to create a computed component for.

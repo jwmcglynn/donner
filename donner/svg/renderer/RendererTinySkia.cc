@@ -1396,8 +1396,9 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
 
   const bool objectBoundingBox =
       computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
+  const Box2d& userSpaceViewBox = computedGradient->userSpaceViewBox.value_or(viewBox);
   const std::optional<Transform2d> pathFromGradientUnits = resolveGradientPathTransform(
-      handle, ref, objectBoundingBox, pathBounds, viewBox, computedGradient->fontMetrics);
+      handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox, computedGradient->fontMetrics);
   if (!pathFromGradientUnits.has_value()) {
     return std::nullopt;
   }
@@ -1424,7 +1425,7 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return tiny_skia::Shader(stops.front().color);
   }
 
-  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
 
   if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
@@ -3043,6 +3044,18 @@ void RendererTinySkia::popMask() {
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
                                         const Transform2d& targetFromPattern) {
+  return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
+}
+
+bool RendererTinySkia::beginPatternWindow(const Box2d& windowRect,
+                                          const Transform2d& targetFromWindow,
+                                          const Vector2i& rasterSize) {
+  return beginPatternRaster(windowRect, targetFromWindow, rasterSize);
+}
+
+bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
+                                          const Transform2d& targetFromPattern,
+                                          const std::optional<Vector2i>& rasterSize) {
   if (rejectedFilterDepth_ != 0) {
     return false;
   }
@@ -3052,7 +3065,7 @@ bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
   frame.savedTransform = deviceFromLocalTransform_;
   const Transform2d deviceFromPattern = targetFromPattern * frame.savedTransform;
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
-      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern);
+      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
     return false;
   }

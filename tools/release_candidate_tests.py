@@ -83,17 +83,17 @@ class ZipValidationTest(unittest.TestCase):
         required = candidate._fixed_role_files("bcr-entry", "0.8.0")
         self.assertEqual(required, {
             "admission.json", "registry/bazel_registry.json",
-            "registry/modules/donner/metadata.json",
-            "registry/modules/donner/0.8.0/MODULE.bazel",
-            "registry/modules/donner/0.8.0/presubmit.yml",
-            "registry/modules/donner/0.8.0/source.json"})
-        previous = {"registry/modules/donner/0.7.0/MODULE.bazel",
-                    "registry/modules/donner/0.7.0/source.json"}
+            "registry/modules/donner-svg/metadata.json",
+            "registry/modules/donner-svg/0.8.0/MODULE.bazel",
+            "registry/modules/donner-svg/0.8.0/presubmit.yml",
+            "registry/modules/donner-svg/0.8.0/source.json"})
+        previous = {"registry/modules/donner-svg/0.7.0/MODULE.bazel",
+                    "registry/modules/donner-svg/0.7.0/source.json"}
         candidate._verify_role_files("bcr-entry", required | previous, "0.8.0")
-        for name in ("registry/modules/donner/0.8.0/patches/fix.patch",
+        for name in ("registry/modules/donner-svg/0.8.0/patches/fix.patch",
                      "registry/modules/other/1.0.0/MODULE.bazel",
-                     "registry/modules/donner/notes.txt",
-                     "registry/modules/donner/latest/MODULE.bazel", "extra.json"):
+                     "registry/modules/donner-svg/notes.txt",
+                     "registry/modules/donner-svg/latest/MODULE.bazel", "extra.json"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "publishable role"):
                 candidate._verify_role_files("bcr-entry", required | {name}, "0.8.0")
         with self.assertRaisesRegex(ValueError, "publishable role"):
@@ -202,7 +202,8 @@ class RecordValidationTest(unittest.TestCase):
                 "expires_at": github_time(NOW + timedelta(days=89)),
                 "size_in_bytes": path.stat().st_size,
                 "workflow_run": {"id": run_id, "head_sha": COMMIT, "head_branch": "main",
-                                 "repository_id": 1, "head_repository_id": 1},
+                                 "repository_id": 161747980,
+                                 "head_repository_id": 161747980},
             }
 
     def _add_evidence(self):
@@ -242,7 +243,7 @@ class RecordValidationTest(unittest.TestCase):
         return {"id": run_id, "run_attempt": 1, "path": workflow,
                 "head_sha": COMMIT, "head_branch": "main", "event": event,
                 "status": "completed", "conclusion": "success",
-                "repository": {"full_name": candidate.REPOSITORY, "id": 1}}
+                "repository": {"full_name": candidate.REPOSITORY, "id": candidate.repository_identity.ID}}
 
     def github(self, endpoint):
         if "/actions/artifacts/" in endpoint:
@@ -435,6 +436,11 @@ class RecordValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "artifact metadata"):
             self.verify()
 
+    def test_run_of_another_repository_is_rejected(self):
+        self.runs[100]["repository"] = {"full_name": candidate.REPOSITORY, "id": 1}
+        with self.assertRaisesRegex(ValueError, "exact-source attempt"):
+            self.verify()
+
     def test_pr_run_cannot_qualify_main_candidate(self):
         self.runs[100]["event"] = "pull_request"
         with self.assertRaisesRegex(ValueError, "exact-source attempt"):
@@ -523,7 +529,7 @@ class SourceAndEditorTest(unittest.TestCase):
     def test_source_metadata_binds_a_clean_commit_and_tree(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
+            'module(name="donner-svg", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
                        check=True)
@@ -545,7 +551,7 @@ class SourceAndEditorTest(unittest.TestCase):
     def test_source_metadata_defaults_omitted_compatibility_level_to_zero(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner", version="0.8.0")\n', encoding="utf-8")
+            'module(name="donner-svg", version="0.8.0")\n', encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
                        check=True)
@@ -596,7 +602,7 @@ class SourceAndEditorTest(unittest.TestCase):
         for version in ("0.8.0-pre", "0.8.0-rc.1", "1.0.0-alpha"):
             with self.subTest(version=version):
                 (self.root / "MODULE.bazel").write_text(
-                    f'module(name="donner", version="{version}", compatibility_level=1)\n',
+                    f'module(name="donner-svg", version="{version}", compatibility_level=1)\n',
                     encoding="utf-8")
                 subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel",
                                 ".bazelversion"], check=True)
@@ -635,7 +641,7 @@ class SourceAndEditorTest(unittest.TestCase):
         self.editor_commit = self._commit_dialog_source()
         module_lock = b'{"registryFileHashes": {"https://bcr.bazel.build/x": "0"}}\n'
         (directory / "MODULE.bazel.lock").write_bytes(module_lock)
-        (self.root / "MODULE.bazel").write_text('module(name="donner", version="0.8.0", compatibility_level=0)\n')
+        (self.root / "MODULE.bazel").write_text('module(name="donner-svg", version="0.8.0", compatibility_level=0)\n')
         wasm = b"\0asm\1\0\0\0" + b"0.8.0\n" + self.editor_commit.encode() + b"\n"
         files = {"site/index.html": b"site", "site/editor.wasm": wasm,
                  "site/catalog-fonts.json": b"{}", "deploy/index.html": b"deploy",
@@ -949,11 +955,17 @@ class AssemblyAndReleaseTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.prepare("0.8.0")
+
+    def prepare(self, version):
+        """Make a fresh source checkout of `version` and every run and artifact it needs."""
+        self.version = version
+        self.base = Path(tempfile.mkdtemp(dir=self.temp.name))
         self.root = self.base / "source"
         self.root.mkdir()
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
+            f'module(name="donner-svg", version="{version}", compatibility_level=1)\n',
+            encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
@@ -1018,16 +1030,26 @@ class AssemblyAndReleaseTest(unittest.TestCase):
                     candidate._verify_run(run | change, 103, 1, self.commit,
                                           candidate.ARTIFACT_WORKFLOWS["docs"])
 
+    def test_documentation_comes_only_from_a_push_to_its_branch(self):
+        docs = candidate.ARTIFACT_WORKFLOWS["docs"]
+        for branch in ("main", "release/v0.8.1"):
+            run = self.fixture_run(103, 1, docs) | {"head_branch": branch}
+            candidate._verify_run(run, 103, 1, self.commit, docs, branch)
+            for event in ("workflow_dispatch", "schedule"):
+                with self.subTest(branch=branch, event=event), \
+                     self.assertRaisesRegex(ValueError, f"must come from a {branch} push"):
+                    candidate._verify_run(run | {"event": event}, 103, 1, self.commit, docs, branch)
+
     def fixture_run(self, run_id, attempt, workflow):
         # Docs builds run only on main pushes; the other qualifying runs were dispatched.
         event = "push" if workflow == candidate.ARTIFACT_WORKFLOWS["docs"] else "workflow_dispatch"
         return {"id": run_id, "run_attempt": attempt, "path": workflow,
                 "head_sha": self.commit, "head_branch": "main", "event": event,
                 "status": "completed", "conclusion": "success",
-                "repository": {"full_name": candidate.REPOSITORY, "id": 1}}
+                "repository": {"full_name": candidate.REPOSITORY, "id": candidate.repository_identity.ID}}
 
     def role_files(self, role):
-        names = candidate._fixed_role_files(role, "0.8.0")
+        names = candidate._fixed_role_files(role, self.version)
         if names is None:
             names = {"provenance.json", "SHA256SUMS", "MODULE.bazel.lock", "site/editor.wasm",
                      "deploy/editor.wasm.gz"}
@@ -1061,7 +1083,8 @@ class AssemblyAndReleaseTest(unittest.TestCase):
             "expires_at": github_time(NOW + timedelta(days=89)),
             "size_in_bytes": path.stat().st_size,
             "workflow_run": {"id": run_id, "head_sha": self.commit, "head_branch": "main",
-                             "repository_id": 1, "head_repository_id": 1}}
+                             "repository_id": 161747980,
+                                 "head_repository_id": 161747980}}
         return artifact_id
 
     def github(self, endpoint):
@@ -1241,6 +1264,10 @@ class AssemblyAndReleaseTest(unittest.TestCase):
                 self.comments[301] = {**comment, **change}
                 with self.assertRaisesRegex(ValueError, "repository owner's comment"):
                     self.assemble(output=f"out-{case}", work=f"work-{case}")
+        for index, name in enumerate(candidate.repository_identity.NAMES):
+            url = f"https://api.github.com/repos/{name}/issues/1422"
+            self.comments[301] = {**comment, "issue_url": url}
+            self.assemble(output=f"out-name-{index}", work=f"work-name-{index}")
         self.comments[301] = {**comment, "body": "Reviewed the release; no findings."}
         with self.assertRaisesRegex(ValueError, "does not name the candidate commit"):
             self.assemble(output="out-unbound", work="work-unbound")
@@ -1282,7 +1309,8 @@ class AssemblyAndReleaseTest(unittest.TestCase):
             "expires_at": github_time(NOW + timedelta(days=89)),
             "size_in_bytes": path.stat().st_size,
             "workflow_run": {"id": run_id, "head_sha": self.commit, "head_branch": "main",
-                             "repository_id": 1, "head_repository_id": 1}}
+                             "repository_id": 161747980,
+                                 "head_repository_id": 161747980}}
         return path_id, hashlib.sha256(raw_files["candidate.json"]).hexdigest(), raw_files
 
     def release(self, artifact_id, record_sha256, run_id=400, attempt=1, name="release"):
@@ -1460,7 +1488,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         self.downloads.clear()
         fetched = self.docs_record(record_sha256)
         self.assertEqual(fetched, {"record_path": str(self.base / "docs-record/record/candidate.json"),
-                                   "record_commit": self.commit})
+                                   "record_commit": self.commit, "record_ref": "refs/heads/main"})
         # Fetching the record downloads nothing it names: the job verifies the attestation first.
         self.assertEqual(self.downloads, [artifact_id])
         with self.patches():
@@ -1476,12 +1504,86 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         self.assertEqual(self.downloads,
                          [artifact_id, record["artifacts"]["docs-provenance"]["artifact_id"]])
 
+    def publish_from(self, version, branch):
+        """Publish a record of `version` whose runs and artifacts all come from `branch`."""
+        self.prepare(version)
+        artifact_id, record_sha256, files = self.publish_record()
+        for run in (*self.runs.values(),
+                    *(artifact["workflow_run"] for artifact in self.artifacts.values())):
+            run["head_branch"] = branch
+        return artifact_id, record_sha256, json.loads(files["candidate.json"])
+
+    def test_docs_take_a_listed_release_only_from_its_own_branch(self):
+        release = "release/v0.8.1"
+        self.assertEqual(dict(candidate.release_branches.RELEASE_BRANCHES), {"0.8.1": release})
+        wrong = "must be assembled on "
+        for version, branch, refusal in (
+                ("0.8.1", release, None), ("0.8.2", "main", None),
+                ("0.8.1", "main", wrong + release), ("0.8.1", "release/v0.8.2", "a listed release"),
+                ("0.8.0", release, wrong + "main"), ("0.8.2", release, wrong + "main"),
+                ("0.8.10", release, wrong + "main")):
+            with self.subTest(version=version, branch=branch):
+                _, record_sha256, record = self.publish_from(version, branch)
+                if refusal is not None:
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        self.docs_record(record_sha256)
+                    continue
+                self.assertEqual(self.docs_record(record_sha256)["record_ref"],
+                                 "refs/heads/" + branch)
+                self.docs_selection(record_sha256, name="selected")
+                with self.patches():
+                    candidate.fetch_role(record, "docs", candidate.NO_SOURCE_CHECKOUT,
+                                         self.base / "docs.zip", self.base / "fetched",
+                                         self.github, self.download, branch=branch)
+
+    def test_every_docs_check_of_a_listed_release_needs_its_branch(self):
+        def artifact(role):
+            return lambda record: self.artifacts[
+                record["artifacts"][role]["artifact_id"]]["workflow_run"]
+
+        checks = {
+            "assembly run": (lambda record: self.runs[400], "belong to the named assembly"),
+            "record artifact": (lambda record: next(
+                item for item in self.artifacts.values()
+                if item["name"] == "donner-release-candidate-1")["workflow_run"],
+                "belong to the named assembly"),
+            "docs run": (lambda record: self.runs[self.RUNS["docs"][0]], "exact-source attempt"),
+            "docs artifact": (artifact("docs"), "docs artifact metadata"),
+            "provenance artifact": (artifact("docs-provenance"),
+                                    "docs-provenance artifact metadata"),
+        }
+        for check, (select, refusal) in checks.items():
+            for branch in ("main", "feature"):
+                with self.subTest(check=check, branch=branch):
+                    _, record_sha256, record = self.publish_from("0.8.1", "release/v0.8.1")
+                    select(record)["head_branch"] = branch
+                    expected = refusal if (check, branch) != ("assembly run", "feature") \
+                        else "a listed release branch"
+                    with self.assertRaisesRegex(ValueError, expected):
+                        self.docs_selection(record_sha256)
+
+    def test_publishing_a_release_from_main_does_not_accept_a_listed_branch(self):
+        artifact_id, record_sha256, record = self.publish_from("0.8.1", "release/v0.8.1")
+        with self.assertRaisesRegex(ValueError, "belong to the named assembly attempt"):
+            self.release(artifact_id, record_sha256)
+        # Registry publication fetches its roles without naming a branch.
+        for role in ("source", "bcr-entry", "docs"):
+            with self.subTest(role=role), self.patches(), \
+                 self.assertRaisesRegex(ValueError, "exact-source attempt"):
+                candidate.fetch_role(record, role, self.root, self.base / f"{role}.zip",
+                                     self.base / role, self.github, self.download)
+        self.runs[400]["head_branch"] = "main"
+        with self.assertRaises(ValueError):
+            self.assemble(output="again", work="again-work")
+
     def test_docs_deploy_rejects_an_unapproved_or_unassembled_record(self):
         _, record_sha256, _ = self.publish_record()
         with self.assertRaisesRegex(ValueError, "differs from the dispatch input"):
             self.docs_selection("0" * 64, name="digest")
         for case, change in {"push": {"event": "push"}, "branch": {"head_branch": "feature"},
                              "failed": {"conclusion": "failure"},
+                             "other repository": {"repository": {
+                                 "full_name": candidate.REPOSITORY, "id": 1}},
                              "other workflow": {"path": candidate.ARTIFACT_WORKFLOWS["docs"]}}.items():
             with self.subTest(case=case):
                 saved = dict(self.runs[400])

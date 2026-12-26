@@ -13,9 +13,9 @@ import subprocess
 import tarfile
 
 from tools import release_cli
+from tools import repository_identity
 
 
-REPOSITORY = "jwmcglynn/donner"
 WORKFLOW = ".github/workflows/deploy_docs.yaml"
 BUILD_WORKFLOW = ".github/workflows/build_docs.yaml"
 SOURCE_WORKFLOWS = (WORKFLOW, BUILD_WORKFLOW)
@@ -72,25 +72,25 @@ def selection_from_environment() -> dict[str, object]:
     }
 
 
-def verify_source_run(run: dict, selected: dict[str, object]) -> None:
-    repository = run.get("repository") or {}
-    if repository.get("full_name") != REPOSITORY:
+def verify_source_run(run: dict, selected: dict[str, object], branch: str = "main") -> None:
+    if not repository_identity.is_donner(run.get("repository")):
         raise ValueError("source run belongs to another repository")
     if run.get("id") != selected["run_id"] or run.get("run_attempt") != selected["attempt"]:
         raise ValueError("source run ID or attempt does not match")
     if (
         run.get("path") not in SOURCE_WORKFLOWS
         or run.get("event") != "push"
-        or run.get("head_branch") != "main"
+        or run.get("head_branch") != branch
         or run.get("head_sha") != selected["source_commit"]
         or run.get("status") != "completed"
         or run.get("conclusion") != "success"
     ):
-        raise ValueError("source run is not a successful main docs build for this commit")
+        raise ValueError(f"source run is not a successful {branch} docs build for this commit")
 
 
-def verify_metadata(artifact: dict, run: dict, selected: dict[str, object]) -> None:
-    verify_source_run(run, selected)
+def verify_metadata(artifact: dict, run: dict, selected: dict[str, object],
+                    branch: str = "main") -> None:
+    verify_source_run(run, selected, branch)
     source = artifact.get("workflow_run") or {}
     repository = run["repository"]
     if artifact.get("id") != selected["artifact_id"] or artifact.get("name") != ARTIFACT_NAME:
@@ -103,12 +103,12 @@ def verify_metadata(artifact: dict, run: dict, selected: dict[str, object]) -> N
         raise ValueError("selected Pages artifact digest does not match")
     if (
         source.get("id") != selected["run_id"]
-        or source.get("head_branch") != "main"
+        or source.get("head_branch") != branch
         or source.get("head_sha") != selected["source_commit"]
         or source.get("repository_id") != repository.get("id")
         or source.get("head_repository_id") != repository.get("id")
     ):
-        raise ValueError("Pages artifact does not belong to the selected main run")
+        raise ValueError(f"Pages artifact does not belong to the selected {branch} run")
 
 
 def verify_build_marker(archive: tarfile.TarFile, member: tarfile.TarInfo,

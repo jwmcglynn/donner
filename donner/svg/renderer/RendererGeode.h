@@ -432,6 +432,11 @@ public:
 
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
+
+  /// See \ref RendererInterface::beginPatternWindow.
+  [[nodiscard]] bool beginPatternWindow(const Box2d& windowRect,
+                                        const Transform2d& targetFromWindow,
+                                        const Vector2i& rasterSize) override;
   void endPatternTile(bool forStroke, std::optional<std::uint64_t> spanSlot) override;
 
   void setPaint(const PaintParams& paint) override;
@@ -776,6 +781,9 @@ public:
   [[nodiscard]] bool requiresTextureSnapshotPresentation() const override { return true; }
 
 private:
+  /// Begins a pattern tile or window, with \p rasterSize for a window.
+  bool beginPatternRaster(const Box2d& rect, const Transform2d& targetFromPattern,
+                          const std::optional<Vector2i>& rasterSize);
   RendererGeode(std::shared_ptr<geode::GeodeDevice> device, bool verbose,
                 std::function<void()> constructionHook);
 

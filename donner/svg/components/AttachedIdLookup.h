@@ -22,7 +22,8 @@ namespace donner::svg::components {
 Entity FindAttachedEntityById(Registry& registry, const RcString& id);
 
 /**
- * Finds the first attached element in document order with the given ID, by searching the document.
+ * Finds the first attached element in document order with the given ID, by searching the document
+ * if any element has the ID.
  *
  * @param registry Document registry.
  * @param id ID to resolve.

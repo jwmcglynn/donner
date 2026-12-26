@@ -339,6 +339,7 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
     ApplyGradientAttributes(EntityHandle(registry, *it), handle, computedGradient);
   }
   InheritPaintTransform(handle, inheritanceChain);
+  computedGradient.userSpaceViewBox = LayoutSystem().getViewBoxAround(handle);
 
   const Box2d gradientViewBox = LayoutSystem().getViewBoxAround(handle);
   computedGradient.fontMetrics =

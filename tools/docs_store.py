@@ -16,10 +16,11 @@ import time
 from urllib.parse import quote
 
 from tools import docs_site as site
+from tools import repository_identity
 from tools.ci import github_rate_limit
 
-REPO = "repos/jwmcglynn/donner"
-REMOTE_URL = "https://github.com/jwmcglynn/donner.git"
+REPO = "repos/" + repository_identity.current_name()
+REMOTE_URL = "https://github.com/" + repository_identity.current_name() + ".git"
 BRANCH = "docs-snapshots"
 CHUNK = 40 * 1024 * 1024
 MAX_CONTROL = 64 * 1024 * 1024
@@ -29,11 +30,12 @@ TIP_CONFIRM_BACKOFF_SECONDS = 1.0
 
 
 def automatic_context() -> None:
-    site.require(os.environ.get("GITHUB_REPOSITORY") == "jwmcglynn/donner"
+    site.require(repository_identity.runs_in_donner()
                  and os.environ.get("GITHUB_REF") == "refs/heads/main"
                  and os.environ.get("GITHUB_EVENT_NAME") == "workflow_run"
                  and os.environ.get("GITHUB_WORKFLOW_REF") ==
-                     "jwmcglynn/donner/.github/workflows/deploy_docs.yaml@refs/heads/main"
+                     repository_identity.current_name()
+                     + "/.github/workflows/deploy_docs.yaml@refs/heads/main"
                  and bool(site.SHA.fullmatch(os.environ.get("GITHUB_SHA", ""))),
                  "automatic docs require the trusted main workflow-run context")
 

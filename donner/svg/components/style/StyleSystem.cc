@@ -3246,9 +3246,8 @@ FontMetrics ReadOnlyRootSizingMetrics(const PropertyRegistry* properties,
 
 std::optional<double> ReadOnlyRootAspect(const Registry& registry, Entity root) {
   const std::optional<Box2d> viewBox = PresentedViewBox(registry, root);
-  return viewBox && viewBox->height() > 0.0
-             ? std::make_optional(viewBox->width() / viewBox->height())
-             : std::nullopt;
+  return viewBox && !viewBox->isEmpty() ? std::make_optional(viewBox->width() / viewBox->height())
+                                        : std::nullopt;
 }
 
 std::optional<Vector2d> PublishedAutomaticViewportSize(const Registry& registry, Entity root) {

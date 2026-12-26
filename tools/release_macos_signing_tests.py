@@ -16,6 +16,9 @@ import zipfile
 from tools import release_candidate as candidate
 from tools import release_macos_signing as signing
 
+CERTIFICATE = json.dumps([{"verificationResult": {"signature": {"certificate": {
+    "sourceRepositoryIdentifier": "161747980"}}}}])
+
 
 class SigningTest(unittest.TestCase):
     def setUp(self):
@@ -62,7 +65,7 @@ class SigningTest(unittest.TestCase):
         source = {"head_branch": "release/v0.8.1", "head_sha": self.commit}
         run = {"id": 77, "run_attempt": 2, "path": ".github/workflows/bcr_preflight.yml",
                "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
-               "repository": {"full_name": signing.REPOSITORY}, **source, **(run or {})}
+               "repository": {"id": signing.repository_identity.ID}, **source, **(run or {})}
         name = f"donner-editor-darwin-arm64-{self.commit}-2"
         artifact = {"id": 88, "name": name, "expired": False, "workflow_run": {"id": 77, **source},
                     "digest": "sha256:" + hashlib.sha256(stored.read_bytes()).hexdigest(),
@@ -76,10 +79,11 @@ class SigningTest(unittest.TestCase):
 
         def platform(*args, **kwargs):
             self.commands.append(args)
+            self.assertEqual(kwargs, {"with_stderr": False})
             named = {flag: args[args.index(flag) + 1] for flag in args if flag.startswith("--s")}
             if (named["--source-ref"], named["--source-digest"]) != (attested[0], attested[1] or self.commit):
                 raise ValueError("attestation names another source")
-            return "[]"
+            return CERTIFICATE
 
         self.commands = []
         work = Path(tempfile.mkdtemp(dir=self.root)) / "work"
@@ -118,7 +122,7 @@ class SigningTest(unittest.TestCase):
         for change in ({"head_branch": "main"}, {"head_branch": "release/v0.8.2"}, {"head_sha": "d" * 40},
                        {"event": "pull_request"}, {"path": ".github/workflows/main.yml"},
                        {"conclusion": "failure"}, {"status": "in_progress"}, {"run_attempt": 1}, {"id": 78},
-                       {"repository": {"full_name": "someone/donner"}}):
+                       {"repository": {"id": 1, "full_name": signing.REPOSITORY}}, {"repository": {}}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "preflight attempt"):
                 self.prepare(run=change)
         for change in ({"expired": True}, {"name": "other"}, {"workflow_run": {"id": 77}},
@@ -235,6 +239,12 @@ class SigningTest(unittest.TestCase):
             signing.extract(source, self.root / "expanded", "v0.8.1")
         self.assertFalse((self.root / "expanded").exists())
         self.assertFalse((self.root / "outside").exists())
+
+    def test_a_caller_can_leave_warnings_out_of_the_output(self):
+        result = subprocess.CompletedProcess(["gh"], 0, stdout=b"[]", stderr=b" warning")
+        with mock.patch.object(signing.subprocess, "run", return_value=result):
+            self.assertEqual(signing.run("gh"), "[] warning")
+            self.assertEqual(signing.run("gh", with_stderr=False), "[]")
 
     def test_failed_platform_command_does_not_disclose_credentials(self):
         secret = "fixture-private-password"

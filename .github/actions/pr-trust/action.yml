@@ -42,7 +42,7 @@ runs:
       env:
         ACTOR: ${{ github.actor }}
         EVENT_NAME: ${{ github.event_name }}
-        REPOSITORY: ${{ github.repository }}
+        REPOSITORY_ID: ${{ github.repository_id }}
         TRIGGERING_ACTOR: ${{ github.triggering_actor }}
       run: bash "$GITHUB_ACTION_PATH/classify.sh"
 

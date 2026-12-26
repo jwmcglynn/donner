@@ -295,6 +295,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "font_catalog_variable_axes_tests",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["tests/FontCatalogVariableAxes_tests.cc"],
     target_compatible_with = select({
         "//donner/svg/renderer:text_full_enabled": [],

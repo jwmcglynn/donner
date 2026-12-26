@@ -96,7 +96,7 @@ class MacosEditorPackageTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("8.8.1\n" if name == ".bazelversion" else "fixture\n")
         (self.root / "MODULE.bazel").write_text(
-            'module(\n    name = "donner",\n    version = "0.8.0",\n)\n')
+            'module(\n    name = "donner-svg",\n    version = "0.8.0",\n)\n')
         for name in ("build_defs/editor_build_info.bzl", "build_defs/BUILD.bazel",
                      "donner/editor/write_build_info.sh"):
             path = self.root / name
