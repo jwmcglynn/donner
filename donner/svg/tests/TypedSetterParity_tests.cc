@@ -10,6 +10,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -34,19 +35,6 @@ void ExpectParity(SVGDocument& document, std::string_view label) {
   options.checkRevision = false;
   const ParityReport report = CompareEditedDocumentToFreshParse(document, 0, options);
   EXPECT_TRUE(report.ok()) << label << ":\n" << report;
-}
-
-void ExpectPixelsEqual(SVGDocument& a, SVGDocument& b, std::string_view label) {
-  Renderer rendererA;
-  rendererA.draw(a);
-  const RendererBitmap bmpA = rendererA.takeSnapshot();
-
-  Renderer rendererB;
-  rendererB.draw(b);
-  const RendererBitmap bmpB = rendererB.takeSnapshot();
-
-  ASSERT_EQ(bmpA.dimensions, bmpB.dimensions) << label;
-  EXPECT_EQ(bmpA.pixels, bmpB.pixels) << label;
 }
 
 TEST(TypedSetterParityTests, BasicShapeSettersMatchFreshParse) {
@@ -121,7 +109,13 @@ TEST(TypedSetterParityTests, PathSettersAndSplineRoundTrip) {
   EXPECT_EQ(p.d(), spline.toSVGPathData());
 
   SVGDocument fresh = ParseOrFail(doc.source());
-  ExpectPixelsEqual(doc, fresh, "path setSpline pixels");
+  Renderer docRenderer;
+  docRenderer.draw(doc);
+  Renderer freshRenderer;
+  freshRenderer.draw(fresh);
+  editor::tests::CompareBitmapToBitmap(docRenderer.takeSnapshot(), freshRenderer.takeSnapshot(),
+                                       "path_setspline_pixels",
+                                       editor::tests::PixelmatchIdentityParams());
 
   // Non-finite spline points must be ignored and leave the previous attribute intact.
   const RcString before = p.d();
@@ -354,7 +348,13 @@ TEST(TypedSetterParityTests, Issue3679TextPathRefreshesAfterPathLengthSetter) {
   ExpectParity(edited, "issue 3679 pathLength");
 
   SVGDocument fresh = ParseOrFail(edited.source());
-  ExpectPixelsEqual(edited, fresh, "issue 3679 pixels");
+  Renderer editedRenderer;
+  editedRenderer.draw(edited);
+  Renderer freshRenderer;
+  freshRenderer.draw(fresh);
+  editor::tests::CompareBitmapToBitmap(editedRenderer.takeSnapshot(), freshRenderer.takeSnapshot(),
+                                       "issue_3679_pixels",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace
