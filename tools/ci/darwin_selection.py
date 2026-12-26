@@ -149,7 +149,8 @@ def _affected_targets(environ):
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["query"]:
-        print(root_query(os.environ["TARGETS_FALLBACK"] == "true", _affected_targets(os.environ)))
+        fallback = os.environ["TARGETS_FALLBACK"] == "true"
+        print(root_query(fallback, "" if fallback else _affected_targets(os.environ)))
     elif sys.argv[1:] == ["variants"]:
         incremental_pr = (
             os.environ.get("GITHUB_EVENT_NAME") == "pull_request"

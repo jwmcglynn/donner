@@ -537,6 +537,26 @@ class DetermineTest(_ScriptTest):
                     "fallback=false\naffected=" + " ".join(sorted({"//existing:target", *expected})) + "\n"),
                     outputs)
 
+    def test_vendored_repository_changes_traverse_rule_outputs_and_emit_rules_only(self):
+        graph = "\n".join(json.dumps({"rule": rule}) for rule in (
+            {"name": "//donner/gen:pack_assets",
+             "ruleInput": ["@@+new_local_repository+stb//:image"],
+             "ruleOutput": ["//donner/gen:packed.h"]},
+            {"name": "//donner/app:consumer",
+             "ruleInput": ["//donner/gen:packed.h"]},
+            {"name": "//unrelated:lib", "ruleInput": []},
+        )) + "\n"
+        result, _, outputs = self.determine(
+            changed="third_party/stb/stb_image.h\n",
+            affected="",
+            main_rules_jsonl=graph,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("//donner/gen:packed.h", outputs)
+        self.assertTrue(outputs.endswith(
+            "fallback=false\naffected=//donner/app:consumer //donner/gen:pack_assets\n"),
+            outputs)
+
     def test_vendored_repository_mapping_fails_closed_on_query_error_or_empty_consumers(self):
         graph = json.dumps({"rule": {"name": "//unrelated:lib", "ruleInput": []}}) + "\n"
         for label, extra in (
@@ -814,7 +834,8 @@ class DetermineTest(_ScriptTest):
         queries = self.queried(calls)
         self.assertIn('attr("tags", "manual", set("//a:b" "%s" "//a:manual" "@npm//:pkg+x"))'
                       % _REFERENCE, queries)
-        self.assertIn('attr("tags", "launches-browser", set(%s))' % selection, queries)
+        quoted_selection = " ".join('"%s"' % label for label in selection.split())
+        self.assertIn('attr("tags", "launches-browser", set(%s))' % quoted_selection, queries)
         # The Metal suites are intersected with the selection before manual targets drop out.
         before_manual = " ".join('"%s"' % label for label in affected.split())
         self.assertIn('set(%s) intersect tests(//tools/ci:metal_full_validation' % before_manual,

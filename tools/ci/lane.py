@@ -133,7 +133,12 @@ class _Context:
                 + list(action.startup) + self.argv(action.args))
 
     def query(self, tag):
-        expression = "attr('tags', '%s', tests(set(%s)))" % (tag, self.selection()[0])
+        _, words = self.selection()
+        if self.dry_run and words == [SELECTION_SYMBOL]:
+            target_set = SELECTION_SYMBOL
+        else:
+            target_set = " ".join(json.dumps(label) for label in words)
+        expression = "attr('tags', '%s', tests(set(%s)))" % (tag, target_set)
         return ["bazelisk"] + list(self.lane.startup) + ["query", expression]
 
 
@@ -202,6 +207,8 @@ def _run_bazel(context, action, deferred):
         pattern_words = context.argv(pattern_items)
         pattern_bytes = sum(len(word) + 1 for word in pattern_words)
         if context.environ.get("TARGETS_AFFECTED_OVERFLOW") == "true" or pattern_bytes > _LARGE_PATTERN_BYTES:
+            if not pattern_words:
+                raise PhaseFailed(1, "::error::Empty overflow target selection reached Bazel.")
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as pattern_file:
                 pattern_file.write("\n".join(pattern_words) + ("\n" if pattern_words else ""))
                 pattern_file.flush()
@@ -273,7 +280,8 @@ def _run_linux_selection(context, action, deferred):
 
 
 def _run_query_tag(context, action, deferred):
-    expression = "attr('tags', '%s', tests(set(%s)))" % (action.tag, context.selection()[0])
+    quoted = " ".join(json.dumps(label) for label in context.selection()[1])
+    expression = "attr('tags', '%s', tests(set(%s)))" % (action.tag, quoted)
     if context.environ.get("TARGETS_AFFECTED_OVERFLOW") == "true" or len(expression) > _LARGE_PATTERN_BYTES:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as query:
             query.write(expression)

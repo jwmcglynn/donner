@@ -186,9 +186,10 @@ vendored_repo_for_path() {
 }
 
 # Adds the transitive main-repository consumers of each changed vendored local repository to
-# `$2` (the affected-targets file), using a single loading-phase query over `//...`. Fails
-# (returns non-zero) if the query fails, the output cannot be parsed, or any changed vendored
-# repository has zero direct consumers in the main repository graph.
+# `$2` (the affected-targets file), using a single loading-phase query over `//...`. Assumes the
+# four vendored local repositories are leaf repos with no external-repo indirection between them
+# and the main repository. Fails (returns non-zero) if the query fails, the output cannot be
+# parsed, or any changed vendored repository has zero direct consumers in the main repository graph.
 add_vendored_repo_consumers() {
   local head_dir="$1" affected_file="$2" repos_list="$3" graph_json="$4"
   if ! (
@@ -211,6 +212,7 @@ if not repos:
 
 direct = {repo: set() for repo in repos}
 rdeps = defaultdict(set)
+rule_names = set()
 
 def matching_repo(label):
     if not label.startswith("@") or "//" not in label:
@@ -231,6 +233,9 @@ with graph_path.open(encoding="utf-8") as handle:
         if not rule:
             continue
         name = rule["name"]
+        rule_names.add(name)
+        for out in rule.get("ruleOutput", []):
+            rdeps[name].add(out)
         for inp in rule.get("ruleInput", []):
             if inp.startswith("//"):
                 rdeps[inp].add(name)
@@ -254,8 +259,11 @@ for repo in repos:
             if parent not in visited:
                 visited.add(parent)
                 queue.append(parent)
-    print(f"Vendored repo @{repo}: {len(direct[repo])} direct, {len(visited)} transitive main-repo rule(s).")
-    impacted |= visited
+    reached_rules = visited & rule_names
+    print(f"Vendored repo @{repo}: {len(direct[repo])} direct, {len(reached_rules)} transitive main-repo rule(s).")
+    impacted |= reached_rules
+
+impacted &= rule_names
 
 existing = {line.strip() for line in affected_path.read_text(encoding="utf-8").splitlines() if line.strip()}
 merged = sorted(existing | impacted)
@@ -599,7 +607,7 @@ affected.write_text("".join(line for line in affected.read_text().splitlines(kee
 PYTHON
   fi
 
-  # Normalize affected.txt to sorted unique non-empty lines? Preserve order, drop blanks.
+  # Drop blank lines and surrounding whitespace while preserving target order.
   python3 - "$work_dir/affected.txt" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -785,7 +793,8 @@ from pathlib import Path
 import sys
 
 labels = [line.strip() for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip()]
-Path(sys.argv[2]).write_text(f'attr("tags", "launches-browser", set({" ".join(labels)}))\n', encoding="utf-8")
+quoted = " ".join(f'"{label}"' for label in labels)
+Path(sys.argv[2]).write_text(f'attr("tags", "launches-browser", set({quoted}))\n', encoding="utf-8")
 PYTHON
   if browser_targets="$(
     cd "$head_dir"

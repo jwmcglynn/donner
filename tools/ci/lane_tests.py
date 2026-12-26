@@ -238,6 +238,26 @@ class LaneTest(unittest.TestCase):
         self.assertIn("cannot read overflow target selection", result.stderr)
         self.assertEqual(calls, [])
 
+    def test_large_inline_selection_uses_pattern_file_without_overflow_flag(self):
+        labels = ["//pkg:%s_%04d" % ("t" * 54, index) for index in range(1100)]
+        affected = " ".join(labels)
+        self.assertGreater(len(affected), 65536)
+        result, calls = self.run_phase("macos", "test", TARGETS_FALLBACK="false",
+                                       TARGETS_AFFECTED=affected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [call] = self.bazel_calls(calls)
+        self.assertTrue(call[-1].startswith("--target_pattern_file="), call)
+
+    def test_empty_overflow_selection_fails_closed_before_bazel(self):
+        overflow_dir = self.runner_temp / "affected-targets"
+        overflow_dir.mkdir()
+        (overflow_dir / "affected-targets.txt").write_text("", encoding="utf-8")
+        result, calls = self.run_phase("linux", "build", TARGETS_FALLBACK="false",
+                                       TARGETS_AFFECTED="", TARGETS_AFFECTED_OVERFLOW="true")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Empty overflow target selection reached Bazel.", result.stdout)
+        self.assertEqual(calls, [])
+
     def test_a_missing_selection_fails_instead_of_selecting_nothing(self):
         result, calls = self.run_phase("linux", "build")
         self.assertEqual(result.returncode, 1)
@@ -308,11 +328,11 @@ class LaneTest(unittest.TestCase):
         self.assertIn("No browser targets selected.", result.stdout)
         self.assertEqual(self.bazel_calls(calls), [[
             "bazelisk", "--nohome_rc", "--nosystem_rc", "query",
-            "attr('tags', 'launches-browser', tests(set(//a:a //b:b)))"]])
+            "attr('tags', 'launches-browser', tests(set(\"//a:a\" \"//b:b\")))"]])
         # Each command is echoed as a shell reads it back: the query expression stays one word.
         self.assertIn("+ bazelisk --nohome_rc --nosystem_rc query "
                       "'attr('\"'\"'tags'\"'\"', '\"'\"'launches-browser'\"'\"', "
-                      "tests(set(//a:a //b:b)))'\n", result.stdout)
+                      "tests(set(\"//a:a\" \"//b:b\")))'\n", result.stdout)
         self.reset()
         result, calls = self.run_phase("macos-self-hosted", "browser_preflight",
                                        {"bazelisk query": [["//a:a\n", 0]]},
