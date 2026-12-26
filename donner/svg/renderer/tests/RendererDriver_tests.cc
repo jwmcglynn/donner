@@ -29,6 +29,8 @@
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
@@ -3476,6 +3478,308 @@ TEST_F(RendererDriverTest, DrawInterruptiblyAbortsMidPrepareBeforeDrawing) {
     EXPECT_EQ(siblingStyle->properties()->fill.get().value(),
               PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
   }
+}
+
+TEST_F(RendererDriverTest, CssMaskRasterWorkBudgetRejectsExcessiveGradientWorkAndFailsClosed) {
+  std::string stops;
+  for (int i = 0; i < 256; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string body;
+  for (int i = 0; i < 64; ++i) {
+    body +=
+        R"svg(<rect width="1024" height="1024" fill="green" style="mask-image: linear-gradient()svg";
+    body += stops;
+    body += R"svg()"/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(1024, 1024));
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+
+  boundedDriver.draw(document);
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+}
+
+TEST_F(RendererDriverTest, CssMaskRasterPollsCancellationCallback) {
+  SVGDocument document = makeDocument(
+      R"svg(<rect width="512" height="512" fill="green"
+                  style="mask-image: linear-gradient(to right, white, transparent)"/>)svg",
+      Vector2i(512, 512));
+
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+
+  int polls = 0;
+  const bool completed =
+      driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(512, 512)}, Transform2d(),
+                               [&polls]() { return ++polls >= 50; });
+  EXPECT_FALSE(completed);
+  EXPECT_GE(polls, 50);
+}
+
+TEST_F(RendererDriverTest, CssMaskRasterWorkBudgetIsSharedAcrossIndependentTileDrivers) {
+  std::string stops;
+  for (int i = 0; i < 40; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  const std::string body =
+      R"svg(<rect width="512" height="512" fill="green" style="mask-image: linear-gradient()svg" +
+      stops + R"svg()"/>)svg";
+  SVGDocument doc1 = makeDocument(body, Vector2i(512, 512));
+  SVGDocument doc2 = makeDocument(body, Vector2i(512, 512));
+
+  RendererCssMaskRasterWorkBudget sharedBudget;
+  ::testing::NiceMock<tests::MockRendererInterface> tile1;
+  ::testing::NiceMock<tests::MockRendererInterface> tile2;
+  ON_CALL(tile1, cssMaskRasterWorkBudget()).WillByDefault(::testing::Return(&sharedBudget));
+  ON_CALL(tile2, cssMaskRasterWorkBudget()).WillByDefault(::testing::Return(&sharedBudget));
+
+  // 512*512*40 = 10,485,760 units: tile 1 fits under 16M, tile 2 exceeds the shared frame cap.
+  EXPECT_CALL(tile1, drawImage(_, _)).Times(1);
+  EXPECT_CALL(tile2, drawImage(_, _)).Times(0);
+
+  RendererDriver::SecurityStats stats1;
+  RendererDriver driver1(tile1, /*verbose=*/false, &stats1);
+  driver1.draw(doc1);
+  EXPECT_FALSE(stats1.cssMaskRasterRejected);
+  EXPECT_FALSE(sharedBudget.exhausted);
+  EXPECT_LT(sharedBudget.remainingUnits, RendererCssMaskRasterWorkBudget::kMaxWorkUnitsPerFrame);
+
+  RendererDriver::SecurityStats stats2;
+  RendererDriver driver2(tile2, /*verbose=*/false, &stats2);
+  driver2.draw(doc2);
+  EXPECT_TRUE(stats2.cssMaskRasterRejected);
+  EXPECT_TRUE(sharedBudget.exhausted);
+}
+
+TEST_F(RendererDriverTest, SharedStylesheetMaskGradientsShareImmutablePayloadsAcrossInstances) {
+  std::string stops;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string layers;
+  for (int i = 0; i < 16; ++i) {
+    if (i > 0) {
+      layers += ", ";
+    }
+    layers += "linear-gradient(" + stops + ")";
+  }
+  std::string body = "<style>rect { mask-image: " + layers + "; }</style>";
+  for (int i = 0; i < 128; ++i) {
+    body += R"svg(<rect width="8" height="8" fill="green"/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(8, 8));
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const void* sharedOwner = nullptr;
+  const void* sharedLayerVec = nullptr;
+  const CssLinearGradient* sharedLayer0 = nullptr;
+  int maskedRects = 0;
+  for (auto view = document.registry().view<components::RenderingInstanceComponent>();
+       auto entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    if (!instance.mask.has_value() || instance.mask->layers().empty()) {
+      continue;
+    }
+    ASSERT_NE(instance.mask->computedStyleOwner, nullptr);
+    ASSERT_NE(instance.mask->sharedLayers, nullptr);
+    const auto* lin = std::get_if<const CssLinearGradient*>(&instance.mask->layers()[0].cssImage);
+    ASSERT_NE(lin, nullptr);
+    ASSERT_NE(*lin, nullptr);
+    if (sharedOwner == nullptr) {
+      sharedOwner = instance.mask->computedStyleOwner.get();
+      sharedLayerVec = instance.mask->sharedLayers.get();
+      sharedLayer0 = *lin;
+    } else {
+      EXPECT_EQ(instance.mask->computedStyleOwner.get(), sharedOwner);
+      EXPECT_EQ(instance.mask->sharedLayers.get(), sharedLayerVec);
+      EXPECT_EQ(*lin, sharedLayer0);
+    }
+    ++maskedRects;
+  }
+  EXPECT_EQ(maskedRects, 128);
+  const auto* layerBudget =
+      document.registry().ctx().find<components::ResolvedMaskLayerResourceBudget>();
+  ASSERT_NE(layerBudget, nullptr);
+  EXPECT_FALSE(layerBudget->rejected());
+  EXPECT_EQ(layerBudget->allocatedLayers(), 16u);
+}
+
+TEST_F(RendererDriverTest, UniqueInlineMaskLayersExceedingBudgetFailClosed) {
+  std::string body;
+  for (int i = 0; i < 8; ++i) {
+    std::string layers;
+    for (int l = 0; l < 8; ++l) {
+      if (l > 0) {
+        layers += ", ";
+      }
+      layers += "linear-gradient(" + std::to_string(i * 8 + l) + "deg, white, transparent)";
+    }
+    body += R"svg(<rect width="8" height="8" fill="green" style="mask-image: )svg" + layers +
+            R"svg("/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(8, 8));
+  auto& layerBudget =
+      document.registry().ctx().emplace<components::ResolvedMaskLayerResourceBudget>();
+  layerBudget.setLimitForTesting(32u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(layerBudget.rejected());
+  EXPECT_EQ(layerBudget.allocatedLayers(), 32u);
+
+  int admittedRects = 0;
+  int failClosedRects = 0;
+  for (auto view = document.registry().view<components::RenderingInstanceComponent>();
+       auto entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    if (!instance.mask.has_value()) {
+      continue;
+    }
+    const auto layers = instance.mask->layers();
+    if (layers.size() == 8u) {
+      ++admittedRects;
+    } else {
+      ASSERT_EQ(layers.size(), 1u);
+      EXPECT_TRUE(layers[0].isNone);
+      EXPECT_EQ(instance.mask->sharedLayers, components::ResolvedMask::RejectedEmptyMaskLayers());
+      ++failClosedRects;
+    }
+  }
+  EXPECT_EQ(admittedRects, 4);
+  EXPECT_EQ(failClosedRects, 4);
+}
+
+TEST_F(RendererDriverTest, MultiMaskUrlFanoutStopsImmediatelyAfterShadowBudgetRejection) {
+  // Build a 6-level <use> fan-out (~127 entities per mask) so InstantiateMainShadowTrees stays
+  // well within budget while PopulateOffscreenPaintTrees crosses the 16,384-entity limit midway
+  // through extraMaskBranches() and short-circuits immediately.
+  std::string body = "<defs>";
+  for (int level = 0; level < 6; ++level) {
+    body += "<g id=\"dag" + std::to_string(level) + "\"><use href=\"#dag" +
+            std::to_string(level + 1) + "\"/><use href=\"#dag" + std::to_string(level + 1) +
+            "\"/></g>";
+  }
+  body += R"svg(<rect id="dag6" width="4" height="4" fill="white"/>)svg";
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) + "\"><use href=\"#dag0\"/></mask>";
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m" + std::to_string(i) + ")";
+  }
+  body += "</defs><style>rect.target { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="target" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const auto* budget = document.registry().ctx().find<components::ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  EXPECT_TRUE(budget->rejected());
+  EXPECT_GT(budget->generatedEntities(), 0u);
+  EXPECT_LE(budget->generatedEntities(),
+            components::ShadowTreeResourceBudget::kMaximumGeneratedEntities);
+  // Early exit on rejection prevents emitting one diagnostic per remaining mask URL/host.
+  EXPECT_LE(warnings.warnings().size(), 2u);
+}
+
+TEST_F(RendererDriverTest, SharedMultiUrlMaskRuleSharesExtraOffscreenMaskBranches) {
+  std::string body = "<defs>";
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) +
+            R"svg("><rect width="8" height="8" fill="white"/></mask>)svg";
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m" + std::to_string(i) + ")";
+  }
+  body += "</defs><style>rect.masked { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 128; ++i) {
+    body += R"svg(<rect class="masked" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const void* sharedExtraPtr = nullptr;
+  int hostsWithExtras = 0;
+  for (auto view = document.registry().view<components::OffscreenShadowTreeComponent>();
+       auto entity : view) {
+    const auto& offscreen = view.get<components::OffscreenShadowTreeComponent>(entity);
+    if (offscreen.extraMaskBranches().empty()) {
+      continue;
+    }
+    EXPECT_EQ(offscreen.extraMaskBranches().size(), 63u);
+    ASSERT_NE(offscreen.sharedExtraMaskBranches(), nullptr);
+    if (sharedExtraPtr == nullptr) {
+      sharedExtraPtr = offscreen.sharedExtraMaskBranches().get();
+    } else {
+      EXPECT_EQ(offscreen.sharedExtraMaskBranches().get(), sharedExtraPtr);
+    }
+    ++hostsWithExtras;
+  }
+  EXPECT_EQ(hostsWithExtras, 128);
+}
+
+TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetStopsRepeatedMaskAmplification) {
+  // 256 hosts x 64 repeated url(#m) layers x 63 shapes inside #m = 1,048,576 mask replays if
+  // unbounded. The per-frame mask replay budget must cap replay work and fail closed cleanly.
+  std::string maskShapes;
+  for (int i = 0; i < 63; ++i) {
+    maskShapes += R"svg(<rect width="4" height="4" fill="white"/>)svg";
+  }
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  std::string body = "<defs><mask id=\"m\">" + maskShapes +
+                     "</mask></defs><style>rect.host { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskCompositeMode) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 64 * 64 = 4,096 potential mask composite pushes; 64K replay budget (~64 instances/layer)
+  // caps this around ~1,024 pushes instead of running all 4,096.
+  EXPECT_LT(maskCompositeLayerPushes, 1200);
 }
 
 }  // namespace

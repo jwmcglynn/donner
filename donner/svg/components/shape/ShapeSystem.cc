@@ -1615,6 +1615,23 @@ Path ShapeSystem::insetClipPath(EntityHandle handle, const InsetClipPath& inset,
   return BuildRoundedInsetClip(rect, *radii);
 }
 
+Path ShapeSystem::geometryBoxClipPath(EntityHandle handle, const GeometryBoxClipPath& geometryBox,
+                                      CircleClipGeometryBudget& budget) {
+  if (!budget.reserve(9)) {
+    return {};
+  }
+  const std::optional<Box2d> box = getCircleReferenceBox(handle, geometryBox.box, budget);
+  if (!box || box->isEmpty()) {
+    return {};
+  }
+  const std::array<double, 4> coordinates = {box->topLeft.x, box->topLeft.y, box->bottomRight.x,
+                                             box->bottomRight.y};
+  if (!std::all_of(coordinates.begin(), coordinates.end(), IsRenderableClipCoordinate)) {
+    return {};
+  }
+  return PathBuilder().addRect(*box).build();
+}
+
 Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,
                                CircleClipGeometryBudget& budget) {
   const std::size_t points = path.data.points().size();

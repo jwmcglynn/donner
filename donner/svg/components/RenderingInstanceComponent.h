@@ -4,17 +4,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
+#include <memory>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/core/ClipPathUnits.h"
 #include "donner/svg/core/MarkerUnits.h"
 #include "donner/svg/core/MaskUnits.h"
+#include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/properties/PaintServer.h"
 
 namespace donner::svg::components {
@@ -101,27 +105,118 @@ struct ResolvedClipPath {
   bool valid() const { return reference.valid(); }
 };
 
+/// A single resolved CSS mask layer (`<mask>` reference, CSS gradient `<image>`, or `none`).
+struct ResolvedMaskLayer {
+  /// Reference to a \ref xml_mask element when this layer is a `<mask-source>`.
+  ResolvedReference reference;
+  /// Offscreen subtree info for the \ref xml_mask element.
+  std::optional<SubtreeInfo> subtreeInfo;
+  /// The mask content units for a \ref xml_mask element.
+  MaskContentUnits contentUnits = MaskContentUnits::Default;
+  /// Non-owning pointer to a CSS gradient image owned by `ResolvedMask::computedStyleOwner`.
+  std::variant<std::monostate, const CssLinearGradient*, const CssRadialGradient*> cssImage;
+  /// True when this layer represents `none` (transparent black) inside a multi-layer stack.
+  bool isNone = false;
+  /// Resolved per-layer `mask-mode`.
+  MaskMode mode = MaskMode::MatchSource;
+  /// Resolved per-layer `mask-repeat`.
+  MaskRepeat repeat;
+  /// Resolved per-layer `mask-position`.
+  MaskPosition position;
+  /// Resolved per-layer `mask-clip`.
+  MaskGeometryBox clip = MaskGeometryBox::BorderBox;
+  /// Resolved per-layer `mask-origin`.
+  MaskGeometryBox origin = MaskGeometryBox::BorderBox;
+  /// Resolved per-layer `mask-size`.
+  MaskSize size;
+  /// Resolved per-layer `mask-composite`.
+  MaskComposite composite = MaskComposite::Add;
+
+  /// True when this layer references a valid `<mask>` element.
+  bool isMaskElement() const { return reference.valid(); }
+  /// True when this layer is a CSS gradient image.
+  bool isCssImage() const { return !std::holds_alternative<std::monostate>(cssImage); }
+};
+
 /**
- * Contains resolved information about the `mask` property, such as which element it is
- * pointing to.
+ * Aggregate budget bounding newly allocated \ref ResolvedMaskLayer records during a render-tree
+ * rebuild so unique inline styles or mask-element stacks cannot retain unbounded memory.
+ */
+class ResolvedMaskLayerResourceBudget {
+public:
+  /// Maximum newly allocated \ref ResolvedMaskLayer entries per render-tree rebuild.
+  static constexpr std::size_t kMaximumLayers = 16 * 1024;
+
+  /// Reset counters before a full render-tree rebuild while preserving any test-configured limit.
+  void reset() {
+    allocatedLayers_ = 0;
+    rejected_ = false;
+  }
+
+  /// Reserve \p layerCount newly allocated \ref ResolvedMaskLayer entries.
+  [[nodiscard]] bool reserve(std::size_t layerCount) {
+    if (rejected_ || layerCount > limit_ - allocatedLayers_) {
+      rejected_ = true;
+      return false;
+    }
+    allocatedLayers_ += layerCount;
+    return true;
+  }
+
+  /// Newly allocated layers admitted in the current rebuild (shared cache hits do not charge).
+  [[nodiscard]] std::size_t allocatedLayers() const { return allocatedLayers_; }
+  /// Whether any allocation exceeded the layer limit.
+  [[nodiscard]] bool rejected() const { return rejected_; }
+  /// Override the layer limit for unit tests.
+  void setLimitForTesting(std::size_t limit) { limit_ = limit; }
+
+private:
+  std::size_t limit_ = kMaximumLayers;
+  std::size_t allocatedLayers_ = 0;
+  bool rejected_ = false;
+};
+
+/**
+ * Contains resolved information about the `mask` / `mask-image` properties, including single-mask
+ * fast-path fields and the full ordered CSS mask layer stack.
  */
 struct ResolvedMask {
-  /// Reference to a \ref xml_mask element.
+  /// Reference to a \ref xml_mask element (populated for single-`<mask>` fast path).
   ResolvedReference reference;
   /// Contains subtree info to inform the renderer how to render the mask.
   std::optional<SubtreeInfo> subtreeInfo;
   /// The mask content units to use for this mask.
-  MaskContentUnits contentUnits;
+  MaskContentUnits contentUnits = MaskContentUnits::Default;
+  /// Shared immutable ordered CSS mask layers (front-to-back, matching CSS Masking 1).
+  std::shared_ptr<const std::vector<ResolvedMaskLayer>> sharedLayers;
+  /// Shared immutable computed-style record owning any CSS gradient payloads referenced by
+  /// \ref sharedLayers.
+  std::shared_ptr<const void> computedStyleOwner;
 
-  /// Returns true if the reference is valid, or false if this the \ref xml_mask did not
-  /// properly resolve.
-  bool valid() const { return reference.valid(); }
-
-  /// Deep copy.
-  ResolvedMask deepCopy() const {
-    ResolvedMask copy{reference, subtreeInfo, contentUnits};
-    return copy;
+  /// Read-only view of the ordered CSS mask layers.
+  [[nodiscard]] std::span<const ResolvedMaskLayer> layers() const UTILS_LIFETIME_BOUND {
+    return sharedLayers ? std::span<const ResolvedMaskLayer>(*sharedLayers)
+                        : std::span<const ResolvedMaskLayer>{};
   }
+
+  /// Shared singleton representing a fail-closed empty (`none`) mask used when the resolved
+  /// mask-layer budget is exceeded, requiring zero per-instance allocation.
+  static std::shared_ptr<const std::vector<ResolvedMaskLayer>> RejectedEmptyMaskLayers() {
+    static const auto kRejected = [] {
+      ResolvedMaskLayer layer;
+      layer.isNone = true;
+      return std::make_shared<const std::vector<ResolvedMaskLayer>>(1, layer);
+    }();
+    return kRejected;
+  }
+
+  /// Returns true if a single `<mask>` reference or any mask layer is present.
+  bool valid() const {
+    return reference.valid() || (sharedLayers != nullptr && !sharedLayers->empty());
+  }
+
+  /// Deep copy (shares immutable layer payloads and style owner).
+  ResolvedMask deepCopy() const { return *this; }
 };
 
 /// Animated marker lengths resolved once against the referencing rendering instance.

@@ -74,11 +74,19 @@ public:
       .points = 8 * 1024 * 1024,
       .bytes = 64ULL * 1024 * 1024,
       .decodeWork = 64 * 1024 * 1024};
+  /// Per-frame aggregate work budget for CPU rasterization of CSS mask image layers
+  /// (charged as `pixels * stopCount` across all masked elements and sub-documents in a frame).
+  static constexpr std::uint64_t kMaxCssMaskRasterWorkUnitsPerFrame =
+      RendererCssMaskRasterWorkBudget::kMaxWorkUnitsPerFrame;
+
+  /// Alias for the frame-shared CPU CSS mask rasterization work budget.
+  using CssMaskRasterWorkBudget = RendererCssMaskRasterWorkBudget;
 
   /// Optional diagnostics for structured fuzzers and embedders auditing rejected preparation.
   struct SecurityStats {
     std::size_t clipGeometryPathsPreflighted = 0;
     bool clipGeometryCopyRejected = false;
+    bool cssMaskRasterRejected = false;
     /// Instances scanned or skipped while measuring scale-invariant range bounds, with repeats.
     std::size_t boundsInstancesReached = 0;
     /// Clip records expanded while measuring scale-invariant range bounds.
@@ -652,6 +660,28 @@ private:
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);
+  int renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ResolvedMask& mask);
+  int renderCssImageMask(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         std::span<const components::ResolvedMaskLayer> layers,
+                         const Box2d& fillBox, const Box2d& strokeBox,
+                         const Transform2d& surfaceFromEntity);
+  void replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
+                         const components::SubtreeInfo& subtree, const Box2d& bounds);
+  bool renderMaskLayerIntoActiveTarget(RenderingInstanceView& view, Registry& registry,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const components::ResolvedMaskLayer& layer,
+                                       const Box2d& fillBox, const Box2d& strokeBox,
+                                       const Box2d& coverRect,
+                                       const Transform2d& surfaceFromEntity);
+  int renderMultiLayerMask(RenderingInstanceView& view, Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           const components::ResolvedMask& mask, const Box2d& fillBox,
+                           const Box2d& strokeBox, const Transform2d& surfaceFromEntity);
+  void skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ResolvedMask& mask);
   /// The surface that the content of a pattern tile is drawn into, in tile units.
   struct PatternTileSurface {
     Box2d visibleBounds;              ///< Bounds outside which content is not drawn.
@@ -1053,6 +1083,9 @@ private:
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;
+  CssMaskRasterWorkBudget ownedCssMaskRasterWorkBudget_;
+  CssMaskRasterWorkBudget* cssMaskRasterWorkBudget_ = &ownedCssMaskRasterWorkBudget_;
+  const std::function<bool()>* activeCancelPoll_ = nullptr;
   SecurityStats* securityStats_ = nullptr;
   class DeferredWarnings;
 

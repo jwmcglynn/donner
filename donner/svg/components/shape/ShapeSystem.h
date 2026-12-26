@@ -232,6 +232,13 @@ public:
   Path pathClipPath(EntityHandle handle, const PathClipPath& path,
                     CircleClipGeometryBudget& budget);
 
+  /// Resolve a geometry-box-only clipping path in element-local coordinates.
+  /// @param handle Styled element supplying reference geometry.
+  /// @param geometryBox Selected reference box.
+  /// @param budget Shared admission budget for render preparation.
+  Path geometryBoxClipPath(EntityHandle handle, const GeometryBoxClipPath& geometryBox,
+                           CircleClipGeometryBudget& budget);
+
   /**
    * Get the bounds for the given entity in world space, if it has a shape component.
    *

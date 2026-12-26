@@ -13066,5 +13066,30 @@ TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpa
   EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
 }
 
+TEST(RendererPublicApiTest, MultiLayerMaskCompositeWorksThroughRendererFacade) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="44" height="64" fill="white"/>
+        </mask>
+        <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="20" y="0" width="44" height="64" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="#008000" style="mask: url(#left) exclude, url(#right)"/>
+    </svg>
+  )svg");
+
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  ASSERT_EQ(bitmap.dimensions, Vector2i(64, 64));
+  // Left-only [0, 20) and right-only [44, 64) are visible; overlap [20, 44) is excluded.
+  EXPECT_THAT(PixelAt(bitmap, 10, 32), ElementsAre(0, 128, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 32, 32), ElementsAre(0, 0, 0, 0));
+  EXPECT_THAT(PixelAt(bitmap, 54, 32), ElementsAre(0, 128, 0, 255));
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -41,6 +41,8 @@ public:
               (override));
   MOCK_METHOD(void, transitionMaskToContent, (), (override));
   MOCK_METHOD(void, popMask, (), (override));
+  MOCK_METHOD(void, pushMaskCompositeLayer, (MaskCompositeMode mode), (override));
+  MOCK_METHOD(void, popMaskCompositeLayer, (), (override));
   MOCK_METHOD(bool, beginPatternTile, (const Box2d& tileRect, const Transform2d& targetFromPattern),
               (override));
   MOCK_METHOD(bool, beginPatternWindow,
@@ -68,6 +70,7 @@ public:
   MOCK_METHOD(std::shared_ptr<const RendererTextureSnapshot>, takeTextureSnapshot, (), (override));
   MOCK_METHOD(bool, requiresTextureSnapshotPresentation, (), (const, override));
   MOCK_METHOD(RendererFilterPreparationBudget*, filterPreparationBudget, (), (override));
+  MOCK_METHOD(RendererCssMaskRasterWorkBudget*, cssMaskRasterWorkBudget, (), (override));
   MOCK_METHOD(std::unique_ptr<RendererInterface>, createOffscreenInstance, (), (const, override));
   MOCK_METHOD(void, setDebugGeometryOverlay, (bool enabled), (override));
   MOCK_METHOD(bool, debugGeometryOverlay, (), (const, override));

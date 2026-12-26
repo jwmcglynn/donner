@@ -4255,9 +4255,9 @@ void ApplyClipEdit(SVGDocument& document, const ClipEdit& edit) {
 
 /// A renderer that drew a document's clips on earlier frames draws an edit of anything a clip mask
 /// depends on exactly as a renderer that never saw the document: the clip shape's geometry and
-/// transform, its clip-rule on the shape and on the clipped element, clipPathUnits, the clipped
-/// element's bounds under an objectBoundingBox clip and its transform, the nested clip, the clip
-/// reference itself, and the device scale. The warm renderer keeps clip encodes, resident mask
+/// transform, its clip-rule on the shape and inherited from the clipPath, clipPathUnits, the
+/// clipped element's bounds under an objectBoundingBox clip and its transform, the nested clip, the
+/// clip reference itself, and the device scale. The warm renderer keeps clip encodes, resident mask
 /// fills, and clipped draws bound to retained mask views, so each edit must reach all of them.
 TEST_F(RendererGeodeTest, ClipEditsReachTheNextFrameOfAWarmRenderer) {
   ASSERT_THAT(sharedDevice(), testing::NotNull());
@@ -4267,7 +4267,7 @@ TEST_F(RendererGeodeTest, ClipEditsReachTheNextFrameOfAWarmRenderer) {
        "M 4 20 C 20 0 44 10 40 40 C 30 62 4 56 4 20 Z"},
       {"clip_shape_transform", Kind::Attribute, "#c-shape", "transform", "translate(3 2)"},
       {"clip_rule_on_shape", Kind::Attribute, "#rule-shape", "clip-rule", "evenodd"},
-      {"clip_rule_on_clipped", Kind::Attribute, "#rule-target", "clip-rule", "evenodd"},
+      {"clip_rule_on_clip_path", Kind::Attribute, "#rule", "clip-rule", "evenodd"},
       // `setAttribute` of `clipPathUnits` does not reach the rendering of a parsed document, so
       // the units change through the element's own setter.
       {"clip_path_units", Kind::UserSpaceUnits, "#obb", nullptr, nullptr},
@@ -16902,6 +16902,131 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
     expected.pixels.assign(actual.pixels.size(), 0);
     editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
                                          editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBudget) {
+  // Single multi-layer `exclude` mask charges the frame filter execution budget.
+  {
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs>
+            <mask id="a"><rect width="40" height="64" fill="white"/></mask>
+            <mask id="b"><rect x="20" width="44" height="64" fill="white"/></mask>
+          </defs>
+          <rect width="64" height="64" fill="green" style="mask: url(#a) exclude, url(#b)"/>
+        </svg>)svg",
+        warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_GE(stats.filterExecutions, 1u);
+    EXPECT_GT(stats.filterWorkUnits, 0u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Repeated masked elements with `exclude` layers exhaust the shared frame filter budget cleanly
+  // instead of submitting unbounded GPU filter passes.
+  {
+    std::string images;
+    std::string composites;
+    for (int i = 0; i < 20; ++i) {
+      if (i > 0) {
+        images += ", ";
+        composites += ", ";
+      }
+      images += "url(#m)";
+      composites += "exclude";
+    }
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+    for (int i = 0; i < 64; ++i) {
+      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
+      svg += images;
+      svg += "; mask-composite: ";
+      svg += composites;
+      svg += R"svg("/>)svg";
+    }
+    svg += "</svg>";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_TRUE(stats.filterBudgetRejected);
+    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+  }
+}
+
+TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeChargesFrameFilterBudget) {
+  // 1 valid `url(#m)` + 63 `none` layers with `add` must skip the 63 identity `none` layers and
+  // charge only 1 mask composite execution.
+  {
+    std::string images = "url(#m)";
+    for (int i = 1; i < 64; ++i) {
+      images += ", none";
+    }
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+          <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+        images + R"svg(; mask-composite: add"/></svg>)svg";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_EQ(stats.filterExecutions, 1u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Repeated `add`-mode mask composite layers across many elements must charge and exhaust the
+  // shared frame filter budget cleanly.
+  {
+    std::string images;
+    for (int i = 0; i < 20; ++i) {
+      if (i > 0) {
+        images += ", ";
+      }
+      images += "url(#m)";
+    }
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+    for (int i = 0; i < 64; ++i) {
+      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
+      svg += images;
+      svg += R"svg(; mask-composite: add"/>)svg";
+    }
+    svg += "</svg>";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_TRUE(stats.filterBudgetRejected);
+    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
   }
 }
 

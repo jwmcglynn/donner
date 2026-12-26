@@ -2721,6 +2721,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::shared_ptr<RendererFilterPreparationBudget> filterPreparationBudget =
       std::make_shared<RendererFilterPreparationBudget>();
   bool ownsFilterPreparationBudget = true;
+  std::shared_ptr<RendererCssMaskRasterWorkBudget> cssMaskRasterWorkBudget =
+      std::make_shared<RendererCssMaskRasterWorkBudget>();
+  bool ownsCssMaskRasterWorkBudget = true;
   /// Per-path encoder limits; tests lower them to reach the limit with small paths.
   geode::GeodePathEncoder::Limits pathEncoderLimits;
   std::shared_ptr<geode::GeodeFrameGeometryBudget> geometryBudget =
@@ -3869,6 +3872,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// once the frame is submitted; or retain them when its submission is uncertain, as the frame's
   /// other pending releases are.
   void drainFrameReusableTextures(bool submissionUncertain) {
+    if (maskCompositeBackdrop.isValid()) {
+      frameReusableTextures.push_back(
+          {std::move(maskCompositeBackdrop), maskCompositeBackdropDesc});
+      maskCompositeBackdropDesc = {};
+    }
     for (PendingRelease& reusable : frameReusableTextures) {
       if (!submissionUncertain) {
         releaseTexture(std::move(reusable.texture), reusable.desc);
@@ -4436,6 +4444,112 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                 "A copyable mask stack frame would let vector growth copy its texture handles.");
   std::vector<MaskStackFrame> maskStack;
 
+  struct MaskCompositeStackFrame {
+    gpu::Texture layerTexture;
+    gpu::TextureDescriptor layerDesc;
+    gpu::Texture savedTarget;
+    std::unique_ptr<geode::GeoEncoder> savedEncoder;
+    MaskCompositeMode mode = MaskCompositeMode::Add;
+    bool failed = false;
+  };
+  static_assert(!std::is_copy_constructible_v<MaskCompositeStackFrame>,
+                "A copyable mask composite frame would let vector growth copy its texture.");
+  std::vector<MaskCompositeStackFrame> maskCompositeStack;
+  /// Single reusable backdrop texture for GPU-resident multi-layer mask compositing (O(1) memory).
+  gpu::Texture maskCompositeBackdrop;
+  gpu::TextureDescriptor maskCompositeBackdropDesc;
+
+  bool ensureMaskCompositeBackdrop(gpu::Extent2d extent) {
+    const gpu::TextureDescriptor desired{
+        "RendererGeodeMaskCompositeBackdrop", extent, gpuTextureFormat(),
+        gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc | gpu::TextureUsage::CopyDst};
+    if (maskCompositeBackdrop.isValid() && maskCompositeBackdropDesc.size.width == extent.width &&
+        maskCompositeBackdropDesc.size.height == extent.height &&
+        maskCompositeBackdropDesc.format == desired.format) {
+      return true;
+    }
+    if (maskCompositeBackdrop.isValid()) {
+      releaseTextureAtFrameEnd(std::move(maskCompositeBackdrop), maskCompositeBackdropDesc);
+    }
+    maskCompositeBackdropDesc = desired;
+    maskCompositeBackdrop = acquireTexture(desired);
+    return maskCompositeBackdrop.isValid();
+  }
+
+  void reopenMaskCompositeTarget(const gpu::Texture& targetTexture, bool clearTarget) {
+    target = Impl::aliasOf(targetTexture);
+    auto newEncoder =
+        std::make_unique<geode::GeoEncoder>(*device, *pipeline, *gradientPipeline, *imagePipeline,
+                                            targetTexture, targetExtent(), *frameGpuEncoder);
+    configurePathEncoder(*newEncoder);
+    if (clearTarget) {
+      newEncoder->clear(css::RGBA(0, 0, 0, 0));
+    } else {
+      newEncoder->setLoadPreserve();
+    }
+    replaceActiveEncoder(std::move(newEncoder));
+    updateEncoderScissor();
+  }
+
+  static components::FilterGraph MakeMaskCompositeFilterGraph(MaskCompositeMode mode) {
+    components::FilterGraph graph;
+    components::FilterNode node;
+    components::filter_primitive::Composite comp;
+    if (mode == MaskCompositeMode::Subtract) {
+      comp.op = components::filter_primitive::Composite::Operator::Out;
+    } else if (mode == MaskCompositeMode::Intersect) {
+      comp.op = components::filter_primitive::Composite::Operator::In;
+    } else {
+      comp.op = components::filter_primitive::Composite::Operator::Xor;
+    }
+    node.primitive = comp;
+    node.inputs = {components::FilterInput(components::FilterStandardInput::SourceGraphic),
+                   components::FilterInput(components::FilterStandardInput::BackgroundImage)};
+    node.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
+    graph.nodes.push_back(std::move(node));
+    return graph;
+  }
+
+  void compositeMaskLayerWithFilter(MaskCompositeStackFrame& frame) {
+    const gpu::Extent2d extent = frame.layerDesc.size;
+    if (filterExecutionBudget->rejected() || !canCopyFrom(frame.savedTarget) ||
+        !ensureMaskCompositeBackdrop(extent)) {
+      // Fail closed when the frame filter budget is exhausted or the backdrop copy texture cannot
+      // be allocated: clearing the mask target prevents `subtract`/`intersect`/`exclude` from
+      // silently falling back to source-over and revealing masked-out content.
+      reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+      releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
+
+    const gpu::Status copied =
+        frameGpuEncoder->copyTextureToTexture(frame.savedTarget, maskCompositeBackdrop, extent);
+    UTILS_RELEASE_ASSERT_MSG(!copied.hasError(), "Failed to copy mask composite backdrop texture");
+
+    const components::FilterGraph graph = MakeMaskCompositeFilterGraph(frame.mode);
+    geode::FilterExecutionResult filtered;
+    if (suspendFrameForFilter()) {
+      const Box2d pixelRegion = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
+      filtered =
+          filterEngine().execute(graph, frame.layerTexture, frame.layerDesc, pixelRegion,
+                                 Transform2d(), *this, filterExecutionBudget.get(), std::nullopt,
+                                 this, &maskCompositeBackdrop, &maskCompositeBackdropDesc);
+    }
+    if (frameGpuEncoder == nullptr && !restoreFrameAfterFilter()) {
+      retainTextureWithoutCompletionProof(std::move(filtered.texture), filtered.desc);
+      retainTextureWithoutCompletionProof(std::move(frame.layerTexture), frame.layerDesc);
+      abandonFrameRecordingAfterFilterFailure(frame.savedTarget);
+      return;
+    }
+
+    reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    if (filtered.kind == geode::FilterExecutionResult::Kind::Output && filtered.texture.isValid()) {
+      encoder->blitFullTarget(filtered.texture, 1.0);
+    }
+    releaseTextureWithinFrame(std::move(filtered.texture), filtered.desc);
+    releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+  }
+
   std::optional<PatternPaintSlot> patternFillPaint;
   std::optional<PatternPaintSlot> patternStrokePaint;
   /// Tiles of text spans' own patterns, staged for the next text draw.
@@ -4700,7 +4814,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     for (size_t s = begin; s < end; ++s) {
       const ClipPathShape& shape = clip.clipPaths[s];
       const Transform2d deviceFromShape =
-          clip.clipPathUnitsTransform * shape.parentFromEntity * deviceFromLocal;
+          shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal;
       encoder->setTransform(deviceFromShape);
       fillClipShapeIntoMask(clip, s, shape.path, shape.fillRule, deviceFromShape);
     }
@@ -5200,7 +5314,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return false;
     }
     const Transform2d deviceFromShape =
-        clip.clipPathUnitsTransform * shape.parentFromEntity * deviceFromLocalTransform;
+        shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocalTransform;
     if (!fitsGpuFloat(deviceFromShape)) {
       return false;
     }
@@ -10032,6 +10146,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (ownsFilterPreparationBudget) {
       filterPreparationBudget->reset();
     }
+    if (ownsCssMaskRasterWorkBudget) {
+      cssMaskRasterWorkBudget->reset();
+    }
     if (ownsGeometryBudget) {
       geometryBudget->reset();
       documentGeometryFrameState->reset();
@@ -11442,6 +11559,92 @@ void RendererGeode::popMask() {
   impl_->releaseTextureWithinFrame(std::move(frame.contentTexture), frame.contentDesc);
 }
 
+void RendererGeode::pushMaskCompositeLayer(MaskCompositeMode mode) {
+  impl_->flushPendingBatch();
+  if (!impl_->device || !impl_->pipeline || !impl_->gradientPipeline || !impl_->imagePipeline ||
+      !impl_->encoder || impl_->pixelWidth <= 0 || impl_->pixelHeight <= 0) {
+    impl_->maskCompositeStack.push_back({});
+    return;
+  }
+
+  const gpu::Extent2d outerExtent = impl_->targetExtent();
+  Impl::MaskCompositeStackFrame frame;
+  frame.mode = mode;
+  frame.layerDesc = gpu::TextureDescriptor{
+      RcString("RendererGeodeMaskCompositeLayer"), outerExtent, impl_->gpuTextureFormat(),
+      gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
+          gpu::TextureUsage::CopySrc};
+  frame.layerTexture = impl_->filterExecutionBudget->rejected()
+                           ? gpu::Texture{}
+                           : impl_->acquireTexture(frame.layerDesc);
+  if (!frame.layerTexture.isValid()) {
+    impl_->encoder->finish();
+    frame.savedEncoder = std::move(impl_->encoder);
+    frame.savedTarget = Impl::aliasOf(impl_->target);
+    frame.failed = true;
+    // Fail closed: clear the accumulated mask target and detach the active encoder so layer
+    // drawing is suppressed rather than leaking into the mask as source-over.
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    impl_->retireActiveEncoder();
+    impl_->replaceActiveEncoder(nullptr);
+    impl_->maskCompositeStack.push_back(std::move(frame));
+    return;
+  }
+
+  impl_->encoder->finish();
+  frame.savedEncoder = std::move(impl_->encoder);
+  frame.savedTarget = Impl::aliasOf(impl_->target);
+
+  impl_->reopenMaskCompositeTarget(frame.layerTexture, /*clearTarget=*/true);
+  impl_->maskCompositeStack.push_back(std::move(frame));
+}
+
+void RendererGeode::popMaskCompositeLayer() {
+  impl_->flushPendingBatch();
+  if (impl_->maskCompositeStack.empty()) {
+    return;
+  }
+  Impl::MaskCompositeStackFrame frame = std::move(impl_->maskCompositeStack.back());
+  impl_->maskCompositeStack.pop_back();
+  if (!frame.savedEncoder) {
+    return;
+  }
+  if (impl_->encoder) {
+    impl_->retireActiveEncoder();
+  }
+  impl_->retireFinishedEncoder(std::move(frame.savedEncoder));
+  if (impl_->frameRecordingAbandoned) {
+    impl_->target = Impl::aliasOf(frame.savedTarget);
+    impl_->replaceActiveEncoder(nullptr);
+    impl_->retainTextureAfterAbandonedFrame(std::move(frame.layerTexture), frame.layerDesc);
+    return;
+  }
+  if (frame.failed) {
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    return;
+  }
+  if (frame.mode == MaskCompositeMode::Add) {
+    const gpu::Extent2d extent = frame.layerDesc.size;
+    const std::uint64_t pixels =
+        static_cast<std::uint64_t>(extent.width) * static_cast<std::uint64_t>(extent.height);
+    const components::FilterGraph blitGraph = Impl::MakeMaskCompositeFilterGraph(frame.mode);
+    auto reservation = impl_->filterExecutionBudget->reserve(
+        blitGraph, pixels, components::FilterMemoryModel::GpuAllNodes, /*captureBytes=*/0,
+        /*retainedGpuBufferBytes=*/0, pixels, /*executions=*/1);
+    if (!reservation.has_value()) {
+      impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+      impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/false);
+    impl_->encoder->blitFullTarget(frame.layerTexture, 1.0);
+    impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+    impl_->filterExecutionBudget->release(*reservation);
+    return;
+  }
+  impl_->compositeMaskLayerWithFilter(frame);
+}
+
 bool RendererGeode::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
   return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
 }
@@ -12607,6 +12810,8 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
   renderer->impl_->ownsFilterExecutionBudget = false;
   renderer->impl_->filterPreparationBudget = impl_->filterPreparationBudget;
   renderer->impl_->ownsFilterPreparationBudget = false;
+  renderer->impl_->cssMaskRasterWorkBudget = impl_->cssMaskRasterWorkBudget;
+  renderer->impl_->ownsCssMaskRasterWorkBudget = false;
   renderer->impl_->geometryBudget = impl_->geometryBudget;
   renderer->impl_->ownsGeometryBudget = false;
   renderer->impl_->surfaceBudget = impl_->surfaceBudget;
@@ -12622,6 +12827,10 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
 
 RendererFilterPreparationBudget* RendererGeode::filterPreparationBudget() {
   return impl_->filterPreparationBudget.get();
+}
+
+RendererCssMaskRasterWorkBudget* RendererGeode::cssMaskRasterWorkBudget() {
+  return impl_->cssMaskRasterWorkBudget.get();
 }
 
 void RendererGeode::setOffscreenCreationHookForTesting(std::function<void()> hook) {

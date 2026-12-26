@@ -2412,15 +2412,12 @@ void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::*
 }
 
 TEST(PropertyRegistry, ReferencePropertiesAcceptNoneAndQuotedUrls) {
-  ExpectReferenceGrammar("mask", &PropertyRegistry::mask);
   ExpectReferenceGrammar("marker-start", &PropertyRegistry::markerStart);
   ExpectReferenceGrammar("marker-mid", &PropertyRegistry::markerMid);
   ExpectReferenceGrammar("marker-end", &PropertyRegistry::markerEnd);
 }
 
-// A valid CSS Masking 1 `<mask-layer>#` value keeps its first reference, the part Donner renders,
-// while a component that no mask layer can contain still makes the declaration invalid.
-TEST(PropertyRegistry, MaskKeepsTheFirstReferenceOfAValidLayerList) {
+TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
   for (const std::string value :
        {"url(#m) alpha", "url(#m) no-repeat border-box", "url('#m') center / contain",
         "url(#m) 10px 20% / auto", "url(#m), url(#n)", "url(#m) luminance, none",
@@ -2429,14 +2426,218 @@ TEST(PropertyRegistry, MaskKeepsTheFirstReferenceOfAValidLayerList) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: " + value);
-    EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(registry.maskImage.get()->front().value,
+                testing::VariantWith<Reference>(Reference("#m")));
   }
   for (const std::string value : {"url(#n) url(#o)", "url(#n) alpha junk", "url(#n),", "url(#n), ,",
                                   "url(#n), url(#o) url(#p)", "url(#n) none"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: url(#m); mask: " + value);
-    EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskImage.get()->front().value,
+                testing::VariantWith<Reference>(Reference("#m")));
+  }
+
+  // Verify shorthand sets all eight longhands per layer.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "mask: url(#a) alpha no-repeat left 10px top 20px / 50% 25% fill-box view-box intersect, "
+        "linear-gradient(to right, white, transparent) luminance repeat-x no-clip exclude");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
+    EXPECT_THAT((*registry.maskImage.get())[0].value,
+                testing::VariantWith<Reference>(Reference("#a")));
+    EXPECT_THAT((*registry.maskImage.get())[1].value,
+                testing::VariantWith<CssLinearGradient>(testing::_));
+    EXPECT_THAT(registry.maskMode.get(),
+                Optional(testing::ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
+    EXPECT_THAT(registry.maskRepeat.get(),
+                Optional(testing::ElementsAre(
+                    MaskRepeat{MaskRepeatKeyword::NoRepeat, MaskRepeatKeyword::NoRepeat},
+                    MaskRepeat{MaskRepeatKeyword::Repeat, MaskRepeatKeyword::NoRepeat})));
+    EXPECT_THAT(
+        registry.maskOrigin.get(),
+        Optional(testing::ElementsAre(MaskGeometryBox::FillBox, MaskGeometryBox::BorderBox)));
+    EXPECT_THAT(registry.maskClip.get(),
+                Optional(testing::ElementsAre(MaskGeometryBox::ViewBox, MaskGeometryBox::NoClip)));
+    EXPECT_THAT(registry.maskComposite.get(),
+                Optional(testing::ElementsAre(MaskComposite::Intersect, MaskComposite::Exclude)));
+  }
+
+  // Verify longhands parse independently and `mask-origin` rejects `no-clip`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "mask-image: url(#m), radial-gradient(circle, white, transparent); "
+        "mask-mode: alpha, luminance; "
+        "mask-repeat: no-repeat, repeat-y; "
+        "mask-position: left top, right bottom; "
+        "mask-clip: fill-box, no-clip; "
+        "mask-origin: view-box, fill-box; "
+        "mask-size: 32px 16px, cover; "
+        "mask-composite: subtract, add");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
+    EXPECT_THAT(registry.maskMode.get(),
+                Optional(testing::ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
+    EXPECT_THAT(registry.maskComposite.get(),
+                Optional(testing::ElementsAre(MaskComposite::Subtract, MaskComposite::Add)));
+
+    const css::Declaration badOrigin = css::CSS::ParseStyleAttribute("mask-origin: no-clip").at(0);
+    EXPECT_TRUE(registry.parseProperty(badOrigin, Specificity::Override()).has_value());
+  }
+}
+
+TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
+  std::string tooManyLayers;
+  for (std::size_t i = 0; i < kMaxMaskLayers + 1; ++i) {
+    if (i > 0) {
+      tooManyLayers += ", ";
+    }
+    tooManyLayers += "url(#m)";
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: url(#ok)");
+    const css::Declaration overflowImage =
+        css::CSS::ParseStyleAttribute("mask-image: " + tooManyLayers).at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowImage, Specificity::Override()).has_value());
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#ok)");
+    const css::Declaration overflowShorthand =
+        css::CSS::ParseStyleAttribute("mask: " + tooManyLayers).at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowShorthand, Specificity::Override()).has_value());
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+  }
+
+  std::string tooManyStops;
+  for (std::size_t i = 0; i < kMaxCssGradientStops + 1; ++i) {
+    if (i > 0) {
+      tooManyStops += ", ";
+    }
+    tooManyStops += (i % 2 == 0) ? "white" : "black";
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: url(#ok)");
+    const css::Declaration overflowLinear =
+        css::CSS::ParseStyleAttribute("mask-image: linear-gradient(" + tooManyStops + ")").at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowLinear, Specificity::Override()).has_value());
+    const css::Declaration overflowRadial =
+        css::CSS::ParseStyleAttribute("mask-image: radial-gradient(" + tooManyStops + ")").at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowRadial, Specificity::Override()).has_value());
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+  }
+}
+
+TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
+  // Initial `mask-position` is `0% 0%` (both unset and when omitted in `mask` shorthand).
+  const MaskPosition topLeft{
+      RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+      RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+  };
+  const MaskPosition centered = MaskPosition::Center();
+  {
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(topLeft)));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m)");
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(topLeft)));
+  }
+  // Single-value `<position>` defaults the omitted axis to `50%`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-position: left, top, 10px");
+    EXPECT_THAT(
+        registry.maskPosition.get(),
+        Optional(testing::ElementsAre(
+            MaskPosition{RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+                         RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}},
+            MaskPosition{RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+                         RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false}},
+            MaskPosition{RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+                         RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}})));
+  }
+  // Radial-gradient centers default to `50% 50%`, and single-value `at left` keeps `y = 50%`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "mask-image: radial-gradient(white, transparent), "
+        "radial-gradient(at left, white, transparent)");
+    const auto maskImages = registry.maskImage.get();
+    ASSERT_TRUE(maskImages.has_value());
+    ASSERT_THAT(*maskImages, testing::SizeIs(2));
+    const auto& grad0 = std::get<CssRadialGradient>((*maskImages)[0].value);
+    const auto& grad1 = std::get<CssRadialGradient>((*maskImages)[1].value);
+    EXPECT_EQ(grad0.center, centered);
+    EXPECT_EQ(
+        grad1.center,
+        (MaskPosition{RadialClipPath::Position{Lengthd(0.0, Lengthd::Unit::Percent), false},
+                      RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false}}));
+  }
+  // Negative literal lengths/percentages are rejected in `mask-size`, `mask` shorthand size, and
+  // radial-gradient explicit radii.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-size: 32px 16px; mask-image: url(#ok)");
+    for (const std::string_view decl : {
+             "mask-size: -1px 32px",
+             "mask-size: 32px -10%",
+             "mask-size: -5px",
+             "mask: url(#bad) 0 0 / -1px 32px",
+             "mask-image: radial-gradient(circle -10px, white, transparent)",
+             "mask-image: radial-gradient(ellipse -10px 20px, white, transparent)",
+             "mask-image: radial-gradient(ellipse 10px -20%, white, transparent)",
+         }) {
+      SCOPED_TRACE(decl);
+      const css::Declaration parsed = css::CSS::ParseStyleAttribute(decl).at(0);
+      EXPECT_TRUE(registry.parseProperty(parsed, Specificity::Override()).has_value());
+    }
+    EXPECT_THAT(registry.maskSize.get(),
+                Optional(testing::ElementsAre(MaskSize{MaskSize::Mode::Lengths,
+                                                       Lengthd(32.0, Lengthd::Unit::Px),
+                                                       Lengthd(16.0, Lengthd::Unit::Px)})));
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
+  }
+
+  // `no-clip` may appear either before or after the `<geometry-box>` in the `mask` shorthand,
+  // while duplicate `no-clip` or extra geometry boxes remain rejected.
+  {
+    PropertyRegistry before;
+    before.parseStyle("mask: url(#m) no-clip fill-box");
+    EXPECT_THAT(before.maskOrigin.get(), Optional(testing::ElementsAre(MaskGeometryBox::FillBox)));
+    EXPECT_THAT(before.maskClip.get(), Optional(testing::ElementsAre(MaskGeometryBox::NoClip)));
+
+    PropertyRegistry after;
+    after.parseStyle("mask: url(#m) fill-box no-clip");
+    EXPECT_THAT(after.maskOrigin.get(), Optional(testing::ElementsAre(MaskGeometryBox::FillBox)));
+    EXPECT_THAT(after.maskClip.get(), Optional(testing::ElementsAre(MaskGeometryBox::NoClip)));
+
+    for (const std::string_view invalid : {
+             "mask: url(#m) no-clip fill-box view-box",
+             "mask: url(#m) fill-box view-box no-clip",
+             "mask: url(#m) no-clip no-clip",
+         }) {
+      SCOPED_TRACE(invalid);
+      PropertyRegistry reg;
+      const css::Declaration decl = css::CSS::ParseStyleAttribute(invalid).at(0);
+      EXPECT_TRUE(reg.parseProperty(decl, Specificity::Override()).has_value());
+    }
   }
 }
 
@@ -4589,6 +4790,151 @@ TEST(PropertyRegistry, StrokeDasharrayRejectsNegativeEntries) {
     registry.parseStyle("stroke-dasharray: none");
     EXPECT_TRUE(registry.strokeDasharray.isSpecified());
     EXPECT_THAT(registry.strokeDasharray.get(), Optional(testing::IsEmpty()));
+  }
+}
+
+TEST(PropertyRegistry, BackdropFilterIsRejectedAsUnknownProperty) {
+  PropertyRegistry registry;
+  const css::Declaration declaration =
+      css::CSS::ParseStyleAttribute("backdrop-filter: blur(4px)").at(0);
+  const auto error = registry.parseProperty(declaration, Specificity());
+  EXPECT_THAT(error, testing::Optional(testing::Field(&ParseDiagnostic::reason,
+                                                      testing::HasSubstr("backdrop-filter"))));
+}
+
+TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) {
+  for (const auto& [keyword, expectedBox] :
+       std::vector<std::pair<std::string_view, RadialClipPath::Box>>{
+           {"fill-box", RadialClipPath::Box::Fill},
+           {"padding-box", RadialClipPath::Box::Fill},
+           {"content-box", RadialClipPath::Box::Fill},
+           {"stroke-box", RadialClipPath::Box::Stroke},
+           {"border-box", RadialClipPath::Box::Stroke},
+           {"margin-box", RadialClipPath::Box::Stroke},
+           {"view-box", RadialClipPath::Box::View},
+       }) {
+    SCOPED_TRACE(keyword);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("clip-path: ") + std::string(keyword));
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value, testing::VariantWith<GeometryBoxClipPath>(
+                                                              GeometryBoxClipPath{expectedBox}))));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("clip-path: fill-box");
+    const css::Declaration dup =
+        css::CSS::ParseStyleAttribute("clip-path: fill-box stroke-box").at(0);
+    EXPECT_TRUE(registry.parseProperty(dup, Specificity::Override()).has_value());
+    EXPECT_THAT(registry.clipPath.get(),
+                Optional(testing::Field(&ClipPath::value,
+                                        testing::VariantWith<GeometryBoxClipPath>(
+                                            GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, ComplexPropertyBytesChargesAllMaskLonghandVectors) {
+  auto makeRepeated = [](std::string_view item, std::size_t count) {
+    std::string out;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (i > 0) {
+        out += ", ";
+      }
+      out += item;
+    }
+    return out;
+  };
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-size: " + makeRepeated("10px 20px", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskSize));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-size: " + makeRepeated("calc(10px + 20%) calc(5px + 10%)", 4));
+    PropertyRegistry plain;
+    plain.parseStyle("mask-size: " + makeRepeated("10px 5px", 4));
+    EXPECT_GT(registry.complexPropertyBytes(), plain.complexPropertyBytes());
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-position: " + makeRepeated("10px 20px", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskPosition));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-repeat: " + makeRepeated("repeat-x", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskRepeat));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-clip: " + makeRepeated("fill-box", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskGeometryBox));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-origin: " + makeRepeated("view-box", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskGeometryBox));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-composite: " + makeRepeated("exclude", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskComposite));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-mode: " + makeRepeated("alpha", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskMode));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: " + makeRepeated("url(#mask_long_identifier_name)", 64));
+    const std::size_t hrefBytes = std::string_view("#mask_long_identifier_name").size();
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * (sizeof(MaskImageSource) + hrefBytes));
+  }
+}
+
+TEST(PropertyRegistry, MaskPositionCenterInfersAxisFromExplicitEdge) {
+  const MaskPosition expectedRightCenter{
+      RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), true},
+      RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+  };
+  const MaskPosition expectedCenterBottom{
+      RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+      RadialClipPath::Position{Lengthd(5.0, Lengthd::Unit::Px), true},
+  };
+
+  for (std::string_view value : {"center right 10px", "right 10px center"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("mask-position: ") + std::string(value));
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedRightCenter)));
+  }
+
+  for (std::string_view value : {"center bottom 5px", "bottom 5px center"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("mask-position: ") + std::string(value));
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedCenterBottom)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m) center right 10px");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedRightCenter)));
+  }
+
+  for (std::string_view invalid :
+       {"center center 10px", "center left top", "center 10px right", "left 10px right 20px"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration decl =
+        css::CSS::ParseStyleAttribute(std::string("mask-position: ") + std::string(invalid)).at(0);
+    EXPECT_TRUE(registry.parseProperty(decl, Specificity::Override()).has_value());
   }
 }
 

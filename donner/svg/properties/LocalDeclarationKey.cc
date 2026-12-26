@@ -167,6 +167,18 @@ private:
   void append(const PolygonClipPath::Vertex& value) { appendMembers<2>(value); }
   void append(const InsetClipPath& value) { appendMembers<4>(value); }
   void append(const PathClipPath& value) { appendMembers<3>(value); }
+  void append(const GeometryBoxClipPath& value) { appendMembers<1>(value); }
+  void append(const MaskRepeat& value) { appendMembers<2>(value); }
+  void append(const MaskPosition& value) { appendMembers<2>(value); }
+  void append(const MaskSize& value) { appendMembers<3>(value); }
+  void append(const CssGradientStop& value) { appendMembers<2>(value); }
+  void append(const CssLinearGradient& value) { appendMembers<6>(value); }
+  void append(const CssRadialGradient& value) {
+    fields(value.repeating, value.shape, value.extent, value.radiusX, value.radiusY, value.center,
+           value.stops);
+  }
+  void append(const MaskImageSource::None&) { fields(static_cast<std::uint8_t>(0x4Du)); }
+  void append(const MaskImageSource& value) { appendMembers<1>(value); }
   void append(const Path::Command& value) { appendMembers<4>(value); }
   void append(const FileOffset& value) { appendMembers<2>(value); }
   void append(const FileOffset::LineInfo& value) { appendMembers<2>(value); }

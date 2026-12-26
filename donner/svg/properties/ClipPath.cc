@@ -499,6 +499,27 @@ void PrintRadius(std::ostream& os, RadialClipPath::Radius type, const Lengthd& r
   }
 }
 
+bool ConsumeClipPathComponent(const Component& component, const css::Function*& function,
+                              RadialClipPath::Box& box, bool& hasBox) {
+  if (component.is<css::Function>()) {
+    const auto& candidate = component.get<css::Function>();
+    if (function || !IsSupportedShape(candidate)) {
+      return false;
+    }
+    function = &candidate;
+    return true;
+  }
+  if (const auto referenceBox = ReferenceBox(component)) {
+    if (hasBox) {
+      return false;
+    }
+    box = *referenceBox;
+    hasBox = true;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 ParseResult<ClipPath> ParseBasicShapeClipPath(std::span<const Component> components,
@@ -508,22 +529,15 @@ ParseResult<ClipPath> ParseBasicShapeClipPath(std::span<const Component> compone
     return InvalidShape();
   }
   RadialClipPath::Box box = RadialClipPath::Box::Stroke;
+  bool hasBox = false;
   const css::Function* function = nullptr;
   for (std::size_t i = 0; i < args.size; ++i) {
-    if (args.values[i]->is<css::Function>()) {
-      const auto& candidate = args.values[i]->get<css::Function>();
-      if (function || !IsSupportedShape(candidate)) {
-        return InvalidShape();
-      }
-      function = &candidate;
-    } else if (const auto referenceBox = ReferenceBox(*args.values[i])) {
-      box = *referenceBox;
-    } else {
+    if (!ConsumeClipPathComponent(*args.values[i], function, box, hasBox)) {
       return InvalidShape();
     }
   }
   if (!function) {
-    return InvalidShape();
+    return hasBox ? ParseResult<ClipPath>(ClipPath(GeometryBoxClipPath{box})) : InvalidShape();
   }
   return ParseShapeFunction(*function, box, allowUserUnits);
 }
@@ -541,6 +555,9 @@ std::ostream& operator<<(std::ostream& os, const ClipPath& clip) {
   if (const auto* path = std::get_if<PathClipPath>(&clip.value)) {
     os << "path(" << path->rule << ", \"" << path->data.toSVGPathData() << "\") ";
     return PrintReferenceBox(os, path->box);
+  }
+  if (const auto* geometryBox = std::get_if<GeometryBoxClipPath>(&clip.value)) {
+    return PrintReferenceBox(os, geometryBox->box);
   }
   const RadialClipPath* shape;
   if (const auto* circle = std::get_if<CircleClipPath>(&clip.value)) {

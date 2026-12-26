@@ -1779,7 +1779,7 @@ std::optional<Box2d> RectangularClipInDevice(const ResolvedClip& clip,
     return std::nullopt;
   }
   const auto devicePath = ProjectAxisAlignedRect(
-      *path, clip.clipPathUnitsTransform * shape.parentFromEntity * deviceFromLocal);
+      *path, shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal);
   if (!clip.clipRect) {
     return devicePath;
   }
@@ -1888,7 +1888,7 @@ private:
     }
 
     const Transform2d clipPathTransform =
-        clipPathUnitsTransform_ * shape.parentFromEntity * deviceFromLocal_;
+        shape.parentFromEntity * clipPathUnitsTransform_ * deviceFromLocal_;
     if (verbose_) {
       const Box2d pathBounds = shape.path.bounds();
       std::cout << "\n  shape layer=" << shape.layer << " bounds=" << pathBounds
@@ -2155,6 +2155,9 @@ void RendererTinySkia::resetOwnedFrameBudgets() {
   }
   if (ownsFilterPreparationBudget_) {
     filterPreparationBudget_->reset();
+  }
+  if (ownsCssMaskRasterWorkBudget_) {
+    cssMaskRasterWorkBudget_->reset();
   }
 }
 
@@ -3150,6 +3153,81 @@ void RendererTinySkia::popMask() {
   }
   restoreMaskClipAndApplyCoverage(frame);
   compositePixmap(frame.pixmap, 1.0);
+}
+
+namespace {
+
+float CompositeMaskChannelAlpha(float sa, float da, MaskCompositeMode mode) {
+  switch (mode) {
+    case MaskCompositeMode::Add: return std::clamp(sa + da * (1.0f - sa), 0.0f, 1.0f);
+    case MaskCompositeMode::Subtract: return std::clamp(sa * (1.0f - da), 0.0f, 1.0f);
+    case MaskCompositeMode::Intersect: return std::clamp(sa * da, 0.0f, 1.0f);
+    case MaskCompositeMode::Exclude:
+      return std::clamp(sa * (1.0f - da) + da * (1.0f - sa), 0.0f, 1.0f);
+  }
+  return sa;
+}
+
+}  // namespace
+
+void RendererTinySkia::pushMaskCompositeLayer(MaskCompositeMode mode) {
+  layerBackdropDepths_.push_back(surfaceStack_.size());
+  SurfaceFrame frame;
+  frame.kind = SurfaceKind::MaskCompositeLayer;
+  frame.maskCompositeMode = mode;
+  if (rejectedFilterDepth_ != 0) {
+    frame.allocationRejected = true;
+    surfaceStack_.push_back(std::move(frame));
+    return;
+  }
+  const int width = static_cast<int>(currentPixmap().width());
+  const int height = static_cast<int>(currentPixmap().height());
+  if (!surfaceBudget_->reserve(width, height)) {
+    frame.allocationRejected = true;
+    surfaceStack_.push_back(std::move(frame));
+    return;
+  }
+  frame.pixmap = createTransparentPixmap(width, height);
+  if (frame.pixmap.width() == 0 || frame.pixmap.height() == 0) {
+    frame.allocationRejected = true;
+  }
+  surfaceStack_.push_back(std::move(frame));
+}
+
+void RendererTinySkia::popMaskCompositeLayer() {
+  if (!layerBackdropDepths_.empty()) {
+    layerBackdropDepths_.pop_back();
+  }
+  if (surfaceStack_.empty() || surfaceStack_.back().kind != SurfaceKind::MaskCompositeLayer) {
+    return;
+  }
+  SurfaceFrame frame = std::move(surfaceStack_.back());
+  surfaceStack_.pop_back();
+  if (frame.allocationRejected) {
+    // Fail closed: clear the accumulated mask pixmap so a rejected composite layer cannot leave
+    // prior coverage intact and reveal masked-out content.
+    auto dstData = currentPixmap().data();
+    std::fill(dstData.begin(), dstData.end(), std::uint8_t{0});
+    return;
+  }
+  if (frame.maskCompositeMode == MaskCompositeMode::Add) {
+    compositePixmap(frame.pixmap, 1.0);
+    return;
+  }
+  tiny_skia::Pixmap& dst = currentPixmap();
+  const auto srcData = frame.pixmap.data();
+  auto dstData = dst.data();
+  const std::size_t pixelCount = std::min(srcData.size(), dstData.size()) / 4u;
+  for (std::size_t i = 0; i < pixelCount; ++i) {
+    const float sa = static_cast<float>(srcData[i * 4 + 3]) / 255.0f;
+    const float da = static_cast<float>(dstData[i * 4 + 3]) / 255.0f;
+    const auto out = static_cast<std::uint8_t>(
+        std::lround(CompositeMaskChannelAlpha(sa, da, frame.maskCompositeMode) * 255.0f));
+    dstData[i * 4 + 0] = out;
+    dstData[i * 4 + 1] = out;
+    dstData[i * 4 + 2] = out;
+    dstData[i * 4 + 3] = out;
+  }
 }
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
@@ -4313,6 +4391,8 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
   renderer->ownsFilterExecutionBudget_ = false;
   renderer->filterPreparationBudget_ = filterPreparationBudget_;
   renderer->ownsFilterPreparationBudget_ = false;
+  renderer->cssMaskRasterWorkBudget_ = cssMaskRasterWorkBudget_;
+  renderer->ownsCssMaskRasterWorkBudget_ = false;
   renderer->drawBudget_ = drawBudget_;
   renderer->ownsDrawBudget_ = false;
   renderer->surfaceBudget_ = surfaceBudget_;
@@ -4327,6 +4407,10 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
 
 RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
   return filterPreparationBudget_.get();
+}
+
+RendererCssMaskRasterWorkBudget* RendererTinySkia::cssMaskRasterWorkBudget() {
+  return cssMaskRasterWorkBudget_.get();
 }
 
 void RendererTinySkia::strokeWithinLimits(const tiny_skia::Path& path,

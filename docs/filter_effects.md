@@ -282,7 +282,11 @@ produce transparent pixels (no edge clamping) to prevent images from bleeding be
   `enable-background` snapshot is not implemented. The editor's compositor keeps no cached layers
   while the document contains a `<filter>` that reads either input (used or not), so every edit or
   drag re-rasterizes the whole document in paint order; large documents become slow to edit.
-- CSS `backdrop-filter` is not supported.
+- CSS `backdrop-filter` (Filter Effects Module Level 2 draft) is an explicit non-goal outside
+  Donner's SVG 2 and Filter Effects 1 scope. Like the removed SVG 1.1 `enable-background`
+  mechanism, it requires arbitrary backdrop capture behind each filtered element. Declarations of
+  `backdrop-filter` are rejected as unknown properties with a parse warning and have no rendering
+  effect (pinned by `RendererRegressionTests.BackdropFilterIsUnsupportedNonGoal`).
 - Filter parameter animation is not supported (separate animation milestone).
 - Color space in mixed `url()` + CSS filter chains (`filter: url(#f) grayscale()`) has ambiguous
   spec behavior; Donner currently uses the SVG default (linearRGB) for the `url()` portion.

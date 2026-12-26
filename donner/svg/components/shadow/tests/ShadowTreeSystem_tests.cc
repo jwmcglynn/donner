@@ -845,4 +845,36 @@ TEST_F(ShadowTreeSystemTest, SiblingUsesInsideInstancedGroupStillExpandBothCopie
   EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
+TEST_F(ShadowTreeSystemTest, RejectedBudgetShortCircuitsBeforePreflightExpansion) {
+  std::ostringstream svg;
+  svg << R"(<svg xmlns="http://www.w3.org/2000/svg"><defs>)";
+  constexpr std::size_t kLevels = 14;
+  for (std::size_t i = 0; i < kLevels; ++i) {
+    svg << "<g id=\"dag" << i << "\"><use href=\"#dag" << (i + 1) << "\"/><use href=\"#dag"
+        << (i + 1) << "\"/></g>";
+  }
+  svg << "<rect id=\"dag" << kLevels << R"("/><g id="host"/></defs></svg>)";
+
+  auto document = ParseSVG(svg.str());
+  auto host = document.querySelector("#host")->entityHandle();
+  const Entity target = document.querySelector("#dag0")->unsafeEntityHandle().entity();
+  auto& budget = document.registry().ctx().emplace<ShadowTreeResourceBudget>();
+  budget.reject();
+
+  ComputedShadowTreeComponent shadow;
+  ShadowTreeSystem system;
+  ParseWarningSink warnings;
+
+  for (int i = 0; i < 64; ++i) {
+    EXPECT_FALSE(system
+                     .populateInstance(host, shadow, ShadowBranchType::OffscreenMask, target,
+                                       RcString("#dag0"), warnings)
+                     .has_value());
+  }
+
+  EXPECT_EQ(shadow.offscreenShadowCount(), 0u);
+  EXPECT_TRUE(budget.rejected());
+  EXPECT_EQ(budget.generatedEntities(), 0u);
+}
+
 }  // namespace donner::svg::components

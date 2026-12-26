@@ -338,5 +338,28 @@ TEST(ElementDependentsTest, ExceedingTheCssComponentLimitReportsAnIncompleteCoun
               ::testing::Field("complete", &ElementDependents::complete, false));
 }
 
+TEST(ElementDependentsTest, ComputedMaskImageLayersAreChargedToTheCssComponentLimit) {
+  std::string layers;
+  for (int i = 0; i < 8; ++i) {
+    if (i > 0) {
+      layers += ", ";
+    }
+    layers += (i == 7) ? "url(#m)" : "linear-gradient(white, transparent)";
+  }
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { mask-image: )svg" +
+                    layers + R"svg(; }</style><mask id="m"><rect width="4" height="4"/></mask>)svg";
+  for (int i = 0; i < 4; ++i) {
+    svg += R"svg(<rect width="10" height="10"/>)svg";
+  }
+  svg += "</svg>";
+
+  // All 4 rects reference `#m` through the shared stylesheet `mask-image` rule.
+  EXPECT_EQ(DependentsOf(svg, {"#m"}), Complete(4u));
+  // With 4 rects x 8 layers = 32 computed mask layers, a tight CSS-component budget stops early
+  // and reports an incomplete scan without copying the mask-image vectors.
+  EXPECT_THAT(DependentsOf(svg, {"#m"}, {.maxCssComponents = 12}),
+              ::testing::Field("complete", &ElementDependents::complete, false));
+}
+
 }  // namespace
 }  // namespace donner::editor

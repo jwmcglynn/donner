@@ -1921,6 +1921,84 @@ TEST_F(StyleSystemTest, InsetDetachedRootContextUsesInitialFontWithoutRecursion)
   context.rootEntity = originalRoot;
 }
 
+TEST_F(StyleSystemTest, MaskSizeAndPositionComputeFontRelativeLengthsBeforeInheritance) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g style="font-size: 20px; mask-size: 1em 1em; mask-position: 1em 0.5em">
+        <rect id="child" style="font-size: 40px; mask-size: inherit; mask-position: inherit"/>
+      </g>
+    </svg>)svg");
+  const auto element = document.querySelector("#child");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const auto& properties = document.registry()
+                               .get<ComputedStyleComponent>(element->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(properties, NotNull());
+  const MaskSize expectedSize{MaskSize::Mode::Lengths, Lengthd(20.0, Lengthd::Unit::Px),
+                              Lengthd(20.0, Lengthd::Unit::Px)};
+  const MaskPosition expectedPosition{
+      RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false},
+      RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+  };
+  EXPECT_THAT(properties->maskSize.get(), testing::Optional(ElementsAre(expectedSize)));
+  EXPECT_THAT(properties->maskPosition.get(), testing::Optional(ElementsAre(expectedPosition)));
+}
+
+TEST_F(StyleSystemTest, MaskImageComputesFontMetricLengthsBeforeInheritance) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="parent"
+         style="font-size: 20px;
+                mask-image: radial-gradient(circle 2ex at 1ex 2ex, white 1ex, transparent)">
+        <rect id="child" style="font-size: 40px; mask-image: inherit"/>
+      </g>
+    </svg>)svg");
+  auto resolve = [](const Registry& registry, Entity entity, const Box2d&) {
+    double fontSize = 16.0;
+    if (const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+        style && style->properties()) {
+      if (const auto fs = style->properties()->fontSize.get()) {
+        fontSize = fs->value;
+      }
+    }
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSize);
+    metrics.exUnitInEm = 0.5;
+    return metrics;
+  };
+  FontMetricsProvider provider{
+      [resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      },
+      [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+        return resolve(registry, entity, viewBox);
+      }};
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(std::move(provider));
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto childEl = document.querySelector("#child");
+  ASSERT_THAT(childEl, testing::Optional(testing::_));
+  const auto& childProps = document.registry()
+                               .get<ComputedStyleComponent>(childEl->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(childProps, NotNull());
+  const auto maskImages = childProps->maskImage.get();
+  ASSERT_TRUE(maskImages.has_value());
+  ASSERT_EQ(maskImages->size(), 1u);
+
+  const auto& childGrad = std::get<CssRadialGradient>((*maskImages)[0].value);
+  ASSERT_TRUE(childGrad.radiusX.has_value());
+  EXPECT_THAT(*childGrad.radiusX, LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px));
+  EXPECT_THAT(childGrad.center.x.offset,
+              LengthIs(testing::DoubleNear(10.0, 1e-6), Lengthd::Unit::Px));
+  EXPECT_THAT(childGrad.center.y.offset,
+              LengthIs(testing::DoubleNear(20.0, 1e-6), Lengthd::Unit::Px));
+  ASSERT_GE(childGrad.stops.size(), 1u);
+  ASSERT_TRUE(childGrad.stops[0].position.has_value());
+  EXPECT_THAT(*childGrad.stops[0].position,
+              LengthIs(testing::DoubleNear(10.0, 1e-6), Lengthd::Unit::Px));
+}
+
 TEST(StyleResourceBudgetTest, SharesRetainedBytesAcrossDocumentFamily) {
   DocumentResourceFamilyBudget::Limits familyLimits;
   familyLimits.computedStyleBytes = 1024;

@@ -18,6 +18,7 @@ donner_cc_library(
     srcs = [
         "ClipPath.cc",
         "LocalDeclarationKey.cc",
+        "MaskLayers.cc",
         "PaintServer.cc",
         "PropertyParsing.cc",
         "PropertyRegistry.cc",
@@ -25,6 +26,7 @@ donner_cc_library(
     ],
     hdrs = [
         "ClipPath.h",
+        "MaskLayers.h",
         "PaintServer.h",
         "PropertyParsing.h",
         "PropertyRegistry.h",

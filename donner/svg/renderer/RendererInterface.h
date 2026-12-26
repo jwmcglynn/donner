@@ -50,6 +50,14 @@ class SVGDocument;
 struct PreparedTextDraw;
 class OpenTypeSvgGlyphSelector;
 
+/// Porter-Duff compositing operator for CSS Masking 1 `mask-composite` layers.
+enum class MaskCompositeMode : uint8_t {
+  Add,        ///< Source over destination (`src + dst * (1 - src)`).
+  Subtract,   ///< Source out destination (`src * (1 - dst)`).
+  Intersect,  ///< Source in destination (`src * dst`).
+  Exclude,    ///< Source xor destination (`src * (1 - dst) + dst * (1 - src)`).
+};
+
 /**
  * Describes the viewport for a render pass.
  */
@@ -366,6 +374,56 @@ struct RendererFilterPreparedImage {
 };
 
 }  // namespace renderer_detail
+
+/// Per-frame aggregate budget for CPU rasterization of CSS mask image layers, shared across
+/// nested sub-documents and compositor tile drivers within one renderer family.
+struct RendererCssMaskRasterWorkBudget {
+  /// Default aggregate work ceiling per frame (`pixels * stopCount`).
+  static constexpr std::uint64_t kMaxWorkUnitsPerFrame = 16ULL * 1024 * 1024;
+  /// Default aggregate replayed `<mask>` subtree instance ceiling per frame across multi-layer
+  /// mask stacks, bounding `hosts * layers * maskShapes` amplification (including snapshot
+  /// capture).
+  static constexpr std::uint64_t kMaxMaskReplayInstancesPerFrame = 64ULL * 1024;
+
+  std::uint64_t remainingUnits = kMaxWorkUnitsPerFrame;  ///< Remaining work units in this frame.
+  bool exhausted = false;                                ///< Latched true after a rejected reserve.
+  /// Remaining `<mask>` subtree instance replays permitted in this frame.
+  std::uint64_t remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
+  /// Latched true after a rejected mask-replay reservation.
+  bool maskReplayExhausted = false;
+
+  /// Reset the budget for a new top-level frame.
+  void reset() {
+    remainingUnits = kMaxWorkUnitsPerFrame;
+    exhausted = false;
+    remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
+    maskReplayExhausted = false;
+  }
+
+  /// Reserve \p units of CPU mask rasterization work, returning false and latching exhaustion if
+  /// the frame budget would be exceeded.
+  bool reserve(std::uint64_t units) {
+    if (exhausted || units > remainingUnits) {
+      exhausted = true;
+      remainingUnits = 0;
+      return false;
+    }
+    remainingUnits -= units;
+    return true;
+  }
+
+  /// Reserve \p instanceCount replayed `<mask>` subtree instances, returning false and latching
+  /// exhaustion if the frame replay budget would be exceeded.
+  bool reserveMaskReplay(std::uint64_t instanceCount) {
+    if (maskReplayExhausted || instanceCount > remainingMaskReplayInstances) {
+      maskReplayExhausted = true;
+      remainingMaskReplayInstances = 0;
+      return false;
+    }
+    remainingMaskReplayInstances -= instanceCount;
+    return true;
+  }
+};
 
 /**
  * Aggregate filter preparation budget and bounded prepared-image cache for one renderer family.
@@ -1604,6 +1662,11 @@ public:
     return nullptr;
   }
 
+  /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
+  [[nodiscard]] virtual RendererCssMaskRasterWorkBudget* cssMaskRasterWorkBudget() {
+    return nullptr;
+  }
+
   /// Cause the next local filter raster allocation to fail in a boundary test.
   virtual void injectFilterLocalRasterAllocationFailureForTesting() {}
 
@@ -1736,6 +1799,18 @@ public:
     (void)colorInterpolation;
     pushMask(maskBounds, maskType);
   }
+
+  /**
+   * Begin capturing an isolated alpha mask layer to be composited onto the active surface
+   * when \ref popMaskCompositeLayer is called.
+   *
+   * @param mode Porter-Duff operator combining the captured layer (source) with the existing
+   *   target surface (destination), replacing the target pixels.
+   */
+  virtual void pushMaskCompositeLayer(MaskCompositeMode mode) { (void)mode; }
+
+  /// Composite the layer captured since \ref pushMaskCompositeLayer onto the previous surface.
+  virtual void popMaskCompositeLayer() {}
 
   /**
    * Renders the given SVG document and reports the warnings found while preparing it.

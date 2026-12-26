@@ -400,7 +400,7 @@ bool HasAbsoluteStroke(const PropertyRegistry& style) {
 bool HasReferenceOrEffect(const PropertyRegistry& style) {
   const auto filter = style.filter.get();
   return !IsColorOrNone(style.fill.get()) || !IsColorOrNone(style.stroke.get()) ||
-         style.clipPath.get() || style.mask.get() || style.markerStart.get() ||
+         style.clipPath.get() || style.hasMaskLayers() || style.markerStart.get() ||
          style.markerMid.get() || style.markerEnd.get() || (filter && !filter->empty());
 }
 
@@ -636,11 +636,19 @@ std::optional<Reference> ClipReference(const std::optional<ClipPath>& clip) {
   return reference ? std::optional<Reference>(*reference) : std::nullopt;
 }
 
-bool FilterIsOutside(Registry& registry, Entity root,
-                     const std::optional<std::vector<FilterEffect>>& filters) {
-  return filters && std::any_of(filters->begin(), filters->end(), [&](const FilterEffect& effect) {
+bool FilterIsOutside(Registry& registry, Entity root, const std::vector<FilterEffect>* filters) {
+  return filters != nullptr &&
+         std::any_of(filters->begin(), filters->end(), [&](const FilterEffect& effect) {
            const auto* reference = std::get_if<FilterEffect::ElementReference>(&effect.value);
            return reference && IsOutside(registry, root, reference->reference);
+         });
+}
+
+bool MaskIsOutside(Registry& registry, Entity root, const std::vector<MaskImageSource>* images) {
+  return images != nullptr &&
+         std::any_of(images->begin(), images->end(), [&](const MaskImageSource& src) {
+           const auto* reference = std::get_if<Reference>(&src.value);
+           return reference && IsOutside(registry, root, *reference);
          });
 }
 
@@ -648,11 +656,11 @@ bool StyleReadsOutside(Registry& registry, Entity root, const PropertyRegistry& 
   return IsOutside(registry, root, PaintReference(style.fill.get())) ||
          IsOutside(registry, root, PaintReference(style.stroke.get())) ||
          IsOutside(registry, root, ClipReference(style.clipPath.get())) ||
-         IsOutside(registry, root, style.mask.get()) ||
+         MaskIsOutside(registry, root, style.maskImage.getStoredValue()) ||
          IsOutside(registry, root, style.markerStart.get()) ||
          IsOutside(registry, root, style.markerMid.get()) ||
          IsOutside(registry, root, style.markerEnd.get()) ||
-         FilterIsOutside(registry, root, style.filter.get());
+         FilterIsOutside(registry, root, style.filter.getStoredValue());
 }
 
 /// Whether \p entity is an element whose reference this check does not model.

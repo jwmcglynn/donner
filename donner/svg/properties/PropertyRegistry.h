@@ -55,6 +55,7 @@
 #include "donner/svg/core/WhiteSpace.h"
 #include "donner/svg/core/WritingMode.h"
 #include "donner/svg/properties/ClipPath.h"
+#include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/Property.h"
 #include "donner/svg/properties/PropertyParsing.h"  // IWYU pragma: keep, used for parser::UnparsedProperty
@@ -340,10 +341,65 @@ public:
   Property<ClipRule, PropertyCascade::Inherit> clipRule{
       "clip-rule", []() -> std::optional<ClipRule> { return ClipRule::NonZero; }};
 
-  /// `mask` property, which determines the shape of the element's clipping region. Defaults to
-  /// none.
-  Property<Reference, PropertyCascade::None> mask{
-      "mask", []() -> std::optional<Reference> { return std::nullopt; }};
+  /// `mask-image` property, specifying one or more mask layer sources. Defaults to `none`.
+  Property<std::vector<MaskImageSource>, PropertyCascade::None> maskImage{
+      "mask-image", []() -> std::optional<std::vector<MaskImageSource>> { return std::nullopt; }};
+
+  /// `mask-mode` property, selecting `match-source`, `luminance`, or `alpha` per layer.
+  Property<std::vector<MaskMode>, PropertyCascade::None> maskMode{
+      "mask-mode", []() -> std::optional<std::vector<MaskMode>> {
+        return std::vector<MaskMode>{MaskMode::MatchSource};
+      }};
+
+  /// `mask-repeat` property, selecting tiling behavior per layer. Defaults to `repeat`.
+  Property<std::vector<MaskRepeat>, PropertyCascade::None> maskRepeat{
+      "mask-repeat", []() -> std::optional<std::vector<MaskRepeat>> {
+        return std::vector<MaskRepeat>{MaskRepeat{}};
+      }};
+
+  /// `mask-position` property, positioning each mask image layer. Defaults to `0% 0%`.
+  Property<std::vector<MaskPosition>, PropertyCascade::None> maskPosition{
+      "mask-position", []() -> std::optional<std::vector<MaskPosition>> {
+        return std::vector<MaskPosition>{MaskPosition{}};
+      }};
+
+  /// `mask-clip` property, selecting the mask painting area per layer. Defaults to `border-box`.
+  Property<std::vector<MaskGeometryBox>, PropertyCascade::None> maskClip{
+      "mask-clip", []() -> std::optional<std::vector<MaskGeometryBox>> {
+        return std::vector<MaskGeometryBox>{MaskGeometryBox::BorderBox};
+      }};
+
+  /// `mask-origin` property, selecting the mask positioning area per layer. Defaults to
+  /// `border-box`.
+  Property<std::vector<MaskGeometryBox>, PropertyCascade::None> maskOrigin{
+      "mask-origin", []() -> std::optional<std::vector<MaskGeometryBox>> {
+        return std::vector<MaskGeometryBox>{MaskGeometryBox::BorderBox};
+      }};
+
+  /// `mask-size` property, sizing each mask image layer. Defaults to `auto`.
+  Property<std::vector<MaskSize>, PropertyCascade::None> maskSize{
+      "mask-size",
+      []() -> std::optional<std::vector<MaskSize>> { return std::vector<MaskSize>{MaskSize{}}; }};
+
+  /// `mask-composite` property, selecting the compositing operator per layer. Defaults to `add`.
+  Property<std::vector<MaskComposite>, PropertyCascade::None> maskComposite{
+      "mask-composite", []() -> std::optional<std::vector<MaskComposite>> {
+        return std::vector<MaskComposite>{MaskComposite::Add};
+      }};
+
+  /// True when `mask-image` specifies at least one non-`none` mask layer.
+  [[nodiscard]] bool hasMaskLayers() const {
+    const auto* images = maskImage.getStoredValue();
+    if (!images || images->empty()) {
+      return false;
+    }
+    for (const MaskImageSource& src : *images) {
+      if (!src.isNone()) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// `mask-type` property, which selects how rendered `<mask>` content becomes coverage.
   /// Defaults to luminance and is not inherited.
@@ -652,7 +708,8 @@ public:
         color, floodColor, stopColor, lightingColor, backgroundColor, display, opacity, visibility,
         overflow, transformBox, transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity,
         strokeWidth, strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray,
-        strokeDashoffset, pathLength, vectorEffect, clipPath, clipRule, mask, maskType,
+        strokeDashoffset, pathLength, vectorEffect, clipPath, clipRule, maskImage, maskMode,
+        maskRepeat, maskPosition, maskClip, maskOrigin, maskSize, maskComposite, maskType,
         colorInterpolation, filter, colorInterpolationFilters, pointerEvents, cursor, markerStart,
         markerMid, markerEnd, fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch,
         fontOpticalSizing, fontVariationSettings, fontVariant, fontSynthesisSmallCaps,

@@ -224,20 +224,37 @@ bool VisitNonEmpty(std::string_view fragment, const FragmentVisitor& visit) {
   return fragment.empty() || visit(fragment);
 }
 
-/// Visit the non-inherited computed references (`clip-path`, `mask`, `filter`).
+/// Visit any same-document `<mask>` references inside a borrowed `mask-image` layer list,
+/// charging each layer to @p budget so shared multi-layer rules stay bounded.
 /// @return false if @p visit stopped the walk.
-bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const FragmentVisitor& visit) {
-  if (const std::optional<svg::ClipPath> clip = style.clipPath.get(); clip.has_value()) {
-    if (const auto* reference = std::get_if<svg::Reference>(&clip->value);
+bool VisitMaskImageReferences(const std::vector<svg::MaskImageSource>* maskImages,
+                              const FragmentVisitor& visit, ScanBudget& budget) {
+  if (maskImages == nullptr) {
+    return true;
+  }
+  for (const svg::MaskImageSource& source : *maskImages) {
+    if (!budget.chargeCssComponent()) {
+      return true;  // The exhausted budget reports the scan incomplete.
+    }
+    if (const auto* reference = std::get_if<svg::Reference>(&source.value);
         reference != nullptr && !VisitReference(*reference, visit)) {
       return false;
     }
   }
-  if (!VisitNonEmpty(ReferenceFragment(style.mask.get()), visit)) {
-    return false;
+  return true;
+}
+
+/// Visit any same-document `<filter>` references inside a borrowed `filter` list,
+/// charging each filter effect to @p budget. @return false if @p visit stopped the walk.
+bool VisitFilterReferences(const std::vector<svg::FilterEffect>* effects,
+                           const FragmentVisitor& visit, ScanBudget& budget) {
+  if (effects == nullptr) {
+    return true;
   }
-  for (const svg::FilterEffect& effect :
-       style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
+  for (const svg::FilterEffect& effect : *effects) {
+    if (!budget.chargeCssComponent()) {
+      return true;  // The exhausted budget reports the scan incomplete.
+    }
     if (const auto* reference = std::get_if<svg::FilterEffect::ElementReference>(&effect.value);
         reference != nullptr && !VisitReference(reference->reference, visit)) {
       return false;
@@ -246,11 +263,28 @@ bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const Fragme
   return true;
 }
 
+/// Visit the non-inherited computed references (`clip-path`, `mask`, `filter`).
+/// @return false if @p visit stopped the walk.
+bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const FragmentVisitor& visit,
+                                ScanBudget& budget) {
+  if (const auto* clip = style.clipPath.getStoredValue()) {
+    if (const auto* reference = std::get_if<svg::Reference>(&clip->value);
+        reference != nullptr && !VisitReference(*reference, visit)) {
+      return false;
+    }
+  }
+  if (!VisitMaskImageReferences(style.maskImage.getStoredValue(), visit, budget)) {
+    return false;
+  }
+  return VisitFilterReferences(style.filter.getStoredValue(), visit, budget);
+}
+
 /// Visit the ids @p element's computed style references, taking an inherited reference only where
 /// it differs from the parent's, so it is visited once. @return false if @p visit stopped the walk.
-bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentVisitor& visit) {
+bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
+                                 ScanBudget& budget) {
   const svg::PropertyRegistry& style = element.getComputedStyle();
-  if (!VisitUninheritedReferences(style, visit)) {
+  if (!VisitUninheritedReferences(style, visit, budget)) {
     return false;
   }
   const std::optional<svg::SVGElement> parent = element.parentElement();
@@ -279,7 +313,7 @@ bool VisitComputedStyleFragments(const svg::SVGElement& element, const FragmentV
 bool VisitElementFragments(const svg::SVGElement& element, const FragmentVisitor& visit,
                            ScanBudget& budget) {
   return VisitElementAttributeFragments(element, visit, budget) &&
-         VisitComputedStyleFragments(element, visit);
+         VisitComputedStyleFragments(element, visit, budget);
 }
 
 /// Push @p element's children onto @p stack.

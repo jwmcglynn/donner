@@ -150,6 +150,34 @@ TEST(RendererSnapshotTests, ReplayingSnapshotPreservesMaskColorInterpolation) {
   driver.draw(snapshot);
 }
 
+TEST(RendererSnapshotTests, ReplayingSnapshotPreservesMaskCompositeLayers) {
+  SVGDocument document = MakeDocument(R"svg(
+    <defs>
+      <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <rect x="0" y="0" width="12" height="16" fill="white" />
+      </mask>
+      <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <rect x="4" y="0" width="12" height="16" fill="white" />
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="green" style="mask: url(#left) exclude, url(#right)" />
+  )svg");
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+
+  {
+    ::testing::InSequence seq;
+    EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskCompositeMode::Add)).Times(1);
+    EXPECT_CALL(renderer, popMaskCompositeLayer()).Times(1);
+    EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskCompositeMode::Exclude)).Times(1);
+    EXPECT_CALL(renderer, popMaskCompositeLayer()).Times(1);
+  }
+
+  driver.draw(snapshot);
+}
+
 TEST(RendererSnapshotTests, ConcurrentDomMutationsCanCompleteWhileSnapshotReplays) {
   SVGDocument document = MakeDocument(R"svg(
     <rect x="1" y="2" width="8" height="6" fill="red" />
@@ -848,6 +876,23 @@ TEST(RendererSnapshotTests, DistinctPathsAtReusedAddressDoNotAlias) {
   EXPECT_NE(replayedPathPointers[0], replayedPathPointers[1]);
   EXPECT_EQ(replayedPathData[0], "M 0 0 L 10 0 L 10 10 Z");
   EXPECT_EQ(replayedPathData[1], "M 0 0 L 20 0 L 20 20 Z");
+}
+
+TEST(RendererSnapshotTests, CommandLimitExceededFailsClosedAndClearsRecordedCommands) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCommandCountForTesting(4u);
+    for (int i = 0; i < 10; ++i) {
+      recorder.drawRect(Box2d::FromXYWH(0.0, 0.0, 4.0, 4.0), StrokeParams{});
+    }
+  }
+
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawRect(_, _)).Times(0);
+  snapshot.replay(renderer);
 }
 
 }  // namespace

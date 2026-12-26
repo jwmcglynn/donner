@@ -1287,6 +1287,14 @@ void Renderer::popMask() {
   impl_->popMask();
 }
 
+void Renderer::pushMaskCompositeLayer(MaskCompositeMode mode) {
+  impl_->pushMaskCompositeLayer(mode);
+}
+
+void Renderer::popMaskCompositeLayer() {
+  impl_->popMaskCompositeLayer();
+}
+
 bool Renderer::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
   return impl_->beginPatternTile(tileRect, targetFromPattern);
 }
@@ -1376,6 +1384,10 @@ bool Renderer::requiresTextureSnapshotPresentation() const {
 
 RendererFilterPreparationBudget* Renderer::filterPreparationBudget() {
   return impl_->filterPreparationBudget();
+}
+
+RendererCssMaskRasterWorkBudget* Renderer::cssMaskRasterWorkBudget() {
+  return impl_->cssMaskRasterWorkBudget();
 }
 
 std::unique_ptr<RendererInterface> Renderer::createOffscreenInstance() const {

@@ -193,13 +193,14 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:css-color-4/non-rgba-storage-paths` in
         [color_compositing](../spec_audit/color_compositing.md).
 - [ ] **Milestone 2: remaining small defects with visible effect (17.5 to 31 days)**
-  - [ ] Clipping and masking correctness: `clip-rule` on the referencing element must not change the
+  - [x] Clipping and masking correctness: `clip-rule` on the referencing element must not change the
         clip; apply the bounding-box mapping after the child transform for
         `clipPathUnits="objectBoundingBox"`; ignore `display`, `opacity` and `filter` on the `mask`
-        element (3 to 5 days). `prop:clip-rule`,
+        element; accept `<geometry-box>` alone in `clip-path`. `prop:clip-rule`,
         `feat:css-masking-1/clip-rule-referencing-element-ignored`,
         `val:clipPathUnits/objectBoundingBox`,
-        `feat:css-masking-1/mask-display-opacity-filter-not-applied` in
+        `feat:css-masking-1/mask-display-opacity-filter-not-applied`,
+        `val:clip-path/<geometry-box> alone` in
         [clipping_masking](../spec_audit/clipping_masking.md).
   - [x] Mask and pattern content inherits from the element's own ancestors.
         `feat:css-masking-1/mask-property-inheritance` in

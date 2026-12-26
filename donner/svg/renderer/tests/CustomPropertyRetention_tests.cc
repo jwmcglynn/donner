@@ -95,9 +95,9 @@ TEST(CustomPropertyRetentionTest, BatchedProvenanceKeepsLocalWinnerAtExternalUse
   const auto use = host.querySelector("#host");
   const auto occurrence = external.querySelector("#occurrence");
   const auto leaf = external.querySelector("#leaf");
-  ASSERT_THAT(use, Optional(testing::_));
-  ASSERT_THAT(occurrence, Optional(testing::_));
-  ASSERT_THAT(leaf, Optional(testing::_));
+  ASSERT_THAT(use, testing::Optional(testing::_));
+  ASSERT_THAT(occurrence, testing::Optional(testing::_));
+  ASSERT_THAT(leaf, testing::Optional(testing::_));
 
   std::ignore = use->getComputedStyle();
   const auto inherited = use->entityHandle().get<ComputedStyleComponent>().style;
@@ -130,6 +130,48 @@ TEST(CustomPropertyRetentionTest, BatchedProvenanceKeepsLocalWinnerAtExternalUse
   EXPECT_TRUE(refused.budgetExceeded);
   EXPECT_THAT(refused.declarations, testing::ElementsAre(std::nullopt, std::nullopt));
 
+  ExternalUseStyleRetention::FinishOccurrence(registry);
+  registry.ctx().erase<ExternalUseStyleContext>();
+}
+
+TEST(CustomPropertyRetentionTest, ExternalUseMultiLayerMaskImageReadsBorrowedStoredValue) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsedHost = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <use id="host" href="external.svg#occurrence"/>
+      </svg>)svg",
+      warnings);
+  auto parsedExternal = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <defs><mask id="outsideMask"><rect width="8" height="8" fill="white"/></mask></defs>
+        <g id="occurrence">
+          <rect id="leaf" width="8" height="8" fill="green"
+                style="mask-image: linear-gradient(white, transparent), url(#outsideMask)"/>
+        </g>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsedHost, NoParseError());
+  ASSERT_THAT(parsedExternal, NoParseError());
+  auto host = std::move(parsedHost).result();
+  auto external = std::move(parsedExternal).result();
+  const auto use = host.querySelector("#host");
+  const auto occurrence = external.querySelector("#occurrence");
+  const auto leaf = external.querySelector("#leaf");
+  ASSERT_THAT(use, testing::Optional(testing::_));
+  ASSERT_THAT(occurrence, testing::Optional(testing::_));
+  ASSERT_THAT(leaf, testing::Optional(testing::_));
+
+  std::ignore = use->getComputedStyle();
+  const auto inherited = use->entityHandle().get<ComputedStyleComponent>().style;
+  ASSERT_THAT(inherited, testing::NotNull());
+  auto& registry = external.registry();
+  registry.ctx().emplace<ExternalUseStyleContext>(occurrence->entityHandle().entity(), inherited,
+                                                  PaintServer::None(), PaintServer::None(),
+                                                  nullptr);
+  ExternalUseStyleRetention::PrepareOccurrence(registry);
+  const auto* maskImages = leaf->getComputedStyle().maskImage.getStoredValue();
+  ASSERT_NE(maskImages, nullptr);
+  EXPECT_EQ(maskImages->size(), 2u);
   ExternalUseStyleRetention::FinishOccurrence(registry);
   registry.ctx().erase<ExternalUseStyleContext>();
 }
