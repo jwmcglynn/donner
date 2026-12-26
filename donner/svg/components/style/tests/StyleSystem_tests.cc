@@ -4950,6 +4950,42 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesAgainstContainingTspan) {
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
 }
 
+TEST_F(StyleSystemTest, TextPseudoSpacingUsesMeasuredFontMetricsWithoutMetricFontSize) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; }
+        text::first-letter { letter-spacing: 1ch; stroke: black; stroke-width: 1ex; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  auto resolve = [](const Registry&, Entity, const Box2d&) {
+    FontMetrics metrics = FontMetrics::DefaultsWithFontSize(12.0);
+    metrics.chUnitInEm = 0.62;
+    metrics.exUnitInEm = 0.55;
+    return metrics;
+  };
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(
+      FontMetricsProvider{resolve, resolve});
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->letterSpacing.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(7.44, 1e-6)))));
+  EXPECT_THAT(pseudo->firstLetter->strokeWidth.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(6.6, 1e-6)))));
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(
