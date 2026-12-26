@@ -3521,8 +3521,8 @@ struct ElementTextReplacement {
   bool invalid = false;
 };
 
-ElementTextReplacement GetElementTextReplacement(const XMLNode& element) {
-  for (auto child = element.firstChild(); child; child = child->nextSibling()) {
+ElementTextReplacement GetElementTextReplacement(const XMLNode& element, bool replaceElements) {
+  for (auto child = element.firstChild(); child && !replaceElements; child = child->nextSibling()) {
     if (child->type() == XMLNode::Type::Element) {
       return {.location = element.getValueLocation()};
     }
@@ -3539,7 +3539,7 @@ ElementTextReplacement GetElementTextReplacement(const XMLNode& element) {
 
 void DetachReplacedTextChildren(XMLNode element) {
   while (auto child = element.firstChild()) {
-    child->clearSourceLocation();
+    ClearSourceLocationsRecursive(*child);
     child->remove();
   }
 }
@@ -4494,15 +4494,15 @@ ApplySourceEditResult XMLDocument::removeNodes(std::span<const XMLNode> nodes) {
     return result;
   }
 
-  XMLSourceStore* store = sourceStore();
-  if (store == nullptr) {
-    result.diagnostic = MakeEditDiagnostic("Cannot remove source-backed nodes without source text",
-                                           MakeNodeDiagnosticRange(nodes.front()));
+  auto [candidates, candidateEntities] = internal::FilterRemovableNodes(*this, nodes);
+  if (candidates.empty()) {
     return result;
   }
 
-  auto [candidates, candidateEntities] = internal::FilterRemovableNodes(*this, nodes);
-  if (candidates.empty()) {
+  XMLSourceStore* store = sourceStore();
+  if (store == nullptr) {
+    result.diagnostic = MakeEditDiagnostic("Cannot remove source-backed nodes without source text",
+                                           MakeNodeDiagnosticRange(candidates.front()));
     return result;
   }
 
@@ -4684,19 +4684,58 @@ ApplySourceEditResult XMLDocument::revertNodeInsertions(std::span<const NodeInse
   return result;
 }
 
-ApplySourceEditResult XMLDocument::setElementText(XMLNode element, std::string_view text) {
+namespace {
+
+/// Which nodes a new text replaces.
+enum class ReplacedNodes { KeepElements, All };
+
+/// Whether each opening tag in \p content has its closing tag there and the other way around.
+/// Entity references are not expanded.
+bool HasPairedTags(std::string_view content) {
+  std::vector<std::string_view> open;
+  bool paired = true;
+  bool closing = false;
+  Tokenize(content, [&](const XMLToken& token) {
+    const std::string_view text = token.text(content);
+    if (token.type == XMLTokenType::ErrorRecovery) {
+      paired = false;
+    } else if (token.type == XMLTokenType::TagOpen) {
+      closing = text == "</";
+    } else if (token.type == XMLTokenType::TagName && !closing) {
+      open.push_back(text);
+    } else if (token.type == XMLTokenType::TagName && (open.empty() || open.back() != text)) {
+      paired = false;
+    } else if (token.type == XMLTokenType::TagName || token.type == XMLTokenType::TagSelfClose) {
+      open.pop_back();
+    }
+  });
+  return paired && open.empty();
+}
+
+/**
+ * Whether \p range, which a new text of an element replaces, is only content of that element. If an
+ * edit split the element, the range can reach into another element, which would be removed.
+ */
+bool IsWithinOneElement(const XMLDocument& document, const SourceRange& range) {
+  const std::string_view source = document.source();
+  const std::optional<SourceEditRange> content = ResolveEditRange(range, source);
+  return content.has_value() &&
+         HasPairedTags(source.substr(content->start, content->end - content->start));
+}
+
+ApplySourceEditResult ReplaceElementText(XMLDocument& document, XMLNode element,
+                                         std::string_view text, ReplacedNodes replacedNodes) {
   ApplySourceEditResult result;
   result.scope = ReparseScope::TextNode;
 
   const SourceRange diagnosticRange = MakeNodeDiagnosticRange(element);
-  if (!IsDocumentNode(*this, element)) {
+  if (!IsDocumentNode(document, element)) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot set text on a node from another document", diagnosticRange);
     return result;
   }
 
-  XMLSourceStore* store = sourceStore();
-  if (store == nullptr) {
+  if (document.sourceStore() == nullptr) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot set text on a node without source text", diagnosticRange);
     return result;
@@ -4717,18 +4756,31 @@ ApplySourceEditResult XMLDocument::setElementText(XMLNode element, std::string_v
     return result;
   }
 
-  const ElementTextReplacement replacement = GetElementTextReplacement(element);
-  if (replacement.invalid || !HasUsableContentPosition(*this, element)) {
+  const ElementTextReplacement replacement =
+      GetElementTextReplacement(element, replacedNodes == ReplacedNodes::All);
+  if (replacement.invalid || !HasUsableContentPosition(document, element) ||
+      (replacement.location.has_value() && !IsWithinOneElement(document, *replacement.location))) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot set text without complete source boundaries", diagnosticRange);
     return result;
   }
   if (replacement.location) {
-    return ReplaceExistingElementText(*this, element, text, std::string_view(*escaped),
+    return ReplaceExistingElementText(document, element, text, std::string_view(*escaped),
                                       replacement);
   }
 
-  return InsertElementText(*this, element, text, std::string_view(*escaped), replacement.allText);
+  return InsertElementText(document, element, text, std::string_view(*escaped),
+                           replacement.allText);
+}
+
+}  // namespace
+
+ApplySourceEditResult XMLDocument::setElementText(XMLNode element, std::string_view text) {
+  return ReplaceElementText(*this, element, text, ReplacedNodes::KeepElements);
+}
+
+ApplySourceEditResult XMLDocument::replaceElementContent(XMLNode element, std::string_view text) {
+  return ReplaceElementText(*this, element, text, ReplacedNodes::All);
 }
 
 namespace {

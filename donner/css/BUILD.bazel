@@ -57,6 +57,7 @@ donner_cc_library(
         "selectors/ComplexSelector.h",
         "selectors/CompoundSelector.h",
         "selectors/IdSelector.h",
+        "selectors/NestingSelector.h",
         "selectors/PseudoClassSelector.h",
         "selectors/PseudoElementSelector.h",
         "selectors/SelectorMatchOptions.h",

@@ -429,9 +429,9 @@ Examples of how operations compile:
   `SVGDocument::applyXMLMutation`); this is not a reparse, but narrowing it to the removed node's
   parent is a performance follow-up for large diagrams.
 
-Multi-line labels use `<tspan>` children, which `setElementTextContent` intentionally leaves
-untouched. Stencils with multi-line labels relabel by replacing the label `<text>` element with an
-`InsertElement` and `DeleteElement` pair; single-line labels use `setElementTextContent`.
+Multi-line labels use `<tspan>` children, which `setElementTextContent` removes. Stencils with
+multi-line labels relabel by replacing the label `<text>` element with an `InsertElement` and
+`DeleteElement` pair; single-line labels use `setElementTextContent`.
 
 Each plan is applied as a group that the undo timeline records as one entry with the inverse plan.
 An inverse plan restores the exact original bytes, not a re-serialization. Before a removal or an

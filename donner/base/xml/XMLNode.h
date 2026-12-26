@@ -80,6 +80,14 @@ private:
  * within Components in the ECS.  This makes \ref XMLNode a thin wrapper around an \ref Entity,
  * making the object lightweight and usable on the stack.
  *
+ * An XMLNode does not keep its node alive. A plain XML document keeps every node until the document
+ * is destroyed. A document model that is built on the XML tree can free a node that was removed
+ * from the tree and that no handle of that model holds. The XMLNode is then invalid: apart from
+ * copying, comparing, \ref entityHandle and destruction, using it stops the program with a message.
+ * The check compares a version number that repeats after about 4,095 new nodes took the place of
+ * the freed one. To use a node after it was removed, hold a handle of the document model. An
+ * XMLNode must not be used after its document was destroyed; this is not detected.
+ *
  * @see \ref donner::xml::XMLDocument
  * @see \ref EcsArchitecture
  */
@@ -747,6 +755,9 @@ protected:
    */
   static Entity CreateEntity(Registry& registry, Type type,
                              const XMLQualifiedNameRef& tagName = "");
+
+  /// The underlying entity. Stops the program if the node was freed.
+  EntityHandle liveHandle() const;
 
   /// Get the underlying ECS Registry, which holds all data for the document, for advanced use.
   Registry& registry() const { return *handle_.registry(); }

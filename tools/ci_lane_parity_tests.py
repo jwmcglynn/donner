@@ -192,7 +192,7 @@ SHARED_STEP_ALLOWLIST.update({
         "Only PAYLOAD_BUDGET_MODE differs: main pushes report numeric size metrics, while "
         "every pull request enforces them. The same script and functional checks run on both; "
         "this digest pins the complete rendered step and its environment in each scenario."
-    for scenario in ("untrusted-pr", "renovate-pr")
+    for scenario in PULL_REQUEST_SCENARIOS
 })
 
 # Steps of one job that run on a main push but not on one kind of pull request.
@@ -415,13 +415,16 @@ SHADOW_LANE_CONTEXT = {
 # and why. Each value is the one under which a pull request runs the most: the complete hosted
 # graph, as main runs it. The planner can narrow a pull request two ways, and neither applies to
 # main: mode `unaffected` skips the hosted build job, and mode `browser_subset` skips its
-# release-evidence steps. security_workflow_policy_tests.py pins the `full` default, the
+# release-evidence steps. A unified pull request also gets `unaffected` when it changes nothing that
+# only the hosted build runs, because its mixed graph runs the job's tests;
+# test_a_change_to_the_hosted_build_runs_it_on_every_pull_request covers that decision.
+# security_workflow_policy_tests.py pins the `full` default, the
 # `unaffected` clause and the gate on each of those steps.
 HOSTED_EDITOR_SELECTION_CONTEXT = {
     "needs.trust.result": ("success", "No job runs unless the trust job succeeded."),
     "needs.hosted-selection.result": (
-        "success", "The advisory planner job completed. It is skipped on main and on unified "
-                   "pull requests, where the build job does not read it."),
+        "success", "The advisory planner job completed. It is skipped on main, where the build "
+                   "job does not read it."),
     "needs.hosted-selection.outputs.mode": (
         "full", "The planner default: the complete hosted graph, as main runs it."),
     "needs.hosted-selection.outputs.browser-targets": (
@@ -789,7 +792,8 @@ def runs(condition, scenario, overrides=None):
         return True
     context = _context(scenario)
     if overrides:
-        context = lambda name, lookup=context: overrides.get(name, lookup(name))  # noqa: E731
+        context = lambda name, lookup=context: (  # noqa: E731
+            overrides[name] if name in overrides else lookup(name))
     return _truthy(_Expression(str(condition), context).evaluate())
 
 
@@ -1241,10 +1245,10 @@ def _compared_steps(main_steps, pr_steps, only_steps):
 
 
 _HOSTED_MAC_PHASES = {
-    "Build and test": ("57cddffe86fc720f", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
+    "Build and test": ("8cf75d3e862db050", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
                                          "metal-native", "metal-compiler"}),
     "Qualify pinned Chromium archive": ("59fe472e847f161e", {"browser-archive"}),
-    "Test (browser targets)": ("8e81c0aee4c205b5", {"headless-browser", "desktop-browser"}),
+    "Test (browser targets)": ("e185bbac84efecf9", {"headless-browser", "desktop-browser"}),
     "Test (Geode editor lane)": ("12a64d17b63054fa", {"geode"}),
 }
 
@@ -1939,7 +1943,7 @@ class CiLaneParityTest(unittest.TestCase):
         self._assert_matches_allowlist(main_only, MAIN_ONLY_JOBS,
                                        "jobs main runs that no pull request runs")
         self._assert_matches_allowlist(
-            skipped, set(JOB_REPLACEMENTS) | {("editor_wasm.yml", "build", "trusted-pr")},
+            skipped, set(JOB_REPLACEMENTS),
             "jobs main runs that a kind of pull request skips without a replacement")
         for (name, job_name, scenario), replacement in JOB_REPLACEMENTS.items():
             self.assertTrue(job_gates(self.workflows[name], replacement, scenario),
@@ -1954,9 +1958,21 @@ class CiLaneParityTest(unittest.TestCase):
         hosted = self.workflows["editor_wasm.yml"]
         main = self.workflows["main.yml"]
         graph = next(s for s in _jobs(main)["linux-self-hosted"]["steps"] if s.get("id") == "unified")
+        changed_paths = next(s for s in _jobs(hosted)["hosted-selection"]["steps"]
+                             if s.get("id") == "lane-paths")
+        self.assertEqual(changed_paths["env"]["BASE"], "${{ steps.planner-ref.outputs.revision }}")
+        self.assertEqual(changed_paths["run"], "python3 hosted-planner/tools/ci/"
+                         'editor_wasm_lane_paths.py "$BASE" "$UNIFIED" >> "$GITHUB_OUTPUT"')
         for scenario in ("main-push", "trusted-pr", "untrusted-pr", "renovate-pr", "trusted-pr-unified-disabled"):
             mixed = job_gates(main, "linux-self-hosted", scenario) and runs(graph["if"], scenario)
-            self.assertNotEqual(bool(mixed), bool(job_gates(hosted, "build", scenario)), scenario)
+            # Without a change to the hosted build itself, exactly one of the two runs its tests.
+            # tools/ci/editor_wasm_lane_paths.py skips the hosted build only for `true`; otherwise
+            # the planner decides, here for the complete graph.
+            unified = render(str(changed_paths["env"]["UNIFIED"]), scenario)
+            mode = {"needs.hosted-selection.outputs.mode":
+                    "unaffected" if unified == "true" else "full"}
+            self.assertNotEqual(bool(mixed), runs(_jobs(hosted)["build"]["if"], scenario, mode),
+                                scenario)
         trust = _jobs(hosted)["trust"]
         self.assertEqual(trust["outputs"]["unified_macos"], "${{ steps.pr_trust.outputs.unified_macos }}")
         checkout, decision = trust["steps"]
@@ -2406,6 +2422,42 @@ class CiLaneParityTest(unittest.TestCase):
             {(name, job, step, scenario, digest)
              for name, job, scenario, step, _, digest in changed}, SHARED_STEP_ALLOWLIST,
             "a shared job runs a non-Bazel check differently on pull requests")
+
+    def test_a_change_to_the_hosted_build_runs_it_on_every_pull_request(self):
+        jobs = _jobs(self.workflows["editor_wasm.yml"])
+        selection, build = jobs["hosted-selection"], jobs["build"]
+        steps = {step["id"]: step for step in selection["steps"] if "id" in step}
+        self.assertEqual("true", steps["lane-paths"]["continue-on-error"])
+        mode = str(selection["outputs"]["mode"])
+        lane, determine = "steps.lane-paths.outputs.mode", "steps.determine.outcome"
+        planner = "steps.determine.outputs.hosted_editor_mode"
+        cases = (  # The changed paths' verdict, the planner's outcome and mode, build runs.
+            ("full", "skipped", "", True), ("unaffected", "skipped", "", False),
+            ("", "success", "unaffected", False), ("", "success", "browser_subset", True),
+            ("", "success", "full", True),
+            # Neither step decided.
+            ("", "skipped", "", True), ("", "failure", "unaffected", True), ("", "success", "", True))
+        for scenario in PULL_REQUEST_SCENARIOS:
+            self.assertTrue(runs(selection["if"], scenario), scenario)
+            for verdict, outcome, planned, expected in cases:
+                with self.subTest(scenario=scenario, verdict=verdict, planner=(outcome, planned)):
+                    values = {lane: verdict, determine: outcome, planner: planned}
+                    selected = _Expression(mode, values.__getitem__).evaluate()
+                    self.assertEqual(expected, runs(build["if"], scenario, {
+                        "needs.hosted-selection.outputs.mode": selected}))
+            # A selection job that never produced a mode runs the build, whatever its result.
+            for result in ("success", "failure", "cancelled"):
+                self.assertTrue(runs(build["if"], scenario, {
+                    "needs.hosted-selection.result": result,
+                    "needs.hosted-selection.outputs.mode": ""}), result)
+            # The planner runs only after the changed paths left the decision to it.
+            for outcome, verdict, expected in (("success", "", True), ("success", "full", False),
+                                               ("success", "unaffected", False),
+                                               ("failure", "", False)):
+                self.assertEqual(expected, runs(steps["pr-meta"]["if"], scenario, {
+                    "steps.lane-paths.outcome": outcome, lane: verdict}), (outcome, verdict))
+            self.assertFalse(runs(steps["determine"]["if"], scenario,
+                                  {"steps.pr-meta.outcome": "skipped"}))
 
     def test_hosted_editor_selection_models_a_complete_run(self):
         build = _jobs(self.workflows["editor_wasm.yml"])["build"]

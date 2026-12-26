@@ -223,7 +223,10 @@ test("the browser lane walk follows every way a module loads a file beside it", 
   });
   assert.doesNotThrow(() =>
     assertListsLoadedFiles("synthetic_lane", target, {
-      runfilesFrom: ["data = [\"playwright.config.js\", \"browser-launch-probe.js\", \"test-timing.cjs\"],"],
+      runfilesFrom: [
+        "data = [\"playwright.config.js\", \"browser-launch-probe.js\", "
+        + "\"browser-stall-diagnostics.mjs\", \"test-timing.cjs\"],",
+      ],
     })
   );
 });
@@ -1053,6 +1056,8 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
     String(firefox.grep),
     /Firefox never exposes the checkerboard while dragging a Splash letter/,
   );
+  assert.match(String(firefox.grep), /animation preview plays/);
+  assert.match(String(firefox.grep), /page screenshots keep the canvas/);
 
   const webkit = projects.get("webkit-geode-carousel");
   assert.ok(webkit, "missing WebKit Geode carousel project");
@@ -1096,7 +1101,7 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   );
   assert.ok(lane.includes("budget_suite=//tools/ci:hosted_wasm_budgets"));
   assert.ok(lane.includes("report) budget_suite+=_report"));
-  assert.match(normalizedLane, /bazelisk test .*--noskip_incompatible_explicit_targets/);
+  assert.match(normalizedLane, /bazelisk "\$command" .*--noskip_incompatible_explicit_targets/);
   assert.ok(lane.includes("//tools/ci:hosted_editor_wasm_graph"));
   for (const text of [workflow, lane]) {
     assert.doesNotMatch(

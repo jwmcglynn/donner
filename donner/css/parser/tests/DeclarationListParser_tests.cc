@@ -279,4 +279,49 @@ TEST(DeclarationListParser, ParseRuleDeclarationsRecoversAfterLeadingFunctionOrB
               ElementsAre(DeclarationIs("display", ElementsAre(TokenIsIdent("block")))));
 }
 
+TEST(DeclarationListParser, ParseBlockContentsMixedDeclarationsAtRulesAndNestedRules) {
+  const auto items = DeclarationListParser::ParseBlockContents(
+      "fill: red; b { fill: blue } stroke: green; @unknown { x: y } opacity: 0.5;");
+  ASSERT_THAT(items, testing::SizeIs(5));
+  EXPECT_THAT(std::get_if<Declaration>(&items[0].value),
+              testing::Pointee(DeclarationIs("fill", ElementsAre(TokenIsIdent("red")))));
+  const auto* nestedRule = std::get_if<QualifiedRule>(&items[1].value);
+  ASSERT_THAT(nestedRule, testing::NotNull());
+  EXPECT_THAT(nestedRule->prelude, ElementsAre(TokenIsIdent("b"), TokenIsWhitespace(" ")));
+  EXPECT_THAT(std::get_if<Declaration>(&items[2].value),
+              testing::Pointee(DeclarationIs("stroke", ElementsAre(TokenIsIdent("green")))));
+  const auto* atRule = std::get_if<AtRule>(&items[3].value);
+  ASSERT_THAT(atRule, testing::NotNull());
+  EXPECT_EQ(atRule->name, "unknown");
+  EXPECT_THAT(std::get_if<Declaration>(&items[4].value),
+              testing::Pointee(DeclarationIs(
+                  "opacity", ElementsAre(TokenIsNumber(0.5, "0.5", NumberType::Number)))));
+}
+
+TEST(DeclarationListParser, ParseBlockContentsPseudoSelectorAndCustomPropertyBraces) {
+  const auto items = DeclarationListParser::ParseBlockContents(
+      "b:hover { fill: red } --custom: { fill: blue }; stroke: green;");
+  ASSERT_THAT(items, testing::SizeIs(3));
+  const auto* nestedRule = std::get_if<QualifiedRule>(&items[0].value);
+  ASSERT_THAT(nestedRule, testing::NotNull());
+  EXPECT_THAT(nestedRule->prelude, ElementsAre(TokenIsIdent("b"), TokenIsColon(),
+                                               TokenIsIdent("hover"), TokenIsWhitespace(" ")));
+  const auto* customDecl = std::get_if<Declaration>(&items[1].value);
+  ASSERT_THAT(customDecl, testing::NotNull());
+  EXPECT_EQ(customDecl->name, "--custom");
+  EXPECT_THAT(std::get_if<Declaration>(&items[2].value),
+              testing::Pointee(DeclarationIs("stroke", ElementsAre(TokenIsIdent("green")))));
+}
+
+TEST(DeclarationListParser, ParseBlockContentsDiscardsInvalidSemicolonTerminatedItems) {
+  const auto items = DeclarationListParser::ParseBlockContents(
+      "foo bar; foo() fill: red; [] fill: blue; { fill: yellow } display: block;");
+  ASSERT_THAT(items, testing::SizeIs(2));
+  const auto* emptyPreludeRule = std::get_if<QualifiedRule>(&items[0].value);
+  ASSERT_THAT(emptyPreludeRule, testing::NotNull());
+  EXPECT_THAT(emptyPreludeRule->prelude, testing::IsEmpty());
+  EXPECT_THAT(std::get_if<Declaration>(&items[1].value),
+              testing::Pointee(DeclarationIs("display", ElementsAre(TokenIsIdent("block")))));
+}
+
 }  // namespace donner::css::parser

@@ -183,6 +183,13 @@ public:
     /// Exact edges, in target pixels, of a rectangular clip with an edge between pixels. The source
     /// content is scaled by the part of each pixel inside. The scissor applies any other clip.
     std::optional<Box2d> fractionalClip;
+    /// Nonzero enables the four convex clip-polygon half-planes in `clipPolygonPlanes`.
+    bool hasClipPolygon = false;
+    /// Four inward-facing clip half-planes `(nx, ny, c, 0)` in target pixels.
+    std::array<float, 16> clipPolygonPlanes = {};
+    /// When true, the vertex shader expands the rasterized quad by half a pixel so fractional
+    /// edges past a pixel center still execute and receive exact area coverage.
+    bool dilateQuad = false;
   };
 
   /**

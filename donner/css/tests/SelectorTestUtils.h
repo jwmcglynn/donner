@@ -295,6 +295,16 @@ auto PseudoElementSelectorIs(const char* ident, ArgsMatcher argsMatcher) {
   return PseudoElementSelectorIsImpl(ident, testing::Optional(argsMatcher));
 }
 
+MATCHER(NestingSelectorIs, "") {
+  using ArgType = std::remove_cvref_t<decltype(arg)>;
+
+  if constexpr (std::is_same_v<ArgType, CompoundSelector::Entry>) {
+    return std::holds_alternative<NestingSelector>(arg);
+  } else {
+    return std::is_same_v<ArgType, NestingSelector>;
+  }
+}
+
 MATCHER_P2(TypeSelectorIsImpl, ns, name, "") {
   using ArgType = std::remove_cvref_t<decltype(arg)>;
 

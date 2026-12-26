@@ -318,6 +318,16 @@ public:
   void instantiateAllComputedComponents(Registry& registry, ParseWarningSink& warningSink);
 
   /**
+   * Recompute local transforms for elements whose `transform-box` depends on rendered geometry
+   * (`fill-box`, `stroke-box`, `content-box`, `border-box`) after shape and text geometry have
+   * been prepared. No-op when no transformed element uses a non-default `transform-box`.
+   *
+   * @param registry ECS registry.
+   * @param warningSink Output vector of parse errors, if any.
+   */
+  void recomputeBoxDependentTransforms(Registry& registry, ParseWarningSink& warningSink);
+
+  /**
    * Recreate the computed layout of one entity that \ref invalidate dropped while its viewport
    * stayed the same (for example after a transform write), matching what \ref
    * instantiateAllComputedComponents computes for it: its computed size, local transform and

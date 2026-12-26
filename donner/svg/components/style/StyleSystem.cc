@@ -5265,6 +5265,7 @@ bool HasLocalStyleTransform(const PropertyRegistry& style) {
   const auto origin = style.transformOrigin.get();
   // The SVG user-agent sheet explicitly sets 0 0. Units do not change a zero-length origin.
   return origin && origin->x.value == 0 && origin->y.value == 0 &&
+         style.transformBox.get() == TransformBox::ViewBox &&
          style.vectorEffect.get() == VectorEffect::None && style.isolation.get() == Isolation::Auto;
 }
 
