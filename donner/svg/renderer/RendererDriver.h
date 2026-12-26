@@ -632,7 +632,7 @@ private:
                          const Transform2d& surfaceFromEntity);
   void replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
                          const components::SubtreeInfo& subtree, const Box2d& bounds);
-  void renderMaskLayerIntoActiveTarget(RenderingInstanceView& view, Registry& registry,
+  bool renderMaskLayerIntoActiveTarget(RenderingInstanceView& view, Registry& registry,
                                        const components::RenderingInstanceComponent& instance,
                                        const components::ResolvedMaskLayer& layer,
                                        const Box2d& fillBox, const Box2d& strokeBox,

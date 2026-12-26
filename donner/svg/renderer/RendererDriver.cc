@@ -7113,13 +7113,35 @@ struct CssMaskRasterContext {
   bool expandNoClipToLocalBoxes = false;
 };
 
+void SetFlag(bool* flag, bool value) {
+  if (flag != nullptr) {
+    *flag = value;
+  }
+}
+
+bool ReserveCssMaskRasterWork(const CssMaskRasterContext& context,
+                              std::span<const components::ResolvedMaskLayer> layers,
+                              std::uint64_t pixelCount) {
+  const std::uint64_t workUnits = EstimateCssMaskRasterWorkUnits(layers, pixelCount);
+  if (context.workBudget != nullptr && !context.workBudget->reserve(workUnits)) {
+    if (context.securityStats != nullptr) {
+      context.securityStats->cssMaskRasterRejected = true;
+    }
+    return false;
+  }
+  return true;
+}
+
 ImageResource RasterizeCssMaskLayers(Registry& registry,
                                      const components::RenderingInstanceComponent& instance,
                                      std::span<const components::ResolvedMaskLayer> layers,
                                      const Box2d& fillBox, const Box2d& strokeBox,
                                      const Transform2d& surfaceFromEntity,
-                                     const CssMaskRasterContext& context, Box2d& outLocalRect) {
+                                     const CssMaskRasterContext& context, Box2d& outLocalRect,
+                                     bool* outRejected = nullptr) {
+  SetFlag(outRejected, false);
   if (IsCancelRequested(context.shouldCancel)) {
+    SetFlag(outRejected, true);
     outLocalRect = Box2d();
     return {};
   }
@@ -7149,11 +7171,8 @@ ImageResource RasterizeCssMaskLayers(Registry& registry,
 
   const std::uint64_t pixelCount =
       static_cast<std::uint64_t>(pixelW) * static_cast<std::uint64_t>(pixelH);
-  const std::uint64_t workUnits = EstimateCssMaskRasterWorkUnits(layers, pixelCount);
-  if (context.workBudget != nullptr && !context.workBudget->reserve(workUnits)) {
-    if (context.securityStats != nullptr) {
-      context.securityStats->cssMaskRasterRejected = true;
-    }
+  if (!ReserveCssMaskRasterWork(context, layers, pixelCount)) {
+    SetFlag(outRejected, true);
     outLocalRect = Box2d();
     return {};
   }
@@ -7165,6 +7184,7 @@ ImageResource RasterizeCssMaskLayers(Registry& registry,
     if (!RasterizeSingleCssMaskLayer(layers[idx], layout, outLocalRect, pixelW, pixelH, fontMetrics,
                                      currentColor, idx + 1 == layers.size(), context.shouldCancel,
                                      accum)) {
+      SetFlag(outRejected, true);
       outLocalRect = Box2d();
       return {};
     }
@@ -7275,16 +7295,20 @@ void RendererDriver::replayMaskSubtree(RenderingInstanceView& view, Registry& re
   }
 }
 
-void DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry,
+bool DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry,
                                  const components::RenderingInstanceComponent& instance,
                                  const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
                                  const Box2d& strokeBox, const Transform2d& surfaceFromEntity,
                                  const CssMaskRasterContext& rasterContext) {
   Box2d localRect;
+  bool rejected = false;
   const std::span<const components::ResolvedMaskLayer> singleSpan(&layer, 1);
   const ImageResource image =
       RasterizeCssMaskLayers(registry, instance, singleSpan, fillBox, strokeBox, surfaceFromEntity,
-                             rasterContext, localRect);
+                             rasterContext, localRect, &rejected);
+  if (rejected) {
+    return false;
+  }
   if (!localRect.isEmpty() && image.width > 0 && image.height > 0) {
     renderer.setTransform(surfaceFromEntity);
     ImageParams params;
@@ -7292,33 +7316,33 @@ void DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry
     params.opacity = 1.0;
     renderer.drawImage(image, params);
   }
+  return true;
 }
 
-void RendererDriver::renderMaskLayerIntoActiveTarget(
+bool RendererDriver::renderMaskLayerIntoActiveTarget(
     RenderingInstanceView& view, Registry& registry,
     const components::RenderingInstanceComponent& instance,
     const components::ResolvedMaskLayer& layer, const Box2d& fillBox, const Box2d& strokeBox,
     const Box2d& coverRect, const Transform2d& surfaceFromEntity) {
   if (layer.isNone) {
-    return;
+    return true;
   }
   if (layer.isCssImage()) {
     const CssMaskRasterContext rasterContext{
         cssMaskRasterWorkBudget_, securityStats_, activeCancelPoll_,
         ComputeLocalSurfaceBounds(cullingSurfaceBounds(), surfaceFromEntity),
         pushedFilterLayers_ > 0 || insideEnclosingFilterLayer_};
-    DrawSingleCssMaskLayerImage(renderer_, registry, instance, layer, fillBox, strokeBox,
-                                surfaceFromEntity, rasterContext);
-    return;
+    return DrawSingleCssMaskLayerImage(renderer_, registry, instance, layer, fillBox, strokeBox,
+                                       surfaceFromEntity, rasterContext);
   }
   if (!layer.isMaskElement()) {
-    return;
+    return true;
   }
 
   const EntityHandle maskHandle = layer.reference.handle;
   const auto mc = components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
   if (!mc) {
-    return;
+    return true;
   }
   const Box2d shapeBounds = maskObjectBounds(registry, instance, *mc);
   const std::optional<Box2d> maskBounds = MaskRegionBounds(maskHandle, *mc, shapeBounds);
@@ -7348,6 +7372,7 @@ void RendererDriver::renderMaskLayerIntoActiveTarget(
   renderer_.setPaint(whitePaint);
   renderer_.drawRect(coverRect, StrokeParams{});
   renderer_.popMask();
+  return true;
 }
 
 void RendererDriver::skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
@@ -7420,6 +7445,13 @@ bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskCom
   return layer.isNone && (mode == MaskCompositeMode::Add || mode == MaskCompositeMode::Exclude);
 }
 
+void ClearAccumulatedMaskOnRejection(RendererInterface& renderer, bool drewAnyLayer) {
+  if (drewAnyLayer) {
+    renderer.pushMaskCompositeLayer(MaskCompositeMode::Intersect);
+    renderer.popMaskCompositeLayer();
+  }
+}
+
 int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ResolvedMask& mask, const Box2d& fillBox,
@@ -7440,6 +7472,7 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
   if (replayAllowed) {
     for (std::size_t idx = layers.size(); idx-- > 0;) {
       if (IsCancelRequested(activeCancelPoll_)) {
+        ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
         break;
       }
       const auto& layer = layers[idx];
@@ -7451,16 +7484,17 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
       }
       if (!ReserveMaskLayerReplayBudget(registry, layer, cssMaskRasterWorkBudget_,
                                         securityStats_)) {
-        if (drewAnyLayer) {
-          renderer_.pushMaskCompositeLayer(MaskCompositeMode::Intersect);
-          renderer_.popMaskCompositeLayer();
-        }
+        ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
         break;
       }
       renderer_.pushMaskCompositeLayer(mode);
-      renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox, strokeBox,
-                                      coverRect, surfaceFromEntity);
+      const bool layerOk = renderMaskLayerIntoActiveTarget(
+          view, registry, instance, layer, fillBox, strokeBox, coverRect, surfaceFromEntity);
       renderer_.popMaskCompositeLayer();
+      if (!layerOk) {
+        ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);
+        break;
+      }
       drewAnyLayer = true;
     }
   }

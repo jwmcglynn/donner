@@ -15913,6 +15913,36 @@ TEST_F(RendererRegressionTests, CssMaskMultiLayerUrlMaskCoversFilteredOutputOuts
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskMixedStackCssRasterRejectionFailsClosed) {
+  // First rect exhausts the 16M-unit CSS mask raster budget in O(1) (1024x1024 x 32 stops =
+  // 33.5M > 16.7M). The second rect has `linear-gradient(white, white), url(#m)` with
+  // `mask-composite: exclude` over an opaque `#m`. When the CSS layer rejects, the enclosing
+  // multi-layer mask must fail closed (clearing `#m`) rather than revealing the element.
+  std::string stops;
+  for (int i = 0; i < 32; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <defs>
+          <mask id="m"><rect width="32" height="32" fill="white"/></mask>
+        </defs>
+        <rect width="1024" height="1024" fill="green" style="mask-image: linear-gradient()svg" +
+      stops +
+      R"svg()"/>
+        <rect width="32" height="32" fill="green"
+              style="mask-image: linear-gradient(white, white), url(#m); mask-composite: exclude"/>
+      </svg>)svg";
+  SVGDocument document = ParseSvg(svg);
+  document.setCanvasSize(32, 32);
+  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  ASSERT_EQ(actual.dimensions, Vector2i(32, 32));
+  EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 0, 0, 0));
+}
+
 TEST_F(RendererRegressionTests, CssMaskSubpixelRepeatingGradientsAveragePremultipliedStops) {
   const auto render64 = [&](std::string_view source) {
     SVGDocument document = ParseSvg(source);
