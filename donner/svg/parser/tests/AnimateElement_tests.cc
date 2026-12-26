@@ -1942,6 +1942,37 @@ TEST(AnimationPathValue, TypedGeometryAddsNoMoveToAfterClosePath) {
   }
 }
 
+TEST(AnimationPathValue, TypedGeometryPreservesAndAccountsForRepeatedClosePaths) {
+  using namespace components;
+  const ParseResult<Path> path = parser::PathParser::Parse("M0 0L30 0ZZ");
+  ASSERT_THAT(path, NoParseError());
+  ASSERT_EQ(path.result().commands().size(), 3u);
+
+  AnimationResourceBudget budget;
+  const std::size_t before = budget.remainingContextualWork();
+  EXPECT_THAT(SerializeAnimationPathGeometry(path.result(), budget),
+              testing::Optional(std::string("M0 0L30 0ZZ")));
+  const std::size_t perCommand = sizeof(parser::PathParser::Command) + 6 * sizeof(double);
+  const std::size_t spent = before - budget.remainingContextualWork();
+  EXPECT_GE(spent, 4u * perCommand);
+
+  // Reserve down to exactly 3 commands' worth of work: must refuse once repeated Z expands to 4.
+  PathBuilder manyCloses;
+  manyCloses.moveTo({0, 0}).lineTo({30, 0});
+  for (int i = 0; i < 64; ++i) {
+    manyCloses.closePath();
+  }
+  const Path manyClosePath = manyCloses.build();
+  ASSERT_EQ(manyClosePath.commands().size(), 3u);
+  AnimationResourceBudget tightBudget;
+  const std::size_t allowOnlyStored = 3u * perCommand;
+  ASSERT_TRUE(
+      tightBudget.reserveContextualWork(tightBudget.remainingContextualWork() - allowOnlyStored));
+  EXPECT_THAT(SerializeAnimationPathGeometry(manyClosePath, tightBudget),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(tightBudget.rejected(), testing::IsFalse());
+}
+
 TEST(AnimationPathValue, TypedGeometryRefusalDoesNotBecomeAnEmptyPath) {
   using namespace components;
   PathBuilder nonfinite;
@@ -1997,6 +2028,18 @@ TEST(SVGAnimateElement, TypedBasePathDrawingAfterClosePathIsAnimated) {
   };
   EXPECT_THAT(valueAt(false), testing::Optional(std::string("M50 50L155 50L150 150ZL50 160")));
   EXPECT_THAT(valueAt(true), testing::Optional(std::string("M50 50L155 50L150 150ZL50 160")));
+}
+
+TEST(SVGAnimateElement, TypedBasePathWithRepeatedClosePathsInterpolates) {
+  auto document = parseSVGWithExperimental(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg"><path id="p" d="M0 0L30 0ZZ">
+      <animate attributeName="d" to="M0 0L60 0ZZ" dur="2s"/>
+    </path></svg>)svg");
+  const ParseResult<Path> base = parser::PathParser::Parse("M0 0L30 0ZZ");
+  ASSERT_THAT(base, NoParseError());
+  document.querySelector("#p")->cast<SVGPathElement>().setSpline(base.result());
+  EXPECT_THAT(getAnimatedValue(document, "#p", "d", 0.5),
+              testing::Optional(std::string("M0 0L37.5 0ZZ")));
 }
 
 // Interpolated number lists are serialized to text and parsed back, so the C++ global locale must

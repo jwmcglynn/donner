@@ -265,25 +265,63 @@ bool AppendGeometryCommand(const Path& path, const Path::Command& command, PathV
   return true;
 }
 
+bool IsInternalMoveTo(const Path::Command& command) {
+  return command.verb == Path::Verb::MoveTo && command.isInternal;
+}
+
+std::optional<std::size_t> CountExpandedGeometryCommands(const Path& path) {
+  std::size_t count = 0;
+  for (const auto& command : path.commands()) {
+    if (IsInternalMoveTo(command)) {
+      continue;  // Not in the path data, and written out it would add a vertex.
+    }
+    const std::size_t expanded =
+        command.verb == Path::Verb::ClosePath ? std::size_t{1} + command.repeatedCloses : 1;
+    if (expanded > parser::PathParser::kMaximumCommands - count) {
+      return std::nullopt;
+    }
+    count += expanded;
+  }
+  return count;
+}
+
+void AppendRepeatedCloses(const Path::Command& command, PathValue& value) {
+  if (command.verb != Path::Verb::ClosePath) {
+    return;
+  }
+  for (uint16_t i = 0; i < command.repeatedCloses; ++i) {
+    value.commands.push_back(
+        parser::PathParser::Command{static_cast<uint32_t>(value.parameters.size()), 0, 'Z'});
+  }
+}
+
+bool BuildGeometryValue(const Path& path, std::size_t count, PathValue& value) {
+  value.commands.reserve(count);
+  value.parameters.reserve(count * 6);
+  for (const auto& command : path.commands()) {
+    if (IsInternalMoveTo(command)) {
+      continue;  // Not in the path data, and written out it would add a vertex.
+    }
+    if (!AppendGeometryCommand(path, command, value)) {
+      return false;
+    }
+    AppendRepeatedCloses(command, value);
+  }
+  return true;
+}
+
 }  // namespace
 
 std::optional<std::string> SerializeAnimationPathGeometry(const Path& path,
                                                           AnimationResourceBudget& budget) {
-  const std::size_t count = path.commands().size();
-  if (count > parser::PathParser::kMaximumCommands ||
-      !ReserveArray(budget, count, sizeof(parser::PathParser::Command) + 6 * sizeof(double))) {
+  const auto count = CountExpandedGeometryCommands(path);
+  if (!count ||
+      !ReserveArray(budget, *count, sizeof(parser::PathParser::Command) + 6 * sizeof(double))) {
     return std::nullopt;
   }
   PathValue value;
-  value.commands.reserve(count);
-  value.parameters.reserve(count * 6);
-  for (const auto& command : path.commands()) {
-    if (command.verb == Path::Verb::MoveTo && command.isInternal) {
-      continue;  // Not in the path data, and written out it would add a vertex.
-    }
-    if (!AppendGeometryCommand(path, command, value)) {
-      return std::nullopt;
-    }
+  if (!BuildGeometryValue(path, *count, value)) {
+    return std::nullopt;
   }
   auto result = SerializePath(value, budget);
   if (!result || result->size() > AnimationResourceBudget::kMaximumPathValueBytes ||
