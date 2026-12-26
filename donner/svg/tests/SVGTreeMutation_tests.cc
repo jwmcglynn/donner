@@ -182,7 +182,7 @@ TEST(SVGTreeMutationTests, RejectsCycleBeforeMutatingTree) {
   const std::uint64_t revisionBefore = document.handle()->revision();
 
   const auto result = rect.appendChild(group);
-  ASSERT_FALSE(result.hasValue());
+  ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().type, DomErrorType::HierarchyRequestError);
   EXPECT_EQ(group.parentElement(), root);
   EXPECT_EQ(rect.parentElement(), group);
@@ -202,7 +202,7 @@ TEST(SVGTreeMutationTests, RejectsReferenceNodeFromAnotherParentBeforeMutatingTr
   const std::uint64_t revisionBefore = document.handle()->revision();
 
   const auto result = parent.insertBefore(inserted, reference);
-  ASSERT_FALSE(result.hasValue());
+  ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().type, DomErrorType::NotFoundError);
   EXPECT_FALSE(inserted.parentElement().has_value());
   EXPECT_EQ(reference.parentElement(), otherParent);

@@ -576,7 +576,8 @@ bool FrontierParentsReady(const Forest& forest, const Registry& registry) {
     const Index found = forest.indexOf(parent);
     const bool waitsForMain =
         node.phase == Phase::Offscreen && found != kEnd && forest.nodes[found].phase == Phase::Main;
-    if (parent != entt::null && !waitsForMain && !HasRecord(registry, parent)) {
+    if (parent != entt::null && IsStyleableEntity(registry, parent) && !waitsForMain &&
+        !HasRecord(registry, parent)) {
       return false;
     }
   }
