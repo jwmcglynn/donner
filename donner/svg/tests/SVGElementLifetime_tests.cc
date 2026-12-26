@@ -1,5 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -981,7 +983,22 @@ xml::XMLNode FreedXmlNode(SVGDocument& document) {
   return node;
 }
 
-TEST(SVGElementLifetimeDeathTest, FreedXmlNodeStopsWithMessage) {
+/// Exits right after the message. A stack trace or a core dump takes more than 0.1 s per death.
+class SVGElementLifetimeDeathTest : public testing::Test {
+protected:
+  void SetUp() override {
+    struct sigaction exitAction = {};
+    exitAction.sa_handler = [](int /*signal*/) { _exit(1); };
+    ASSERT_THAT(sigaction(SIGABRT, &exitAction, &previousAction_), Eq(0));
+  }
+
+  void TearDown() override { EXPECT_THAT(sigaction(SIGABRT, &previousAction_, nullptr), Eq(0)); }
+
+private:
+  struct sigaction previousAction_ = {};
+};
+
+TEST_F(SVGElementLifetimeDeathTest, FreedXmlNodeStopsWithMessage) {
   SVGDocument document = DocumentWithTwoRects();
   xml::XMLNode node = FreedXmlNode(document);
   xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
@@ -1000,7 +1017,7 @@ TEST(SVGElementLifetimeDeathTest, FreedXmlNodeStopsWithMessage) {
   EXPECT_DEATH((void)document.xmlDocument().removeNode(node), kFreedNodeMessage);
 }
 
-TEST(SVGElementLifetimeDeathTest, InsertionWithAFreedXmlNodeStopsWithMessage) {
+TEST_F(SVGElementLifetimeDeathTest, InsertionWithAFreedXmlNodeStopsWithMessage) {
   SVGDocument document = DocumentWithTwoRects();
   xml::XMLNode node = FreedXmlNode(document);
   xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
@@ -1022,7 +1039,7 @@ TEST(SVGElementLifetimeDeathTest, InsertionWithAFreedXmlNodeStopsWithMessage) {
   EXPECT_DEATH((void)node.nextSibling(), kFreedNodeMessage);
 }
 
-TEST(SVGElementLifetimeDeathTest, FreedXmlNodeDoesNotReachTheNodeThatTookItsPlace) {
+TEST_F(SVGElementLifetimeDeathTest, FreedXmlNodeDoesNotReachTheNodeThatTookItsPlace) {
   SVGDocument document = DocumentWithTwoRects();
   const xml::XMLNode node = FreedXmlNode(document);
   const Entity freed = node.entityHandle().entity();
@@ -1033,7 +1050,7 @@ TEST(SVGElementLifetimeDeathTest, FreedXmlNodeDoesNotReachTheNodeThatTookItsPlac
   EXPECT_DEATH((void)node.tagName(), kFreedNodeMessage);
 }
 
-TEST(SVGElementLifetimeDeathTest, XmlNodeCannotBeCreatedOnAFreedEntity) {
+TEST_F(SVGElementLifetimeDeathTest, XmlNodeCannotBeCreatedOnAFreedEntity) {
   SVGDocument document = DocumentWithTwoRects();
   xml::XMLDocument xmlDocument = document.xmlDocument();
   const EntityHandle freed = FreedXmlNode(document).entityHandle();
@@ -1258,7 +1275,7 @@ TEST(SVGElementCreatedLifetimeTests, TreeWithARootFromXmlStays) {
   EXPECT_THAT(child.getAttribute("id"), testing::Optional(Eq("a")));
 }
 
-TEST(SVGElementLifetimeDeathTest, XmlNodeDoesNotKeepACreatedTree) {
+TEST_F(SVGElementLifetimeDeathTest, XmlNodeDoesNotKeepACreatedTree) {
   SVGDocument document = DocumentWithTwoRects();
   std::optional<SVGElement> removed = document.querySelector("#a");
   const xml::XMLNode child = xml::XMLNode::TryCast(removed->entityHandle()).value();
@@ -1792,6 +1809,28 @@ TEST(SVGElementCreatedLifetimeTests, TreeWithARootFromXmlStaysWhenANodeLeaves) {
   document.svgElement().appendChild(*removed);
   EXPECT_THAT(root.firstChild(), Eq(std::nullopt));
   EXPECT_THAT(root.tagName(), Eq(xml::XMLQualifiedNameRef("g")));
+}
+
+TEST(SVGElementCreatedLifetimeTests, ReplacingTheLastHeldNodeThroughXmlFreesTheTree) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  std::optional<SVGElement> held = document.querySelector("#a");
+  auto [parent, parentEntity] = CreateHeld<SVGGElement>(document);
+  document.svgElement().appendChild(*parent);  // Gives the parent an XMLNode.
+  parent->appendChild(*held);
+  parent->remove();
+  auto [root, rootEntity] = CreateHeld<SVGGElement>(document);
+  root->appendChild(*parent);
+  xml::XMLNode parentNode = xml::XMLNode::TryCast(parent->entityHandle()).value();
+  const xml::XMLNode heldNode = xml::XMLNode::TryCast(held->entityHandle()).value();
+  root.reset();
+  parent.reset();
+  EXPECT_TRUE(Exists(document, rootEntity));
+
+  parentNode.replaceChild(xml::XMLNode::CreateElementNode(xmlDocument, "g"), heldNode);
+  EXPECT_FALSE(Exists(document, rootEntity));
+  EXPECT_FALSE(Exists(document, parentEntity));
+  EXPECT_THAT(held->parentElement(), Eq(std::nullopt));
 }
 
 class SVGElementUnwrapTests : public testing::TestWithParam<std::tuple<bool, bool, bool>> {};
