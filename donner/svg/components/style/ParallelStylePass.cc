@@ -64,6 +64,11 @@ bool IsStyleableEntity(const Registry& registry, Entity entity) {
          registry.all_of<ShadowEntityComponent>(entity);
 }
 
+Entity StyleParent(const Registry& registry, Entity entity) {
+  const Entity parent = registry.get<TreeComponent>(entity).parent();
+  return parent != entt::null && IsStyleableEntity(registry, parent) ? parent : entt::null;
+}
+
 struct Forest {
   std::vector<Entity> requests;
   std::vector<Node> nodes;
@@ -89,7 +94,7 @@ struct Forest {
         return false;
       }
       std::ignore = indices.push(entity);
-      const Entity parent = registry.get<TreeComponent>(entity).parent();
+      const Entity parent = StyleParent(registry, entity);
       nodes.push_back({entity, parent});
       entity = parent;
     } while (entity != entt::null && IsStyleableEntity(registry, entity) &&
@@ -140,8 +145,7 @@ struct Forest {
       phaseOf(entity, outside) = Phase::Visiting;
       path.push_back(entity);
       const Index known = indexOf(entity);
-      entity =
-          known == kEnd ? registry.get<TreeComponent>(entity).parent() : nodes[known].parentEntity;
+      entity = known == kEnd ? StyleParent(registry, entity) : nodes[known].parentEntity;
       current = phaseOf(entity, outside);
     }
     if (current == Phase::Visiting) {

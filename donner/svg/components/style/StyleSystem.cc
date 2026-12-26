@@ -1159,6 +1159,11 @@ const ComputedStyleComponent* FindRootStyle(const Registry& registry,
   return nullptr;
 }
 
+bool IsStyleableEntity(const Registry& registry, Entity entity) {
+  return registry.all_of<ElementTypeComponent>(entity) ||
+         registry.all_of<ShadowEntityComponent>(entity);
+}
+
 const ComputedStyleComponent* FindParentStyle(const Registry& registry,
                                               const ExternalUseStyleContext* occurrence,
                                               Entity parent) {
@@ -1950,8 +1955,7 @@ struct StyleSystem::RuleTraces {
   std::vector<RuleTrace> entries;
 
   bool collectRootChain(const Registry& view, Entity entity, std::vector<Entity>& chain) {
-    while (entity != entt::null && (view.all_of<ElementTypeComponent>(entity) ||
-                                    view.all_of<ShadowEntityComponent>(entity))) {
+    while (entity != entt::null && IsStyleableEntity(view, entity)) {
       const auto* slot = view.try_get<ComputedStyleComponent>(entity);
       if (slot && slot->style) {
         break;
@@ -2186,6 +2190,9 @@ private:
       return false;
     }
     const Entity parentEntity = registry.get<donner::components::TreeComponent>(entity).parent();
+    if (parentEntity == entt::null || !IsStyleableEntity(registry, parentEntity)) {
+      return false;
+    }
     const auto* parent = registry.try_get<ComputedStyleComponent>(parentEntity);
     if (!sameParentStyle(parent, *witness) ||
         registry.all_of<DoNotInheritFillOrStrokeTag>(parentEntity) !=
@@ -3628,13 +3635,16 @@ void RestoreSizeAttributeVariables(const Registry& registry, Entity dataEntity,
 Entity ResolveStyleInheritanceParent(const Registry& registry,
                                      entt::basic_handle<const Registry> handle, Entity dataEntity,
                                      const ShadowEntityComponent* shadowComponent) {
-  const Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
+  Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
   if (treeParent == entt::null && shadowComponent != nullptr) {
     // Detached offscreen shadow roots (patterns, masks, markers) inherit CSS properties from
     // their light element's DOM parent. The light element can already be destroyed, because the
     // shadow tree is only rebuilt with the next frame.
     const auto* lightTree = registry.try_get<donner::components::TreeComponent>(dataEntity);
-    return lightTree != nullptr ? lightTree->parent() : Entity(entt::null);
+    treeParent = lightTree != nullptr ? lightTree->parent() : Entity(entt::null);
+  }
+  if (treeParent != entt::null && !IsStyleableEntity(registry, treeParent)) {
+    return entt::null;
   }
   return treeParent;
 }
