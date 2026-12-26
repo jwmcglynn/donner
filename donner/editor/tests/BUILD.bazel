@@ -311,7 +311,7 @@ donner_cc_test(
     srcs = ["EditorShell_tests.cc"],
     opens_gpu_device = True,
     renderer_backend = "geode",
-    shard_count = 2,
+    shard_count = 4,
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
         ":editor_shell_test_fixture",

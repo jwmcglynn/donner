@@ -24,7 +24,7 @@ void ApplyReplayPointer(EditorShell& shell, const EditorShellDocumentReplayInput
 // A replayed rectangle drag creates one element and one undo step; Escape during a second drag
 // leaves the document unchanged.
 TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -76,7 +76,7 @@ void BeginReplayedRectangleDrag(EditorShell& shell) {
 // Undo during a shape drag finishes the shape first, so it undoes the shape, and the rest of the
 // drag writes nothing.
 TEST(EditorShellTest, UndoDuringAShapeDragUndoesTheFinishedShape) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -104,7 +104,7 @@ TEST(EditorShellTest, UndoDuringAShapeDragUndoesTheFinishedShape) {
 // Cut during a shape drag finishes the shape first and cuts it, and the rest of the drag does not
 // bring it back.
 TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -131,7 +131,7 @@ TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
 // first, so undo removes the whole session and redo brings it back, and the draft does not write
 // into the restored document.
 TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -169,7 +169,7 @@ TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
 // Redo during a shape drag does nothing: finishing the shape would record an undo step and so
 // clear the very redo history the press asked for.
 TEST(EditorShellTest, RedoDuringAShapeDragDoesNothing) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -192,7 +192,7 @@ TEST(EditorShellTest, RedoDuringAShapeDragDoesNothing) {
 
 // Redo while the pen drafts does nothing, for the same reason.
 TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -228,7 +228,7 @@ TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
 // Undo with a one-anchor pen draft discards the draft, which records nothing, and that is all the
 // press does: the earlier, unrelated entry stays.
 TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -258,7 +258,7 @@ TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
 // runs through full frames to the last pointer position: the source sync of its own edits never
 // replaces the document, which would end the drag.
 TEST(EditorShellTest, ShapeDragInACrlfTabbedDocumentFollowsThePointerToTheEnd) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -321,7 +321,7 @@ void TypeHeldBackSourceEdit(gui::EditorWindow& window, EditorShell& shell) {
 // Text typed in the source pane but held back by the typing throttle is applied before a shape
 // drag starts, so undoing the shape keeps the text edit.
 TEST(EditorShellTest, ShapeDragAppliesHeldBackSourceTextFirst) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -345,7 +345,7 @@ TEST(EditorShellTest, ShapeDragAppliesHeldBackSourceTextFirst) {
 
 // The same for a pen path, whose session captures the document when it starts.
 TEST(EditorShellTest, PenPathAppliesHeldBackSourceTextFirst) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -401,7 +401,7 @@ void UndoOnce(gui::EditorWindow& window, EditorShell& shell) {
 // A shape drawn while a paint gesture's end is still deferred gets its own undo step: the press
 // records the gesture first, so one undo removes only the shape.
 TEST(EditorShellTest, ShapeDragDuringADeferredPaintGestureIsItsOwnUndoStep) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -427,7 +427,7 @@ TEST(EditorShellTest, ShapeDragDuringADeferredPaintGestureIsItsOwnUndoStep) {
 
 // The same for a pen path started while a paint gesture's end is deferred.
 TEST(EditorShellTest, PenPathDuringADeferredPaintGestureIsItsOwnUndoStep) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -532,7 +532,7 @@ private:
 // Its press reaches the tool later, and the tool still gets the drag's end and the modifiers
 // held at the release, here Shift for a square.
 TEST(EditorShellTest, ShapeDragReleasedBeforeThePressIsDeliveredKeepsItsEnd) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -569,7 +569,7 @@ TEST(EditorShellTest, ShapeDragReleasedBeforeThePressIsDeliveredKeepsItsEnd) {
 // Shift let go in the same frame as the button ends the drag without it: the release frame's keys
 // and pointer reach the tool before the drag ends.
 TEST(EditorShellTest, ShapeDragReleasedWithShiftInOneFrameUsesTheReleaseFrameKeys) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -603,7 +603,7 @@ TEST(EditorShellTest, ShapeDragReleasedWithShiftInOneFrameUsesTheReleaseFrameKey
 
 // A replayed release delivers its own modifiers too.
 TEST(EditorShellTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -635,7 +635,7 @@ TEST(EditorShellTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers) {
 // A frame that finds the button up ends the drag even when no release event arrived, so the
 // shape keeps its undo step and the tool is not left dragging.
 TEST(EditorShellTest, ShapeDragEndsWhenTheButtonReleaseIsMissed) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -656,7 +656,7 @@ TEST(EditorShellTest, ShapeDragEndsWhenTheButtonReleaseIsMissed) {
 
 // Returning from a file dialog mid-drag finishes the shape rather than leaving the tool dragging.
 TEST(EditorShellTest, FileDialogInputResetFinishesAShapeDrag) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -674,7 +674,7 @@ TEST(EditorShellTest, FileDialogInputResetFinishesAShapeDrag) {
 
 // A drag frame whose pointer and keys did not change asks for no new frame.
 TEST(EditorShellTest, UnchangedShapeDragFrameRequestsNoRender) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -693,7 +693,7 @@ TEST(EditorShellTest, UnchangedShapeDragFrameRequestsNoRender) {
 // A shape or pen press where no container accepts new artwork flashes the refusing container, as
 // other refused edits do.
 TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -782,7 +782,7 @@ TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
 }
 
 TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationClick) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -803,7 +803,7 @@ TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationCli
 }
 
 TEST(EditorShellTest, StrokeColorPopupEyedropperButtonTargetsStroke) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -828,7 +828,7 @@ TEST(EditorShellTest, StrokeColorPopupEyedropperButtonTargetsStroke) {
 }
 
 TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSource) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -879,7 +879,7 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
 }
 
 TEST(EditorShellTest, SingleNoneControlClearsActiveSelectedStrokeWithOneUndo) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -939,7 +939,7 @@ std::optional<ImVec2> SolidPaintPickerPoint(const ImVec2& offset) {
 }
 
 TEST(EditorShellTest, SolidColorPickerDragIsOneUndoStep) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1032,7 +1032,7 @@ std::vector<double> PopupStopOffsets(const EditorShell& shell) {
 }
 
 TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1098,7 +1098,7 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
 }
 
 TEST(EditorShellTest, PaintPopupMixedSelectionAppliesTheChosenTypeToAll) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1133,7 +1133,7 @@ TEST(EditorShellTest, PaintPopupMixedSelectionAppliesTheChosenTypeToAll) {
 }
 
 TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1247,7 +1247,7 @@ RenderWorker& OpenFillPopupBehindAHeldRender(gui::EditorWindow& window, EditorSh
 }
 
 TEST(EditorShellTest, PaintPopupDefersEditsWhileTheRendererOwnsTheDocument) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1273,7 +1273,7 @@ TEST(EditorShellTest, PaintPopupDefersEditsWhileTheRendererOwnsTheDocument) {
 }
 
 TEST(EditorShellTest, PaintPopupEmptyRampAddAndMoveDoesNotReportAChangedPaint) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1297,7 +1297,7 @@ TEST(EditorShellTest, PaintPopupEmptyRampAddAndMoveDoesNotReportAChangedPaint) {
 }
 
 TEST(EditorShellTest, PaintPopupDeferredEmptyRampAddAndMoveDoesNotReportAChangedPaint) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1331,7 +1331,7 @@ constexpr std::string_view kGradientAndSolidSvg =
 </svg>)svg";
 
 TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenTheSelectionChanges) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1355,7 +1355,7 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenTheSelectionChanges) {
 }
 
 TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenItCloses) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1379,7 +1379,7 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenItCloses) {
 }
 
 TEST(EditorShellTest, PaintPopupRunsEveryDeferredDiscreteEdit) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1400,7 +1400,7 @@ TEST(EditorShellTest, PaintPopupRunsEveryDeferredDiscreteEdit) {
 }
 
 TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1434,7 +1434,7 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
 }
 
 TEST(EditorShellTest, PaintPopupQueuesStopMovesBehindADeferredRampPress) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1464,7 +1464,7 @@ TEST(EditorShellTest, PaintPopupQueuesStopMovesBehindADeferredRampPress) {
 }
 
 TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1512,7 +1512,7 @@ std::size_t SourceStopCount(EditorApp& app) {
 // shape press before the renderer is idle still removes it, inside the stop drag's undo step,
 // and the shape is a separate step.
 TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1577,7 +1577,7 @@ TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
 // removal's later end then edits nothing, rather than the drawn shape, and the shape stays its own
 // undo step.
 TEST(EditorShellTest, ShapePressDropsPopupWorkThatCannotRunWithANotice) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1635,7 +1635,7 @@ TEST(EditorShellTest, ShapePressDropsPopupWorkThatCannotRunWithANotice) {
 }
 
 TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1667,7 +1667,7 @@ TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
 }
 
 TEST(EditorShellTest, PaintPopupDeferredRampPressAfterASwitchToSolidDoesNothing) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1695,7 +1695,7 @@ constexpr std::string_view kSolidTargetSvg =
 </svg>)svg";
 
 TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNothing) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1721,7 +1721,7 @@ TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNo
 }
 
 TEST(EditorShellTest, PaintPopupFullQueuePreservesValuesAndRefusesOverflow) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1743,7 +1743,7 @@ TEST(EditorShellTest, PaintPopupFullQueuePreservesValuesAndRefusesOverflow) {
 }
 
 TEST(EditorShellTest, PaintPopupFullQueueRefusesADiscreteEditWithANotice) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1762,7 +1762,7 @@ TEST(EditorShellTest, PaintPopupFullQueueRefusesADiscreteEditWithANotice) {
 }
 
 TEST(EditorShellTest, PaintPopupClosedAfterItsDraggedStopDisappearsLeavesNoGestureOpen) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1792,7 +1792,7 @@ TEST(EditorShellTest, PaintPopupClosedAfterItsDraggedStopDisappearsLeavesNoGestu
 }
 
 TEST(EditorShellTest, PaintKeysRefuseReadOnlyPaintWithoutChangingAnything) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1823,7 +1823,7 @@ TEST(EditorShellTest, PaintKeysRefuseReadOnlyPaintWithoutChangingAnything) {
 }
 
 TEST(EditorShellTest, NoneKeyClearsPaintWhileOtherEditsAreQueued) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1874,7 +1874,7 @@ bool SettleGradientRampPreview(gui::EditorWindow& window, EditorShell& shell,
 }
 
 TEST(EditorShellTest, GradientRampKeepsItsLastPreviewUntilTheNextLands) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1897,7 +1897,7 @@ TEST(EditorShellTest, GradientRampKeepsItsLastPreviewUntilTheNextLands) {
 }
 
 TEST(EditorShellTest, GradientRampDoesNotRetryAFailedPreview) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }

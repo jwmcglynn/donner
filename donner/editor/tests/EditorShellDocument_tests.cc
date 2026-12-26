@@ -65,7 +65,7 @@ TEST(EditorShellTest, FullFrameSmokeCoversPanelSourceAndContextMenuStates) {
 }
 
 TEST(EditorShellTest, IntrinsicSizeDocumentInitializesViewportWithoutViewBox) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -85,7 +85,7 @@ TEST(EditorShellTest, IntrinsicSizeDocumentInitializesViewportWithoutViewBox) {
 }
 
 TEST(EditorShellTest, SelectionReadbackAndIdleWakeReflectSourceState) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -114,7 +114,7 @@ TEST(EditorShellTest, SelectionReadbackAndIdleWakeReflectSourceState) {
 }
 
 TEST(EditorShellTest, LayerInspectorReadbackIncludesSelectedStyleAndPathDiagnostics) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -173,7 +173,7 @@ TEST(EditorShellTest, LayerInspectorReadbackIncludesSelectedStyleAndPathDiagnost
 }
 
 TEST(EditorShellTest, ReplayActionsSwitchToolsAndIgnoreUnknownToolNames) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -218,7 +218,7 @@ TEST(EditorShellTest, ReplayActionsSwitchToolsAndIgnoreUnknownToolNames) {
 }
 
 TEST(EditorShellTest, ChromeRetainsRasterRevisionWhileLiveDocumentAdvances) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -258,7 +258,7 @@ TEST(EditorShellTest, ChromeRetainsRasterRevisionWhileLiveDocumentAdvances) {
 }
 
 TEST(EditorShellTest, DeselectionDropsChromeWhileRetainingRaster) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -292,7 +292,7 @@ TEST(EditorShellTest, DeselectionDropsChromeWhileRetainingRaster) {
 }
 
 TEST(EditorShellTest, ReplayActionSelectCommitsDraftPenPath) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -345,7 +345,7 @@ TEST(EditorShellTest, ReplayActionSelectCommitsDraftPenPath) {
 }
 
 TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -381,7 +381,7 @@ TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
 }
 
 TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -413,7 +413,7 @@ TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
 }
 
 TEST(EditorShellTest, OptionSuppressesEveryToolShortcut) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -437,7 +437,7 @@ TEST(EditorShellTest, OptionSuppressesEveryToolShortcut) {
 }
 
 TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -460,7 +460,7 @@ TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
 }
 
 TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -502,7 +502,7 @@ TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
 }
 
 TEST(EditorShellTest, ReplayActionCommitPenPathCommitsDraftPathInPlace) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -554,7 +554,7 @@ TEST(EditorShellTest, ReplayActionCommitPenPathCommitsDraftPathInPlace) {
 }
 
 TEST(EditorShellTest, ReplayStyleActionsUpdateSelectionAndActivePaintFallbacks) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -612,7 +612,7 @@ TEST(EditorShellTest, ReplayStyleActionsUpdateSelectionAndActivePaintFallbacks) 
 }
 
 TEST(EditorShellTest, ConstructsFromSvgPathAndKeepsInvalidSourceEditable) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -736,7 +736,7 @@ TEST(EditorShellTest, LoadFailureNoticeNamesTheElementLimitOrTheParseError) {
 }
 
 TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -800,7 +800,7 @@ TEST(EditorShellTest, OpenSaveAndRevertUpdateDocumentAndSourceState) {
 }
 
 TEST(EditorShellTest, GroupDispatchFlushesAtomicallyAndDeferredSampleWaitsForQueuedEdits) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -843,7 +843,7 @@ TEST(EditorShellTest, GroupDispatchFlushesAtomicallyAndDeferredSampleWaitsForQue
 }
 
 TEST(EditorShellTest, SampleLoadRequiresConfirmationForPendingSourceEdits) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -869,7 +869,7 @@ TEST(EditorShellTest, SampleLoadRequiresConfirmationForPendingSourceEdits) {
 }
 
 TEST(EditorShellTest, NewerFileAndRevertRequestsCancelDeferredSampleReplacement) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -904,7 +904,7 @@ TEST(EditorShellTest, NewerFileAndRevertRequestsCancelDeferredSampleReplacement)
 }
 
 TEST(EditorShellTest, OpeningDocumentClearsBufferedCanvasPress) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -917,7 +917,7 @@ TEST(EditorShellTest, OpeningDocumentClearsBufferedCanvasPress) {
 }
 
 TEST(EditorShellTest, OpeningDocumentDiscardsThePreviousDocumentDrag) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -936,7 +936,7 @@ TEST(EditorShellTest, OpeningDocumentDiscardsThePreviousDocumentDrag) {
 }
 
 TEST(EditorShellTest, ReturningFromFileDialogDiscardsQueuedAndHeldInput) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -959,7 +959,7 @@ TEST(EditorShellTest, ReturningFromFileDialogDiscardsQueuedAndHeldInput) {
 }
 
 TEST(EditorShellTest, FirstSelectionClickAfterDialogDoesNotMoveTheShape) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -1009,7 +1009,7 @@ TEST(EditorShellTest, FirstSelectionClickAfterDialogDoesNotMoveTheShape) {
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionUsesCanonicalCleanBaseline) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -1021,7 +1021,7 @@ TEST(EditorShellTest, BrowserSaveCompletionUsesCanonicalCleanBaseline) {
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionDoesNotRenameAReplacementDocument) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "old.svg"));
   ASSERT_TRUE(shell.valid());
@@ -1037,7 +1037,7 @@ TEST(EditorShellTest, BrowserSaveCompletionDoesNotRenameAReplacementDocument) {
 }
 
 TEST(EditorShellTest, BrowserDownloadDoesNotClaimThatPendingEditsReachedDisk) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "original.svg"));
   ASSERT_TRUE(shell.valid());
@@ -1050,7 +1050,7 @@ TEST(EditorShellTest, BrowserDownloadDoesNotClaimThatPendingEditsReachedDisk) {
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionTracksRevertOfSameFile) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg, "saved.svg"));
   ASSERT_TRUE(shell.valid());
@@ -1068,7 +1068,7 @@ TEST(EditorShellTest, BrowserSaveCompletionTracksRevertOfSameFile) {
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionPreservesNewEditsAndPointerGesture) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -1088,7 +1088,7 @@ TEST(EditorShellTest, BrowserSaveCompletionPreservesNewEditsAndPointerGesture) {
 }
 
 TEST(EditorShellTest, RevertRequestIgnoresGuardStates) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1124,7 +1124,7 @@ TEST(EditorShellTest, RevertRequestIgnoresGuardStates) {
 }
 
 TEST(EditorShellTest, DiagnosticSaveHonorsShellAuthorityAndHostDestination) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1171,7 +1171,7 @@ TEST(EditorShellTest, DiagnosticSaveHonorsShellAuthorityAndHostDestination) {
 }
 
 TEST(EditorShellTest, SaveRequestsUseCurrentPathAndFallbackToSaveAs) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1196,7 +1196,7 @@ TEST(EditorShellTest, SaveRequestsUseCurrentPathAndFallbackToSaveAs) {
 }
 
 TEST(EditorShellTest, NativeViewportExportRetainsChosenPathUntilRendererIsReady) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1241,7 +1241,7 @@ TEST(EditorShellTest, NativeViewportExportRetainsChosenPathUntilRendererIsReady)
 }
 
 TEST(EditorShellTest, NativeViewportExportReportsPermanentErrorWithoutImGuiSaveDialog) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1264,7 +1264,7 @@ TEST(EditorShellTest, NativeViewportExportReportsPermanentErrorWithoutImGuiSaveD
 }
 
 TEST(EditorShellTest, NativeViewportExportTimesOutWithoutReopeningImGuiSaveDialog) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1285,7 +1285,7 @@ TEST(EditorShellTest, NativeViewportExportTimesOutWithoutReopeningImGuiSaveDialo
 }
 
 TEST(EditorShellTest, ViewportSvgExportRequestsAndWritesCroppedSvg) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1413,7 +1413,7 @@ TEST(EditorShellTest, SessionExportPreservesDocumentPathAndDirtyState) {
 }
 
 TEST(EditorShellTest, ViewportSvgExportRequestUsesUntitledDocument) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1429,7 +1429,7 @@ TEST(EditorShellTest, ViewportSvgExportRequestUsesUntitledDocument) {
 }
 
 TEST(EditorShellTest, DiagnosticsLoggingHonorsEnvironmentTargets) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1498,7 +1498,7 @@ TEST(EditorShellTest, DiagnosticsLoggingHonorsEnvironmentTargets) {
 }
 
 TEST(EditorShellTest, SourceFocusAndStyleDecorationsTrackSelectionAndDirtySource) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1531,7 +1531,7 @@ TEST(EditorShellTest, SourceFocusAndStyleDecorationsTrackSelectionAndDirtySource
 }
 
 TEST(EditorShellTest, SourceStyleAnnotationAdoptionDoesNotWaitForDocumentWriter) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_THAT(window.valid(), testing::IsTrue());
   EditorShell shell(window, OptionsWithSource(kStyledSvg, "styled.svg"));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
@@ -1563,7 +1563,7 @@ TEST(EditorShellTest, SourceStyleAnnotationAdoptionDoesNotWaitForDocumentWriter)
 }
 
 TEST(EditorShellTest, StaleTransformAnnotationResultKeepsRefreshPending) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_THAT(window.valid(), testing::IsTrue());
   EditorShell shell(window, OptionsWithSource(kStyledSvg, "styled.svg"));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
@@ -1596,7 +1596,7 @@ TEST(EditorShellTest, StaleTransformAnnotationResultKeepsRefreshPending) {
 }
 
 TEST(EditorShellTest, SourceStyleDecorationsDiscardReplacedDocumentResult) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1631,7 +1631,7 @@ TEST(EditorShellTest, SourceStyleDecorationsDiscardReplacedDocumentResult) {
 }
 
 TEST(EditorShellTest, ValidStyleSourceEditRequestsCanvasRenderWithoutCanvasClick) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1685,7 +1685,7 @@ TEST(EditorShellTest, DrawsInheritedCssVariableAndPaintServerRopesInSourcePane) 
         fill="url(#spectrum)" stroke="var(--Ink)"/>
 </g>
 </svg>)SVG";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1720,7 +1720,7 @@ TEST(EditorShellTest, UseIsolationKeepsTheDefinitionAndBacklinkRopesInSourceFocu
       <use id="first" x="10" y="20" href="#shared"/>
       <use id="second" x="100" y="20" href="#shared"/>
     </svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& app = EditorShellTestAccess::App(shell);
@@ -1745,7 +1745,7 @@ TEST(EditorShellTest, UseIsolationKeepsTheDefinitionAndBacklinkRopesInSourceFocu
 }
 
 TEST(EditorShellTest, TypingStylesheetColorKeepsSourceFocusAndReferenceRopes) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1812,7 +1812,7 @@ TEST(EditorShellTest, TypingStylesheetColorKeepsSourceFocusAndReferenceRopes) {
 }
 
 TEST(EditorShellTest, SelectedSplashStylesheetEditPresentsWithoutCanvasClick) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1879,7 +1879,7 @@ TEST(EditorShellTest, SelectedSplashStylesheetEditPresentsWithoutCanvasClick) {
 }
 
 TEST(EditorShellTest, StyleFocusCursorAndPartitionGuards) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1914,7 +1914,7 @@ TEST(EditorShellTest, StyleFocusCursorAndPartitionGuards) {
 }
 
 TEST(EditorShellTest, RenderContextMenuOpenStoresPointAndHitElement) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1940,7 +1940,7 @@ TEST(EditorShellTest, RenderContextMenuOpenStoresPointAndHitElement) {
 }
 
 TEST(EditorShellTest, TouchLayoutDoublesTheContextMenuStrokeTolerance) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1960,7 +1960,7 @@ TEST(EditorShellTest, TouchLayoutDoublesTheContextMenuStrokeTolerance) {
 }
 
 TEST(EditorShellTest, RenderContextMenuRendersHitEmptyAndNoDocumentStates) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1988,7 +1988,7 @@ TEST(EditorShellTest, RenderContextMenuRendersHitEmptyAndNoDocumentStates) {
 }
 
 TEST(EditorShellTest, DocumentSpaceReplayInputSelectsHitElementAndHandlesGuards) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -2036,7 +2036,7 @@ TEST(EditorShellTest, DocumentSpaceReplayInputSelectsHitElementAndHandlesGuards)
 }
 
 TEST(EditorShellTest, DocumentSpaceReplayInputRoutesSelectPressAndRelease) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
