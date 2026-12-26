@@ -5256,6 +5256,43 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesLhAndFontMetricsAgainstFirs
   }
 }
 
+TEST_F(StyleSystemTest, TextPseudoStylesApplyFromHtmlLinkStylesheet) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <link xmlns="http://www.w3.org/1999/xhtml" id="lnk" rel="stylesheet" href="pseudo.css"/>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto link = document.querySelector("#lnk");
+  ASSERT_THAT(link, testing::Optional(testing::_));
+  auto* sheet = link->entityHandle().try_get<StylesheetComponent>();
+  ASSERT_THAT(sheet, NotNull());
+  ASSERT_TRUE(sheet->isDocumentLinkedStylesheet);
+
+  StylesheetComponent imported;
+  imported.parseStylesheet("text::first-line { fill: green; } text::first-letter { fill: red; }");
+  std::vector<css::Stylesheet> imports;
+  imports.push_back(std::move(imported.stylesheet));
+  sheet->setImportedStylesheets(std::move(imports), 1);
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(
+      pseudo->firstLine->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+}
+
 TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg" xml:lang="en-US">

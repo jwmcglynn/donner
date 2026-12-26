@@ -4981,7 +4981,8 @@ namespace {
 bool HasAnyPseudoElementRules(const Registry& registry) {
   for (const auto view = registry.view<const StylesheetComponent>(); const Entity entity : view) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    if (!sheet.isActive() || !HasSvgNamespace(registry, entity)) {
+    if ((!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, entity)) ||
+        !sheet.isActive()) {
       continue;
     }
     if (sheet.ruleIndex.hasPseudoElementRules()) {
