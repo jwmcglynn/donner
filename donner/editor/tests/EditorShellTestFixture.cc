@@ -72,6 +72,38 @@ struct ReusableHiddenWindowDefaults {
   int nativeWindowHeight = 0;
 };
 
+/// Restores the hidden window's native size if a caller resized it directly.
+void RestoreNativeWindowSize(GLFWwindow* handle, const ReusableHiddenWindowDefaults& defaults) {
+  if (handle == nullptr || defaults.nativeWindowWidth <= 0 || defaults.nativeWindowHeight <= 0) {
+    return;
+  }
+  int currentWidth = 0;
+  int currentHeight = 0;
+  glfwGetWindowSize(handle, &currentWidth, &currentHeight);
+  if (currentWidth != defaults.nativeWindowWidth || currentHeight != defaults.nativeWindowHeight) {
+    glfwSetWindowSize(handle, defaults.nativeWindowWidth, defaults.nativeWindowHeight);
+  }
+}
+
+/// Closes any open ImGui popups left behind by the previous test outside an active frame.
+void CloseOpenImGuiPopups(ImGuiContext* context, ImGuiIO& io, ImGuiRuntimeRenderer* uiRenderer) {
+  if (context->OpenPopupStack.empty() || context->WithinFrameScope) {
+    return;
+  }
+  if (io.DeltaTime <= 0.0f) {
+    io.DeltaTime = 1.0f / 60.0f;
+  }
+  if (!io.Fonts->IsBuilt()) {
+    io.Fonts->Build();
+    if (uiRenderer != nullptr) {
+      (void)uiRenderer->buildFontAtlas(*io.Fonts);
+    }
+  }
+  ImGui::NewFrame();
+  ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
+  ImGui::Render();
+}
+
 /// Resets per-test window callbacks and ImGui input/focus/popup state before reusing a window.
 void ResetReusableHiddenWindow(gui::EditorWindow& window,
                                const ReusableHiddenWindowOptions& options,
@@ -85,94 +117,33 @@ void ResetReusableHiddenWindow(gui::EditorWindow& window,
   window.clearLastFullyPresentedDocumentFrame();
   if (window.rawHandle() != nullptr) {
     glfwSetWindowShouldClose(window.rawHandle(), GLFW_FALSE);
-    if (defaults.nativeWindowWidth > 0 && defaults.nativeWindowHeight > 0) {
-      int currentWidth = 0;
-      int currentHeight = 0;
-      glfwGetWindowSize(window.rawHandle(), &currentWidth, &currentHeight);
-      if (currentWidth != defaults.nativeWindowWidth ||
-          currentHeight != defaults.nativeWindowHeight) {
-        glfwSetWindowSize(window.rawHandle(), defaults.nativeWindowWidth,
-                          defaults.nativeWindowHeight);
-      }
-    }
+    RestoreNativeWindowSize(window.rawHandle(), defaults);
   }
   ImGuiContext* context = ImGui::GetCurrentContext();
-  if (context != nullptr) {
-    ImGuiIO& io = ImGui::GetIO();
-    io.ClearEventsQueue();
-    io.ClearInputKeys();
-    io.ClearInputMouse();
-    io.WantTextInput = false;
-    io.ConfigMacOSXBehaviors = defaults.macOSXBehaviors;
-    io.ConfigInputTrickleEventQueue = defaults.trickleEventQueue;
-    io.DisplaySize = ImVec2(static_cast<float>(options.width), static_cast<float>(options.height));
-    ImGui::ClearActiveID();
-    ImGui::FocusWindow(nullptr);
-    if (!context->OpenPopupStack.empty() && !context->WithinFrameScope) {
-      if (io.DeltaTime <= 0.0f) {
-        io.DeltaTime = 1.0f / 60.0f;
-      }
-      if (!io.Fonts->IsBuilt()) {
-        io.Fonts->Build();
-        if (uiRenderer != nullptr) {
-          (void)uiRenderer->buildFontAtlas(*io.Fonts);
-        }
-      }
-      ImGui::NewFrame();
-      ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
-      ImGui::Render();
-    }
+  if (context == nullptr) {
+    return;
   }
+  ImGuiIO& io = ImGui::GetIO();
+  io.ClearEventsQueue();
+  io.ClearInputKeys();
+  io.ClearInputMouse();
+  io.WantTextInput = false;
+  io.ConfigMacOSXBehaviors = defaults.macOSXBehaviors;
+  io.ConfigInputTrickleEventQueue = defaults.trickleEventQueue;
+  io.DisplaySize = ImVec2(static_cast<float>(options.width), static_cast<float>(options.height));
+  ImGui::ClearActiveID();
+  ImGui::FocusWindow(nullptr);
+  CloseOpenImGuiPopups(context, io, uiRenderer);
 }
 
 /// Owns the process-scoped reusable hidden window and destroys it during gtest teardown.
 class ReusableHiddenWindowEnvironment final : public testing::Environment {
 public:
   gui::EditorWindow& acquire(const ReusableHiddenWindowOptions& options) {
-    const bool deviceHealthy =
-        window_.has_value() && window_->valid() &&
-        (window_->geodeDevice() == nullptr || !window_->geodeDevice()->isDeviceLost()) &&
-        (window_->geodeFramebufferDevice() == nullptr ||
-         !window_->geodeFramebufferDevice()->isDeviceLost());
-    if (!deviceHealthy || !(options_ == options)) {
-      if (window_.has_value()) {
-        ImGui::SetCurrentContext(imguiContext_);
-        if (uiRenderer_ != nullptr) {
-          uiRenderer_->install();
-        }
-        window_.reset();
-        imguiContext_ = nullptr;
-        uiRenderer_ = nullptr;
-      }
-      options_ = options;
-      window_.emplace(TestWindowOptions(
-          {
-              .title = "Donner EditorShell reusable test",
-              .initialWidth = options.width,
-              .initialHeight = options.height,
-              .forceOffscreenRenderTarget = options.forceOffscreenRenderTarget,
-              .enableFramebufferReadback = options.enableFramebufferReadback,
-          },
-          options.contentScale));
-      imguiContext_ = ImGui::GetCurrentContext();
-      uiRenderer_ = CurrentImGuiRuntimeRenderer();
-      defaults_ = ReusableHiddenWindowDefaults{};
-      if (imguiContext_ != nullptr) {
-        const ImGuiIO& io = ImGui::GetIO();
-        defaults_.trickleEventQueue = io.ConfigInputTrickleEventQueue;
-        defaults_.macOSXBehaviors = io.ConfigMacOSXBehaviors;
-      }
-      if (window_->rawHandle() != nullptr) {
-        glfwGetWindowSize(window_->rawHandle(), &defaults_.nativeWindowWidth,
-                          &defaults_.nativeWindowHeight);
-      }
+    if (!isHealthy() || !(options_ == options)) {
+      recreate(options);
     } else {
-      // INVARIANT: Intervening MakeHiddenWindow() tests create and destroy their own ImGui
-      // context and runtime UI renderer, clearing both globals before this window is reused.
-      ImGui::SetCurrentContext(imguiContext_);
-      if (uiRenderer_ != nullptr) {
-        uiRenderer_->install();
-      }
+      restoreGlobals();
       ResetReusableHiddenWindow(*window_, options, defaults_, uiRenderer_);
     }
     return *window_;
@@ -186,19 +157,69 @@ public:
     }
   }
 
-  void TearDown() override {
-    if (window_.has_value()) {
-      ImGui::SetCurrentContext(imguiContext_);
-      if (uiRenderer_ != nullptr) {
-        uiRenderer_->install();
-      }
-      window_.reset();
-      imguiContext_ = nullptr;
-      uiRenderer_ = nullptr;
+  void TearDown() override { destroy(); }
+
+private:
+  bool isHealthy() const {
+    if (!window_.has_value() || !window_->valid()) {
+      return false;
+    }
+    const auto primary = window_->geodeDevice();
+    const auto framebuffer = window_->geodeFramebufferDevice();
+    const bool primaryOk = primary == nullptr || !primary->isDeviceLost();
+    const bool framebufferOk = framebuffer == nullptr || !framebuffer->isDeviceLost();
+    return primaryOk && framebufferOk;
+  }
+
+  void restoreGlobals() const {
+    // INVARIANT: Intervening MakeHiddenWindow() tests create and destroy their own ImGui
+    // context and runtime UI renderer, clearing both globals before this window is reused.
+    ImGui::SetCurrentContext(imguiContext_);
+    if (uiRenderer_ != nullptr) {
+      uiRenderer_->install();
     }
   }
 
-private:
+  void destroy() {
+    if (!window_.has_value()) {
+      return;
+    }
+    restoreGlobals();
+    window_.reset();
+    imguiContext_ = nullptr;
+    uiRenderer_ = nullptr;
+  }
+
+  void recreate(const ReusableHiddenWindowOptions& options) {
+    destroy();
+    options_ = options;
+    window_.emplace(TestWindowOptions(
+        {
+            .title = "Donner EditorShell reusable test",
+            .initialWidth = options.width,
+            .initialHeight = options.height,
+            .forceOffscreenRenderTarget = options.forceOffscreenRenderTarget,
+            .enableFramebufferReadback = options.enableFramebufferReadback,
+        },
+        options.contentScale));
+    captureDefaults();
+  }
+
+  void captureDefaults() {
+    imguiContext_ = ImGui::GetCurrentContext();
+    uiRenderer_ = CurrentImGuiRuntimeRenderer();
+    defaults_ = ReusableHiddenWindowDefaults{};
+    if (imguiContext_ != nullptr) {
+      const ImGuiIO& io = ImGui::GetIO();
+      defaults_.trickleEventQueue = io.ConfigInputTrickleEventQueue;
+      defaults_.macOSXBehaviors = io.ConfigMacOSXBehaviors;
+    }
+    if (window_->rawHandle() != nullptr) {
+      glfwGetWindowSize(window_->rawHandle(), &defaults_.nativeWindowWidth,
+                        &defaults_.nativeWindowHeight);
+    }
+  }
+
   std::optional<gui::EditorWindow> window_;
   ImGuiContext* imguiContext_ = nullptr;
   ImGuiRuntimeRenderer* uiRenderer_ = nullptr;
