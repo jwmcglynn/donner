@@ -2229,8 +2229,8 @@ public:
   }
 
   template <typename T>
-  static T IndexedMaskProp(const std::vector<T>& values, std::size_t index, T fallback) {
-    return values.empty() ? fallback : values[index % values.size()];
+  static T IndexedMaskProp(const std::vector<T>* values, std::size_t index, T fallback) {
+    return (values == nullptr || values->empty()) ? fallback : (*values)[index % values->size()];
   }
 
   ResolvedMaskLayerResourceBudget& maskLayerBudget() {
@@ -2255,19 +2255,13 @@ public:
   std::shared_ptr<const std::vector<ResolvedMaskLayer>> buildMaskLayers(
       EntityHandle styleHandle, const PropertyRegistry& properties,
       const std::vector<MaskImageSource>& images, bool& outAnyValidLayer) {
-    const auto modes =
-        properties.maskMode.get().value_or(std::vector<MaskMode>{MaskMode::MatchSource});
-    const auto repeats =
-        properties.maskRepeat.get().value_or(std::vector<MaskRepeat>{MaskRepeat{}});
-    const auto positions =
-        properties.maskPosition.get().value_or(std::vector<MaskPosition>{MaskPosition{}});
-    const auto clips = properties.maskClip.get().value_or(
-        std::vector<MaskGeometryBox>{MaskGeometryBox::BorderBox});
-    const auto origins = properties.maskOrigin.get().value_or(
-        std::vector<MaskGeometryBox>{MaskGeometryBox::BorderBox});
-    const auto sizes = properties.maskSize.get().value_or(std::vector<MaskSize>{MaskSize{}});
-    const auto composites =
-        properties.maskComposite.get().value_or(std::vector<MaskComposite>{MaskComposite::Add});
+    const auto* modes = properties.maskMode.getStoredValue();
+    const auto* repeats = properties.maskRepeat.getStoredValue();
+    const auto* positions = properties.maskPosition.getStoredValue();
+    const auto* clips = properties.maskClip.getStoredValue();
+    const auto* origins = properties.maskOrigin.getStoredValue();
+    const auto* sizes = properties.maskSize.getStoredValue();
+    const auto* composites = properties.maskComposite.getStoredValue();
 
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
