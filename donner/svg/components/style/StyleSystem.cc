@@ -5830,15 +5830,64 @@ bool ResolveOccurrencePseudoVariables(
   return true;
 }
 
+template <typename PropType, std::size_t Index>
+bool CanAdmitUnmaskedPseudoVar(const Registry& registry, Entity textRootEntity,
+                               Entity spanSourceEntity, bool allowAllResolvedVars,
+                               bool allowInheritedResolvedVars) {
+  if (allowAllResolvedVars) {
+    return true;
+  }
+  if (!allowInheritedResolvedVars || PropType::kCascadeMode == PropertyCascade::None) {
+    return false;
+  }
+  return !DescendantSpecifiedPseudoProperty<PropType>(
+      registry, textRootEntity, spanSourceEntity,
+      [](const PropertyRegistry& props) -> const PropType& {
+        return std::get<Index>(props.allProperties());
+      });
+}
+
+void AccumulateOccurrencePseudoOpacity(const PropertyRegistry& activeLayer,
+                                       const PropertyRegistry& merged,
+                                       StyleSystem::OccurrencePseudoMetadata& outMeta) {
+  if (!activeLayer.opacity.isSpecified()) {
+    return;
+  }
+  Property<double, PropertyCascade::None> resolvedOpacity(
+      "opacity", []() -> std::optional<double> { return 1.0; });
+  bool anySet = false;
+  CopyAllowedPseudoProperty(activeLayer.opacity, merged.opacity, resolvedOpacity, anySet);
+  if (!anySet || !resolvedOpacity.get().has_value()) {
+    return;
+  }
+  const double alpha = resolvedOpacity.get().value();
+  outMeta.pseudoOpacity =
+      outMeta.pseudoOpacity.has_value() ? (*outMeta.pseudoOpacity * alpha) : alpha;
+}
+
+void RecordOccurrencePseudoPaintOverrides(const PropertyRegistry& filtered,
+                                          StyleSystem::OccurrencePseudoMetadata& outMeta) {
+  if (filtered.fill.isSpecified()) {
+    outMeta.overridesFill = true;
+  }
+  if (filtered.stroke.isSpecified()) {
+    outMeta.overridesStroke = true;
+  }
+}
+
 void ApplyRawPseudoLayerToOccurrence(
-    Registry& registry, Entity styleEntity, const PropertyRegistry& rawLayer,
-    const std::bitset<PropertyRegistry::numProperties()>& mask, bool allowAllResolvedVars,
-    bool allowInheritedResolvedVars,
-    std::shared_ptr<const CustomPropertyMap>& currentCustomProperties, PropertyRegistry& merged) {
+    Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
+    const PropertyRegistry& rawLayer, const std::bitset<PropertyRegistry::numProperties()>& mask,
+    bool allowAllResolvedVars, bool allowInheritedResolvedVars,
+    std::shared_ptr<const CustomPropertyMap>& currentCustomProperties, PropertyRegistry& merged,
+    StyleSystem::OccurrencePseudoMetadata* outMeta) {
   PropertyRegistry varResolved;
   const bool resolvedVars =
       ResolveOccurrencePseudoVariables(registry, rawLayer, currentCustomProperties, varResolved);
   const PropertyRegistry& activeLayer = resolvedVars ? varResolved : rawLayer;
+  if (outMeta != nullptr) {
+    AccumulateOccurrencePseudoOpacity(activeLayer, merged, *outMeta);
+  }
 
   PropertyRegistry filtered;
   bool anySet = false;
@@ -5851,16 +5900,20 @@ void ApplyRawPseudoLayerToOccurrence(
       return;
     }
     using PropType = std::decay_t<decltype(std::get<index.value>(rawTuple))>;
-    const bool allowInherited =
-        allowInheritedResolvedVars && PropType::kCascadeMode != PropertyCascade::None;
-    const bool allowVar = resolvedVars && (allowAllResolvedVars || allowInherited);
-    if (mask.test(index.value) || allowVar) {
+    const bool admit = mask.test(index.value) ||
+                       (resolvedVars && CanAdmitUnmaskedPseudoVar<PropType, index.value>(
+                                            registry, textRootEntity, spanSourceEntity,
+                                            allowAllResolvedVars, allowInheritedResolvedVars));
+    if (admit) {
       CopyAllowedPseudoProperty(std::get<index.value>(rawTuple), std::get<index.value>(baseTuple),
                                 std::get<index.value>(dstTuple), anySet);
     }
   });
   if (!anySet) {
     return;
+  }
+  if (outMeta != nullptr) {
+    RecordOccurrencePseudoPaintOverrides(filtered, *outMeta);
   }
   ResolvePseudoRelativeFontProperties(registry, styleEntity, merged, filtered);
   const auto resolvedTuple = filtered.allProperties();
@@ -5888,7 +5941,11 @@ PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
     Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
     const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
     const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
-    const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask) {
+    const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
+    OccurrencePseudoMetadata* outMeta) {
+  if (outMeta != nullptr) {
+    *outMeta = OccurrencePseudoMetadata{};
+  }
   PropertyRegistry merged = occurrenceStyle;
   if (GetStyleResourceBudget(registry).rejected()) {
     return merged;
@@ -5902,16 +5959,18 @@ PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
       (occStyle && occStyle->style) ? occStyle->style->customProperties : nullptr;
   const bool isRootSpan = spanSourceEntity == textRootEntity;
   if (hasFirstLine && pseudo->firstLineRaw) {
-    ApplyRawPseudoLayerToOccurrence(registry, styleEntity, *pseudo->firstLineRaw, firstLineMask,
+    ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, styleEntity,
+                                    *pseudo->firstLineRaw, firstLineMask,
                                     /*allowAllResolvedVars=*/isRootSpan,
                                     /*allowInheritedResolvedVars=*/!isRootSpan,
-                                    currentCustomProperties, merged);
+                                    currentCustomProperties, merged, outMeta);
   }
   if (hasFirstLetter && pseudo->firstLetterRaw) {
-    ApplyRawPseudoLayerToOccurrence(registry, styleEntity, *pseudo->firstLetterRaw, firstLetterMask,
+    ApplyRawPseudoLayerToOccurrence(registry, textRootEntity, spanSourceEntity, styleEntity,
+                                    *pseudo->firstLetterRaw, firstLetterMask,
                                     /*allowAllResolvedVars=*/true,
                                     /*allowInheritedResolvedVars=*/true, currentCustomProperties,
-                                    merged);
+                                    merged, outMeta);
   }
   return merged;
 }

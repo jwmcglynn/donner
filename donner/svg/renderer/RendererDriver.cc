@@ -882,6 +882,8 @@ void AppendPseudoDecorationOrigin(
     return;
   }
   const PropertyRegistry* decProperties = decStyle.style.get();
+  bool overridesFill = decStyle.overridesFill;
+  bool overridesStroke = decStyle.overridesStroke;
   std::optional<PropertyRegistry> mergedDecStyle;
   if (provider != span.sourceEntity) {
     if (const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
@@ -890,15 +892,18 @@ void AppendPseudoDecorationOrigin(
       const bool applyFirstLine = isFirstLine || span.hasFirstLinePseudoStyle;
       const auto& firstLineMask = isFirstLine ? decStyle.overrideMask : span.firstLineOverrideMask;
       const auto& firstLetterMask = isFirstLine ? emptyMask : decStyle.overrideMask;
+      components::StyleSystem::OccurrencePseudoMetadata occMeta;
       mergedDecStyle.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
           registry, textRootEntity, span.sourceEntity, provider, *providerStyle->properties(),
-          applyFirstLine, !isFirstLine, firstLineMask, firstLetterMask));
+          applyFirstLine, !isFirstLine, firstLineMask, firstLetterMask, &occMeta));
       decProperties = &*mergedDecStyle;
+      overridesFill = occMeta.overridesFill;
+      overridesStroke = occMeta.overridesStroke;
     }
   }
-  if (const auto origin = BuildDecorationOrigin(
-          registry, provider, *decProperties, viewBox, baseFm, strokeScale, patternSlots,
-          resolveSpanPaint, decProperties, decStyle.overridesFill, decStyle.overridesStroke)) {
+  if (const auto origin = BuildDecorationOrigin(registry, provider, *decProperties, viewBox, baseFm,
+                                                strokeScale, patternSlots, resolveSpanPaint,
+                                                decProperties, overridesFill, overridesStroke)) {
     origins[count++] = *origin;
   }
 }
@@ -1157,58 +1162,76 @@ components::ResolvedPaintServer ResolveSpanPaintWithContext(
   return resolvePaintServer(registry, paint);
 }
 
-const PropertyRegistry* ResolveSpanPaintProperties(
+struct ResolvedSpanPaintContext {
+  const PropertyRegistry* properties = nullptr;
+  bool externalFill = false;
+  bool externalStroke = false;
+  std::optional<double> pseudoOpacity;
+};
+
+ResolvedSpanPaintContext ResolveSpanPaintContext(
     Registry& registry, Entity textRootEntity,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
-    const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage) {
+    const components::ComputedStyleComponent* style,
+    std::optional<PropertyRegistry>& mergedStorage) {
+  ResolvedSpanPaintContext result;
+  result.pseudoOpacity = span.pseudoOpacity;
+  const PropertyRegistry* occurrenceProperties = style ? style->properties() : nullptr;
+  bool overridesFill = span.pseudoOverridesFill;
+  bool overridesStroke = span.pseudoOverridesStroke;
   if (!span.pseudoStyle) {
-    return occurrenceProperties;
-  }
-  if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    result.properties = occurrenceProperties;
+  } else if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    components::StyleSystem::OccurrencePseudoMetadata occMeta;
     mergedStorage.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
         registry, textRootEntity, span.sourceEntity, styleEntity, *occurrenceProperties,
         span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, span.firstLineOverrideMask,
-        span.firstLetterOverrideMask));
-    return &*mergedStorage;
+        span.firstLetterOverrideMask, &occMeta));
+    result.properties = &*mergedStorage;
+    result.pseudoOpacity = occMeta.pseudoOpacity;
+    overridesFill = occMeta.overridesFill;
+    overridesStroke = occMeta.overridesStroke;
+  } else {
+    result.properties = span.pseudoStyle.get();
   }
-  return span.pseudoStyle.get();
+  result.externalFill = !overridesFill && style && style->externalFill;
+  result.externalStroke = !overridesStroke && style && style->externalStroke;
+  return result;
 }
 
 /// Applies computed paint, stroke, and span pattern slots from \p style onto \p span.
 template <typename ResolvePaintFn>
-void ApplySpanComputedStyle(Registry& registry, Entity textRootEntity,
-                            components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
-                            const components::ComputedStyleComponent* style, const Box2d& viewBox,
-                            double strokeScale, SpanStrokeLengthCache& strokeLengths,
-                            bool updatePatternSlots,
-                            const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
-                            const ResolvePaintFn& resolveSpanPaint) {
+std::optional<double> ApplySpanComputedStyle(
+    Registry& registry, Entity textRootEntity, components::ComputedTextComponent::TextSpan& span,
+    Entity styleEntity, const components::ComputedStyleComponent* style, const Box2d& viewBox,
+    double strokeScale, SpanStrokeLengthCache& strokeLengths, bool updatePatternSlots,
+    const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
+    const ResolvePaintFn& resolveSpanPaint) {
   std::optional<PropertyRegistry> mergedOccurrenceStyle;
-  const PropertyRegistry* properties =
-      ResolveSpanPaintProperties(registry, textRootEntity, span, styleEntity,
-                                 style ? style->properties() : nullptr, mergedOccurrenceStyle);
-  if (properties == nullptr) {
+  const ResolvedSpanPaintContext paintContext = ResolveSpanPaintContext(
+      registry, textRootEntity, span, styleEntity, style, mergedOccurrenceStyle);
+  if (paintContext.properties == nullptr) {
     if (updatePatternSlots) {
       ClearSpanPatternSlotPair(span);
     }
-    return;
+    return paintContext.pseudoOpacity;
   }
-  const bool externalFill = !span.pseudoOverridesFill && style && style->externalFill;
-  const bool externalStroke = !span.pseudoOverridesStroke && style && style->externalStroke;
-  const PaintServer fillPaint = properties->fill.get().value();
-  const PaintServer strokePaint = properties->stroke.get().value();
-  span.resolvedFill = resolveSpanPaint(fillPaint, externalFill, false);
-  span.resolvedStroke = resolveSpanPaint(strokePaint, externalStroke, true);
-  span.currentColor = ResolvedCurrentColor(*properties);
+  const PropertyRegistry& properties = *paintContext.properties;
+  const PaintServer fillPaint = properties.fill.get().value();
+  const PaintServer strokePaint = properties.stroke.get().value();
+  span.resolvedFill = resolveSpanPaint(fillPaint, paintContext.externalFill, false);
+  span.resolvedStroke = resolveSpanPaint(strokePaint, paintContext.externalStroke, true);
+  span.currentColor = ResolvedCurrentColor(properties);
   span.hasComputedPaint = true;
-  span.fillOpacity = properties->fillOpacity.get().value();
-  span.strokeOpacity = properties->strokeOpacity.get().value();
-  ResolveSpanStroke(*properties, styleEntity, viewBox, strokeScale, strokeLengths, span);
-  span.paintOrder = properties->paintOrder.get().value();
+  span.fillOpacity = properties.fillOpacity.get().value();
+  span.strokeOpacity = properties.strokeOpacity.get().value();
+  ResolveSpanStroke(properties, styleEntity, viewBox, strokeScale, strokeLengths, span);
+  span.paintOrder = properties.paintOrder.get().value();
   if (updatePatternSlots) {
-    AssignSpanPatternSlotPair(span, externalFill, externalStroke, fillPaint, strokePaint,
-                              patternSlots);
+    AssignSpanPatternSlotPair(span, paintContext.externalFill, paintContext.externalStroke,
+                              fillPaint, strokePaint, patternSlots);
   }
+  return paintContext.pseudoOpacity;
 }
 
 /// Resolves renderer-facing per-span style properties from each span's sourceEntity.
@@ -1266,21 +1289,20 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
       continue;
     }
 
+    const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
+    const auto [styleEntity, style] = SpanStyleSource(registry, styleContext, span.sourceEntity);
+    const std::optional<double> effectivePseudoOpacity = ApplySpanComputedStyle(
+        registry, textRootHandle.entity(), span, styleEntity, style, viewBox, strokeScale,
+        strokeLengths, updatePatternSlots, patternSlots, resolveSpanPaint);
     if (refreshLayoutAndOwnership) {
       const SpanLayerOwnership ownership = ResolveSpanLayerOwnership(
           registry, textRootHandle.entity(), span.sourceEntity, spansHaveOwnEffectInstances);
       span.effectOwner = ownership.effectOwner;
       span.opacity = ownership.opacity;
-      if (span.pseudoOpacity.has_value()) {
-        span.opacity *= *span.pseudoOpacity;
+      if (effectivePseudoOpacity.has_value()) {
+        span.opacity *= *effectivePseudoOpacity;
       }
     }
-
-    const FontMetrics baseFm = FontMetrics::DefaultsWithFontSize(12.0);
-    const auto [styleEntity, style] = SpanStyleSource(registry, styleContext, span.sourceEntity);
-    ApplySpanComputedStyle(registry, textRootHandle.entity(), span, styleEntity, style, viewBox,
-                           strokeScale, strokeLengths, updatePatternSlots, patternSlots,
-                           resolveSpanPaint);
     ResolveSpanDecorations(registry, textRootHandle.entity(), styleEntity, span, viewBox, baseFm,
                            strokeScale, patternSlots, resolveSpanPaint);
   }

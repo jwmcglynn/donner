@@ -799,6 +799,13 @@ public:
   void computeTextPseudoStylesForEntity(Registry& registry, Entity entity,
                                         ParseWarningSink& warningSink) const;
 
+  /// Metadata produced alongside \ref resolveOccurrencePseudoStyle.
+  struct OccurrencePseudoMetadata {
+    std::optional<double> pseudoOpacity;  ///< Combined `::first-line` / `::first-letter` opacity.
+    bool overridesFill = false;           ///< True if a pseudo layer overrode `fill`.
+    bool overridesStroke = false;         ///< True if a pseudo layer overrode `stroke`.
+  };
+
   /**
    * Re-resolves `::first-line` and/or `::first-letter` pseudo-element overrides against a `<use>`
    * occurrence's style so relative font sizes, font-relative lengths, and `inherit` values evaluate
@@ -813,13 +820,15 @@ public:
    * @param hasFirstLetter True when the span carries `::first-letter` styling.
    * @param firstLineMask Properties overridden by `::first-line` on this span.
    * @param firstLetterMask Properties overridden by `::first-letter` on this span.
+   * @param outMeta Optional output for occurrence-resolved opacity and paint override flags.
    * @return Merged PropertyRegistry with pseudo overrides resolved against \p occurrenceStyle.
    */
   static PropertyRegistry resolveOccurrencePseudoStyle(
       Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
       const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
       const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
-      const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask);
+      const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
+      OccurrencePseudoMetadata* outMeta = nullptr);
 
   /**
    * Computes the style for all entities in the registry.

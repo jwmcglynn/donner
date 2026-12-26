@@ -4002,5 +4002,90 @@ TEST_F(RendererDriverTest, FirstLetterDecorationInheritsFirstLineStyleOnUseOccur
   EXPECT_THAT(underlineFontSize, testing::Optional(testing::DoubleNear(40.0, 1e-6)));
 }
 
+TEST_F(RendererDriverTest, FirstLineVarPreservesDescendantTspanFillOnUseOccurrence) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { fill: var(--accent, red); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">
+        <tspan fill="blue">Hello</tspan><tspan>World</tspan>
+      </text>
+    </defs>
+    <use href="#t" style="--accent: green"/>
+  )svg",
+                                      Vector2i(220, 100));
+
+  std::optional<components::ResolvedPaintServer> helloFill;
+  std::optional<components::ResolvedPaintServer> worldFill;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* hello = FindSpanWithText(text, "Hello")) {
+              helloFill = hello->resolvedFill;
+            }
+            if (const auto* world = FindSpanWithText(text, "World")) {
+              worldFill = world->resolvedFill;
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kBlue(css::Color(css::RGBA(0, 0, 255, 255)));
+  const PaintServer::Solid kGreen(css::Color(css::RGBA(0, 128, 0, 255)));
+  EXPECT_THAT(helloFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kBlue)));
+  EXPECT_THAT(worldFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kGreen)));
+}
+
+TEST_F(RendererDriverTest, PseudoOpacityVarsRefreshPerUseOccurrence) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { opacity: var(--line-alpha, 1); }
+      text::first-letter { opacity: var(--alpha, 1); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">Hello</text>
+    </defs>
+    <use href="#t" style="--alpha: 0"/>
+    <use href="#t" y="30" style="--line-alpha: 0.5; --alpha: 0.4"/>
+    <use href="#t" y="60"/>
+  )svg",
+                                      Vector2i(200, 150));
+
+  std::vector<double> firstLetterOpacities;
+  std::vector<double> restOpacities;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterOpacities.push_back(h->opacity);
+            }
+            if (const auto* ello = FindSpanWithText(text, "ello")) {
+              restOpacities.push_back(ello->opacity);
+            }
+          });
+
+  driver.draw(document);
+
+  ASSERT_THAT(firstLetterOpacities, SizeIs(3));
+  ASSERT_THAT(restOpacities, SizeIs(3));
+  EXPECT_NEAR(firstLetterOpacities[0], 0.0, 1e-6);
+  EXPECT_NEAR(restOpacities[0], 1.0, 1e-6);
+  EXPECT_NEAR(firstLetterOpacities[1], 0.2, 1e-6);
+  EXPECT_NEAR(restOpacities[1], 0.5, 1e-6);
+  EXPECT_NEAR(firstLetterOpacities[2], 1.0, 1e-6);
+  EXPECT_NEAR(restOpacities[2], 1.0, 1e-6);
+}
+
 }  // namespace
 }  // namespace donner::svg
