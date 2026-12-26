@@ -514,8 +514,7 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
 std::string MergeCssTransformIntoStyle(const std::optional<RcString>& baseStyle,
                                        const Transform2d& parentFromEntity,
                                        bool important = false) {
-  std::string update =
-      "transform: " + std::string(serializeTransformForCssStyle(parentFromEntity));
+  std::string update = "transform: " + std::string(serializeTransformForCssStyle(parentFromEntity));
   if (important) {
     update += " !important";
   }
