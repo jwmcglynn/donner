@@ -1090,6 +1090,7 @@ py_test(
         "--exact-component-file=resvg-test-suite=fonts/NotoSans-Italic.ttf",
         "--exact-component-file=resvg-test-suite=fonts/NotoSans-Regular.ttf",
         "--require=vulkan_headers",
+        "--require=metal-cpp",
         "--require=public-sans",
         "--require=stb",
     ],

@@ -1,30 +1,31 @@
-load("@rules_cc//cc:objc_library.bzl", "objc_library")
-load("//build_defs:rules.bzl", "ci_darwin_targets")
+load("//build_defs:rules.bzl", "ci_darwin_targets", "donner_cc_library")
 load("//build_defs:visibility.bzl", "donner_internal_visibility")
 
 # donner::gpu::metal - the Metal backend of the Donner GPU runtime.
 #
 # Shared-storage resources, MSL shader modules, the solid-fill render pipeline
 # family, render pass replay, host buffer mapping, texture-to-buffer readback,
-# and presentation to a Core Animation Metal layer. macOS-only; Objective-C++
-# compiled with ARC (objc_library `srcs` default). The MetalDevice header is
-# pure C++ behind a pimpl so C++ tests can include it; MetalSurface.h is
-# Objective-C++ and stays in `srcs` because only this target's implementation
-# files include it.
+# and presentation to a Core Animation Metal layer. macOS-only; C++ on Apple's
+# metal-cpp, which also links the system frameworks. The MetalDevice header
+# hides metal-cpp behind a pimpl; the other headers include it and stay in
+# `srcs` because only this target's implementation files include them.
 
-objc_library(
+donner_cc_library(
     name = "metal_device",
     srcs = [
-        "MetalDevice.mm",
+        "MetalCppImplementation.cc",
+        "MetalDevice.cc",
+        "MetalSurface.cc",
         "MetalSurface.h",
-        "MetalSurface.mm",
+        "ScopedAutoreleasePool.h",
     ],
     hdrs = ["MetalDevice.h"],
-    sdk_frameworks = [
-        "Foundation",
-        "Metal",
-        "QuartzCore",
-    ],
+    # metal-cpp calls C++ member functions on Objective-C pointers, which two UBSan checks report:
+    # an empty NS::SharedPtr releases null, and the system stores a short NS::String inside its
+    # pointer, which is then not aligned. The other checks stay on.
+    copts = ["-fno-sanitize=null,alignment"],
+    # An embedder's own copy of metal-cpp stays separate across a dynamic library boundary.
+    local_defines = ["METALCPP_SYMBOL_VISIBILITY_HIDDEN"],
     target_compatible_with = select({
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -35,6 +36,7 @@ objc_library(
         "//donner/gpu",
         "//donner/gpu:device_lost",
         "//donner/gpu/shader:msl_binding_map",
+        "//third_party/metal-cpp",
     ],
 )
 

@@ -1,0 +1,28 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+exports_files(["LICENSE.txt"])
+
+# Apple's C++ interface to Metal, unmodified. Headers only: exactly one file in a program defines
+# the *_PRIVATE_IMPLEMENTATION macros.
+cc_library(
+    name = "metal-cpp",
+    hdrs = glob([
+        "Foundation/*.hpp",
+        "Metal/*.hpp",
+        "QuartzCore/*.hpp",
+    ]),
+    includes = ["."],
+    linkopts = [
+        "-framework Foundation",
+        "-framework Metal",
+        "-framework QuartzCore",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = [
+        "//donner/gpu/metal:__pkg__",
+        "//donner/svg/renderer/geode/boundary_tests:__pkg__",
+    ],
+)

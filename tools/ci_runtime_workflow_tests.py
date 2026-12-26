@@ -1637,7 +1637,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         cases = (
             # (affected, changed path, suite tests, intersection, suite status, intersection
             #  status, expected)
-            (metal_test, "donner/gpu/metal/MetalDevice.mm", metal_test, metal_test, 0, 0, "true"),
+            (metal_test, "donner/gpu/metal/MetalDevice.cc", metal_test, metal_test, 0, 0, "true"),
             (unrelated, "donner/base/x.cc", metal_test, "", 0, 0, "false"),
             # bazel-diff may print a label in another canonical form; Bazel resolves both.
             ("@@//donner/gpu/metal/tests:metal_buffer_bounds_tests", "donner/base/x.cc",

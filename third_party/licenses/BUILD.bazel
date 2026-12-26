@@ -364,6 +364,15 @@ license(
     package_version = "1.4.349",
 )
 
+license(
+    name = "metal-cpp",
+    package_name = "metal-cpp",
+    license_kinds = ["@rules_license//licenses/spdx:Apache-2.0"],
+    license_text = "//third_party/metal-cpp:LICENSE.txt",
+    package_url = "https://developer.apple.com/metal/cpp/",
+    package_version = "26",
+)
+
 # The native editor reaches exactly the Noto Sans font files in this vendored component.
 # The release closure keys components by source location rather than the renderer's font wrapper.
 license(
@@ -421,6 +430,7 @@ ALL_KNOWN_LICENSES = [
     ":generic_sans_faces",
     ":glad",
     ":vulkan_headers",
+    ":metal-cpp",
     ":libpng",
     ":zlib",
     ":dav1d",

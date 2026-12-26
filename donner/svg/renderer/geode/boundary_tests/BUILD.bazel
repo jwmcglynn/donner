@@ -50,6 +50,7 @@ _GEODE_PRODUCTION_PACKAGE_ROOTS = [
     "//donner/gpu/vulkan:vulkan_device",
     "//donner/svg/renderer:renderer_geode",
     "//donner/svg/renderer/geode:enable_geode",
+    "//third_party/metal-cpp",
 ]
 
 genquery(

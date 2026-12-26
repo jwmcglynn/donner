@@ -25,6 +25,7 @@ REQUIRED_BUILD_FILES = {
     "//donner/gpu/vulkan:BUILD.bazel",
     "//donner/svg/renderer:BUILD.bazel",
     "//donner/svg/renderer/geode:BUILD.bazel",
+    "//third_party/metal-cpp:BUILD.bazel",
     "//build_defs:rules.bzl",
 }
 

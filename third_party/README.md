@@ -18,6 +18,14 @@ git subtree add https://github.com/nothings/stb --prefix third_party/stb master 
 git subtree add https://github.com/jwmcglynn/tiny-skia-cpp --prefix third_party/tiny-skia-cpp main --squash
 ```
 
+## Release archives
+
+`third_party/metal-cpp` holds the `Foundation`, `Metal` and `QuartzCore` headers, license and README
+of Apple's `metal-cpp_26.zip`, unmodified, from <https://developer.apple.com/metal/cpp/>. The
+archive's SHA-256 is `4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4`. To update it,
+replace those files from a newer archive and change the version here and in
+`third_party/licenses/BUILD.bazel`.
+
 ## Updating
 
 To update a subtree, run the `pull` command and pattern-match from an `add` command above:

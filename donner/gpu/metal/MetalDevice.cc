@@ -1,25 +1,26 @@
 /// @file
-/// Metal backend implementation for \c donner::gpu::metal::MetalDevice (Objective-C++).
+/// Metal backend implementation for \c donner::gpu::metal::MetalDevice, on Apple's metal-cpp.
 ///
-/// Compiled with ARC (Bazel `objc_library` compiles `srcs` with ARC), so Metal objects held in
-/// C++ containers and structs use implicit `__strong` semantics: storing one retains it, and
-/// clearing a slot to nil releases it.
+/// metal-cpp has no automatic reference counting. Objects that outlive a call are owned by
+/// `NS::SharedPtr`: `NS::TransferPtr` adopts the reference a `new` or `alloc` method returns, and
+/// `NS::RetainPtr` adds one to an object something else owns. Raw pointers are borrowed. Copying an
+/// empty `NS::SharedPtr` calls a member function on a null pointer, so slots are read as borrowed
+/// pointers and owners are moved.
 ///
-/// Every entry point that handles an Objective-C object runs inside its own autorelease pool, which
-/// drains before it returns. Metal hands out command buffers, encoders and pass descriptors
-/// autoreleased, and they reference every resource a submission uses; a thread that never drains a
-/// pool, such as a renderer's worker, would otherwise keep each frame's resources resident until
-/// the thread exits. Objects that outlive a call are held in strong storage, so a drain only drops
-/// the references autoreleasing added.
+/// Every entry point that handles a Metal object holds a \ref ScopedAutoreleasePool, which drains
+/// before it returns. Metal hands out command buffers, encoders and pass descriptors autoreleased,
+/// and they reference every resource a submission uses; a thread that never drains a pool, such as
+/// a renderer's worker, would otherwise keep each frame's resources resident until the thread
+/// exits. Objects that outlive a call are owned, so a drain only drops the references
+/// autoreleasing added.
 
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
+#include "donner/gpu/metal/MetalDevice.h"
+
 #include <TargetConditionals.h>
+#include <objc/runtime.h>
 
-#if !__has_feature(objc_arc)
-#error "MetalDevice.mm keeps Metal objects in strong C++ storage and must be compiled with ARC"
-#endif
-
+#include <Foundation/Foundation.hpp>
+#include <Metal/Metal.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -45,8 +46,8 @@
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/ExclusiveUseCheck.h"
 #include "donner/gpu/GpuLimits.h"
-#include "donner/gpu/metal/MetalDevice.h"
 #include "donner/gpu/metal/MetalSurface.h"
+#include "donner/gpu/metal/ScopedAutoreleasePool.h"
 #include "donner/gpu/shader/MslBindingMap.h"
 
 #if defined(__has_feature)
@@ -58,12 +59,15 @@
 #include <sanitizer/tsan_interface.h>
 #endif
 
+/// Error domain of a failed command buffer, which metal-cpp does not declare.
+extern "C" NS::String* const MTLCommandBufferErrorDomain;
+
 namespace donner::gpu::metal {
 
 namespace {
 
 /// Ensures \p table covers \p slotIndex and stores \p value there. Slots are value-initialized
-/// (nil for ObjC ids, empty for optionals) until written.
+/// (null for Metal objects, empty for optionals) until written.
 template <typename T>
 void SetSlot(std::vector<T>& table, uint32_t slotIndex, T value) {
   if (table.size() <= slotIndex) {
@@ -72,10 +76,17 @@ void SetSlot(std::vector<T>& table, uint32_t slotIndex, T value) {
   table[slotIndex] = std::move(value);
 }
 
-/// Returns the value at \p slotIndex, or a value-initialized T (nil / empty) if out of range.
+/// Returns the value at \p slotIndex, or a value-initialized T if out of range.
 template <typename T>
 T GetSlot(const std::vector<T>& table, uint32_t slotIndex) {
   return slotIndex < table.size() ? table[slotIndex] : T{};
+}
+
+/// Returns the Metal object at \p slotIndex, borrowed from the slot that owns it, or null if the
+/// slot is empty or out of range.
+template <typename T>
+T* GetSlot(const std::vector<NS::SharedPtr<T>>& table, uint32_t slotIndex) {
+  return slotIndex < table.size() ? table[slotIndex].get() : nullptr;
 }
 
 /// Returns a pointer to the record stored at \p slotIndex, or nullptr if the slot is empty.
@@ -87,132 +98,159 @@ const Record* FindRecord(const std::vector<std::optional<Record>>& table, uint32
   return &table[slotIndex].value();
 }
 
-/// Converts UTF-8 text to NSString; returns nil on invalid UTF-8.
-NSString* ToNSString(std::string_view text) {
-  return [[NSString alloc] initWithBytes:text.data()
-                                  length:text.size()
-                                encoding:NSUTF8StringEncoding];
+/// Sends the copying string initializer. metal-cpp wraps only the one that borrows its bytes, which
+/// would leave an error holding a message that has been freed. Derives from `NS::Object` only to
+/// reach its protected typed message send; it has no instances.
+class StringFromBytes : public NS::Object {
+public:
+  /// Creates an owned string holding a copy of \p text, or null on invalid UTF-8.
+  /// @param text UTF-8 text.
+  static NS::String* Create(std::string_view text) {
+    return sendMessage<NS::String*>(
+        NS::String::alloc(), sel_registerName("initWithBytes:length:encoding:"),
+        static_cast<const void*>(text.data()), static_cast<NS::UInteger>(text.size()),
+        NS::StringEncoding{NS::UTF8StringEncoding});
+  }
+};
+
+/// Converts UTF-8 text to an NS::String that owns its bytes; returns null on invalid UTF-8.
+NS::SharedPtr<NS::String> ToNSString(std::string_view text) {
+  return NS::TransferPtr(StringFromBytes::Create(text));
 }
 
-/// Extracts a readable message from an NSError, falling back to \p fallback when nil.
-std::string DescribeNSError(NSError* error, std::string_view fallback) {
-  if (error != nil && error.localizedDescription != nil) {
-    return std::string([error.localizedDescription UTF8String]);
+/// Extracts a readable message from an NS::Error, falling back to \p fallback when null.
+std::string DescribeNSError(const NS::Error* error, std::string_view fallback) {
+  if (error != nullptr) {
+    if (const NS::String* description = error->localizedDescription()) {
+      return std::string(description->utf8String());
+    }
   }
   return std::string(fallback);
 }
 
-MTLPixelFormat ToMtlPixelFormat(TextureFormat format) {
+/// Creates an autoreleased error whose description is \p description.
+/// @param domain Error domain. @param code Error code. @param description Readable message.
+/// @param underlying Error this one wraps, or null.
+NS::Error* MakeNSError(NS::String* domain, NS::Integer code, std::string_view description,
+                       const NS::Error* underlying) {
+  const NS::SharedPtr<NS::String> text = ToNSString(description);
+  const NS::Object* const objects[] = {text.get(), underlying};
+  const NS::Object* const keys[] = {NS::LocalizedDescriptionKey, NS::UnderlyingErrorKey};
+  return NS::Error::error(domain, code,
+                          NS::Dictionary::dictionary(objects, keys, underlying != nullptr ? 2 : 1));
+}
+
+MTL::PixelFormat ToMtlPixelFormat(TextureFormat format) {
   switch (format) {
-    case TextureFormat::RGBA8Unorm: return MTLPixelFormatRGBA8Unorm;
-    case TextureFormat::BGRA8Unorm: return MTLPixelFormatBGRA8Unorm;
-    case TextureFormat::R8Unorm: return MTLPixelFormatR8Unorm;
-    case TextureFormat::RGBA32Float: return MTLPixelFormatRGBA32Float;
+    case TextureFormat::RGBA8Unorm: return MTL::PixelFormatRGBA8Unorm;
+    case TextureFormat::BGRA8Unorm: return MTL::PixelFormatBGRA8Unorm;
+    case TextureFormat::R8Unorm: return MTL::PixelFormatR8Unorm;
+    case TextureFormat::RGBA32Float: return MTL::PixelFormatRGBA32Float;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated TextureFormat out of range");
-  return MTLPixelFormatRGBA8Unorm;
+  return MTL::PixelFormatRGBA8Unorm;
 }
 
-MTLSamplerMinMagFilter ToMtlFilter(FilterMode mode) {
+MTL::SamplerMinMagFilter ToMtlFilter(FilterMode mode) {
   switch (mode) {
-    case FilterMode::Nearest: return MTLSamplerMinMagFilterNearest;
-    case FilterMode::Linear: return MTLSamplerMinMagFilterLinear;
+    case FilterMode::Nearest: return MTL::SamplerMinMagFilterNearest;
+    case FilterMode::Linear: return MTL::SamplerMinMagFilterLinear;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated FilterMode out of range");
-  return MTLSamplerMinMagFilterNearest;
+  return MTL::SamplerMinMagFilterNearest;
 }
 
-MTLSamplerAddressMode ToMtlAddressMode(AddressMode mode) {
+MTL::SamplerAddressMode ToMtlAddressMode(AddressMode mode) {
   switch (mode) {
-    case AddressMode::ClampToEdge: return MTLSamplerAddressModeClampToEdge;
-    case AddressMode::Repeat: return MTLSamplerAddressModeRepeat;
+    case AddressMode::ClampToEdge: return MTL::SamplerAddressModeClampToEdge;
+    case AddressMode::Repeat: return MTL::SamplerAddressModeRepeat;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated AddressMode out of range");
-  return MTLSamplerAddressModeClampToEdge;
+  return MTL::SamplerAddressModeClampToEdge;
 }
 
-MTLVertexFormat ToMtlVertexFormat(VertexFormat format) {
+MTL::VertexFormat ToMtlVertexFormat(VertexFormat format) {
   switch (format) {
-    case VertexFormat::Float32x2: return MTLVertexFormatFloat2;
-    case VertexFormat::Float32x4: return MTLVertexFormatFloat4;
-    case VertexFormat::Uint32: return MTLVertexFormatUInt;
+    case VertexFormat::Float32x2: return MTL::VertexFormatFloat2;
+    case VertexFormat::Float32x4: return MTL::VertexFormatFloat4;
+    case VertexFormat::Uint32: return MTL::VertexFormatUInt;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated VertexFormat out of range");
-  return MTLVertexFormatFloat2;
+  return MTL::VertexFormatFloat2;
 }
 
-MTLVertexStepFunction ToMtlStepFunction(VertexStepMode mode) {
+MTL::VertexStepFunction ToMtlStepFunction(VertexStepMode mode) {
   switch (mode) {
-    case VertexStepMode::Vertex: return MTLVertexStepFunctionPerVertex;
-    case VertexStepMode::Instance: return MTLVertexStepFunctionPerInstance;
+    case VertexStepMode::Vertex: return MTL::VertexStepFunctionPerVertex;
+    case VertexStepMode::Instance: return MTL::VertexStepFunctionPerInstance;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated VertexStepMode out of range");
-  return MTLVertexStepFunctionPerVertex;
+  return MTL::VertexStepFunctionPerVertex;
 }
 
-MTLBlendFactor ToMtlBlendFactor(BlendFactor factor) {
+MTL::BlendFactor ToMtlBlendFactor(BlendFactor factor) {
   switch (factor) {
-    case BlendFactor::Zero: return MTLBlendFactorZero;
-    case BlendFactor::One: return MTLBlendFactorOne;
-    case BlendFactor::SrcAlpha: return MTLBlendFactorSourceAlpha;
-    case BlendFactor::OneMinusSrcAlpha: return MTLBlendFactorOneMinusSourceAlpha;
-    case BlendFactor::OneMinusDstAlpha: return MTLBlendFactorOneMinusDestinationAlpha;
+    case BlendFactor::Zero: return MTL::BlendFactorZero;
+    case BlendFactor::One: return MTL::BlendFactorOne;
+    case BlendFactor::SrcAlpha: return MTL::BlendFactorSourceAlpha;
+    case BlendFactor::OneMinusSrcAlpha: return MTL::BlendFactorOneMinusSourceAlpha;
+    case BlendFactor::OneMinusDstAlpha: return MTL::BlendFactorOneMinusDestinationAlpha;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated BlendFactor out of range");
-  return MTLBlendFactorZero;
+  return MTL::BlendFactorZero;
 }
 
-MTLBlendOperation ToMtlBlendOperation(BlendOperation operation) {
+MTL::BlendOperation ToMtlBlendOperation(BlendOperation operation) {
   switch (operation) {
-    case BlendOperation::Add: return MTLBlendOperationAdd;
-    case BlendOperation::Max: return MTLBlendOperationMax;
+    case BlendOperation::Add: return MTL::BlendOperationAdd;
+    case BlendOperation::Max: return MTL::BlendOperationMax;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated BlendOperation out of range");
-  return MTLBlendOperationAdd;
+  return MTL::BlendOperationAdd;
 }
 
-MTLColorWriteMask ToMtlColorWriteMask(ColorWriteMask mask) {
-  MTLColorWriteMask result = MTLColorWriteMaskNone;
+MTL::ColorWriteMask ToMtlColorWriteMask(ColorWriteMask mask) {
+  MTL::ColorWriteMask result = MTL::ColorWriteMaskNone;
   if (HasAllFlags(mask, ColorWriteMask::Red)) {
-    result |= MTLColorWriteMaskRed;
+    result |= MTL::ColorWriteMaskRed;
   }
   if (HasAllFlags(mask, ColorWriteMask::Green)) {
-    result |= MTLColorWriteMaskGreen;
+    result |= MTL::ColorWriteMaskGreen;
   }
   if (HasAllFlags(mask, ColorWriteMask::Blue)) {
-    result |= MTLColorWriteMaskBlue;
+    result |= MTL::ColorWriteMaskBlue;
   }
   if (HasAllFlags(mask, ColorWriteMask::Alpha)) {
-    result |= MTLColorWriteMaskAlpha;
+    result |= MTL::ColorWriteMaskAlpha;
   }
   return result;
 }
 
-MTLLoadAction ToMtlLoadAction(LoadOp op) {
+MTL::LoadAction ToMtlLoadAction(LoadOp op) {
   switch (op) {
-    case LoadOp::Clear: return MTLLoadActionClear;
-    case LoadOp::Load: return MTLLoadActionLoad;
+    case LoadOp::Clear: return MTL::LoadActionClear;
+    case LoadOp::Load: return MTL::LoadActionLoad;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated LoadOp out of range");
-  return MTLLoadActionClear;
+  return MTL::LoadActionClear;
 }
 
-MTLStoreAction ToMtlStoreAction(StoreOp op) {
+MTL::StoreAction ToMtlStoreAction(StoreOp op) {
   switch (op) {
-    case StoreOp::Store: return MTLStoreActionStore;
-    case StoreOp::Discard: return MTLStoreActionDontCare;
+    case StoreOp::Store: return MTL::StoreActionStore;
+    case StoreOp::Discard: return MTL::StoreActionDontCare;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated StoreOp out of range");
-  return MTLStoreActionStore;
+  return MTL::StoreActionStore;
 }
 
-MTLPrimitiveType ToMtlPrimitiveType(PrimitiveTopology topology) {
+MTL::PrimitiveType ToMtlPrimitiveType(PrimitiveTopology topology) {
   switch (topology) {
-    case PrimitiveTopology::TriangleList: return MTLPrimitiveTypeTriangle;
-    case PrimitiveTopology::TriangleStrip: return MTLPrimitiveTypeTriangleStrip;
+    case PrimitiveTopology::TriangleList: return MTL::PrimitiveTypeTriangle;
+    case PrimitiveTopology::TriangleStrip: return MTL::PrimitiveTypeTriangleStrip;
   }
   UTILS_RELEASE_ASSERT_MSG(false, "validated PrimitiveTopology out of range");
-  return MTLPrimitiveTypeTriangle;
+  return MTL::PrimitiveTypeTriangle;
 }
 
 /// How long presenting waits for the frame's own work while neither that work nor the work it
@@ -235,10 +273,10 @@ constexpr std::chrono::milliseconds kTeardownStallTimeout{5000};
 
 /// A completion whose publication \ref MetalDevice::holdNextCompletionForTest parked.
 struct ParkedCompletion {
-  uint64_t serial = 0;        //!< Serial of the parked submission.
-  NSError* error = nil;       //!< Execution error the handler observed, or nil.
-  uint64_t uploadBytes = 0;   //!< Staging bytes the submission reserved.
-  uint64_t payloadBytes = 0;  //!< Payload bytes the submission reserved.
+  uint64_t serial = 0;             //!< Serial of the parked submission.
+  NS::SharedPtr<NS::Error> error;  //!< Execution error the handler observed, or null.
+  uint64_t uploadBytes = 0;        //!< Staging bytes the submission reserved.
+  uint64_t payloadBytes = 0;       //!< Payload bytes the submission reserved.
 };
 
 /**
@@ -272,7 +310,7 @@ struct CompletionState final : DeviceLossRelease {
   /// the GPU for this device's work: a consumer's command buffer waits for the serial it reads
   /// after. Signalled from the completion path rather than encoded on the GPU, so work that failed
   /// still releases whatever waits for it.
-  id<MTLSharedEvent> completionEvent = nil;
+  NS::SharedPtr<MTL::SharedEvent> completionEvent;
   /// Value \ref completionEvent was last signalled with; guarded by \ref watermarkMutex, which
   /// is what keeps the event's value from ever going down.
   uint64_t signaledSerial = 0;
@@ -365,9 +403,9 @@ struct CompletionState final : DeviceLossRelease {
   /// Signals \ref completionEvent with \p serial if that raises it. Requires \ref watermarkMutex.
   /// @param serial Value to signal.
   void signalCompletionLocked(uint64_t serial) {
-    if (completionEvent != nil && serial > signaledSerial) {
+    if (completionEvent && serial > signaledSerial) {
       signaledSerial = serial;
-      completionEvent.signaledValue = serial;
+      completionEvent->setSignaledValue(serial);
     }
   }
 
@@ -379,11 +417,10 @@ struct CompletionState final : DeviceLossRelease {
   /// It also wakes a submission of this device waiting for room in flight, which then sees the
   /// loss. Runs on whichever thread declares the loss, so it drains its own autorelease pool.
   void releaseOnLoss() override {
-    @autoreleasepool {
-      std::lock_guard<std::mutex> lock(watermarkMutex);
-      signalCompletionLocked(std::numeric_limits<uint64_t>::max());
-      completionAdvanced.notify_all();
-    }
+    const ScopedAutoreleasePool autoreleasePool;
+    std::lock_guard<std::mutex> lock(watermarkMutex);
+    signalCompletionLocked(std::numeric_limits<uint64_t>::max());
+    completionAdvanced.notify_all();
   }
 };
 
@@ -393,14 +430,14 @@ struct SubmissionOutcome {
 
   std::atomic<size_t> buffersRemaining;  //!< Buffers whose handlers have not run yet.
   std::mutex mutex;                      //!< Guards firstError.
-  NSError* firstError = nil;             //!< First execution error any buffer reported.
+  NS::SharedPtr<NS::Error> firstError;   //!< First execution error any buffer reported.
 };
 
 /**
  * Tells ThreadSanitizer that attaching a submission's completion handlers happens before Metal runs
  * them.
  *
- * `addCompletedHandler:` copies the handler block, and the block's copy of the state it captured is
+ * `addCompletedHandler` copies the handler block, and the block's copy of the state it captured is
  * written on the submitting thread. Metal runs the handler on its own completion thread, once the
  * command buffer has completed. Metal orders the two: a handler has to be added before `commit`,
  * and the completion thread only runs the handlers a committed buffer was given. Metal is not
@@ -426,11 +463,9 @@ void ReceiveCompletionHandoff([[maybe_unused]] const void* token) {
 }
 
 /// The execution error an injected command-buffer failure reports.
-NSError* InjectedCommandBufferFailure() {
-  return
-      [NSError errorWithDomain:MTLCommandBufferErrorDomain
-                          code:MTLCommandBufferErrorInternal
-                      userInfo:@{NSLocalizedDescriptionKey : @"injected command buffer failure"}];
+NS::Error* InjectedCommandBufferFailure() {
+  return MakeNSError(MTLCommandBufferErrorDomain, MTL::CommandBufferErrorInternal,
+                     "injected command buffer failure", nullptr);
 }
 
 /// Publishes one submission's completion: its execution error, if any, then its returned upload
@@ -440,13 +475,13 @@ NSError* InjectedCommandBufferFailure() {
 /// outstanding waits in \ref CompletionState::finishedAhead until that one is published, so a
 /// serial a waiter sees complete always carries the outcome of every submission through it.
 /// @param state Completion state of the device. @param serial Serial of the submission.
-/// @param executionError Error the submission's work reported, or nil.
+/// @param executionError Error the submission's work reported, or null.
 /// @param uploadBytes Staging bytes to return. @param payloadBytes Payload bytes to return.
-void PublishCompletion(CompletionState& state, uint64_t serial, NSError* executionError,
+void PublishCompletion(CompletionState& state, uint64_t serial, const NS::Error* executionError,
                        uint64_t uploadBytes, uint64_t payloadBytes) {
   std::string message;
   bool declaredLoss = false;
-  if (executionError != nil) {
+  if (executionError != nullptr) {
     message = DescribeNSError(executionError, "Metal command buffer execution failed");
     {
       std::lock_guard<std::mutex> lock(state.mutex);
@@ -490,7 +525,7 @@ void PublishCompletion(CompletionState& state, uint64_t serial, NSError* executi
   // wait already declared the loss is still reported, as the actual cause behind it.
   if (declaredLoss) {
     LogDeclaredDeviceLoss(("a Metal command buffer failed: " + message).c_str());
-  } else if (executionError != nil) {
+  } else if (executionError != nullptr) {
     std::fprintf(stderr,
                  "[gpu] A Metal command buffer failed on a device already declared lost: %s\n",
                  message.c_str());
@@ -502,13 +537,13 @@ void PublishCompletion(CompletionState& state, uint64_t serial, NSError* executi
 /// submission to finish then publishes the submission's completion, failed when any buffer reported
 /// an error, or parks it when a test holds it.
 /// @param state Completion state of the device. @param outcome Outcome of the buffer's submission.
-/// @param bufferError Error this buffer reported, or nil. @param serial Serial of the submission.
+/// @param bufferError Error this buffer reported, or null. @param serial Serial of the submission.
 /// @param bufferIndex Zero-based position in the submission.
 /// @param held Whether a test holds this submission's completion.
 /// @param uploadBytes Staging bytes to return. @param payloadBytes Payload bytes to return.
-void FinishCommandBuffer(CompletionState& state, SubmissionOutcome& outcome, NSError* bufferError,
-                         uint64_t serial, size_t bufferIndex, bool held, uint64_t uploadBytes,
-                         uint64_t payloadBytes) {
+void FinishCommandBuffer(CompletionState& state, SubmissionOutcome& outcome,
+                         const NS::Error* bufferError, uint64_t serial, size_t bufferIndex,
+                         bool held, uint64_t uploadBytes, uint64_t payloadBytes) {
   {
     std::lock_guard<std::mutex> lock(state.watermarkMutex);
     // Every buffer is counted in before it is committed, so none can finish uncounted. A debug
@@ -522,38 +557,34 @@ void FinishCommandBuffer(CompletionState& state, SubmissionOutcome& outcome, NSE
     state.commandBuffersCompleted.fetch_add(1, std::memory_order_release);
     state.completionAdvanced.notify_all();
   }
-  if (bufferError != nil) {
+  if (bufferError != nullptr) {
     std::lock_guard<std::mutex> lock(outcome.mutex);
-    if (outcome.firstError == nil) {
-      NSString* detail =
-          [NSString stringWithFormat:@"submission %@, command buffer %zu: %@", @(serial),
-                                     bufferIndex, bufferError.localizedDescription];
-      outcome.firstError = [NSError errorWithDomain:bufferError.domain
-                                               code:bufferError.code
-                                           userInfo:@{
-                                             NSLocalizedDescriptionKey : detail,
-                                             NSUnderlyingErrorKey : bufferError
-                                           }];
+    if (!outcome.firstError) {
+      outcome.firstError = NS::RetainPtr(
+          MakeNSError(bufferError->domain(), bufferError->code(),
+                      std::format("submission {}, command buffer {}: {}", serial, bufferIndex,
+                                  DescribeNSError(bufferError, "no error description")),
+                      bufferError));
     }
   }
   if (outcome.buffersRemaining.fetch_sub(1, std::memory_order_acq_rel) != 1) {
     return;
   }
-  NSError* executionError = nil;
+  NS::SharedPtr<NS::Error> executionError;
   {
     std::lock_guard<std::mutex> lock(outcome.mutex);
-    executionError = outcome.firstError;
+    executionError = std::move(outcome.firstError);
   }
   bool parked = false;
   if (held) {
     std::lock_guard<std::mutex> lock(state.mutex);
     if (state.heldSerial == serial) {
-      state.parked = ParkedCompletion{serial, executionError, uploadBytes, payloadBytes};
+      state.parked = ParkedCompletion{serial, std::move(executionError), uploadBytes, payloadBytes};
       parked = true;
     }
   }
   if (!parked) {
-    PublishCompletion(state, serial, executionError, uploadBytes, payloadBytes);
+    PublishCompletion(state, serial, executionError.get(), uploadBytes, payloadBytes);
   }
   state.handlersRun.fetch_add(1, std::memory_order_release);
 }
@@ -564,20 +595,21 @@ constexpr char kMetalTextureShareFamily = 'M';
 
 /// A Metal texture exported to another runtime device over the same `MTLDevice`. Holding the
 /// texture strongly is what keeps the allocation alive for as long as any export token or
-/// registration names it; ARC releases it on whichever thread drops the last reference.
+/// registration names it; whichever thread drops the last reference releases it.
 class MetalExportedTexture final : public ExportedTextureBacking {
 public:
   /// @param texture The exported texture. @param producer Completion of the device exporting it.
-  MetalExportedTexture(id<MTLTexture> texture, std::shared_ptr<CompletionState> producer)
-      : texture_(texture), producer_(std::move(producer)) {}
+  MetalExportedTexture(NS::SharedPtr<MTL::Texture> texture,
+                       std::shared_ptr<CompletionState> producer)
+      : texture_(std::move(texture)), producer_(std::move(producer)) {}
 
   /// The exported texture.
-  id<MTLTexture> texture() const { return texture_; }
+  MTL::Texture* texture() const { return texture_.get(); }
   /// Completion of the device that exported the texture, whose event a consumer waits on.
   const std::shared_ptr<CompletionState>& producer() const { return producer_; }
 
 private:
-  id<MTLTexture> texture_;
+  NS::SharedPtr<MTL::Texture> texture_;
   std::shared_ptr<CompletionState> producer_;
 };
 
@@ -605,12 +637,12 @@ private:
 
 }  // namespace
 
-/// Objective-C++ state of a MetalDevice: the Metal device and queue plus per-resource slot
+/// Metal state of a MetalDevice: the Metal device and queue plus per-resource slot
 /// tables mirroring the validated slot indices handed to the `on*` hooks.
 struct MetalDevice::Impl {
-  id<MTLDevice> device = nil;               //!< The Metal device; set by Create.
-  id<MTLCommandQueue> commandQueue = nil;   //!< Lazily created on first submit.
-  id<MTLSharedEvent> submissionGate = nil;  //!< Optional test-controlled execution pause.
+  NS::SharedPtr<MTL::Device> device;               //!< The Metal device; set by Create.
+  NS::SharedPtr<MTL::CommandQueue> commandQueue;   //!< Lazily created on first submit.
+  NS::SharedPtr<MTL::SharedEvent> submissionGate;  //!< Optional test-controlled execution pause.
   /// Turns handed to command buffers encoded while \ref submissionGate is installed.
   uint64_t submissionGateTickets = 0;
 
@@ -627,7 +659,7 @@ struct MetalDevice::Impl {
   /// A compiled render pipeline plus the encoder state every draw through it uses (cull mode
   /// is encoder state in Metal, so it is applied when the pipeline binds).
   struct RenderPipelineRecord {
-    id<MTLRenderPipelineState> state = nil;                        //!< Compiled pipeline state.
+    NS::SharedPtr<MTL::RenderPipelineState> state;                 //!< Compiled pipeline state.
     PrimitiveTopology topology = PrimitiveTopology::TriangleList;  //!< Pipeline topology.
     CullMode cullMode = CullMode::None;                            //!< Pipeline cull mode.
     std::vector<uint32_t>
@@ -635,19 +667,19 @@ struct MetalDevice::Impl {
     bool usesBindGroup = false;  //!< The pipeline declares resource group zero.
   };
 
-  std::vector<id<MTLBuffer>> buffers;                         //!< Buffer slots.
-  std::vector<id<MTLTexture>> textures;                       //!< Texture slots.
+  std::vector<NS::SharedPtr<MTL::Buffer>> buffers;            //!< Buffer slots.
+  std::vector<NS::SharedPtr<MTL::Texture>> textures;          //!< Texture slots.
   std::vector<std::optional<uint32_t>> textureViewToTexture;  //!< View slot -> texture slot.
-  std::vector<id<MTLSamplerState>> samplers;                  //!< Sampler slots.
+  std::vector<NS::SharedPtr<MTL::SamplerState>> samplers;     //!< Sampler slots.
   std::vector<std::optional<BindGroupLayoutDescriptor>> bindGroupLayouts;  //!< Layout slots.
   std::vector<std::optional<BindGroupRecord>> bindGroups;                  //!< Bind group slots.
   std::vector<std::optional<PipelineLayoutDescriptor>> pipelineLayouts;    //!< Pipeline layouts.
-  std::vector<id<MTLLibrary>> shaderLibraries;                             //!< Shader module slots.
+  std::vector<NS::SharedPtr<MTL::Library>> shaderLibraries;                //!< Shader module slots.
   /// A compiled compute pipeline plus the threadgroup shape every dispatch through it uses;
   /// Metal takes that shape at dispatch time rather than from the pipeline state object.
   struct ComputePipelineRecord {
-    id<MTLComputePipelineState> state = nil;  //!< Compiled pipeline state.
-    WorkgroupSize workgroupSize;              //!< Declared threads per threadgroup.
+    NS::SharedPtr<MTL::ComputePipelineState> state;  //!< Compiled pipeline state.
+    WorkgroupSize workgroupSize;                     //!< Declared threads per threadgroup.
   };
 
   std::vector<std::optional<RenderPipelineRecord>> renderPipelines;    //!< Render pipeline slots.
@@ -698,8 +730,8 @@ struct MetalDevice::Impl {
   /// A host write waiting for the queue, retaining its exact native destination.
   struct PendingWrite {
     uint32_t slotIndex = 0;
-    id<MTLBuffer> buffer = nil;
-    id<MTLTexture> texture = nil;
+    NS::SharedPtr<MTL::Buffer> buffer;
+    NS::SharedPtr<MTL::Texture> texture;
     uint64_t offsetBytes = 0;
     Extent2d size;
     Origin2d origin;
@@ -723,9 +755,9 @@ struct MetalDevice::Impl {
     return (byteCount + 255u) & ~uint64_t{255};
   }
 
-  bool hasPendingWrite(id<MTLBuffer> buffer, id<MTLTexture> texture) const {
+  bool hasPendingWrite(const MTL::Buffer* buffer, const MTL::Texture* texture) const {
     return std::ranges::any_of(pendingWrites, [&](const PendingWrite& write) {
-      return write.buffer == buffer && write.texture == texture;
+      return write.buffer.get() == buffer && write.texture.get() == texture;
     });
   }
 
@@ -772,9 +804,9 @@ struct MetalDevice::Impl {
     return &pendingWrites.back();
   }
 
-  void discardPendingWrites(id<MTLBuffer> buffer, id<MTLTexture> texture) {
+  void discardPendingWrites(const MTL::Buffer* buffer, const MTL::Texture* texture) {
     std::erase_if(pendingWrites, [&](const PendingWrite& write) {
-      if (write.buffer != buffer || write.texture != texture) {
+      if (write.buffer.get() != buffer || write.texture.get() != texture) {
         return false;
       }
       pendingStagingBytes -= StagingSize(write.bytes.size());
@@ -783,11 +815,13 @@ struct MetalDevice::Impl {
     });
   }
 
-  /// Mutable state threaded through the encoding of one command stream.
+  /// Mutable state threaded through the encoding of one command stream. Its Metal objects are
+  /// borrowed: the submission's autorelease pool owns the command buffer and encoders, and the
+  /// slots and pending writes own the buffers.
   struct EncodingState {
-    id<MTLCommandBuffer> commandBuffer = nil;           //!< Command buffer being encoded.
-    id<MTLRenderCommandEncoder> renderEncoder = nil;    //!< Active render encoder, or nil.
-    id<MTLComputeCommandEncoder> computeEncoder = nil;  //!< Active compute encoder, or nil.
+    MTL::CommandBuffer* commandBuffer = nullptr;           //!< Command buffer being encoded.
+    MTL::RenderCommandEncoder* renderEncoder = nullptr;    //!< Active render encoder, or null.
+    MTL::ComputeCommandEncoder* computeEncoder = nullptr;  //!< Active compute encoder, or null.
     /// Topology of the bound pipeline; Metal takes it per draw call rather than from the
     /// pipeline state object.
     PrimitiveTopology currentTopology = PrimitiveTopology::TriangleList;
@@ -806,7 +840,7 @@ struct MetalDevice::Impl {
     /// by (slot, generation) rather than by record address so a recycled slot cannot read as a
     /// hit. Reset whenever an encoder begins.
     std::optional<ResourceIdentity> lengthTableGroup;
-    std::vector<id<MTLBuffer>> hostReadBuffers;  //!< GPU-written buffers needing CPU visibility.
+    std::vector<MTL::Buffer*> hostReadBuffers;  //!< GPU-written buffers needing CPU visibility.
   };
 
   /// Marks the fixed length table and vertex-visible resource arguments occupied by the layout.
@@ -986,15 +1020,15 @@ struct MetalDevice::Impl {
   /// Shared is right only where the two processors address one copy. Where they do not, Managed
   /// keeps a copy on each side, and each side's changes have to be published to the other
   /// explicitly - which is what the didModifyRange and synchronizeResource steps below do.
-  MTLStorageMode hostVisibleStorageMode() const {
-    return unifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+  MTL::StorageMode hostVisibleStorageMode() const {
+    return unifiedMemory ? MTL::StorageModeShared : MTL::StorageModeManaged;
   }
 
   /// Whether host-visible resources need explicit publication in both directions.
   bool needsExplicitHostCoherency() const { return !unifiedMemory; }
 
   /// Records a GPU-written buffer whose host copy must be current after completion.
-  void requireHostSync(EncodingState& state, id<MTLBuffer> buffer);
+  void requireHostSync(EncodingState& state, MTL::Buffer* buffer);
 
   /// Publishes the GPU-written buffers needed by the host, once per distinct buffer.
   /// @param state Encoding state.
@@ -1094,10 +1128,10 @@ struct MetalDevice::Impl {
                                       bool encodeQueuedWrites);
 
   /// Copies host bytes into an idle buffer and publishes managed-memory changes.
-  void writeIdleBuffer(id<MTLBuffer> buffer, uint64_t offsetBytes, std::span<const uint8_t> bytes);
+  void writeIdleBuffer(MTL::Buffer* buffer, uint64_t offsetBytes, std::span<const uint8_t> bytes);
 
   /// Applies queued writes after this buffer's GPU uses have completed.
-  void flushIdleBufferWrites(id<MTLBuffer> buffer);
+  void flushIdleBufferWrites(MTL::Buffer* buffer);
 
   /// Records upload-only resource uses and consumes a successfully submitted upload batch.
   void didSubmitWrites(uint64_t submissionSerial);
@@ -1115,8 +1149,8 @@ struct MetalDevice::Impl {
   /// Forgets the texture slot a surface's frame occupied, clearing the slot itself only while it
   /// still names \p frameTexture - the caller may have destroyed the frame's handle already, and
   /// the runtime hands a released slot to the next texture.
-  /// @param slotIndex Surface slot. @param frameTexture Texture the frame handed out, or nil.
-  void releaseFrameTextureSlot(uint32_t slotIndex, id<MTLTexture> frameTexture);
+  /// @param slotIndex Surface slot. @param frameTexture Texture the frame handed out, or null.
+  void releaseFrameTextureSlot(uint32_t slotIndex, const MTL::Texture* frameTexture);
 };
 
 uint32_t MetalDevice::MaxTextureDimension2DFor(GpuFamilies families) {
@@ -1125,60 +1159,57 @@ uint32_t MetalDevice::MaxTextureDimension2DFor(GpuFamilies families) {
 }
 
 std::optional<MetalDevice::SystemCapabilities> MetalDevice::QuerySystemCapabilities() {
-  @autoreleasepool {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (device == nil) {
-      return std::nullopt;
-    }
-    // Metal reports no texture limit directly; its feature set tables give it per GPU family.
-    GpuFamilies families;
-#if TARGET_OS_OSX
-    // Every Metal device on macOS is in a Mac family. That is a fact of the platform, so it is not
-    // asked of the device, whose first Mac family symbol is deprecated.
-    families.mac = true;
-#endif
-    families.apple3OrLater = [device supportsFamily:MTLGPUFamilyApple3];
-    return SystemCapabilities{.maxTextureDimension2D = MaxTextureDimension2DFor(families)};
+  const ScopedAutoreleasePool autoreleasePool;
+  NS::SharedPtr<MTL::Device> device = NS::TransferPtr(MTL::CreateSystemDefaultDevice());
+  if (!device) {
+    return std::nullopt;
   }
+  // Metal reports no texture limit directly; its feature set tables give it per GPU family.
+  GpuFamilies families;
+#if TARGET_OS_OSX
+  // Every Metal device on macOS is in a Mac family. That is a fact of the platform, so it is not
+  // asked of the device, whose first Mac family symbol is deprecated.
+  families.mac = true;
+#endif
+  families.apple3OrLater = device->supportsFamily(MTL::GPUFamilyApple3);
+  return SystemCapabilities{.maxTextureDimension2D = MaxTextureDimension2DFor(families)};
 }
 
 std::unique_ptr<MetalDevice> MetalDevice::Create(MemoryModel memoryModel,
                                                  uint64_t uploadStagingByteBudget,
                                                  std::chrono::milliseconds unalignedWriteTimeout,
                                                  std::shared_ptr<DeviceLostState> lostState) {
-  @autoreleasepool {
-    if (uploadStagingByteBudget == 0 || unalignedWriteTimeout < std::chrono::milliseconds::zero() ||
-        unalignedWriteTimeout > std::chrono::seconds(5)) {
-      return nullptr;
-    }
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (device == nil) {
-      return nullptr;
-    }
-
-    std::unique_ptr<MetalDevice> result(new MetalDevice());
-    result->impl_->device = device;
-    result->impl_->uploadStagingByteBudget = uploadStagingByteBudget;
-    result->impl_->unalignedWriteTimeout = unalignedWriteTimeout;
-    // Ask the device rather than assuming. On a unified-memory device the CPU and GPU address one
-    // copy of a shared resource and nothing has to be moved between them; on a device without it,
-    // a shared resource is not the same bytes on both sides, and reading GPU output through the
-    // CPU pointer without synchronizing returns whatever the host copy last held - which is zeros
-    // for a buffer nothing ever wrote from the host.
-    result->impl_->unifiedMemory =
-        memoryModel == MemoryModel::Detected ? (device.hasUnifiedMemory != NO) : false;
-    if (!lostState) {
-      lostState = std::make_shared<DeviceLostState>();
-    }
-    result->impl_->completionState->completionEvent = [device newSharedEvent];
-    if (result->impl_->completionState->completionEvent == nil) {
-      return nullptr;
-    }
-    result->impl_->completionState->rootLoss = lostState;
-    lostState->addLossRelease(result->impl_->completionState);
-    result->adoptLostState(std::move(lostState));
-    return result;
+  const ScopedAutoreleasePool autoreleasePool;
+  if (uploadStagingByteBudget == 0 || unalignedWriteTimeout < std::chrono::milliseconds::zero() ||
+      unalignedWriteTimeout > std::chrono::seconds(5)) {
+    return nullptr;
   }
+  NS::SharedPtr<MTL::Device> device = NS::TransferPtr(MTL::CreateSystemDefaultDevice());
+  if (!device) {
+    return nullptr;
+  }
+
+  std::unique_ptr<MetalDevice> result(new MetalDevice());
+  result->impl_->uploadStagingByteBudget = uploadStagingByteBudget;
+  result->impl_->unalignedWriteTimeout = unalignedWriteTimeout;
+  // Ask the device rather than assuming. On a unified-memory device the CPU and GPU address one
+  // copy of a shared resource and nothing has to be moved between them; on a device without it,
+  // a shared resource is not the same bytes on both sides, and reading GPU output through the
+  // CPU pointer without synchronizing returns whatever the host copy last held - which is zeros
+  // for a buffer nothing ever wrote from the host.
+  result->impl_->unifiedMemory = memoryModel == MemoryModel::Detected && device->hasUnifiedMemory();
+  if (!lostState) {
+    lostState = std::make_shared<DeviceLostState>();
+  }
+  result->impl_->completionState->completionEvent = NS::TransferPtr(device->newSharedEvent());
+  if (!result->impl_->completionState->completionEvent) {
+    return nullptr;
+  }
+  result->impl_->device = std::move(device);
+  result->impl_->completionState->rootLoss = lostState;
+  lostState->addLossRelease(result->impl_->completionState);
+  result->adoptLostState(std::move(lostState));
+  return result;
 }
 
 /// Holds the device's \ref details::ExclusiveUseCheck for the rest of the enclosing entry point.
@@ -1214,26 +1245,24 @@ MetalDevice::WriteStats MetalDevice::writeStatsForTest() const {
 
 Status MetalDevice::pauseSubmissionsForTest() {
   DONNER_METAL_DEVICE_ENTRY();
-  @autoreleasepool {
-    if (impl_->submissionGate != nil) {
-      return GpuError{GpuErrorType::InvalidState, "a Metal submission pause is already active"};
-    }
-    impl_->submissionGate = [impl_->device newSharedEvent];
-    if (impl_->submissionGate == nil) {
-      return GpuError{GpuErrorType::Unsupported, "Metal shared events are unavailable"};
-    }
-    impl_->submissionGateTickets = 0;
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  if (impl_->submissionGate) {
+    return GpuError{GpuErrorType::InvalidState, "a Metal submission pause is already active"};
   }
+  impl_->submissionGate = NS::TransferPtr(impl_->device->newSharedEvent());
+  if (!impl_->submissionGate) {
+    return GpuError{GpuErrorType::Unsupported, "Metal shared events are unavailable"};
+  }
+  impl_->submissionGateTickets = 0;
+  return OkStatus();
 }
 
 void MetalDevice::resumeSubmissionsForTest() {
   // Callable from a helper thread while the owner thread waits on paused work.
-  @autoreleasepool {
-    if (impl_->submissionGate != nil) {
-      impl_->submissionGate.signaledValue = std::numeric_limits<uint64_t>::max();
-      impl_->submissionGate = nil;
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  if (impl_->submissionGate) {
+    impl_->submissionGate->setSignaledValue(std::numeric_limits<uint64_t>::max());
+    impl_->submissionGate.reset();
   }
 }
 
@@ -1265,11 +1294,10 @@ void MetalDevice::setPresentCompletionTimeoutForTest(std::chrono::milliseconds t
 }
 
 void MetalDevice::releasePausedCommandBuffersForTest(uint64_t count) {
-  @autoreleasepool {
-    id<MTLSharedEvent> gate = impl_->submissionGate;
-    if (gate != nil && count > gate.signaledValue) {
-      gate.signaledValue = count;
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::SharedEvent* gate = impl_->submissionGate.get();
+  if (gate != nullptr && count > gate->signaledValue()) {
+    gate->setSignaledValue(count);
   }
 }
 
@@ -1370,18 +1398,17 @@ uint64_t MetalDevice::commandBuffersInFlightForTest() const {
 }
 
 void MetalDevice::releaseHeldCompletionForTest() {
-  @autoreleasepool {
-    CompletionState& state = *impl_->completionState;
-    std::optional<ParkedCompletion> parked;
-    {
-      std::lock_guard<std::mutex> lock(state.mutex);
-      state.heldSerial.reset();
-      parked = std::exchange(state.parked, std::nullopt);
-    }
-    if (parked.has_value()) {
-      PublishCompletion(state, parked->serial, parked->error, parked->uploadBytes,
-                        parked->payloadBytes);
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  CompletionState& state = *impl_->completionState;
+  std::optional<ParkedCompletion> parked;
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.heldSerial.reset();
+    parked = std::exchange(state.parked, std::nullopt);
+  }
+  if (parked.has_value()) {
+    PublishCompletion(state, parked->serial, parked->error.get(), parked->uploadBytes,
+                      parked->payloadBytes);
   }
 }
 
@@ -1399,32 +1426,31 @@ bool MetalDevice::waitForCompletionHandlersForTest(uint64_t count, double timeou
 }
 
 MetalDevice::~MetalDevice() {
-  @autoreleasepool {
-    resumeSubmissionsForTest();
-    // Wait for in-flight submissions so deferred destructions drain before Impl teardown releases
-    // the remaining Metal objects. The wait lasts as long as the work keeps progressing, however
-    // long its backlog. On a stall (a hung submission), or at once when the root is already lost,
-    // teardown proceeds anyway: Metal itself retains every resource referenced by a committed
-    // command buffer until it completes, so releasing our references cannot free memory the GPU
-    // is still using.
-    if (lastSubmittedSerial() > completedSerial()) {
-      (void)waitForSerialUnlessStalled(lastSubmittedSerial(), kTeardownStallTimeout);
-    }
-#ifndef NDEBUG
-    // Once every submission is published complete on a root that is not lost, every command buffer
-    // has been counted back out of the backstop.
-    if (!isLost() && completedSerial() >= lastSubmittedSerial()) {
-      CompletionState& state = *impl_->completionState;
-      std::lock_guard<std::mutex> lock(state.watermarkMutex);
-      assert(state.buffersOutstanding == 0 &&
-             "a Metal command buffer completed without being counted back out");
-    }
-#endif
-    poll();
-    // Inside the pool, so whatever releasing the backend state's Metal objects autoreleases drains
-    // here rather than in the calling thread's pool.
-    impl_.reset();
+  const ScopedAutoreleasePool autoreleasePool;
+  resumeSubmissionsForTest();
+  // Wait for in-flight submissions so deferred destructions drain before Impl teardown releases
+  // the remaining Metal objects. The wait lasts as long as the work keeps progressing, however
+  // long its backlog. On a stall (a hung submission), or at once when the root is already lost,
+  // teardown proceeds anyway: Metal itself retains every resource referenced by a committed
+  // command buffer until it completes, so releasing our references cannot free memory the GPU
+  // is still using.
+  if (lastSubmittedSerial() > completedSerial()) {
+    (void)waitForSerialUnlessStalled(lastSubmittedSerial(), kTeardownStallTimeout);
   }
+#ifndef NDEBUG
+  // Once every submission is published complete on a root that is not lost, every command buffer
+  // has been counted back out of the backstop.
+  if (!isLost() && completedSerial() >= lastSubmittedSerial()) {
+    CompletionState& state = *impl_->completionState;
+    std::lock_guard<std::mutex> lock(state.watermarkMutex);
+    assert(state.buffersOutstanding == 0 &&
+           "a Metal command buffer completed without being counted back out");
+  }
+#endif
+  poll();
+  // Inside the pool, so whatever releasing the backend state's Metal objects autoreleases drains
+  // here rather than in the calling thread's pool.
+  impl_.reset();
 }
 
 uint64_t MetalDevice::completedSerial() const {
@@ -1511,40 +1537,38 @@ std::optional<std::chrono::steady_clock::time_point> MetalDevice::onLastProgress
 
 Result<std::vector<uint8_t>> MetalDevice::readBackBuffer(const Buffer& buffer) {
   DONNER_METAL_DEVICE_ENTRY();
-  @autoreleasepool {
-    // Full handle validation (null, device identity, AND generation) through the base class, so a
-    // stale handle whose slot was reused cannot read the replacement buffer.
-    if (Status status = validateBufferHandleForBackend(buffer); status.hasError()) {
-      return std::move(status).error();
-    }
-    id<MTLBuffer> metalBuffer = GetSlot(impl_->buffers, buffer.slotIndex());
-    if (metalBuffer == nil) {
-      return GpuError{GpuErrorType::InvalidHandle,
-                      std::format("buffer handle (slot {}) does not name a live Metal buffer",
-                                  buffer.slotIndex())};
-    }
-
-    const uint8_t* contents = static_cast<const uint8_t*>(metalBuffer.contents);
-    return std::vector<uint8_t>(contents, contents + metalBuffer.length);
+  const ScopedAutoreleasePool autoreleasePool;
+  // Full handle validation (null, device identity, AND generation) through the base class, so a
+  // stale handle whose slot was reused cannot read the replacement buffer.
+  if (Status status = validateBufferHandleForBackend(buffer); status.hasError()) {
+    return std::move(status).error();
   }
+  MTL::Buffer* metalBuffer = GetSlot(impl_->buffers, buffer.slotIndex());
+  if (metalBuffer == nullptr) {
+    return GpuError{GpuErrorType::InvalidHandle,
+                    std::format("buffer handle (slot {}) does not name a live Metal buffer",
+                                buffer.slotIndex())};
+  }
+
+  const uint8_t* contents = static_cast<const uint8_t*>(metalBuffer->contents());
+  return std::vector<uint8_t>(contents, contents + metalBuffer->length());
 }
 
 Result<MetalDevice::NativeTextureUsage> MetalDevice::textureUsageForTest(
     const Texture& texture) const {
   DONNER_METAL_DEVICE_ENTRY();
-  @autoreleasepool {
-    if (Status status = validateTextureHandleForBackend(texture); status.hasError()) {
-      return std::move(status).error();
-    }
-    id<MTLTexture> nativeTexture = GetSlot(impl_->textures, texture.slotIndex());
-    if (nativeTexture == nil) {
-      return GpuError{GpuErrorType::InvalidHandle, "texture does not name a live Metal allocation"};
-    }
-    const MTLTextureUsage usage = nativeTexture.usage;
-    return NativeTextureUsage{(usage & MTLTextureUsageShaderRead) != 0,
-                              (usage & MTLTextureUsageShaderWrite) != 0,
-                              (usage & MTLTextureUsageRenderTarget) != 0};
+  const ScopedAutoreleasePool autoreleasePool;
+  if (Status status = validateTextureHandleForBackend(texture); status.hasError()) {
+    return std::move(status).error();
   }
+  MTL::Texture* nativeTexture = GetSlot(impl_->textures, texture.slotIndex());
+  if (nativeTexture == nullptr) {
+    return GpuError{GpuErrorType::InvalidHandle, "texture does not name a live Metal allocation"};
+  }
+  const MTL::TextureUsage usage = nativeTexture->usage();
+  return NativeTextureUsage{(usage & MTL::TextureUsageShaderRead) != 0,
+                            (usage & MTL::TextureUsageShaderWrite) != 0,
+                            (usage & MTL::TextureUsageRenderTarget) != 0};
 }
 
 std::string MetalDevice::lastErrorForTest() const {
@@ -1554,110 +1578,104 @@ std::string MetalDevice::lastErrorForTest() const {
 }
 
 Status MetalDevice::onCreateBuffer(uint32_t slotIndex, const BufferDescriptor& descriptor) {
-  @autoreleasepool {
-    const MTLResourceOptions bufferOptions =
-        impl_->unifiedMemory ? MTLResourceStorageModeShared : MTLResourceStorageModeManaged;
-    id<MTLBuffer> buffer = [impl_->device newBufferWithLength:descriptor.byteSize
-                                                      options:bufferOptions];
-    if (buffer == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      std::format("Metal buffer allocation of {} bytes failed for '{}'",
-                                  descriptor.byteSize, std::string_view(descriptor.label))};
-    }
-
-    SetSlot(impl_->buffers, slotIndex, buffer);
-    SetSlot(impl_->bufferUploadSerials, slotIndex, uint64_t{0});
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  const MTL::ResourceOptions bufferOptions =
+      impl_->unifiedMemory ? MTL::ResourceStorageModeShared : MTL::ResourceStorageModeManaged;
+  NS::SharedPtr<MTL::Buffer> buffer =
+      NS::TransferPtr(impl_->device->newBuffer(descriptor.byteSize, bufferOptions));
+  if (!buffer) {
+    return GpuError{GpuErrorType::InvalidState,
+                    std::format("Metal buffer allocation of {} bytes failed for '{}'",
+                                descriptor.byteSize, std::string_view(descriptor.label))};
   }
+
+  SetSlot(impl_->buffers, slotIndex, std::move(buffer));
+  SetSlot(impl_->bufferUploadSerials, slotIndex, uint64_t{0});
+  return OkStatus();
 }
 
 Status MetalDevice::onCreateTexture(uint32_t slotIndex, const TextureDescriptor& descriptor) {
-  @autoreleasepool {
-    MTLTextureDescriptor* textureDescriptor =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:ToMtlPixelFormat(descriptor.format)
-                                                           width:descriptor.size.width
-                                                          height:descriptor.size.height
-                                                       mipmapped:NO];
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::TextureDescriptor* textureDescriptor = MTL::TextureDescriptor::texture2DDescriptor(
+      ToMtlPixelFormat(descriptor.format), descriptor.size.width, descriptor.size.height,
+      /*mipmapped=*/false);
 
-    MTLTextureUsage usage = 0;
-    if (HasAllFlags(descriptor.usage, TextureUsage::RenderAttachment)) {
-      usage |= MTLTextureUsageRenderTarget;
-    }
-    if (HasAllFlags(descriptor.usage, TextureUsage::Sampled)) {
-      usage |= MTLTextureUsageShaderRead;
-    }
-    if (HasAllFlags(descriptor.usage, TextureUsage::StorageBinding)) {
-      usage |= MTLTextureUsageShaderWrite;
-    }
-    textureDescriptor.usage = usage;
-    // Host-visible either way: render targets and storage textures are read back through blits
-    // into host-visible buffers, and on a device without unified memory that means a managed
-    // texture whose GPU-side changes are published before the host reads them.
-    textureDescriptor.storageMode = impl_->hostVisibleStorageMode();
-
-    id<MTLTexture> texture = [impl_->device newTextureWithDescriptor:textureDescriptor];
-    if (texture == nil) {
-      return GpuError{
-          GpuErrorType::InvalidState,
-          std::format("Metal texture allocation ({}x{}) failed for '{}'", descriptor.size.width,
-                      descriptor.size.height, std::string_view(descriptor.label))};
-    }
-
-    SetSlot(impl_->textures, slotIndex, texture);
-    SetSlot(impl_->textureUploadSerials, slotIndex, uint64_t{0});
-    return OkStatus();
+  MTL::TextureUsage usage = 0;
+  if (HasAllFlags(descriptor.usage, TextureUsage::RenderAttachment)) {
+    usage |= MTL::TextureUsageRenderTarget;
   }
+  if (HasAllFlags(descriptor.usage, TextureUsage::Sampled)) {
+    usage |= MTL::TextureUsageShaderRead;
+  }
+  if (HasAllFlags(descriptor.usage, TextureUsage::StorageBinding)) {
+    usage |= MTL::TextureUsageShaderWrite;
+  }
+  textureDescriptor->setUsage(usage);
+  // Host-visible either way: render targets and storage textures are read back through blits
+  // into host-visible buffers, and on a device without unified memory that means a managed
+  // texture whose GPU-side changes are published before the host reads them.
+  textureDescriptor->setStorageMode(impl_->hostVisibleStorageMode());
+
+  NS::SharedPtr<MTL::Texture> texture =
+      NS::TransferPtr(impl_->device->newTexture(textureDescriptor));
+  if (!texture) {
+    return GpuError{
+        GpuErrorType::InvalidState,
+        std::format("Metal texture allocation ({}x{}) failed for '{}'", descriptor.size.width,
+                    descriptor.size.height, std::string_view(descriptor.label))};
+  }
+
+  SetSlot(impl_->textures, slotIndex, std::move(texture));
+  SetSlot(impl_->textureUploadSerials, slotIndex, uint64_t{0});
+  return OkStatus();
 }
 
 BackendDeviceIdentity MetalDevice::backendDeviceIdentity() const {
-  return {&kMetalTextureShareFamily, (__bridge const void*)impl_->device};
+  return {&kMetalTextureShareFamily, impl_->device.get()};
 }
 
 Result<BackendTextureExport> MetalDevice::onExportTexture(uint32_t slotIndex) {
-  @autoreleasepool {
-    id<MTLTexture> texture = GetSlot(impl_->textures, slotIndex);
-    if (texture == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      std::format("texture slot {} has no Metal texture to export", slotIndex)};
-    }
-    if (impl_->exportCompletion == nullptr) {
-      impl_->exportCompletion = std::make_shared<MetalSubmissionCompletion>(impl_->completionState);
-    }
-    BackendTextureExport exported;
-    exported.backing =
-        std::make_shared<const MetalExportedTexture>(texture, impl_->completionState);
-    // Each runtime device submits to its own command queue, and nothing orders one queue's work
-    // after another's, so a consumer's command buffer waits on the GPU for this device's
-    // completion event to reach the serial it reads after. The event is signalled for failed work
-    // and on a loss of this device's root as well, so the runtime orders on the device only a
-    // consumer that shares that root's loss condition; any other consumer waits on the host.
-    exported.ordering = SourceOrdering::WaitOnDevice;
-    exported.completion = impl_->exportCompletion;
-    // An upload carried by a submission that never named the texture is recorded only here.
-    exported.contentSerial = GetSlot(impl_->textureUploadSerials, slotIndex);
-    exported.writePending = impl_->hasPendingWrite(nil, texture);
-    return exported;
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::Texture* texture = GetSlot(impl_->textures, slotIndex);
+  if (texture == nullptr) {
+    return GpuError{GpuErrorType::InvalidState,
+                    std::format("texture slot {} has no Metal texture to export", slotIndex)};
   }
+  if (impl_->exportCompletion == nullptr) {
+    impl_->exportCompletion = std::make_shared<MetalSubmissionCompletion>(impl_->completionState);
+  }
+  BackendTextureExport exported;
+  exported.backing =
+      std::make_shared<const MetalExportedTexture>(NS::RetainPtr(texture), impl_->completionState);
+  // Each runtime device submits to its own command queue, and nothing orders one queue's work
+  // after another's, so a consumer's command buffer waits on the GPU for this device's
+  // completion event to reach the serial it reads after. The event is signalled for failed work
+  // and on a loss of this device's root as well, so the runtime orders on the device only a
+  // consumer that shares that root's loss condition; any other consumer waits on the host.
+  exported.ordering = SourceOrdering::WaitOnDevice;
+  exported.completion = impl_->exportCompletion;
+  // An upload carried by a submission that never named the texture is recorded only here.
+  exported.contentSerial = GetSlot(impl_->textureUploadSerials, slotIndex);
+  exported.writePending = impl_->hasPendingWrite(nullptr, texture);
+  return exported;
 }
 
 Status MetalDevice::onRegisterTexture(uint32_t slotIndex, const ExportedTextureBacking& backing) {
-  @autoreleasepool {
-    id<MTLTexture> texture = static_cast<const MetalExportedTexture&>(backing).texture();
-    // Metal accepts a texture only in command buffers of the device object that created it.
-    if (texture == nil || texture.device != impl_->device) {
-      return GpuError{GpuErrorType::DeviceMismatch,
-                      "registerTexture: the Metal texture belongs to a different MTLDevice"};
-    }
-    SetSlot(impl_->textures, slotIndex, texture);
-    SetSlot(impl_->textureUploadSerials, slotIndex, uint64_t{0});
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::Texture* texture = static_cast<const MetalExportedTexture&>(backing).texture();
+  // Metal accepts a texture only in command buffers of the device object that created it.
+  if (texture == nullptr || texture->device() != impl_->device.get()) {
+    return GpuError{GpuErrorType::DeviceMismatch,
+                    "registerTexture: the Metal texture belongs to a different MTLDevice"};
   }
+  SetSlot(impl_->textures, slotIndex, NS::RetainPtr(texture));
+  SetSlot(impl_->textureUploadSerials, slotIndex, uint64_t{0});
+  return OkStatus();
 }
 
 bool MetalDevice::onTextureWritePending(uint32_t slotIndex) const {
-  @autoreleasepool {
-    return impl_->hasPendingWrite(nil, GetSlot(impl_->textures, slotIndex));
-  }
+  const ScopedAutoreleasePool autoreleasePool;
+  return impl_->hasPendingWrite(nullptr, GetSlot(impl_->textures, slotIndex));
 }
 
 Status MetalDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlotIndex,
@@ -1670,23 +1688,24 @@ Status MetalDevice::onCreateTextureView(uint32_t slotIndex, uint32_t textureSlot
 }
 
 Status MetalDevice::onCreateSampler(uint32_t slotIndex, const SamplerDescriptor& descriptor) {
-  @autoreleasepool {
-    MTLSamplerDescriptor* samplerDescriptor = [[MTLSamplerDescriptor alloc] init];
-    samplerDescriptor.minFilter = ToMtlFilter(descriptor.minFilter);
-    samplerDescriptor.magFilter = ToMtlFilter(descriptor.magFilter);
-    samplerDescriptor.sAddressMode = ToMtlAddressMode(descriptor.addressModeU);
-    samplerDescriptor.tAddressMode = ToMtlAddressMode(descriptor.addressModeV);
+  const ScopedAutoreleasePool autoreleasePool;
+  const NS::SharedPtr<MTL::SamplerDescriptor> samplerDescriptor =
+      NS::TransferPtr(MTL::SamplerDescriptor::alloc()->init());
+  samplerDescriptor->setMinFilter(ToMtlFilter(descriptor.minFilter));
+  samplerDescriptor->setMagFilter(ToMtlFilter(descriptor.magFilter));
+  samplerDescriptor->setSAddressMode(ToMtlAddressMode(descriptor.addressModeU));
+  samplerDescriptor->setTAddressMode(ToMtlAddressMode(descriptor.addressModeV));
 
-    id<MTLSamplerState> sampler = [impl_->device newSamplerStateWithDescriptor:samplerDescriptor];
-    if (sampler == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      std::format("Metal sampler creation failed for '{}'",
-                                  std::string_view(descriptor.label))};
-    }
-
-    SetSlot(impl_->samplers, slotIndex, sampler);
-    return OkStatus();
+  NS::SharedPtr<MTL::SamplerState> sampler =
+      NS::TransferPtr(impl_->device->newSamplerState(samplerDescriptor.get()));
+  if (!sampler) {
+    return GpuError{
+        GpuErrorType::InvalidState,
+        std::format("Metal sampler creation failed for '{}'", std::string_view(descriptor.label))};
   }
+
+  SetSlot(impl_->samplers, slotIndex, std::move(sampler));
+  return OkStatus();
 }
 
 Status MetalDevice::onCreateBindGroupLayout(uint32_t slotIndex,
@@ -1745,38 +1764,37 @@ Status MetalDevice::onCreatePipelineLayout(uint32_t slotIndex,
 
 Status MetalDevice::onCreateShaderModule(uint32_t slotIndex,
                                          const ShaderModuleDescriptor& descriptor) {
-  @autoreleasepool {
-    if (descriptor.sourceKind != ShaderSourceKind::Msl) {
-      return GpuError{GpuErrorType::Unsupported, "the Metal backend compiles MSL only"};
-    }
-
-    if (!descriptor.bufferBindings.has_value()) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      "the Metal backend requires buffer binding metadata for every MSL module"};
-    }
-
-    NSString* source = ToNSString(std::string_view(descriptor.sourceText));
-    if (source == nil) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      std::format("shader source for '{}' is not valid UTF-8",
-                                  std::string_view(descriptor.label))};
-    }
-
-    MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
-    NSError* error = nil;
-    id<MTLLibrary> library = [impl_->device newLibraryWithSource:source
-                                                         options:options
-                                                           error:&error];
-    if (library == nil) {
-      return GpuError{
-          GpuErrorType::InvalidDescriptor,
-          std::format("MSL compilation failed for '{}': {}", std::string_view(descriptor.label),
-                      DescribeNSError(error, "no compiler diagnostics"))};
-    }
-
-    SetSlot(impl_->shaderLibraries, slotIndex, library);
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  if (descriptor.sourceKind != ShaderSourceKind::Msl) {
+    return GpuError{GpuErrorType::Unsupported, "the Metal backend compiles MSL only"};
   }
+
+  if (!descriptor.bufferBindings.has_value()) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    "the Metal backend requires buffer binding metadata for every MSL module"};
+  }
+
+  const NS::SharedPtr<NS::String> source = ToNSString(std::string_view(descriptor.sourceText));
+  if (!source) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    std::format("shader source for '{}' is not valid UTF-8",
+                                std::string_view(descriptor.label))};
+  }
+
+  const NS::SharedPtr<MTL::CompileOptions> options =
+      NS::TransferPtr(MTL::CompileOptions::alloc()->init());
+  NS::Error* error = nullptr;
+  NS::SharedPtr<MTL::Library> library =
+      NS::TransferPtr(impl_->device->newLibrary(source.get(), options.get(), &error));
+  if (!library) {
+    return GpuError{
+        GpuErrorType::InvalidDescriptor,
+        std::format("MSL compilation failed for '{}': {}", std::string_view(descriptor.label),
+                    DescribeNSError(error, "no compiler diagnostics"))};
+  }
+
+  SetSlot(impl_->shaderLibraries, slotIndex, std::move(library));
+  return OkStatus();
 }
 
 Result<std::array<bool, shader::kMslVertexBufferIndex + 1>>
@@ -1828,324 +1846,322 @@ Result<std::vector<uint32_t>> MetalDevice::Impl::vertexBufferIndices(
 
 /// Translates only the active vertex layouts using their collision-free argument indices.
 /// @param vertex Active vertex state. @param indices Metal argument index for each layout.
-MTLVertexDescriptor* CreateVertexDescriptor(const VertexState& vertex,
-                                            const std::vector<uint32_t>& indices) {
+MTL::VertexDescriptor* CreateVertexDescriptor(const VertexState& vertex,
+                                              const std::vector<uint32_t>& indices) {
   if (vertex.buffers.empty()) {
-    return nil;
+    return nullptr;
   }
-  MTLVertexDescriptor* descriptor = [MTLVertexDescriptor vertexDescriptor];
+  MTL::VertexDescriptor* descriptor = MTL::VertexDescriptor::vertexDescriptor();
   for (size_t slot = 0; slot < vertex.buffers.size(); ++slot) {
     const VertexBufferLayout& layout = vertex.buffers[slot];
     const uint32_t index = indices[slot];
     for (const VertexAttribute& attribute : layout.attributes) {
-      MTLVertexAttributeDescriptor* attributeDescriptor =
-          descriptor.attributes[attribute.shaderLocation];
-      attributeDescriptor.format = ToMtlVertexFormat(attribute.format);
-      attributeDescriptor.offset = attribute.offsetBytes;
-      attributeDescriptor.bufferIndex = index;
+      MTL::VertexAttributeDescriptor* attributeDescriptor =
+          descriptor->attributes()->object(attribute.shaderLocation);
+      attributeDescriptor->setFormat(ToMtlVertexFormat(attribute.format));
+      attributeDescriptor->setOffset(attribute.offsetBytes);
+      attributeDescriptor->setBufferIndex(index);
     }
-    MTLVertexBufferLayoutDescriptor* layoutDescriptor = descriptor.layouts[index];
-    layoutDescriptor.stride = layout.strideBytes;
-    layoutDescriptor.stepFunction = ToMtlStepFunction(layout.stepMode);
+    MTL::VertexBufferLayoutDescriptor* layoutDescriptor = descriptor->layouts()->object(index);
+    layoutDescriptor->setStride(layout.strideBytes);
+    layoutDescriptor->setStepFunction(ToMtlStepFunction(layout.stepMode));
   }
   return descriptor;
 }
 
 Status MetalDevice::onCreateRenderPipeline(uint32_t slotIndex,
                                            const RenderPipelineDescriptor& descriptor) {
-  @autoreleasepool {
-    id<MTLLibrary> vertexLibrary =
-        GetSlot(impl_->shaderLibraries, descriptor.vertex.module.slotIndex());
-    id<MTLLibrary> fragmentLibrary =
-        GetSlot(impl_->shaderLibraries, descriptor.fragment.module.slotIndex());
-    if (vertexLibrary == nil || fragmentLibrary == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      "render pipeline references a shader module with no compiled Metal library"};
-    }
-
-    NSString* vertexEntryPoint = ToNSString(std::string_view(descriptor.vertex.entryPoint));
-    NSString* fragmentEntryPoint = ToNSString(std::string_view(descriptor.fragment.entryPoint));
-    id<MTLFunction> vertexFunction =
-        vertexEntryPoint != nil ? [vertexLibrary newFunctionWithName:vertexEntryPoint] : nil;
-    id<MTLFunction> fragmentFunction =
-        fragmentEntryPoint != nil ? [fragmentLibrary newFunctionWithName:fragmentEntryPoint] : nil;
-    if (vertexFunction == nil) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      std::format("vertex entry point '{}' not found in shader module",
-                                  std::string_view(descriptor.vertex.entryPoint))};
-    }
-    if (fragmentFunction == nil) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      std::format("fragment entry point '{}' not found in shader module",
-                                  std::string_view(descriptor.fragment.entryPoint))};
-    }
-
-    MTLRenderPipelineDescriptor* pipelineDescriptor = [[MTLRenderPipelineDescriptor alloc] init];
-    pipelineDescriptor.vertexFunction = vertexFunction;
-    pipelineDescriptor.fragmentFunction = fragmentFunction;
-
-    auto vertexIndicesResult = impl_->vertexBufferIndices(descriptor);
-    if (vertexIndicesResult.hasError()) {
-      return std::move(vertexIndicesResult).error();
-    }
-    std::vector<uint32_t> vertexIndices = std::move(vertexIndicesResult).result();
-    pipelineDescriptor.vertexDescriptor = CreateVertexDescriptor(descriptor.vertex, vertexIndices);
-
-    for (size_t i = 0; i < descriptor.fragment.targets.size(); ++i) {
-      const ColorTargetState& target = descriptor.fragment.targets[i];
-      MTLRenderPipelineColorAttachmentDescriptor* attachment =
-          pipelineDescriptor.colorAttachments[i];
-      attachment.pixelFormat = ToMtlPixelFormat(target.format);
-      attachment.writeMask = ToMtlColorWriteMask(target.writeMask);
-      if (target.blend.has_value()) {
-        attachment.blendingEnabled = YES;
-        attachment.sourceRGBBlendFactor = ToMtlBlendFactor(target.blend->color.srcFactor);
-        attachment.destinationRGBBlendFactor = ToMtlBlendFactor(target.blend->color.dstFactor);
-        attachment.rgbBlendOperation = ToMtlBlendOperation(target.blend->color.operation);
-        attachment.sourceAlphaBlendFactor = ToMtlBlendFactor(target.blend->alpha.srcFactor);
-        attachment.destinationAlphaBlendFactor = ToMtlBlendFactor(target.blend->alpha.dstFactor);
-        attachment.alphaBlendOperation = ToMtlBlendOperation(target.blend->alpha.operation);
-      }
-    }
-
-    NSError* error = nil;
-    id<MTLRenderPipelineState> pipelineState =
-        [impl_->device newRenderPipelineStateWithDescriptor:pipelineDescriptor error:&error];
-    if (pipelineState == nil) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      std::format("Metal render pipeline creation failed for '{}': {}",
-                                  std::string_view(descriptor.label),
-                                  DescribeNSError(error, "no pipeline diagnostics"))};
-    }
-
-    SetSlot(impl_->renderPipelines, slotIndex,
-            std::optional<Impl::RenderPipelineRecord>(Impl::RenderPipelineRecord{
-                pipelineState, descriptor.topology, descriptor.cullMode, std::move(vertexIndices),
-                !FindRecord(impl_->pipelineLayouts, descriptor.layout.slotIndex())
-                     ->bindGroupLayouts.empty()}));
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::Library* vertexLibrary =
+      GetSlot(impl_->shaderLibraries, descriptor.vertex.module.slotIndex());
+  MTL::Library* fragmentLibrary =
+      GetSlot(impl_->shaderLibraries, descriptor.fragment.module.slotIndex());
+  if (vertexLibrary == nullptr || fragmentLibrary == nullptr) {
+    return GpuError{GpuErrorType::InvalidState,
+                    "render pipeline references a shader module with no compiled Metal library"};
   }
+
+  const NS::SharedPtr<NS::String> vertexEntryPoint =
+      ToNSString(std::string_view(descriptor.vertex.entryPoint));
+  const NS::SharedPtr<NS::String> fragmentEntryPoint =
+      ToNSString(std::string_view(descriptor.fragment.entryPoint));
+  const NS::SharedPtr<MTL::Function> vertexFunction = NS::TransferPtr(
+      vertexEntryPoint ? vertexLibrary->newFunction(vertexEntryPoint.get()) : nullptr);
+  const NS::SharedPtr<MTL::Function> fragmentFunction = NS::TransferPtr(
+      fragmentEntryPoint ? fragmentLibrary->newFunction(fragmentEntryPoint.get()) : nullptr);
+  if (!vertexFunction) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    std::format("vertex entry point '{}' not found in shader module",
+                                std::string_view(descriptor.vertex.entryPoint))};
+  }
+  if (!fragmentFunction) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    std::format("fragment entry point '{}' not found in shader module",
+                                std::string_view(descriptor.fragment.entryPoint))};
+  }
+
+  const NS::SharedPtr<MTL::RenderPipelineDescriptor> pipelineDescriptor =
+      NS::TransferPtr(MTL::RenderPipelineDescriptor::alloc()->init());
+  pipelineDescriptor->setVertexFunction(vertexFunction.get());
+  pipelineDescriptor->setFragmentFunction(fragmentFunction.get());
+
+  auto vertexIndicesResult = impl_->vertexBufferIndices(descriptor);
+  if (vertexIndicesResult.hasError()) {
+    return std::move(vertexIndicesResult).error();
+  }
+  std::vector<uint32_t> vertexIndices = std::move(vertexIndicesResult).result();
+  pipelineDescriptor->setVertexDescriptor(CreateVertexDescriptor(descriptor.vertex, vertexIndices));
+
+  for (size_t i = 0; i < descriptor.fragment.targets.size(); ++i) {
+    const ColorTargetState& target = descriptor.fragment.targets[i];
+    MTL::RenderPipelineColorAttachmentDescriptor* attachment =
+        pipelineDescriptor->colorAttachments()->object(i);
+    attachment->setPixelFormat(ToMtlPixelFormat(target.format));
+    attachment->setWriteMask(ToMtlColorWriteMask(target.writeMask));
+    if (target.blend.has_value()) {
+      attachment->setBlendingEnabled(true);
+      attachment->setSourceRGBBlendFactor(ToMtlBlendFactor(target.blend->color.srcFactor));
+      attachment->setDestinationRGBBlendFactor(ToMtlBlendFactor(target.blend->color.dstFactor));
+      attachment->setRgbBlendOperation(ToMtlBlendOperation(target.blend->color.operation));
+      attachment->setSourceAlphaBlendFactor(ToMtlBlendFactor(target.blend->alpha.srcFactor));
+      attachment->setDestinationAlphaBlendFactor(ToMtlBlendFactor(target.blend->alpha.dstFactor));
+      attachment->setAlphaBlendOperation(ToMtlBlendOperation(target.blend->alpha.operation));
+    }
+  }
+
+  NS::Error* error = nullptr;
+  NS::SharedPtr<MTL::RenderPipelineState> pipelineState =
+      NS::TransferPtr(impl_->device->newRenderPipelineState(pipelineDescriptor.get(), &error));
+  if (!pipelineState) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    std::format("Metal render pipeline creation failed for '{}': {}",
+                                std::string_view(descriptor.label),
+                                DescribeNSError(error, "no pipeline diagnostics"))};
+  }
+
+  SetSlot(impl_->renderPipelines, slotIndex,
+          std::optional<Impl::RenderPipelineRecord>(Impl::RenderPipelineRecord{
+              std::move(pipelineState), descriptor.topology, descriptor.cullMode,
+              std::move(vertexIndices),
+              !FindRecord(impl_->pipelineLayouts, descriptor.layout.slotIndex())
+                   ->bindGroupLayouts.empty()}));
+  return OkStatus();
 }
 
 Status MetalDevice::onCreateComputePipeline(uint32_t slotIndex,
                                             const ComputePipelineDescriptor& descriptor) {
-  @autoreleasepool {
-    id<MTLLibrary> library = GetSlot(impl_->shaderLibraries, descriptor.compute.module.slotIndex());
-    if (library == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      "compute pipeline references a shader module with no compiled Metal library"};
-    }
-
-    NSString* entryPoint = ToNSString(std::string_view(descriptor.compute.entryPoint));
-    id<MTLFunction> function = entryPoint != nil ? [library newFunctionWithName:entryPoint] : nil;
-    if (function == nil) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      std::format("compute entry point '{}' not found in shader module",
-                                  std::string_view(descriptor.compute.entryPoint))};
-    }
-
-    NSError* error = nil;
-    id<MTLComputePipelineState> pipelineState =
-        [impl_->device newComputePipelineStateWithFunction:function error:&error];
-    if (pipelineState == nil) {
-      return GpuError{GpuErrorType::InvalidDescriptor,
-                      std::format("Metal compute pipeline creation failed for '{}': {}",
-                                  std::string_view(descriptor.label),
-                                  DescribeNSError(error, "no pipeline diagnostics"))};
-    }
-    // The declared threadgroup must fit what the compiled kernel can actually launch; a larger
-    // shape would be rejected asynchronously at dispatch instead of here.
-    const uint64_t declaredInvocations = uint64_t{descriptor.workgroupSize.x} *
-                                         descriptor.workgroupSize.y * descriptor.workgroupSize.z;
-    if (declaredInvocations > pipelineState.maxTotalThreadsPerThreadgroup) {
-      return GpuError{
-          GpuErrorType::LimitExceeded,
-          std::format("compute pipeline '{}' declares {} threads per threadgroup but the compiled "
-                      "kernel supports at most {}",
-                      std::string_view(descriptor.label), declaredInvocations,
-                      pipelineState.maxTotalThreadsPerThreadgroup)};
-    }
-
-    SetSlot(impl_->computePipelines, slotIndex,
-            std::optional<Impl::ComputePipelineRecord>(
-                Impl::ComputePipelineRecord{pipelineState, descriptor.workgroupSize}));
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::Library* library = GetSlot(impl_->shaderLibraries, descriptor.compute.module.slotIndex());
+  if (library == nullptr) {
+    return GpuError{GpuErrorType::InvalidState,
+                    "compute pipeline references a shader module with no compiled Metal library"};
   }
+
+  const NS::SharedPtr<NS::String> entryPoint =
+      ToNSString(std::string_view(descriptor.compute.entryPoint));
+  const NS::SharedPtr<MTL::Function> function =
+      NS::TransferPtr(entryPoint ? library->newFunction(entryPoint.get()) : nullptr);
+  if (!function) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    std::format("compute entry point '{}' not found in shader module",
+                                std::string_view(descriptor.compute.entryPoint))};
+  }
+
+  NS::Error* error = nullptr;
+  NS::SharedPtr<MTL::ComputePipelineState> pipelineState =
+      NS::TransferPtr(impl_->device->newComputePipelineState(function.get(), &error));
+  if (!pipelineState) {
+    return GpuError{GpuErrorType::InvalidDescriptor,
+                    std::format("Metal compute pipeline creation failed for '{}': {}",
+                                std::string_view(descriptor.label),
+                                DescribeNSError(error, "no pipeline diagnostics"))};
+  }
+  // The declared threadgroup must fit what the compiled kernel can actually launch; a larger
+  // shape would be rejected asynchronously at dispatch instead of here.
+  const uint64_t declaredInvocations = uint64_t{descriptor.workgroupSize.x} *
+                                       descriptor.workgroupSize.y * descriptor.workgroupSize.z;
+  if (declaredInvocations > pipelineState->maxTotalThreadsPerThreadgroup()) {
+    return GpuError{
+        GpuErrorType::LimitExceeded,
+        std::format("compute pipeline '{}' declares {} threads per threadgroup but the compiled "
+                    "kernel supports at most {}",
+                    std::string_view(descriptor.label), declaredInvocations,
+                    pipelineState->maxTotalThreadsPerThreadgroup())};
+  }
+
+  SetSlot(impl_->computePipelines, slotIndex,
+          std::optional<Impl::ComputePipelineRecord>(
+              Impl::ComputePipelineRecord{std::move(pipelineState), descriptor.workgroupSize}));
+  return OkStatus();
 }
 
 void MetalDevice::onRetireBuffer(uint32_t slotIndex) {
-  @autoreleasepool {
-    impl_->discardPendingWrites(GetSlot(impl_->buffers, slotIndex), nil);
-    if (impl_->mappingTable) {
-      impl_->mappingTable->invalidateBuffer(slotIndex);
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  impl_->discardPendingWrites(GetSlot(impl_->buffers, slotIndex), nullptr);
+  if (impl_->mappingTable) {
+    impl_->mappingTable->invalidateBuffer(slotIndex);
   }
 }
 
 void MetalDevice::onRetireTexture(uint32_t slotIndex) {
-  @autoreleasepool {
-    impl_->discardPendingWrites(nil, GetSlot(impl_->textures, slotIndex));
-  }
+  const ScopedAutoreleasePool autoreleasePool;
+  impl_->discardPendingWrites(nullptr, GetSlot(impl_->textures, slotIndex));
 }
 
 void MetalDevice::onDestroyResource(std::string_view resourceName, uint32_t slotIndex) {
-  @autoreleasepool {
-    // Clearing a slot to nil / nullopt releases the ObjC object under ARC. Unknown resource names
-    // are ignored; the base class owns their bookkeeping.
-    if (resourceName == "buffer") {
-      SetSlot(impl_->buffers, slotIndex, id<MTLBuffer>(nil));
-    } else if (resourceName == "texture") {
-      SetSlot(impl_->textures, slotIndex, id<MTLTexture>(nil));
-    } else if (resourceName == "textureView") {
-      SetSlot(impl_->textureViewToTexture, slotIndex, std::optional<uint32_t>());
-    } else if (resourceName == "sampler") {
-      SetSlot(impl_->samplers, slotIndex, id<MTLSamplerState>(nil));
-    } else if (resourceName == "bindGroupLayout") {
-      SetSlot(impl_->bindGroupLayouts, slotIndex, std::optional<BindGroupLayoutDescriptor>());
-    } else if (resourceName == "bindGroup") {
-      SetSlot(impl_->bindGroups, slotIndex, std::optional<Impl::BindGroupRecord>());
-    } else if (resourceName == "pipelineLayout") {
-      SetSlot(impl_->pipelineLayouts, slotIndex, std::optional<PipelineLayoutDescriptor>());
-    } else if (resourceName == "shaderModule") {
-      SetSlot(impl_->shaderLibraries, slotIndex, id<MTLLibrary>(nil));
-    } else if (resourceName == "renderPipeline") {
-      SetSlot(impl_->renderPipelines, slotIndex, std::optional<Impl::RenderPipelineRecord>());
-    } else if (resourceName == "computePipeline") {
-      SetSlot(impl_->computePipelines, slotIndex, std::optional<Impl::ComputePipelineRecord>());
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  // Emptying a slot releases the Metal object it owned. Unknown resource names are ignored; the
+  // base class owns their bookkeeping.
+  if (resourceName == "buffer") {
+    SetSlot(impl_->buffers, slotIndex, NS::SharedPtr<MTL::Buffer>());
+  } else if (resourceName == "texture") {
+    SetSlot(impl_->textures, slotIndex, NS::SharedPtr<MTL::Texture>());
+  } else if (resourceName == "textureView") {
+    SetSlot(impl_->textureViewToTexture, slotIndex, std::optional<uint32_t>());
+  } else if (resourceName == "sampler") {
+    SetSlot(impl_->samplers, slotIndex, NS::SharedPtr<MTL::SamplerState>());
+  } else if (resourceName == "bindGroupLayout") {
+    SetSlot(impl_->bindGroupLayouts, slotIndex, std::optional<BindGroupLayoutDescriptor>());
+  } else if (resourceName == "bindGroup") {
+    SetSlot(impl_->bindGroups, slotIndex, std::optional<Impl::BindGroupRecord>());
+  } else if (resourceName == "pipelineLayout") {
+    SetSlot(impl_->pipelineLayouts, slotIndex, std::optional<PipelineLayoutDescriptor>());
+  } else if (resourceName == "shaderModule") {
+    SetSlot(impl_->shaderLibraries, slotIndex, NS::SharedPtr<MTL::Library>());
+  } else if (resourceName == "renderPipeline") {
+    SetSlot(impl_->renderPipelines, slotIndex, std::optional<Impl::RenderPipelineRecord>());
+  } else if (resourceName == "computePipeline") {
+    SetSlot(impl_->computePipelines, slotIndex, std::optional<Impl::ComputePipelineRecord>());
   }
 }
 
-void MetalDevice::Impl::writeIdleBuffer(id<MTLBuffer> buffer, uint64_t offsetBytes,
+void MetalDevice::Impl::writeIdleBuffer(MTL::Buffer* buffer, uint64_t offsetBytes,
                                         std::span<const uint8_t> bytes) {
-  std::memcpy(static_cast<uint8_t*>(buffer.contents) + offsetBytes, bytes.data(), bytes.size());
+  std::memcpy(static_cast<uint8_t*>(buffer->contents()) + offsetBytes, bytes.data(), bytes.size());
   if (needsExplicitHostCoherency()) {
-    [buffer didModifyRange:NSMakeRange(offsetBytes, bytes.size())];
+    buffer->didModifyRange(NS::Range::Make(offsetBytes, bytes.size()));
     ++hostWritePublishCount;
   }
 }
 
-void MetalDevice::Impl::flushIdleBufferWrites(id<MTLBuffer> buffer) {
+void MetalDevice::Impl::flushIdleBufferWrites(MTL::Buffer* buffer) {
   for (const PendingWrite& pending : pendingWrites) {
-    if (pending.buffer == buffer) {
+    if (pending.buffer.get() == buffer) {
       writeIdleBuffer(buffer, pending.offsetBytes, pending.bytes);
     }
   }
-  discardPendingWrites(buffer, nil);
+  discardPendingWrites(buffer, nullptr);
 }
 
 Status MetalDevice::onWriteBuffer(uint32_t slotIndex, uint64_t offsetBytes,
                                   std::span<const uint8_t> data) {
-  @autoreleasepool {
-    id<MTLBuffer> buffer = GetSlot(impl_->buffers, slotIndex);
-    if (buffer == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      std::format("buffer slot {} has no Metal buffer", slotIndex)};
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::Buffer* buffer = GetSlot(impl_->buffers, slotIndex);
+  if (buffer == nullptr) {
+    return GpuError{GpuErrorType::InvalidState,
+                    std::format("buffer slot {} has no Metal buffer", slotIndex)};
+  }
 
-    if (data.empty()) {
-      return OkStatus();
-    }
-    const uint64_t lastUse =
-        std::max(bufferLastUseSerial(slotIndex), GetSlot(impl_->bufferUploadSerials, slotIndex));
-    if (lastUse > completedSerial() || impl_->hasPendingWrite(buffer, nil)) {
-      if (offsetBytes % 4 == 0 && data.size() % 4 == 0) {
-        auto queued = impl_->queueWrite(Impl::PendingWrite{.slotIndex = slotIndex,
-                                                           .buffer = buffer,
-                                                           .offsetBytes = offsetBytes,
-                                                           .payloadBytes = data.size()},
-                                        data.size());
-        if (queued.hasError()) {
-          return std::move(queued).error();
-        }
-        std::memcpy(queued.result()->bytes.data(), data.data(), data.size());
-        return OkStatus();
-      }
-      if (lastUse > completedSerial()) {
-        ++impl_->unalignedWriteWaits;
-        if (waitForSerialUnlessStalled(lastUse, impl_->unalignedWriteTimeout).end !=
-            SerialWaitEnd::Completed) {
-          return GpuError{
-              GpuErrorType::InvalidState,
-              std::format("Metal unaligned buffer write could not complete submission {}",
-                          lastUse)};
-        }
-      }
-      impl_->flushIdleBufferWrites(buffer);
-    }
-    impl_->writeIdleBuffer(buffer, offsetBytes, data);
+  if (data.empty()) {
     return OkStatus();
   }
+  const uint64_t lastUse =
+      std::max(bufferLastUseSerial(slotIndex), GetSlot(impl_->bufferUploadSerials, slotIndex));
+  if (lastUse > completedSerial() || impl_->hasPendingWrite(buffer, nullptr)) {
+    if (offsetBytes % 4 == 0 && data.size() % 4 == 0) {
+      auto queued = impl_->queueWrite(Impl::PendingWrite{.slotIndex = slotIndex,
+                                                         .buffer = NS::RetainPtr(buffer),
+                                                         .offsetBytes = offsetBytes,
+                                                         .payloadBytes = data.size()},
+                                      data.size());
+      if (queued.hasError()) {
+        return std::move(queued).error();
+      }
+      std::memcpy(queued.result()->bytes.data(), data.data(), data.size());
+      return OkStatus();
+    }
+    if (lastUse > completedSerial()) {
+      ++impl_->unalignedWriteWaits;
+      if (waitForSerialUnlessStalled(lastUse, impl_->unalignedWriteTimeout).end !=
+          SerialWaitEnd::Completed) {
+        return GpuError{
+            GpuErrorType::InvalidState,
+            std::format("Metal unaligned buffer write could not complete submission {}", lastUse)};
+      }
+    }
+    impl_->flushIdleBufferWrites(buffer);
+  }
+  impl_->writeIdleBuffer(buffer, offsetBytes, data);
+  return OkStatus();
 }
 
 Status MetalDevice::onWriteTexture(uint32_t slotIndex, std::span<const uint8_t> data,
                                    const TexelCopyBufferLayout& dataLayout,
                                    const Extent2d& writeSize, const Origin2d& destinationOrigin) {
-  @autoreleasepool {
-    id<MTLTexture> texture = GetSlot(impl_->textures, slotIndex);
-    if (texture == nil) {
-      return GpuError{GpuErrorType::InvalidState,
-                      std::format("texture slot {} has no Metal texture", slotIndex)};
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  MTL::Texture* texture = GetSlot(impl_->textures, slotIndex);
+  if (texture == nullptr) {
+    return GpuError{GpuErrorType::InvalidState,
+                    std::format("texture slot {} has no Metal texture", slotIndex)};
+  }
 
-    const uint64_t lastUse =
-        std::max(textureLastUseSerial(slotIndex), GetSlot(impl_->textureUploadSerials, slotIndex));
-    if (lastUse > completedSerial() || impl_->hasPendingWrite(nil, texture)) {
-      const uint32_t texelBytes = texture.pixelFormat == MTLPixelFormatRGBA32Float ? 16
-                                  : texture.pixelFormat == MTLPixelFormatR8Unorm   ? 1
-                                                                                   : 4;
-      const uint32_t rowBytes = writeSize.width * texelBytes;
-      const uint32_t rowPitch = static_cast<uint32_t>(Impl::StagingSize(rowBytes));
-      auto queued = impl_->queueWrite(
-          Impl::PendingWrite{.slotIndex = slotIndex,
-                             .texture = texture,
-                             .size = writeSize,
-                             .origin = destinationOrigin,
-                             .bytesPerRow = rowPitch,
-                             .payloadBytes = uint64_t{rowBytes} * writeSize.height},
-          uint64_t{rowPitch} * writeSize.height);
-      if (queued.hasError()) {
-        return std::move(queued).error();
-      }
-      for (uint32_t row = 0; row < writeSize.height; ++row) {
-        std::memcpy(queued.result()->bytes.data() + uint64_t{row} * rowPitch,
-                    data.data() + dataLayout.offsetBytes + uint64_t{row} * dataLayout.bytesPerRow,
-                    rowBytes);
-      }
-      return OkStatus();
+  const uint64_t lastUse =
+      std::max(textureLastUseSerial(slotIndex), GetSlot(impl_->textureUploadSerials, slotIndex));
+  if (lastUse > completedSerial() || impl_->hasPendingWrite(nullptr, texture)) {
+    const MTL::PixelFormat pixelFormat = texture->pixelFormat();
+    const uint32_t texelBytes = pixelFormat == MTL::PixelFormatRGBA32Float ? 16
+                                : pixelFormat == MTL::PixelFormatR8Unorm   ? 1
+                                                                           : 4;
+    const uint32_t rowBytes = writeSize.width * texelBytes;
+    const uint32_t rowPitch = static_cast<uint32_t>(Impl::StagingSize(rowBytes));
+    auto queued =
+        impl_->queueWrite(Impl::PendingWrite{.slotIndex = slotIndex,
+                                             .texture = NS::RetainPtr(texture),
+                                             .size = writeSize,
+                                             .origin = destinationOrigin,
+                                             .bytesPerRow = rowPitch,
+                                             .payloadBytes = uint64_t{rowBytes} * writeSize.height},
+                          uint64_t{rowPitch} * writeSize.height);
+    if (queued.hasError()) {
+      return std::move(queued).error();
     }
-
-    [texture replaceRegion:MTLRegionMake2D(destinationOrigin.x, destinationOrigin.y,
-                                           writeSize.width, writeSize.height)
-               mipmapLevel:0
-                 withBytes:data.data() + dataLayout.offsetBytes
-               bytesPerRow:dataLayout.bytesPerRow];
+    for (uint32_t row = 0; row < writeSize.height; ++row) {
+      std::memcpy(queued.result()->bytes.data() + uint64_t{row} * rowPitch,
+                  data.data() + dataLayout.offsetBytes + uint64_t{row} * dataLayout.bytesPerRow,
+                  rowBytes);
+    }
     return OkStatus();
   }
+
+  texture->replaceRegion(MTL::Region::Make2D(destinationOrigin.x, destinationOrigin.y,
+                                             writeSize.width, writeSize.height),
+                         /*level=*/0, data.data() + dataLayout.offsetBytes, dataLayout.bytesPerRow);
+  return OkStatus();
 }
 
 Status MetalDevice::Impl::beginEncodedRenderPass(EncodingState& state,
                                                  const BeginRenderPassCommand& beginPass) {
-  MTLRenderPassDescriptor* passDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+  MTL::RenderPassDescriptor* passDescriptor = MTL::RenderPassDescriptor::renderPassDescriptor();
   const auto& attachments = beginPass.descriptor.colorAttachments;
   for (size_t i = 0; i < attachments.size(); ++i) {
     const RenderPassColorAttachment& attachment = attachments[i];
     const std::optional<uint32_t> textureSlot =
         GetSlot(textureViewToTexture, attachment.view.slotIndex());
-    id<MTLTexture> texture = textureSlot.has_value() ? GetSlot(textures, *textureSlot) : nil;
-    if (texture == nil) {
+    MTL::Texture* texture = textureSlot.has_value() ? GetSlot(textures, *textureSlot) : nullptr;
+    if (texture == nullptr) {
       return GpuError{
           GpuErrorType::InvalidState,
           std::format("render pass attachment {} does not resolve to a Metal texture", i)};
     }
 
-    MTLRenderPassColorAttachmentDescriptor* colorAttachment = passDescriptor.colorAttachments[i];
-    colorAttachment.texture = texture;
-    colorAttachment.loadAction = ToMtlLoadAction(attachment.loadOp);
-    colorAttachment.storeAction = ToMtlStoreAction(attachment.storeOp);
-    colorAttachment.clearColor =
-        MTLClearColorMake(attachment.clearColor[0], attachment.clearColor[1],
-                          attachment.clearColor[2], attachment.clearColor[3]);
+    MTL::RenderPassColorAttachmentDescriptor* colorAttachment =
+        passDescriptor->colorAttachments()->object(i);
+    colorAttachment->setTexture(texture);
+    colorAttachment->setLoadAction(ToMtlLoadAction(attachment.loadOp));
+    colorAttachment->setStoreAction(ToMtlStoreAction(attachment.storeOp));
+    colorAttachment->setClearColor(
+        MTL::ClearColor::Make(attachment.clearColor[0], attachment.clearColor[1],
+                              attachment.clearColor[2], attachment.clearColor[3]));
   }
 
   state.lengthTableGroup.reset();
@@ -2154,8 +2170,8 @@ Status MetalDevice::Impl::beginEncodedRenderPass(EncodingState& state,
   state.vertexBindings.fill(std::nullopt);
   state.indexBinding.reset();
   state.renderInputsDirty = true;
-  state.renderEncoder = [state.commandBuffer renderCommandEncoderWithDescriptor:passDescriptor];
-  if (state.renderEncoder == nil) {
+  state.renderEncoder = state.commandBuffer->renderCommandEncoder(passDescriptor);
+  if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal render command encoder creation failed"};
   }
   return OkStatus();
@@ -2165,17 +2181,17 @@ Status MetalDevice::Impl::encodeSetPipeline(EncodingState& state,
                                             const SetPipelineCommand& setPipeline) {
   const RenderPipelineRecord* pipeline =
       FindRecord(renderPipelines, setPipeline.pipelineId.slotIndex);
-  if (state.renderEncoder == nil || pipeline == nullptr || pipeline->state == nil) {
+  if (state.renderEncoder == nullptr || pipeline == nullptr || !pipeline->state) {
     return GpuError{GpuErrorType::InvalidState,
                     std::format("setPipeline: pipeline slot {} is not encodable",
                                 setPipeline.pipelineId.slotIndex)};
   }
-  [state.renderEncoder setRenderPipelineState:pipeline->state];
+  state.renderEncoder->setRenderPipelineState(pipeline->state.get());
   // Cull mode is encoder state in Metal; apply the pipeline's recorded mode at bind time.
   // Behavioral coverage requires winding-controlled geometry, which the solid-fill test does
   // not exercise: it always uses CullMode::None.
-  [state.renderEncoder
-      setCullMode:(pipeline->cullMode == CullMode::Back ? MTLCullModeBack : MTLCullModeNone)];
+  state.renderEncoder->setCullMode(pipeline->cullMode == CullMode::Back ? MTL::CullModeBack
+                                                                        : MTL::CullModeNone);
   state.currentTopology = pipeline->topology;
   state.renderInputsDirty |= state.currentRenderPipeline != pipeline;
   state.currentRenderPipeline = pipeline;
@@ -2194,27 +2210,24 @@ Status MetalDevice::Impl::encodeBufferBinding(EncodingState& state, const BindGr
                                 entry.binding, shader::MslBufferIndex(entry.binding),
                                 shader::kMslVertexBufferIndex)};
   }
-  id<MTLBuffer> buffer = GetSlot(buffers, bufferBinding.buffer.slotIndex());
-  if (buffer == nil) {
+  MTL::Buffer* buffer = GetSlot(buffers, bufferBinding.buffer.slotIndex());
+  if (buffer == nullptr) {
     return GpuError{
         GpuErrorType::InvalidState,
         std::format("setBindGroup: binding {} does not resolve to a Metal buffer", entry.binding)};
   }
   // Required shader metadata makes pipeline creation validate this stage visibility.
-  if (state.renderEncoder != nil && HasAllFlags(visibility, ShaderStage::Vertex)) {
-    [state.renderEncoder setVertexBuffer:buffer
-                                  offset:bufferBinding.offsetBytes
-                                 atIndex:shader::MslBufferIndex(entry.binding)];
+  if (state.renderEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Vertex)) {
+    state.renderEncoder->setVertexBuffer(buffer, bufferBinding.offsetBytes,
+                                         shader::MslBufferIndex(entry.binding));
   }
-  if (state.renderEncoder != nil && HasAllFlags(visibility, ShaderStage::Fragment)) {
-    [state.renderEncoder setFragmentBuffer:buffer
-                                    offset:bufferBinding.offsetBytes
-                                   atIndex:shader::MslBufferIndex(entry.binding)];
+  if (state.renderEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Fragment)) {
+    state.renderEncoder->setFragmentBuffer(buffer, bufferBinding.offsetBytes,
+                                           shader::MslBufferIndex(entry.binding));
   }
-  if (state.computeEncoder != nil && HasAllFlags(visibility, ShaderStage::Compute)) {
-    [state.computeEncoder setBuffer:buffer
-                             offset:bufferBinding.offsetBytes
-                            atIndex:shader::MslBufferIndex(entry.binding)];
+  if (state.computeEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Compute)) {
+    state.computeEncoder->setBuffer(buffer, bufferBinding.offsetBytes,
+                                    shader::MslBufferIndex(entry.binding));
   }
   return OkStatus();
 }
@@ -2224,20 +2237,20 @@ Status MetalDevice::Impl::encodeTextureBinding(EncodingState& state, const BindG
                                                ShaderStage visibility) {
   const std::optional<uint32_t> textureSlot =
       GetSlot(textureViewToTexture, viewBinding.view.slotIndex());
-  id<MTLTexture> texture = textureSlot.has_value() ? GetSlot(textures, *textureSlot) : nil;
-  if (texture == nil) {
+  MTL::Texture* texture = textureSlot.has_value() ? GetSlot(textures, *textureSlot) : nullptr;
+  if (texture == nullptr) {
     return GpuError{
         GpuErrorType::InvalidState,
         std::format("setBindGroup: binding {} does not resolve to a Metal texture", entry.binding)};
   }
-  if (state.renderEncoder != nil && HasAllFlags(visibility, ShaderStage::Vertex)) {
-    [state.renderEncoder setVertexTexture:texture atIndex:shader::MslTextureIndex(entry.binding)];
+  if (state.renderEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Vertex)) {
+    state.renderEncoder->setVertexTexture(texture, shader::MslTextureIndex(entry.binding));
   }
-  if (state.renderEncoder != nil && HasAllFlags(visibility, ShaderStage::Fragment)) {
-    [state.renderEncoder setFragmentTexture:texture atIndex:shader::MslTextureIndex(entry.binding)];
+  if (state.renderEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Fragment)) {
+    state.renderEncoder->setFragmentTexture(texture, shader::MslTextureIndex(entry.binding));
   }
-  if (state.computeEncoder != nil && HasAllFlags(visibility, ShaderStage::Compute)) {
-    [state.computeEncoder setTexture:texture atIndex:shader::MslTextureIndex(entry.binding)];
+  if (state.computeEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Compute)) {
+    state.computeEncoder->setTexture(texture, shader::MslTextureIndex(entry.binding));
   }
   return OkStatus();
 }
@@ -2245,22 +2258,20 @@ Status MetalDevice::Impl::encodeTextureBinding(EncodingState& state, const BindG
 Status MetalDevice::Impl::encodeSamplerBinding(EncodingState& state, const BindGroupEntry& entry,
                                                const SamplerBinding& samplerBinding,
                                                ShaderStage visibility) {
-  id<MTLSamplerState> sampler = GetSlot(samplers, samplerBinding.sampler.slotIndex());
-  if (sampler == nil) {
+  MTL::SamplerState* sampler = GetSlot(samplers, samplerBinding.sampler.slotIndex());
+  if (sampler == nullptr) {
     return GpuError{
         GpuErrorType::InvalidState,
         std::format("setBindGroup: binding {} does not resolve to a Metal sampler", entry.binding)};
   }
-  if (state.renderEncoder != nil && HasAllFlags(visibility, ShaderStage::Vertex)) {
-    [state.renderEncoder setVertexSamplerState:sampler
-                                       atIndex:shader::MslSamplerIndex(entry.binding)];
+  if (state.renderEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Vertex)) {
+    state.renderEncoder->setVertexSamplerState(sampler, shader::MslSamplerIndex(entry.binding));
   }
-  if (state.renderEncoder != nil && HasAllFlags(visibility, ShaderStage::Fragment)) {
-    [state.renderEncoder setFragmentSamplerState:sampler
-                                         atIndex:shader::MslSamplerIndex(entry.binding)];
+  if (state.renderEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Fragment)) {
+    state.renderEncoder->setFragmentSamplerState(sampler, shader::MslSamplerIndex(entry.binding));
   }
-  if (state.computeEncoder != nil && HasAllFlags(visibility, ShaderStage::Compute)) {
-    [state.computeEncoder setSamplerState:sampler atIndex:shader::MslSamplerIndex(entry.binding)];
+  if (state.computeEncoder != nullptr && HasAllFlags(visibility, ShaderStage::Compute)) {
+    state.computeEncoder->setSamplerState(sampler, shader::MslSamplerIndex(entry.binding));
   }
   return OkStatus();
 }
@@ -2296,18 +2307,12 @@ void MetalDevice::Impl::encodeBufferLengths(EncodingState& state, const BindGrou
   constexpr size_t kLengthBytes = sizeof(group.bufferLengths);
   // The emitter passes this table to every entry point of a module containing runtime arrays,
   // including entry points that do not statically use an array themselves.
-  if (state.renderEncoder != nil) {
-    [state.renderEncoder setVertexBytes:lengths
-                                 length:kLengthBytes
-                                atIndex:shader::kMslBufferLengthsIndex];
-    [state.renderEncoder setFragmentBytes:lengths
-                                   length:kLengthBytes
-                                  atIndex:shader::kMslBufferLengthsIndex];
+  if (state.renderEncoder != nullptr) {
+    state.renderEncoder->setVertexBytes(lengths, kLengthBytes, shader::kMslBufferLengthsIndex);
+    state.renderEncoder->setFragmentBytes(lengths, kLengthBytes, shader::kMslBufferLengthsIndex);
   }
-  if (state.computeEncoder != nil) {
-    [state.computeEncoder setBytes:lengths
-                            length:kLengthBytes
-                           atIndex:shader::kMslBufferLengthsIndex];
+  if (state.computeEncoder != nullptr) {
+    state.computeEncoder->setBytes(lengths, kLengthBytes, shader::kMslBufferLengthsIndex);
   }
 }
 
@@ -2318,13 +2323,13 @@ Status MetalDevice::Impl::encodeSetBindGroup(EncodingState& state,
                     "the Metal backend maps bind group 0 only (MslBindingMap.h)"};
   }
   const BindGroupRecord* bindGroup = FindRecord(bindGroups, setBindGroup.bindGroupId.slotIndex);
-  if ((state.renderEncoder == nil && state.computeEncoder == nil) || bindGroup == nullptr) {
+  if ((state.renderEncoder == nullptr && state.computeEncoder == nullptr) || bindGroup == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
                     std::format("setBindGroup: bind group slot {} is not encodable",
                                 setBindGroup.bindGroupId.slotIndex)};
   }
 
-  if (state.renderEncoder != nil) {
+  if (state.renderEncoder != nullptr) {
     state.renderInputsDirty |= state.renderBindGroup != setBindGroup.bindGroupId;
     state.renderBindGroup = setBindGroup.bindGroupId;
     return OkStatus();
@@ -2341,8 +2346,8 @@ Status MetalDevice::Impl::encodeSetBindGroup(EncodingState& state,
 
 Status MetalDevice::Impl::encodeSetVertexBuffer(EncodingState& state,
                                                 const SetVertexBufferCommand& setVertexBuffer) {
-  id<MTLBuffer> buffer = GetSlot(buffers, setVertexBuffer.bufferId.slotIndex);
-  if (state.renderEncoder == nil || buffer == nil ||
+  MTL::Buffer* buffer = GetSlot(buffers, setVertexBuffer.bufferId.slotIndex);
+  if (state.renderEncoder == nullptr || buffer == nullptr ||
       setVertexBuffer.slot >= state.vertexBindings.size()) {
     return GpuError{GpuErrorType::InvalidState,
                     std::format("setVertexBuffer: buffer slot {} is not encodable",
@@ -2361,8 +2366,8 @@ Status MetalDevice::Impl::encodeSetVertexBuffer(EncodingState& state,
 
 Status MetalDevice::Impl::encodeSetIndexBuffer(EncodingState& state,
                                                const SetIndexBufferCommand& setIndexBuffer) {
-  id<MTLBuffer> buffer = GetSlot(buffers, setIndexBuffer.bufferId.slotIndex);
-  if (state.renderEncoder == nil || buffer == nil) {
+  MTL::Buffer* buffer = GetSlot(buffers, setIndexBuffer.bufferId.slotIndex);
+  if (state.renderEncoder == nullptr || buffer == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
                     std::format("setIndexBuffer: buffer slot {} is not encodable",
                                 setIndexBuffer.bufferId.slotIndex)};
@@ -2395,13 +2400,12 @@ Status MetalDevice::Impl::bindRenderInputs(EncodingState& state) {
   }
   for (size_t slot = 0; slot < pipeline->vertexBufferIndices.size(); ++slot) {
     const auto& binding = state.vertexBindings[slot];
-    id<MTLBuffer> buffer = binding ? GetSlot(buffers, binding->bufferId.slotIndex) : nil;
-    if (buffer == nil) {
+    MTL::Buffer* buffer = binding ? GetSlot(buffers, binding->bufferId.slotIndex) : nullptr;
+    if (buffer == nullptr) {
       return GpuError{GpuErrorType::InvalidState, "draw without a bound vertex buffer"};
     }
-    [state.renderEncoder setVertexBuffer:buffer
-                                  offset:binding->offsetBytes
-                                 atIndex:pipeline->vertexBufferIndices[slot]];
+    state.renderEncoder->setVertexBuffer(buffer, binding->offsetBytes,
+                                         pipeline->vertexBufferIndices[slot]);
   }
   state.renderInputsDirty = false;
   return OkStatus();
@@ -2409,47 +2413,44 @@ Status MetalDevice::Impl::bindRenderInputs(EncodingState& state) {
 
 Status MetalDevice::Impl::encodeSetScissorRect(EncodingState& state,
                                                const SetScissorRectCommand& setScissor) {
-  if (state.renderEncoder == nil) {
+  if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "setScissorRect outside a render pass"};
   }
-  [state.renderEncoder setScissorRect:MTLScissorRect{setScissor.x, setScissor.y, setScissor.width,
-                                                     setScissor.height}];
+  state.renderEncoder->setScissorRect(
+      MTL::ScissorRect{setScissor.x, setScissor.y, setScissor.width, setScissor.height});
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeSetViewport(EncodingState& state,
                                             const SetViewportCommand& setViewport) {
-  if (state.renderEncoder == nil) {
+  if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "setViewport outside a render pass"};
   }
-  [state.renderEncoder
-      setViewport:MTLViewport{setViewport.x, setViewport.y, setViewport.width, setViewport.height,
-                              setViewport.minDepth, setViewport.maxDepth}];
+  state.renderEncoder->setViewport(MTL::Viewport{setViewport.x, setViewport.y, setViewport.width,
+                                                 setViewport.height, setViewport.minDepth,
+                                                 setViewport.maxDepth});
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeDraw(EncodingState& state, const DrawCommand& draw) {
-  if (state.renderEncoder == nil) {
+  if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "draw outside a render pass"};
   }
   if (Status status = bindRenderInputs(state); status.hasError()) {
     return status;
   }
-  [state.renderEncoder drawPrimitives:ToMtlPrimitiveType(state.currentTopology)
-                          vertexStart:draw.firstVertex
-                          vertexCount:draw.vertexCount
-                        instanceCount:draw.instanceCount
-                         baseInstance:draw.firstInstance];
+  state.renderEncoder->drawPrimitives(ToMtlPrimitiveType(state.currentTopology), draw.firstVertex,
+                                      draw.vertexCount, draw.instanceCount, draw.firstInstance);
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeDrawIndexed(EncodingState& state, const DrawIndexedCommand& draw) {
-  if (state.renderEncoder == nil) {
+  if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "drawIndexed outside a render pass"};
   }
-  id<MTLBuffer> indexBuffer =
-      state.indexBinding ? GetSlot(buffers, state.indexBinding->bufferId.slotIndex) : nil;
-  if (indexBuffer == nil) {
+  MTL::Buffer* indexBuffer =
+      state.indexBinding ? GetSlot(buffers, state.indexBinding->bufferId.slotIndex) : nullptr;
+  if (indexBuffer == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "drawIndexed without a bound index buffer"};
   }
   if (Status status = bindRenderInputs(state); status.hasError()) {
@@ -2462,87 +2463,73 @@ Status MetalDevice::Impl::encodeDrawIndexed(EncodingState& state, const DrawInde
   // The encoder bounded (firstIndex + indexCount) * indexBytes to the bound range in 64 bits.
   const uint64_t indexBufferOffset =
       state.indexBinding->offsetBytes + uint64_t{draw.firstIndex} * indexBytes;
-  [state.renderEncoder
-      drawIndexedPrimitives:ToMtlPrimitiveType(state.currentTopology)
-                 indexCount:draw.indexCount
-                  indexType:(state.indexBinding->format == IndexFormat::Uint16 ? MTLIndexTypeUInt16
-                                                                               : MTLIndexTypeUInt32)
-                indexBuffer:indexBuffer
-          indexBufferOffset:indexBufferOffset
-              instanceCount:draw.instanceCount
-                 baseVertex:draw.baseVertex
-               baseInstance:draw.firstInstance];
+  state.renderEncoder->drawIndexedPrimitives(
+      ToMtlPrimitiveType(state.currentTopology), draw.indexCount,
+      state.indexBinding->format == IndexFormat::Uint16 ? MTL::IndexTypeUInt16
+                                                        : MTL::IndexTypeUInt32,
+      indexBuffer, indexBufferOffset, draw.instanceCount, draw.baseVertex, draw.firstInstance);
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeEndRenderPass(EncodingState& state) {
-  if (state.renderEncoder == nil) {
+  if (state.renderEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "endRenderPass without an active render pass"};
   }
-  [state.renderEncoder endEncoding];
-  state.renderEncoder = nil;
+  state.renderEncoder->endEncoding();
+  state.renderEncoder = nullptr;
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeCopyTextureToBuffer(EncodingState& state,
                                                     const CopyTextureToBufferCommand& copy) {
-  if (state.renderEncoder != nil) {
+  if (state.renderEncoder != nullptr) {
     return GpuError{GpuErrorType::InvalidState, "copyTextureToBuffer inside a render pass"};
   }
-  id<MTLTexture> texture = GetSlot(textures, copy.textureId.slotIndex);
-  id<MTLBuffer> buffer = GetSlot(buffers, copy.bufferId.slotIndex);
-  if (texture == nil || buffer == nil) {
+  MTL::Texture* texture = GetSlot(textures, copy.textureId.slotIndex);
+  MTL::Buffer* buffer = GetSlot(buffers, copy.bufferId.slotIndex);
+  if (texture == nullptr || buffer == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
                     "copyTextureToBuffer: source texture or destination buffer is missing"};
   }
-  id<MTLBlitCommandEncoder> blitEncoder = [state.commandBuffer blitCommandEncoder];
-  if (blitEncoder == nil) {
+  MTL::BlitCommandEncoder* blitEncoder = state.commandBuffer->blitCommandEncoder();
+  if (blitEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal blit command encoder creation failed"};
   }
-  [blitEncoder copyFromTexture:texture
-                   sourceSlice:0
-                   sourceLevel:0
-                  sourceOrigin:MTLOriginMake(0, 0, 0)
-                    sourceSize:MTLSizeMake(copy.copySize.width, copy.copySize.height, 1)
-                      toBuffer:buffer
-             destinationOffset:copy.layout.offsetBytes
-        destinationBytesPerRow:copy.layout.bytesPerRow
-      destinationBytesPerImage:static_cast<uint64_t>(copy.layout.bytesPerRow) *
-                               copy.layout.rowsPerImage];
+  blitEncoder->copyFromTexture(
+      texture, /*sourceSlice=*/0, /*sourceLevel=*/0, MTL::Origin::Make(0, 0, 0),
+      MTL::Size::Make(copy.copySize.width, copy.copySize.height, 1), buffer,
+      copy.layout.offsetBytes, copy.layout.bytesPerRow,
+      static_cast<uint64_t>(copy.layout.bytesPerRow) * copy.layout.rowsPerImage);
   requireHostSync(state, buffer);
-  [blitEncoder endEncoding];
+  blitEncoder->endEncoding();
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeCopyTextureToTexture(EncodingState& state,
                                                      const CopyTextureToTextureCommand& copy) {
-  if (state.renderEncoder != nil) {
+  if (state.renderEncoder != nullptr) {
     return GpuError{GpuErrorType::InvalidState, "copyTextureToTexture inside a render pass"};
   }
-  if (state.computeEncoder != nil) {
+  if (state.computeEncoder != nullptr) {
     return GpuError{GpuErrorType::InvalidState, "copyTextureToTexture inside a compute pass"};
   }
-  id<MTLTexture> source = GetSlot(textures, copy.textureSrcId.slotIndex);
-  id<MTLTexture> destination = GetSlot(textures, copy.textureDstId.slotIndex);
-  if (source == nil || destination == nil) {
+  MTL::Texture* source = GetSlot(textures, copy.textureSrcId.slotIndex);
+  MTL::Texture* destination = GetSlot(textures, copy.textureDstId.slotIndex);
+  if (source == nullptr || destination == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
                     "copyTextureToTexture: source or destination texture is missing"};
   }
-  id<MTLBlitCommandEncoder> blitEncoder = [state.commandBuffer blitCommandEncoder];
-  if (blitEncoder == nil) {
+  MTL::BlitCommandEncoder* blitEncoder = state.commandBuffer->blitCommandEncoder();
+  if (blitEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal blit command encoder creation failed"};
   }
-  [blitEncoder
-        copyFromTexture:source
-            sourceSlice:0
-            sourceLevel:0
-           sourceOrigin:MTLOriginMake(copy.sourceOrigin.x, copy.sourceOrigin.y, 0)
-             sourceSize:MTLSizeMake(copy.copySize.width, copy.copySize.height, 1)
-              toTexture:destination
-       destinationSlice:0
-       destinationLevel:0
-      destinationOrigin:MTLOriginMake(copy.destinationOrigin.x, copy.destinationOrigin.y, 0)];
-  [blitEncoder endEncoding];
+  blitEncoder->copyFromTexture(
+      source, /*sourceSlice=*/0, /*sourceLevel=*/0,
+      MTL::Origin::Make(copy.sourceOrigin.x, copy.sourceOrigin.y, 0),
+      MTL::Size::Make(copy.copySize.width, copy.copySize.height, 1), destination,
+      /*destinationSlice=*/0, /*destinationLevel=*/0,
+      MTL::Origin::Make(copy.destinationOrigin.x, copy.destinationOrigin.y, 0));
+  blitEncoder->endEncoding();
   return OkStatus();
 }
 
@@ -2574,8 +2561,8 @@ std::optional<Status> MetalDevice::Impl::encodeRenderCommand(EncodingState& stat
 
 Status MetalDevice::Impl::beginEncodedComputePass(EncodingState& state) {
   state.lengthTableGroup.reset();
-  state.computeEncoder = [state.commandBuffer computeCommandEncoder];
-  if (state.computeEncoder == nil) {
+  state.computeEncoder = state.commandBuffer->computeCommandEncoder();
+  if (state.computeEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal compute command encoder creation failed"};
   }
   return OkStatus();
@@ -2585,36 +2572,35 @@ Status MetalDevice::Impl::encodeSetComputePipeline(EncodingState& state,
                                                    const SetComputePipelineCommand& setPipeline) {
   const ComputePipelineRecord* pipeline =
       FindRecord(computePipelines, setPipeline.pipelineId.slotIndex);
-  if (state.computeEncoder == nil || pipeline == nullptr || pipeline->state == nil) {
+  if (state.computeEncoder == nullptr || pipeline == nullptr || !pipeline->state) {
     return GpuError{GpuErrorType::InvalidState,
                     std::format("setPipeline: compute pipeline slot {} is not encodable",
                                 setPipeline.pipelineId.slotIndex)};
   }
-  [state.computeEncoder setComputePipelineState:pipeline->state];
+  state.computeEncoder->setComputePipelineState(pipeline->state.get());
   state.currentWorkgroupSize = pipeline->workgroupSize;
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeDispatchWorkgroups(EncodingState& state,
                                                    const DispatchWorkgroupsCommand& dispatch) {
-  if (state.computeEncoder == nil) {
+  if (state.computeEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "dispatchWorkgroups outside a compute pass"};
   }
-  const MTLSize threadgroups =
-      MTLSizeMake(dispatch.workgroupCountX, dispatch.workgroupCountY, dispatch.workgroupCountZ);
-  const MTLSize threadsPerThreadgroup = MTLSizeMake(
+  const MTL::Size threadgroups =
+      MTL::Size::Make(dispatch.workgroupCountX, dispatch.workgroupCountY, dispatch.workgroupCountZ);
+  const MTL::Size threadsPerThreadgroup = MTL::Size::Make(
       state.currentWorkgroupSize.x, state.currentWorkgroupSize.y, state.currentWorkgroupSize.z);
-  [state.computeEncoder dispatchThreadgroups:threadgroups
-                       threadsPerThreadgroup:threadsPerThreadgroup];
+  state.computeEncoder->dispatchThreadgroups(threadgroups, threadsPerThreadgroup);
   return OkStatus();
 }
 
 Status MetalDevice::Impl::encodeEndComputePass(EncodingState& state) {
-  if (state.computeEncoder == nil) {
+  if (state.computeEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "endComputePass without an active compute pass"};
   }
-  [state.computeEncoder endEncoding];
-  state.computeEncoder = nil;
+  state.computeEncoder->endEncoding();
+  state.computeEncoder = nullptr;
   return OkStatus();
 }
 
@@ -2683,25 +2669,24 @@ void MetalDevice::Impl::attachCompletionHandler(std::span<EncodingState> states,
   // captured.
   const SubmissionOutcome* const handoff = outcome.get();
   for (size_t index = 0; index < states.size(); ++index) {
-    [states[index].commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
+    states[index].commandBuffer->addCompletedHandler(^(MTL::CommandBuffer* completedBuffer) {
       ReceiveCompletionHandoff(handoff);
       // Metal's completion queue need not drain a pool per handler, so this one drains its own.
-      @autoreleasepool {
-        NSError* bufferError = completedBuffer.error;
-        if (bufferError == nil && injectedFailureIndex == index) {
-          bufferError = InjectedCommandBufferFailure();
-        }
-        FinishCommandBuffer(*sharedState, *outcome, bufferError, submissionSerial, index, held,
-                            uploadBytes, payloadBytes);
+      const ScopedAutoreleasePool autoreleasePool;
+      const NS::Error* bufferError = completedBuffer->error();
+      if (bufferError == nullptr && injectedFailureIndex == index) {
+        bufferError = InjectedCommandBufferFailure();
       }
-    }];
+      FinishCommandBuffer(*sharedState, *outcome, bufferError, submissionSerial, index, held,
+                          uploadBytes, payloadBytes);
+    });
   }
   // Every handler is attached and none can run before its buffer is committed, which the caller
   // does next.
   PublishCompletionHandoff(handoff);
 }
 
-void MetalDevice::Impl::requireHostSync(EncodingState& state, id<MTLBuffer> buffer) {
+void MetalDevice::Impl::requireHostSync(EncodingState& state, MTL::Buffer* buffer) {
   if (needsExplicitHostCoherency() &&
       std::ranges::find(state.hostReadBuffers, buffer) == state.hostReadBuffers.end()) {
     state.hostReadBuffers.push_back(buffer);
@@ -2712,15 +2697,15 @@ Status MetalDevice::Impl::encodeHostCoherencySync(EncodingState& state) {
   if (state.hostReadBuffers.empty()) {
     return OkStatus();
   }
-  id<MTLBlitCommandEncoder> blitEncoder = [state.commandBuffer blitCommandEncoder];
-  if (blitEncoder == nil) {
+  MTL::BlitCommandEncoder* blitEncoder = state.commandBuffer->blitCommandEncoder();
+  if (blitEncoder == nullptr) {
     return GpuError{GpuErrorType::InvalidState,
                     "Metal blit command encoder creation failed for the host-coherency sync"};
   }
-  for (id<MTLBuffer> buffer : state.hostReadBuffers) {
-    [blitEncoder synchronizeResource:buffer];
+  for (MTL::Buffer* buffer : state.hostReadBuffers) {
+    blitEncoder->synchronizeResource(buffer);
   }
-  [blitEncoder endEncoding];
+  blitEncoder->endEncoding();
   ++deviceWritePublishCount;
   return OkStatus();
 }
@@ -2729,81 +2714,74 @@ Status MetalDevice::Impl::encodePendingWrites(EncodingState& state) {
   if (pendingWrites.empty()) {
     return OkStatus();
   }
-  const MTLResourceOptions options =
-      unifiedMemory ? MTLResourceStorageModeShared : MTLResourceStorageModeManaged;
-  id<MTLBuffer> staging = [device newBufferWithLength:pendingStagingBytes options:options];
+  const MTL::ResourceOptions options =
+      unifiedMemory ? MTL::ResourceStorageModeShared : MTL::ResourceStorageModeManaged;
+  const NS::SharedPtr<MTL::Buffer> staging =
+      NS::TransferPtr(device->newBuffer(pendingStagingBytes, options));
   ++stagingAllocations;
-  if (staging == nil) {
+  if (!staging) {
     return GpuError{GpuErrorType::InvalidState, "Metal queue-write staging allocation failed"};
   }
   uint64_t sourceOffset = 0;
   for (const PendingWrite& write : pendingWrites) {
-    std::memcpy(static_cast<uint8_t*>(staging.contents) + sourceOffset, write.bytes.data(),
+    std::memcpy(static_cast<uint8_t*>(staging->contents()) + sourceOffset, write.bytes.data(),
                 write.bytes.size());
     sourceOffset += StagingSize(write.bytes.size());
   }
   if (needsExplicitHostCoherency()) {
-    [staging didModifyRange:NSMakeRange(0, pendingStagingBytes)];
+    staging->didModifyRange(NS::Range::Make(0, pendingStagingBytes));
     ++hostWritePublishCount;
   }
-  id<MTLBlitCommandEncoder> blit = [state.commandBuffer blitCommandEncoder];
-  if (blit == nil) {
+  MTL::BlitCommandEncoder* blit = state.commandBuffer->blitCommandEncoder();
+  if (blit == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal queue-write blit encoder creation failed"};
   }
   sourceOffset = 0;
   for (const PendingWrite& write : pendingWrites) {
-    if (write.buffer != nil) {
-      [blit copyFromBuffer:staging
-               sourceOffset:sourceOffset
-                   toBuffer:write.buffer
-          destinationOffset:write.offsetBytes
-                       size:write.bytes.size()];
-      requireHostSync(state, write.buffer);
+    if (write.buffer) {
+      blit->copyFromBuffer(staging.get(), sourceOffset, write.buffer.get(), write.offsetBytes,
+                           write.bytes.size());
+      requireHostSync(state, write.buffer.get());
     } else {
-      [blit copyFromBuffer:staging
-                 sourceOffset:sourceOffset
-            sourceBytesPerRow:write.bytesPerRow
-          sourceBytesPerImage:0
-                   sourceSize:MTLSizeMake(write.size.width, write.size.height, 1)
-                    toTexture:write.texture
-             destinationSlice:0
-             destinationLevel:0
-            destinationOrigin:MTLOriginMake(write.origin.x, write.origin.y, 0)];
+      blit->copyFromBuffer(staging.get(), sourceOffset, write.bytesPerRow,
+                           /*sourceBytesPerImage=*/0,
+                           MTL::Size::Make(write.size.width, write.size.height, 1),
+                           write.texture.get(), /*destinationSlice=*/0, /*destinationLevel=*/0,
+                           MTL::Origin::Make(write.origin.x, write.origin.y, 0));
     }
     sourceOffset += StagingSize(write.bytes.size());
   }
-  [blit endEncoding];
+  blit->endEncoding();
   return OkStatus();
 }
 
 Status MetalDevice::Impl::beginSubmission(EncodingState& state, bool encodeQueuedWrites) {
-  if (commandQueue == nil) {
-    // -[MTLCommandQueue commandBuffer] blocks without a bound once the queue's uncompleted
+  if (!commandQueue) {
+    // MTL::CommandQueue::commandBuffer blocks without a bound once the queue's uncompleted
     // buffers reach its maximum, so the queue is sized never to fill. waitForCommandBufferRoom
     // admits a submission only when its buffers, counted before any of them is acquired, keep
     // the buffers committed and not yet completed within kMaxCommandBuffersInFlight. Metal can
     // count a buffer as uncompleted for a moment after its completion handler has run, so the
     // queue holds one more submission's worth as a margin for buffers it is still retiring.
-    commandQueue =
-        [device newCommandQueueWithMaxCommandBufferCount:kMaxCommandBuffersInFlight +
-                                                         Device::kMaxCommandBuffersPerSubmission];
-    if (commandQueue == nil) {
+    commandQueue = NS::TransferPtr(device->newCommandQueue(
+        kMaxCommandBuffersInFlight + Device::kMaxCommandBuffersPerSubmission));
+    if (!commandQueue) {
       return GpuError{GpuErrorType::InvalidState, "Metal command queue creation failed"};
     }
   }
 
-  state.commandBuffer = [commandQueue commandBuffer];
-  if (state.commandBuffer == nil) {
+  state.commandBuffer = commandQueue->commandBuffer();
+  if (state.commandBuffer == nullptr) {
     return GpuError{GpuErrorType::InvalidState, "Metal command buffer creation failed"};
   }
 
-  if (submissionGate != nil) {
-    [state.commandBuffer encodeWaitForEvent:submissionGate value:++submissionGateTickets];
+  if (submissionGate) {
+    state.commandBuffer->encodeWait(submissionGate.get(), ++submissionGateTickets);
   }
   // The submission's first buffer carries the waits; the rest run after it on this queue.
   if (encodeQueuedWrites) {
     for (const PendingSourceWait& wait : pendingSourceWaits) {
-      [state.commandBuffer encodeWaitForEvent:wait.producer->completionEvent value:wait.serial];
+      state.commandBuffer->encodeWait(wait.producer->completionEvent.get(), wait.serial);
     }
   }
 
@@ -2910,7 +2888,7 @@ void MetalDevice::Impl::didSubmitWrites(uint64_t submissionSerial) {
   if (!pendingWrites.empty()) {
     // Upload destinations need ordering even when the caller's command stream never names them.
     for (const PendingWrite& write : pendingWrites) {
-      SetSlot(write.buffer != nil ? bufferUploadSerials : textureUploadSerials, write.slotIndex,
+      SetSlot(write.buffer ? bufferUploadSerials : textureUploadSerials, write.slotIndex,
               submissionSerial);
     }
     ++submittedUploadBatches;
@@ -2930,13 +2908,13 @@ Status MetalDevice::Impl::encodeSubmittedCommandBuffer(EncodingState& state,
   // On any encoding failure, close an open encoder before returning so the un-committed command
   // buffer tears down cleanly, then fail closed.
   const auto failEncoding = [&state](Status error) -> Status {
-    if (state.renderEncoder != nil) {
-      [state.renderEncoder endEncoding];
-      state.renderEncoder = nil;
+    if (state.renderEncoder != nullptr) {
+      state.renderEncoder->endEncoding();
+      state.renderEncoder = nullptr;
     }
-    if (state.computeEncoder != nil) {
-      [state.computeEncoder endEncoding];
-      state.computeEncoder = nil;
+    if (state.computeEncoder != nullptr) {
+      state.computeEncoder->endEncoding();
+      state.computeEncoder = nullptr;
     }
     return error;
   };
@@ -2948,7 +2926,7 @@ Status MetalDevice::Impl::encodeSubmittedCommandBuffer(EncodingState& state,
     }
   }
 
-  if (state.renderEncoder != nil || state.computeEncoder != nil) {
+  if (state.renderEncoder != nullptr || state.computeEncoder != nullptr) {
     // The encoder state machine guarantees passes are ended before finish; fail closed anyway.
     return failEncoding(
         GpuError{GpuErrorType::InvalidState, "submitted command stream left a pass open"});
@@ -2963,64 +2941,62 @@ Status MetalDevice::Impl::encodeSubmittedCommandBuffer(EncodingState& state,
 
 Status MetalDevice::onSubmit(uint64_t submissionSerial,
                              std::span<const SubmittedCommandBuffer> commandBuffers) {
-  @autoreleasepool {
-    if (isLost()) {
-      return GpuError{GpuErrorType::DeviceLost, "submit: the Metal root is lost"};
-    }
-    // One native command buffer per submitted buffer, committed in order on the one queue this
-    // device owns, rather than one native buffer carrying the whole submission: command buffers
-    // committed to a queue execute in commit order, and a single very large command buffer stalls
-    // the completion path, so the caller's split is kept rather than flattened. Nothing is
-    // committed until every buffer has encoded, so an encoding failure partway through leaves the
-    // queue exactly as it was.
-    if (commandBuffers.empty()) {
-      // The runtime refuses an empty submission before it reaches a backend; fail closed anyway,
-      // because the completion handler below has to go on a command buffer that exists.
-      return GpuError{GpuErrorType::InvalidState, "submission carried no command buffer"};
-    }
-    // Before any native buffer is acquired, so the queue never blocks, and before anything is
-    // encoded, so a refusal leaves the queue and the queued uploads as they were.
-    if (Status room =
-            impl_->waitForCommandBufferRoom(*this, submissionSerial, commandBuffers.size());
-        room.hasError()) {
-      return room;
-    }
-
-    std::vector<Impl::EncodingState> states(commandBuffers.size());
-    for (size_t i = 0; i < commandBuffers.size(); ++i) {
-      // Only the first buffer carries the queued uploads: they are one batch for the submission,
-      // and repeating them would copy each payload once per buffer.
-      if (Status status =
-              impl_->encodeSubmittedCommandBuffer(states[i], commandBuffers[i].commands, i == 0);
-          status.hasError()) {
-        return status;
-      }
-    }
-
-    // One serial gets one completion, published once every buffer of the submission has reported.
-    impl_->attachCompletionHandler(states, submissionSerial);
-    if (std::function<void()> hook = std::exchange(impl_->beforeQueueSubmitHookForTest, nullptr)) {
-      hook();
-    }
-    // Counted before the first commit, so no handler can count a buffer out before it is in.
-    impl_->completionState->noteCommitted(states.size());
-    for (Impl::EncodingState& state : states) {
-      [state.commandBuffer commit];
-    }
-    impl_->completionState->committedSerial.store(submissionSerial, std::memory_order_release);
-    impl_->didSubmitWrites(submissionSerial);
-    impl_->pruneOutstandingSources();
-    if (!impl_->pendingSourceWaits.empty()) {
-      Impl::OutstandingSources sources{submissionSerial, {}};
-      sources.producers.reserve(impl_->pendingSourceWaits.size());
-      for (const Impl::PendingSourceWait& wait : impl_->pendingSourceWaits) {
-        sources.producers.push_back(Impl::AwaitedProducer{wait.producer, wait.serial});
-      }
-      impl_->outstandingSources.push_back(std::move(sources));
-    }
-
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  if (isLost()) {
+    return GpuError{GpuErrorType::DeviceLost, "submit: the Metal root is lost"};
   }
+  // One native command buffer per submitted buffer, committed in order on the one queue this
+  // device owns, rather than one native buffer carrying the whole submission: command buffers
+  // committed to a queue execute in commit order, and a single very large command buffer stalls
+  // the completion path, so the caller's split is kept rather than flattened. Nothing is
+  // committed until every buffer has encoded, so an encoding failure partway through leaves the
+  // queue exactly as it was.
+  if (commandBuffers.empty()) {
+    // The runtime refuses an empty submission before it reaches a backend; fail closed anyway,
+    // because the completion handler below has to go on a command buffer that exists.
+    return GpuError{GpuErrorType::InvalidState, "submission carried no command buffer"};
+  }
+  // Before any native buffer is acquired, so the queue never blocks, and before anything is
+  // encoded, so a refusal leaves the queue and the queued uploads as they were.
+  if (Status room = impl_->waitForCommandBufferRoom(*this, submissionSerial, commandBuffers.size());
+      room.hasError()) {
+    return room;
+  }
+
+  std::vector<Impl::EncodingState> states(commandBuffers.size());
+  for (size_t i = 0; i < commandBuffers.size(); ++i) {
+    // Only the first buffer carries the queued uploads: they are one batch for the submission,
+    // and repeating them would copy each payload once per buffer.
+    if (Status status =
+            impl_->encodeSubmittedCommandBuffer(states[i], commandBuffers[i].commands, i == 0);
+        status.hasError()) {
+      return status;
+    }
+  }
+
+  // One serial gets one completion, published once every buffer of the submission has reported.
+  impl_->attachCompletionHandler(states, submissionSerial);
+  if (std::function<void()> hook = std::exchange(impl_->beforeQueueSubmitHookForTest, nullptr)) {
+    hook();
+  }
+  // Counted before the first commit, so no handler can count a buffer out before it is in.
+  impl_->completionState->noteCommitted(states.size());
+  for (Impl::EncodingState& state : states) {
+    state.commandBuffer->commit();
+  }
+  impl_->completionState->committedSerial.store(submissionSerial, std::memory_order_release);
+  impl_->didSubmitWrites(submissionSerial);
+  impl_->pruneOutstandingSources();
+  if (!impl_->pendingSourceWaits.empty()) {
+    Impl::OutstandingSources sources{submissionSerial, {}};
+    sources.producers.reserve(impl_->pendingSourceWaits.size());
+    for (const Impl::PendingSourceWait& wait : impl_->pendingSourceWaits) {
+      sources.producers.push_back(Impl::AwaitedProducer{wait.producer, wait.serial});
+    }
+    impl_->outstandingSources.push_back(std::move(sources));
+  }
+
+  return OkStatus();
 }
 
 Status MetalDevice::onSubmitAfterSources(uint64_t submissionSerial,
@@ -3045,26 +3021,27 @@ Status MetalDevice::onSubmitAfterSources(uint64_t submissionSerial,
   return status;
 }
 
-void MetalDevice::Impl::releaseFrameTextureSlot(uint32_t slotIndex, id<MTLTexture> frameTexture) {
+void MetalDevice::Impl::releaseFrameTextureSlot(uint32_t slotIndex,
+                                                const MTL::Texture* frameTexture) {
   const std::optional<uint32_t> textureSlot = GetSlot(surfaceTextureSlots, slotIndex);
-  if (textureSlot.has_value() && frameTexture != nil &&
+  if (textureSlot.has_value() && frameTexture != nullptr &&
       GetSlot(textures, *textureSlot) == frameTexture) {
-    SetSlot(textures, *textureSlot, id<MTLTexture>(nil));
+    SetSlot(textures, *textureSlot, NS::SharedPtr<MTL::Texture>());
   }
   SetSlot(surfaceTextureSlots, slotIndex, std::optional<uint32_t>());
 }
 
 Status MetalDevice::onCreateSurface(uint32_t slotIndex, const SurfaceDescriptor& descriptor) {
-  @autoreleasepool {
-    Result<std::unique_ptr<MetalSurface>> surface = MetalSurface::Create(impl_->device, descriptor);
-    if (surface.hasError()) {
-      return std::move(surface).error();
-    }
-
-    SetSlot(impl_->surfaces, slotIndex, std::move(surface).result());
-    SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>());
-    return OkStatus();
+  const ScopedAutoreleasePool autoreleasePool;
+  Result<std::unique_ptr<MetalSurface>> surface =
+      MetalSurface::Create(impl_->device.get(), descriptor);
+  if (surface.hasError()) {
+    return std::move(surface).error();
   }
+
+  SetSlot(impl_->surfaces, slotIndex, std::move(surface).result());
+  SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>());
+  return OkStatus();
 }
 
 Result<SurfaceCapabilities> MetalDevice::onSurfaceCapabilities(uint32_t slotIndex) const {
@@ -3078,116 +3055,112 @@ Result<SurfaceCapabilities> MetalDevice::onSurfaceCapabilities(uint32_t slotInde
 
 Status MetalDevice::onConfigureSurface(uint32_t slotIndex,
                                        const SurfaceConfiguration& configuration) {
-  @autoreleasepool {
-    MetalSurface* surface = impl_->surfaceAt(slotIndex);
-    if (surface == nullptr) {
-      return GpuError{GpuErrorType::InvalidHandle,
-                      std::format("surface slot {} has no Metal layer", slotIndex)};
-    }
-    return surface->configure(configuration);
+  const ScopedAutoreleasePool autoreleasePool;
+  MetalSurface* surface = impl_->surfaceAt(slotIndex);
+  if (surface == nullptr) {
+    return GpuError{GpuErrorType::InvalidHandle,
+                    std::format("surface slot {} has no Metal layer", slotIndex)};
   }
+  return surface->configure(configuration);
 }
 
 Result<SurfaceStatus> MetalDevice::onAcquireCurrentTexture(uint32_t slotIndex,
                                                            uint32_t textureSlotIndex) {
-  @autoreleasepool {
-    MetalSurface* surface = impl_->surfaceAt(slotIndex);
-    if (surface == nullptr) {
-      return GpuError{GpuErrorType::InvalidHandle,
-                      std::format("surface slot {} has no Metal layer", slotIndex)};
-    }
-    if (isLost()) {
-      // Nothing drawn on a lost root can be shown, so no frame is handed out, and the caller learns
-      // that from the status rather than from the present that would have refused it.
-      return SurfaceStatus::DeviceLost;
-    }
+  const ScopedAutoreleasePool autoreleasePool;
+  MetalSurface* surface = impl_->surfaceAt(slotIndex);
+  if (surface == nullptr) {
+    return GpuError{GpuErrorType::InvalidHandle,
+                    std::format("surface slot {} has no Metal layer", slotIndex)};
+  }
+  if (isLost()) {
+    // Nothing drawn on a lost root can be shown, so no frame is handed out, and the caller learns
+    // that from the status rather than from the present that would have refused it.
+    return SurfaceStatus::DeviceLost;
+  }
 
-    Result<SurfaceStatus> status = surface->acquire();
-    if (status.hasError()) {
-      return status;
-    }
-
-    id<MTLTexture> frameTexture = surface->currentTexture();
-    if (frameTexture == nil) {
-      return status;  // No frame came back; the runtime releases the slot it proposed.
-    }
-
-    SetSlot(impl_->textures, textureSlotIndex, frameTexture);
-    SetSlot(impl_->textureUploadSerials, textureSlotIndex, uint64_t{0});
-    SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>(textureSlotIndex));
+  Result<SurfaceStatus> status = surface->acquire();
+  if (status.hasError()) {
     return status;
   }
+
+  MTL::Texture* frameTexture = surface->currentTexture();
+  if (frameTexture == nullptr) {
+    return status;  // No frame came back; the runtime releases the slot it proposed.
+  }
+
+  SetSlot(impl_->textures, textureSlotIndex, NS::RetainPtr(frameTexture));
+  SetSlot(impl_->textureUploadSerials, textureSlotIndex, uint64_t{0});
+  SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>(textureSlotIndex));
+  return status;
 }
 
 Result<SurfaceStatus> MetalDevice::onPresentSurface(uint32_t slotIndex) {
-  @autoreleasepool {
-    MetalSurface* surface = impl_->surfaceAt(slotIndex);
-    if (surface == nullptr) {
-      return GpuError{GpuErrorType::InvalidHandle,
-                      std::format("surface slot {} has no Metal layer", slotIndex)};
-    }
-
-    // Read before anything below can release the drawable: every path from here has to clear the
-    // texture slot this frame occupies, and a released drawable no longer names its texture.
-    id<MTLTexture> frameTexture = surface->currentTexture();
-
-    // Handing a drawable to the layer shows it as it is at that moment, so the frame's own work
-    // has to have finished first. Metal offers no way to order that from here once the frame has
-    // been submitted - scheduling the present on a later command buffer would not do it, because a
-    // present fires when its command buffer is scheduled rather than when it completes - so the
-    // wait is explicit. It waits on the work that named this frame rather than on whatever the
-    // device submitted most recently, which stop being the same thing the moment a caller submits
-    // anything else between drawing the frame and presenting it.
-    const std::optional<uint32_t> textureSlot = GetSlot(impl_->surfaceTextureSlots, slotIndex);
-    const uint64_t frameSerial = textureSlot.has_value() ? lastTextureUseSerial(*textureSlot) : 0;
-    // The wait lasts while the frame's work, or the work it waits behind, keeps progressing.
-    if (frameSerial > completedSerial()) {
-      const SerialWaitResult frameWait = waitForSerialUnlessStalled(
-          frameSerial, std::chrono::duration_cast<std::chrono::milliseconds>(
-                           std::chrono::duration<double>(impl_->presentCompletionTimeoutSeconds)));
-      if (frameWait.end == SerialWaitEnd::Stalled && !isLost()) {
-        // A frame whose work stopped progressing for the whole bound cannot be shown, and the
-        // queue holding it has stopped answering: declared here, the loss fails every later frame
-        // at once, and releases work another device's queue holds behind this device's.
-        markLostAfterWaitTimeout(DeviceLostWaitSite::Present, frameWait.waited,
-                                 "a frame's work made no progress within the present bound");
-      }
-    }
-    // A lost root is checked after the wait, and whether or not there was one: a submission that
-    // failed on the GPU declares the loss and then completes its serial, so a frame whose own work
-    // failed reads as finished. A frame whose work did not finish has declared the loss above, so
-    // this is every frame that cannot be shown.
-    if (isLost()) {
-      // The frame is the layer's either way; the caller is told the frame it drew is not showing.
-      surface->abandon();
-      impl_->releaseFrameTextureSlot(slotIndex, frameTexture);
-      return SurfaceStatus::DeviceLost;
-    }
-
-    Result<SurfaceStatus> status = surface->present();
-    impl_->releaseFrameTextureSlot(slotIndex, frameTexture);
-    return status;
+  const ScopedAutoreleasePool autoreleasePool;
+  MetalSurface* surface = impl_->surfaceAt(slotIndex);
+  if (surface == nullptr) {
+    return GpuError{GpuErrorType::InvalidHandle,
+                    std::format("surface slot {} has no Metal layer", slotIndex)};
   }
+
+  // Read before anything below can release the drawable: every path from here has to clear the
+  // texture slot this frame occupies, and a released drawable no longer names its texture. Only
+  // its address is compared afterwards, against a slot that owns whatever texture it holds.
+  const MTL::Texture* frameTexture = surface->currentTexture();
+
+  // Handing a drawable to the layer shows it as it is at that moment, so the frame's own work
+  // has to have finished first. Metal offers no way to order that from here once the frame has
+  // been submitted - scheduling the present on a later command buffer would not do it, because a
+  // present fires when its command buffer is scheduled rather than when it completes - so the
+  // wait is explicit. It waits on the work that named this frame rather than on whatever the
+  // device submitted most recently, which stop being the same thing the moment a caller submits
+  // anything else between drawing the frame and presenting it.
+  const std::optional<uint32_t> textureSlot = GetSlot(impl_->surfaceTextureSlots, slotIndex);
+  const uint64_t frameSerial = textureSlot.has_value() ? lastTextureUseSerial(*textureSlot) : 0;
+  // The wait lasts while the frame's work, or the work it waits behind, keeps progressing.
+  if (frameSerial > completedSerial()) {
+    const SerialWaitResult frameWait = waitForSerialUnlessStalled(
+        frameSerial, std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::duration<double>(impl_->presentCompletionTimeoutSeconds)));
+    if (frameWait.end == SerialWaitEnd::Stalled && !isLost()) {
+      // A frame whose work stopped progressing for the whole bound cannot be shown, and the
+      // queue holding it has stopped answering: declared here, the loss fails every later frame
+      // at once, and releases work another device's queue holds behind this device's.
+      markLostAfterWaitTimeout(DeviceLostWaitSite::Present, frameWait.waited,
+                               "a frame's work made no progress within the present bound");
+    }
+  }
+  // A lost root is checked after the wait, and whether or not there was one: a submission that
+  // failed on the GPU declares the loss and then completes its serial, so a frame whose own work
+  // failed reads as finished. A frame whose work did not finish has declared the loss above, so
+  // this is every frame that cannot be shown.
+  if (isLost()) {
+    // The frame is the layer's either way; the caller is told the frame it drew is not showing.
+    surface->abandon();
+    impl_->releaseFrameTextureSlot(slotIndex, frameTexture);
+    return SurfaceStatus::DeviceLost;
+  }
+
+  Result<SurfaceStatus> status = surface->present();
+  impl_->releaseFrameTextureSlot(slotIndex, frameTexture);
+  return status;
 }
 
 void MetalDevice::onAbandonCurrentTexture(uint32_t slotIndex) {
-  @autoreleasepool {
-    MetalSurface* surface = impl_->surfaceAt(slotIndex);
-    if (surface == nullptr) {
-      return;
-    }
-
-    id<MTLTexture> frameTexture = surface->currentTexture();
-    surface->abandon();
-    impl_->releaseFrameTextureSlot(slotIndex, frameTexture);
+  const ScopedAutoreleasePool autoreleasePool;
+  MetalSurface* surface = impl_->surfaceAt(slotIndex);
+  if (surface == nullptr) {
+    return;
   }
+
+  const MTL::Texture* frameTexture = surface->currentTexture();
+  surface->abandon();
+  impl_->releaseFrameTextureSlot(slotIndex, frameTexture);
 }
 
 void MetalDevice::onDestroySurface(uint32_t slotIndex) {
-  @autoreleasepool {
-    SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>());
-    SetSlot(impl_->surfaces, slotIndex, std::unique_ptr<MetalSurface>());
-  }
+  const ScopedAutoreleasePool autoreleasePool;
+  SetSlot(impl_->surfaceTextureSlots, slotIndex, std::optional<uint32_t>());
+  SetSlot(impl_->surfaces, slotIndex, std::unique_ptr<MetalSurface>());
 }
 
 // ---------------------------------------------------------------------------
@@ -3203,20 +3176,20 @@ public:
   /// @param device Device whose submissions decide readiness; must outlive this host.
   /// @param buffers Buffer slot table of \p device.
   /// @param completionState Completion record of \p device, read for its error flag.
-  MetalMappingHost(MetalDevice& device, const std::vector<id<MTLBuffer>>& buffers,
+  MetalMappingHost(MetalDevice& device, const std::vector<NS::SharedPtr<MTL::Buffer>>& buffers,
                    std::shared_ptr<CompletionState> completionState)
       : device_(device), buffers_(buffers), completionState_(std::move(completionState)) {}
 
   std::span<const uint8_t> mappableBytes(uint32_t bufferSlotIndex) const override {
-    id<MTLBuffer> buffer = GetSlot(buffers_, bufferSlotIndex);
-    if (buffer == nil) {
+    MTL::Buffer* buffer = GetSlot(buffers_, bufferSlotIndex);
+    if (buffer == nullptr) {
       return {};
     }
     // Shared and managed buffers both expose a CPU-addressable copy, and a submission that wrote
     // a buffer synchronizes that copy before it reports completion, so waiting for the serial is
     // what makes these bytes the finished contents rather than a stale mirror.
-    return std::span<const uint8_t>(static_cast<const uint8_t*>(buffer.contents),
-                                    static_cast<size_t>(buffer.length));
+    return std::span<const uint8_t>(static_cast<const uint8_t*>(buffer->contents()),
+                                    static_cast<size_t>(buffer->length()));
   }
 
   uint64_t completedSubmissionSerial() const override { return device_.completedSerial(); }
@@ -3241,57 +3214,53 @@ public:
   }
 
 private:
-  MetalDevice& device_;                        //!< Device whose submissions decide readiness.
-  const std::vector<id<MTLBuffer>>& buffers_;  //!< Buffer slot table.
-  std::shared_ptr<CompletionState> completionState_;  //!< Completion counters and error flag.
+  MetalDevice& device_;  //!< Device whose submissions decide readiness.
+  const std::vector<NS::SharedPtr<MTL::Buffer>>& buffers_;  //!< Buffer slot table.
+  std::shared_ptr<CompletionState> completionState_;        //!< Completion counters and error flag.
 };
 
 }  // namespace
 
 Status MetalDevice::onMapBufferAsync(uint32_t mappingSlotIndex, uint32_t bufferSlotIndex,
                                      MapMode /*mode*/, uint64_t offsetBytes, uint64_t byteCount) {
-  @autoreleasepool {
-    if (!impl_->mappingTable) {
-      impl_->mappingHost =
-          std::make_unique<MetalMappingHost>(*this, impl_->buffers, impl_->completionState);
-      impl_->mappingTable = std::make_unique<BufferMappingTable>(*impl_->mappingHost);
-    }
-    // A queued write has no serial yet: it is applied at the start of whichever submission happens
-    // next, which can be unrelated work, so it would change the mapped bytes after the mapping had
-    // already reported itself ready. Readiness cannot express that, so the mapping is refused until
-    // the queue drains.
-    if (impl_->hasPendingWrite(GetSlot(impl_->buffers, bufferSlotIndex), nil)) {
-      return GpuError{
-          GpuErrorType::InvalidState,
-          std::format("mapBufferAsync: buffer (slot {}) has a queued write that has not "
-                      "been applied yet; submit before mapping",
-                      bufferSlotIndex)};
-    }
-    // A mapping observes work that was already submitted, so the serial is taken now rather than
-    // when the wait starts: a submission issued after this call belongs to a later mapping.
-    const uint64_t readySerial = std::max(bufferLastUseSerial(bufferSlotIndex),
-                                          GetSlot(impl_->bufferUploadSerials, bufferSlotIndex));
-    return impl_->mappingTable->begin(mappingSlotIndex, bufferSlotIndex, offsetBytes, byteCount,
-                                      readySerial);
+  const ScopedAutoreleasePool autoreleasePool;
+  if (!impl_->mappingTable) {
+    impl_->mappingHost =
+        std::make_unique<MetalMappingHost>(*this, impl_->buffers, impl_->completionState);
+    impl_->mappingTable = std::make_unique<BufferMappingTable>(*impl_->mappingHost);
   }
+  // A queued write has no serial yet: it is applied at the start of whichever submission happens
+  // next, which can be unrelated work, so it would change the mapped bytes after the mapping had
+  // already reported itself ready. Readiness cannot express that, so the mapping is refused until
+  // the queue drains.
+  if (impl_->hasPendingWrite(GetSlot(impl_->buffers, bufferSlotIndex), nullptr)) {
+    return GpuError{GpuErrorType::InvalidState,
+                    std::format("mapBufferAsync: buffer (slot {}) has a queued write that has not "
+                                "been applied yet; submit before mapping",
+                                bufferSlotIndex)};
+  }
+  // A mapping observes work that was already submitted, so the serial is taken now rather than
+  // when the wait starts: a submission issued after this call belongs to a later mapping.
+  const uint64_t readySerial = std::max(bufferLastUseSerial(bufferSlotIndex),
+                                        GetSlot(impl_->bufferUploadSerials, bufferSlotIndex));
+  return impl_->mappingTable->begin(mappingSlotIndex, bufferSlotIndex, offsetBytes, byteCount,
+                                    readySerial);
 }
 
 MapSliceReport MetalDevice::onWaitMappingSlice(uint32_t mappingSlotIndex, double sliceSeconds) {
-  @autoreleasepool {
-    if (!impl_->mappingTable) {
-      return MapSliceReport{.state = MapSliceState::Failed, .waitKind = MapWaitKind::Polled};
-    }
-    return impl_->mappingTable->waitSlice(mappingSlotIndex, sliceSeconds);
+  const ScopedAutoreleasePool autoreleasePool;
+  if (!impl_->mappingTable) {
+    return MapSliceReport{.state = MapSliceState::Failed, .waitKind = MapWaitKind::Polled};
   }
+  return impl_->mappingTable->waitSlice(mappingSlotIndex, sliceSeconds);
 }
 
 Result<std::span<const uint8_t>> MetalDevice::onMappedBytes(uint32_t mappingSlotIndex) const {
-  @autoreleasepool {
-    if (!impl_->mappingTable) {
-      return GpuError{GpuErrorType::InvalidHandle, "mappedBytes: this device has no open mappings"};
-    }
-    return impl_->mappingTable->bytes(mappingSlotIndex);
+  const ScopedAutoreleasePool autoreleasePool;
+  if (!impl_->mappingTable) {
+    return GpuError{GpuErrorType::InvalidHandle, "mappedBytes: this device has no open mappings"};
   }
+  return impl_->mappingTable->bytes(mappingSlotIndex);
 }
 
 void MetalDevice::onUnmapBuffer(uint32_t mappingSlotIndex) {
