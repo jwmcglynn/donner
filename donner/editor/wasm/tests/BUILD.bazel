@@ -1362,6 +1362,7 @@ playwright_bin.playwright_test(
     # Firefox only (playwright.animation.bazel.config.js): the Editor WASM workflow's
     # chromium-default lane runs the same cases in Chromium.
     tags = [
+        "editor-wasm-package",
         "launches-browser",
         "no-sandbox",
         "requires_desktop_session",
@@ -1440,6 +1441,7 @@ playwright_bin.playwright_test(
     },
     # Same platform and desktop-session boundary as animation_preview_browser_test.
     tags = [
+        "editor-wasm-package",
         "launches-browser",
         "no-sandbox",
         "requires_desktop_session",

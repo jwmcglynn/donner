@@ -189,7 +189,7 @@ void AddEmbeddedDeclarationTargets(const svg::SVGStylesheetRule& rule, std::stri
                              source.size())
                  : std::nullopt;
   };
-  const auto decoded = rule.stylesheetElement->textContent();
+  const auto decoded = rule.stylesheetElement->contents();
   for (const auto& entry : rule.declarations) {
     AddDeclarationTarget(entry.declaration, decoded, offset, target, map);
   }
@@ -221,7 +221,7 @@ std::optional<StructuredCssTarget> MakeEmbeddedTarget(const svg::SVGStylesheetRu
                              .generation = generation,
                              .sourceVersion = sourceVersion};
   if (stylesheetRule.stylesheetElement) {
-    if (AppendDecoded(target.decodedMoveText, stylesheetRule.stylesheetElement->textContent(),
+    if (AppendDecoded(target.decodedMoveText, stylesheetRule.stylesheetElement->contents(),
                       stylesheetRule.ruleCssRange)) {
       target.encoding = EmbeddedEncoding(*stylesheetRule.stylesheetElement, source, *rule);
     }

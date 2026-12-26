@@ -94,8 +94,10 @@ struct Uniforms {
   // Anchored sampling: the anchor pixel.
   anchorX: i32,
   anchorY: i32,
-  _anchorPad: vec2u,
+  hasClipPolygon: u32,
+  dilateQuad: u32,
   clipRect: vec4f,
+  clipPolygonPlanes: array<vec4f, 4>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -129,6 +131,91 @@ fn fractional_clip_coverage(pixel_center: vec2f) -> f32 {
   let high = min(pixel_center + vec2f(0.5), uniforms.clipRect.zw);
   let size = max(high - low, vec2f(0.0));
   return size.x * size.y;
+}
+
+// Area of the pixel (or its fractional-clip sub-rect) inside the convex clip polygon.
+fn polygon_clip_coverage(pixel_center: vec2f) -> f32 {
+  var box_lo = vec2f(-0.5, -0.5);
+  var box_hi = vec2f(0.5, 0.5);
+  if (uniforms.hasFractionalClip != 0u) {
+    let low = max(pixel_center - vec2f(0.5), uniforms.clipRect.xy);
+    let high = min(pixel_center + vec2f(0.5), uniforms.clipRect.zw);
+    if (high.x <= low.x || high.y <= low.y) {
+      return 0.0;
+    }
+    box_lo = low - pixel_center;
+    box_hi = high - pixel_center;
+  }
+
+  let center = (box_lo + box_hi) * 0.5;
+  let half = (box_hi - box_lo) * 0.5;
+  var all_inside = true;
+  for (var i = 0u; i < 4u; i = i + 1u) {
+    let plane = uniforms.clipPolygonPlanes[i];
+    let d_center = plane.x * (pixel_center.x + center.x) +
+                   plane.y * (pixel_center.y + center.y) + plane.z;
+    let radius = abs(plane.x) * half.x + abs(plane.y) * half.y;
+    if (d_center <= -radius) {
+      return 0.0;
+    }
+    if (d_center < radius) {
+      all_inside = false;
+    }
+  }
+  if (all_inside) {
+    return (box_hi.x - box_lo.x) * (box_hi.y - box_lo.y);
+  }
+
+  var verts: array<vec2f, 8>;
+  verts[0] = vec2f(box_lo.x, box_lo.y);
+  verts[1] = vec2f(box_hi.x, box_lo.y);
+  verts[2] = vec2f(box_hi.x, box_hi.y);
+  verts[3] = vec2f(box_lo.x, box_hi.y);
+  var count: u32 = 4u;
+
+  for (var i = 0u; i < 4u; i = i + 1u) {
+    let plane = uniforms.clipPolygonPlanes[i];
+    let d_origin = plane.x * pixel_center.x + plane.y * pixel_center.y + plane.z;
+    var out_verts: array<vec2f, 8>;
+    var out_count: u32 = 0u;
+    var prev = verts[count - 1u];
+    var prev_d = plane.x * prev.x + plane.y * prev.y + d_origin;
+    for (var j = 0u; j < count; j = j + 1u) {
+      let curr = verts[j];
+      let curr_d = plane.x * curr.x + plane.y * curr.y + d_origin;
+      let prev_in = prev_d >= 0.0;
+      let curr_in = curr_d >= 0.0;
+      if (prev_in != curr_in) {
+        let denom = prev_d - curr_d;
+        let t = select(0.0, prev_d / denom, abs(denom) > 1e-12);
+        if (out_count < 8u) {
+          out_verts[out_count] = mix(prev, curr, clamp(t, 0.0, 1.0));
+          out_count = out_count + 1u;
+        }
+      }
+      if (curr_in) {
+        if (out_count < 8u) {
+          out_verts[out_count] = curr;
+          out_count = out_count + 1u;
+        }
+      }
+      prev = curr;
+      prev_d = curr_d;
+    }
+    if (out_count < 3u) {
+      return 0.0;
+    }
+    verts = out_verts;
+    count = out_count;
+  }
+
+  var twice_area: f32 = 0.0;
+  for (var j = 0u; j < count; j = j + 1u) {
+    let a = verts[j];
+    let b = verts[(j + 1u) % count];
+    twice_area = twice_area + (a.x * b.y - b.x * a.y);
+  }
+  return abs(twice_area) * 0.5;
 }
 
 fn pixelated_texel(intermediate_coord: vec2i, source_origin: vec2i, source_size: vec2i,
@@ -328,16 +415,35 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
   let unit = corners[vid];
 
   // Map unit corner into target-pixel destination rectangle.
-  let dest_pos = vec2f(
+  var dest_pos = vec2f(
     mix(uniforms.destRect.x, uniforms.destRect.z, unit.x),
     mix(uniforms.destRect.y, uniforms.destRect.w, unit.y),
   );
 
   // Map unit corner into source UV rectangle for sampling.
-  let src_uv = vec2f(
+  var src_uv = vec2f(
     mix(uniforms.srcRect.x, uniforms.srcRect.z, unit.x),
     mix(uniforms.srcRect.y, uniforms.srcRect.w, unit.y),
   );
+
+  if (uniforms.dilateQuad != 0u) {
+    let pixel_scale = vec2f(uniforms.targetSize.x * 0.5, -uniforms.targetSize.y * 0.5);
+    let origin_pixel = (uniforms.mvp * vec4f(0.0, 0.0, 0.0, 1.0)).xy * pixel_scale;
+    let x_axis = (uniforms.mvp * vec4f(1.0, 0.0, 0.0, 1.0)).xy * pixel_scale - origin_pixel;
+    let y_axis = (uniforms.mvp * vec4f(0.0, 1.0, 0.0, 1.0)).xy * pixel_scale - origin_pixel;
+    let det = x_axis.x * y_axis.y - x_axis.y * y_axis.x;
+    let axis_scale = length(x_axis) * length(y_axis);
+    if (axis_scale > 0.0 && axis_scale < 1e30 && abs(det) > axis_scale * 1e-6) {
+      let inv_x = vec2f(y_axis.y, -x_axis.y) * (0.5 / det);
+      let inv_y = vec2f(-y_axis.x, x_axis.x) * (0.5 / det);
+      let expand = abs(inv_x) + abs(inv_y);
+      let sign_unit = unit * 2.0 - vec2f(1.0);
+      let dest_size = max(uniforms.destRect.zw - uniforms.destRect.xy, vec2f(1e-12));
+      dest_pos = dest_pos + sign_unit * expand;
+      src_uv = src_uv + sign_unit * (expand / dest_size) *
+                        (uniforms.srcRect.zw - uniforms.srcRect.xy);
+    }
+  }
 
   var out: VertexOutput;
   out.clip_pos = uniforms.mvp * vec4f(dest_pos, 0.0, 1.0);
@@ -626,7 +732,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let clipCoverage = clip_mask_coverage(in.clip_pos.xy);
     color = color * clipCoverage;
   }
-  if (uniforms.hasFractionalClip != 0u) {
+  if (uniforms.hasClipPolygon != 0u) {
+    color = color * polygon_clip_coverage(in.clip_pos.xy);
+  } else if (uniforms.hasFractionalClip != 0u) {
     color = color * fractional_clip_coverage(in.clip_pos.xy);
   }
 

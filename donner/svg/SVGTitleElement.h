@@ -28,7 +28,7 @@ namespace donner::svg {
  * </svg>
  * ```
  *
- * The text is available programmatically via \ref SVGTitleElement::textContent. Because the
+ * The text is available programmatically via \ref SVGElement::textContent. Because the
  * element is non-rendered, placing a `<title>` inside a shape (or anywhere else) never changes
  * the rendered pixels.
  */
@@ -71,19 +71,6 @@ public:
     SVGTitleElement result = CreateOn(CreateEmptyEntity(access));
     return result;
   }
-
-  /**
-   * Return the text content of the `<title>` element. This is the accessible name for the parent
-   * element, and is the authoritative DOM representation of the element's text.
-   */
-  RcString textContent() const;
-
-  /**
-   * Replace the text content of the `<title>` element with @p text.
-   *
-   * @param text New title text.
-   */
-  void setTextContent(std::string_view text);
 };
 
 }  // namespace donner::svg

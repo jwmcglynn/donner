@@ -2863,7 +2863,7 @@ css_syntax_values	feat:css-syntax-3/would-start-number	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/consume-name	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-stylesheet	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-stylesheet-contents	conformant	-	-	yes
-css_syntax_values	feat:css-syntax-3/parse-block-contents	divergent	medium	M	yes
+css_syntax_values	feat:css-syntax-3/parse-block-contents	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-rule	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-declaration	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-component-value	conformant	-	-	yes
@@ -2874,7 +2874,7 @@ css_syntax_values	feat:css-syntax-3/consume-stylesheet-contents	conformant	-	-	y
 css_syntax_values	feat:css-syntax-3/consume-at-rule	partial	low	S	yes
 css_syntax_values	feat:css-syntax-3/consume-qualified-rule	partial	low	S	yes
 css_syntax_values	feat:css-syntax-3/consume-block	conformant	-	-	yes
-css_syntax_values	feat:css-syntax-3/consume-block-contents	divergent	medium	M	yes
+css_syntax_values	feat:css-syntax-3/consume-block-contents	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/consume-declaration	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/declaration-important	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/declaration-brace-block-restriction	missing	low	S	no
@@ -3132,13 +3132,13 @@ css_syntax_values	feat:css-namespaces-3/prefix-declaration	missing	low	S	no
 css_syntax_values	feat:css-namespaces-3/default-namespace	divergent	low	M	yes
 css_syntax_values	feat:css-namespaces-3/qualified-name-in-type-selector	divergent	low	M	yes
 css_syntax_values	feat:css-namespaces-3/qualified-name-in-attribute-selector	divergent	low	S	yes
-css_syntax_values	feat:css-nesting-1/nested-style-rules	missing	medium	M	no
-css_syntax_values	feat:css-nesting-1/nested-relative-selectors	missing	low	S	no
-css_syntax_values	feat:css-nesting-1/nesting-selector	missing	medium	S	no
-css_syntax_values	feat:css-nesting-1/nested-group-rules	missing	low	M	no
+css_syntax_values	feat:css-nesting-1/nested-style-rules	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nested-relative-selectors	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nesting-selector	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nested-group-rules	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/nested-scope-rules	missing	low	M	no
-css_syntax_values	feat:css-nesting-1/mixing-declarations-and-rules	missing	low	S	no
-css_syntax_values	feat:css-nesting-1/nested-declarations-rule	missing	low	S	no
+css_syntax_values	feat:css-nesting-1/mixing-declarations-and-rules	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nested-declarations-rule	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/cssom	not-applicable	-	-	no
 css_syntax_values	feat:css-style-attr/declaration-list-syntax	conformant	-	-	yes
 css_syntax_values	feat:css-style-attr/forward-compatible-parsing	conformant	-	-	yes

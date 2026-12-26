@@ -594,6 +594,27 @@ fn fill_coverage(horizontal: RayCoverage, vertical: RayCoverage,
 // Fragment stage
 // ============================================================================
 
+fn mapping_is_axis_aligned(mapping: vec4f) -> bool {
+  let scale = max(max(abs(mapping.x), abs(mapping.y)), max(abs(mapping.z), abs(mapping.w)));
+  let eps = scale * 1e-6;
+  return (abs(mapping.y) <= eps && abs(mapping.z) <= eps) ||
+         (abs(mapping.x) <= eps && abs(mapping.w) <= eps);
+}
+
+fn axis_aligned_rect_coverage(sample: vec2f, mapping: vec4f, rect_min: vec2f, rect_max: vec2f,
+                              antialias: u32) -> f32 {
+  if (antialias == 0u) {
+    return select(0.0, 1.0,
+                  sample.x >= rect_min.x && sample.x < rect_max.x &&
+                  sample.y >= rect_min.y && sample.y < rect_max.y);
+  }
+  let span = abs(mapping.xy) + abs(mapping.zw);
+  let left = (sample - rect_min) / span + vec2f(0.5);
+  let right = (rect_max - sample) / span + vec2f(0.5);
+  let frac = saturate(min(left, vec2f(1.0)) + min(right, vec2f(1.0)) - vec2f(1.0));
+  return frac.x * frac.y;
+}
+
 struct FragOutput {
   @location(0) color: vec4f,
 };
@@ -607,26 +628,41 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     discard;
   }
   let sample = path_position_of_pixel(pixel_center);
-  // Pixels per path unit, per axis: the reciprocal of the mapping's `fwidth`.
-  let ppem = 1.0 / (abs(uniforms.pathFromPixel.xy) + abs(uniforms.pathFromPixel.zw));
+  let fill_rule = uniforms.fillRule & 1u;
+  let is_rect = (uniforms.fillRule & 2u) != 0u;
+  var coverage: f32 = 0.0;
 
-  var hCov = empty_ray();
-  if (uniforms.hBandCount > 0u) {
-    let hi = clamp(i32((sample.y - uniforms.yBase) / uniforms.hStride),
-                   0, i32(uniforms.hBandCount) - 1);
-    hCov = accumulateHoriz(hBandGrid[hi], sample, ppem.x,
-                           uniforms.fillRule == 0u && uniforms.antialias != 0u);
+  if (is_rect && mapping_is_axis_aligned(uniforms.pathFromPixel)) {
+    let rx0 = curveData[0u];
+    let rx1 = curveData[6u];
+    let ry0 = vCurveData[1u];
+    let ry1 = vCurveData[7u];
+    coverage = axis_aligned_rect_coverage(sample, uniforms.pathFromPixel,
+                                          vec2f(min(rx0, rx1), min(ry0, ry1)),
+                                          vec2f(max(rx0, rx1), max(ry0, ry1)),
+                                          uniforms.antialias);
+  } else {
+    // Pixels per path unit, per axis: the reciprocal of the mapping's `fwidth`.
+    let ppem = 1.0 / (abs(uniforms.pathFromPixel.xy) + abs(uniforms.pathFromPixel.zw));
+
+    var hCov = empty_ray();
+    if (uniforms.hBandCount > 0u) {
+      let hi = clamp(i32((sample.y - uniforms.yBase) / uniforms.hStride),
+                     0, i32(uniforms.hBandCount) - 1);
+      hCov = accumulateHoriz(hBandGrid[hi], sample, ppem.x,
+                             fill_rule == 0u && uniforms.antialias != 0u);
+    }
+
+    var vCov = empty_ray();
+    if (uniforms.vBandCount > 0u) {
+      let vj = clamp(i32((sample.x - uniforms.xBase) / uniforms.vStride),
+                     0, i32(uniforms.vBandCount) - 1);
+      vCov = accumulateVert(vBandGrid[vj], sample, ppem.y,
+                             fill_rule == 0u && uniforms.antialias != 0u);
+    }
+
+    coverage = fill_coverage(hCov, vCov, fill_rule, uniforms.antialias);
   }
-
-  var vCov = empty_ray();
-  if (uniforms.vBandCount > 0u) {
-    let vj = clamp(i32((sample.x - uniforms.xBase) / uniforms.vStride),
-                   0, i32(uniforms.vBandCount) - 1);
-    vCov = accumulateVert(vBandGrid[vj], sample, ppem.y,
-                           uniforms.fillRule == 0u && uniforms.antialias != 0u);
-  }
-
-  var coverage = fill_coverage(hCov, vCov, uniforms.fillRule, uniforms.antialias);
 
   // Intersect with a nested clip mask (nested <clipPath> references).
   if (uniforms.hasClipMask != 0u) {

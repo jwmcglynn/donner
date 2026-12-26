@@ -76,6 +76,21 @@ void RenderFontAvailability(const svg::FontCatalog* fontCatalog, std::string_vie
 using internal::FormatColor;
 using internal::SingleSelectedText;
 
+namespace {
+
+/// Whether the content field can edit \p text. Writing the field replaces all children.
+bool IsContentEditable(const svg::SVGElement& text) {
+  return text.withReadAccess(
+      [&text](svg::DocumentReadAccess&, EntityHandle) { return !text.firstChild().has_value(); });
+}
+
+std::string ReadContent(const svg::SVGElement& text) {
+  return text.withReadAccess(
+      [&text](svg::DocumentReadAccess&, EntityHandle) { return text.textContent().str(); });
+}
+
+}  // namespace
+
 void TextInspectorPanel::resetEdits() {
   for (TextField* field : {&content_, &fontFamily_, &fontSize_, &strokeWidth_}) {
     field->active = false;
@@ -88,12 +103,10 @@ void TextInspectorPanel::resetEdits() {
 void TextInspectorPanel::refillIdleFields(const svg::SVGElement& text) {
   // §concurrent-dom: the live editor keeps the document in ThreadingMode::ConcurrentDom, so reading
   // textContent()/attributes (raw ECS access) from this UI-thread render path needs a scoped read
-  // access - without it `SVGTextContentElement::textContent()` trips the access assert and aborts.
+  // access - without it `SVGElement::textContent()` trips the access assert and aborts.
   text.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
     if (!content_.active && !content_.changed) {
-      content_.text = text.isa<svg::SVGTextElement>()
-                          ? text.cast<svg::SVGTextElement>().textContent().str()
-                          : std::string();
+      content_.text = text.textContent().str();
     }
 
     const auto refill = [&text](TextField& field, std::string_view name) {
@@ -112,11 +125,14 @@ bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
   if (!content_.changed || !trackedElement_.has_value() || !liveApp.document().hasDocument()) {
     return false;
   }
+  content_.changed = false;
+  if (!IsContentEditable(*trackedElement_) || ReadContent(*trackedElement_) == content_.text) {
+    return false;
+  }
   const std::string beforeSource(liveApp.document().document().source());
   liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, content_.text));
   liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource,
                                               /*preserveSelection=*/true);
-  content_.changed = false;
   return true;
 }
 
@@ -215,6 +231,24 @@ bool TextInspectorPanel::renderAttributeField(EditorApp& liveApp, const char* ti
   return ApplyTrackedAttribute(liveApp, trackedElement_, undoLabel, attrName, field.text);
 }
 
+bool TextInspectorPanel::renderContentField(EditorApp& liveApp, const svg::SVGElement& text,
+                                            double nowSeconds) {
+  const bool editable = IsContentEditable(text);
+  if (ImGui::InputText("Content", &content_.text, editable ? 0 : ImGuiInputTextFlags_ReadOnly)) {
+    content_.changed = true;
+    contentLastEditSeconds_ = nowSeconds;
+  }
+  content_.active = ImGui::IsItemActive();
+  const bool idleCommit =
+      content_.changed && (nowSeconds - contentLastEditSeconds_) >= kContentCommitIdleSeconds;
+  const bool commit = ImGui::IsItemDeactivatedAfterEdit() || idleCommit;
+  const bool queued = commit && commitPendingContent(liveApp);
+  if (!editable) {
+    ImGui::TextDisabled("Has nested elements. Edit the text in the source.");
+  }
+  return queued;
+}
+
 bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
                                 const svg::FontCatalog* fontCatalog) {
   if (liveApp == nullptr) {
@@ -250,18 +284,7 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
 
   ImGui::SeparatorText("Text");
 
-  // Content: debounced into one undo entry on focus loss or idle.
-  if (ImGui::InputText("Content", &content_.text)) {
-    content_.changed = true;
-    contentLastEditSeconds_ = nowSeconds;
-  }
-  content_.active = ImGui::IsItemActive();
-  const bool idleCommit =
-      content_.changed && (nowSeconds - contentLastEditSeconds_) >= kContentCommitIdleSeconds;
-  if (ImGui::IsItemDeactivatedAfterEdit() || idleCommit) {
-    queuedMutation = commitPendingContent(*liveApp) || queuedMutation;
-  }
-
+  queuedMutation = renderContentField(*liveApp, *text, nowSeconds) || queuedMutation;
   queuedMutation = renderAttributeField(*liveApp, "Font family", fontFamily_, 0,
                                         "Change font family", "font-family") ||
                    queuedMutation;

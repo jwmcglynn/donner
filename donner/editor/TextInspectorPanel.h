@@ -60,12 +60,24 @@ private:
   void refillIdleFields(const svg::SVGElement& text);
 
   /// Commit a pending debounced content edit, if any, as one SetTextContent
-  /// command. Returns true if a command was queued.
+  /// command. An edit that changes nothing, or that would replace child elements, is dropped.
+  /// Returns true if a command was queued.
   bool commitPendingContent(EditorApp& liveApp);
 
   /// Drop the typing in the attribute fields if Escape is pressed in a frame that does not draw
   /// them.
   void dropAttributeEditsOnEscape();
+
+  /**
+   * Draw the content field. A pause in the typing or the loss of the focus writes it, as one undo
+   * entry. The field is read-only if \p text has child elements.
+   *
+   * @param liveApp Live editor app for queuing mutations.
+   * @param text Element that the field shows.
+   * @param nowSeconds Current time.
+   * @return true if a document mutation was queued.
+   */
+  bool renderContentField(EditorApp& liveApp, const svg::SVGElement& text, double nowSeconds);
 
   /**
    * Draw the text field of an attribute, and write its change once the field has lost the keyboard
