@@ -222,22 +222,6 @@ bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef
   return animated == nullptr || !animated->overrides.contains(name.toString());
 }
 
-void DemoteEditedPatternLength(EntityHandle handle, const XMLQualifiedNameRef& name) {
-  const auto* animated = handle.try_get<components::AnimatedValuesComponent>();
-  auto* pattern = handle.try_get<components::PatternComponent>();
-  if (!pattern || !animated || !animated->overrides.contains(name.toString())) {
-    return;
-  }
-  using Properties = components::SizedElementProperties;
-  for (const auto field :
-       {&Properties::x, &Properties::y, &Properties::width, &Properties::height}) {
-    auto& property = pattern->sizeProperties.*field;
-    if (property.name == std::string_view(name.name)) {
-      property.specificity = css::Specificity();
-    }
-  }
-}
-
 void DropComputedFilterGraph(Registry& registry, const SVGElement& /*element*/) {
   registry.clear<components::ComputedFilterComponent>();
   components::RenderingContext(registry).invalidateRenderTree();
@@ -442,7 +426,6 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
 
   const std::size_t editedWarningsEnd = warnings.warnings().size();
   ClearRemovedAndReapplyLink(context, mutableElement, name, !editedValue.has_value());
-  DemoteEditedPatternLength(handle, name);
   if (const auto* edited = handle.try_get<components::ImageComponent>();
       (edited ? edited->href : RcString()) != previousImageHref) {
     handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
