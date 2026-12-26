@@ -5448,6 +5448,17 @@ void StyleSystem::invalidateComputed(EntityHandle handle) {
   handle.remove<ComputedStyleComponent>();
 }
 
+void StyleSystem::invalidateForInteractiveStateChange(EntityHandle handle) {
+  if (!handle) {
+    return;
+  }
+  Registry& registry = *handle.registry();
+  discardComputedStyles(registry);
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->requestFullStyleRecompute();
+  }
+}
+
 void StyleSystem::invalidateAll(EntityHandle handle) {
   invalidateComputed(handle);
   // TODO: Reparse attributes.

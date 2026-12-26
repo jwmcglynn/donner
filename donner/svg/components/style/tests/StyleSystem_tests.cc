@@ -4992,6 +4992,80 @@ TEST_F(StyleSystemTest, FocusWithinDoesNotLeakIntoUseShadowTreeAndRespectsBudget
   }
 }
 
+TEST_F(StyleSystemTest, InvalidateForInteractiveStateChangeUpdatesSelectorDependents) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect { fill: blue; }
+        g:hover rect { fill: red; }
+        a:focus + rect { fill: lime; }
+        #outer:focus-within #nested { fill: yellow; }
+      </style>
+      <g id="hover-group">
+        <rect id="descendant"/>
+      </g>
+      <g id="outer">
+        <a id="link" href="https://example.com"><rect id="focus-child"/></a>
+        <rect id="sibling"/>
+        <rect id="nested"/>
+      </g>
+    </svg>
+  )");
+
+  const auto hoverGroup = document.querySelector("#hover-group");
+  const auto descendant = document.querySelector("#descendant");
+  const auto link = document.querySelector("#link");
+  const auto sibling = document.querySelector("#sibling");
+  const auto nested = document.querySelector("#nested");
+  ASSERT_THAT(hoverGroup, testing::Optional(testing::_));
+  ASSERT_THAT(descendant, testing::Optional(testing::_));
+  ASSERT_THAT(link, testing::Optional(testing::_));
+  ASSERT_THAT(sibling, testing::Optional(testing::_));
+  ASSERT_THAT(nested, testing::Optional(testing::_));
+
+  const auto blue = PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)));
+  const auto red = PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+  const auto lime = PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255)));
+  const auto yellow = PaintServer::Solid(css::Color(css::RGBA(255, 255, 0, 255)));
+
+  EXPECT_EQ(descendant->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(sibling->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(nested->getComputedStyle().fill.get(), blue);
+
+  // Hovering `g` must invalidate descendant `g:hover rect`.
+  {
+    auto access = document.writeAccess();
+    hoverGroup->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.hovered = true});
+    styleSystem.invalidateForInteractiveStateChange(hoverGroup->entityHandle());
+  }
+  EXPECT_EQ(descendant->getComputedStyle().fill.get(), red);
+
+  // Focusing `a` must invalidate following sibling `a:focus + rect` and ancestor `:focus-within`
+  // dependent `#outer:focus-within #nested`.
+  {
+    auto access = document.writeAccess();
+    link->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = true});
+    styleSystem.invalidateForInteractiveStateChange(link->entityHandle());
+  }
+  EXPECT_EQ(sibling->getComputedStyle().fill.get(), lime);
+  EXPECT_EQ(nested->getComputedStyle().fill.get(), yellow);
+
+  // Clearing states must invalidate dependents back to their base styles.
+  {
+    auto access = document.writeAccess();
+    hoverGroup->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.hovered = false});
+    link->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = false});
+    styleSystem.invalidateForInteractiveStateChange(link->entityHandle());
+  }
+  EXPECT_EQ(descendant->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(sibling->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(nested->getComputedStyle().fill.get(), blue);
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(

@@ -1039,5 +1039,65 @@ TEST_F(CssImportTest, XmlStylesheetRejectsExcessivePseudoAttributes) {
   EXPECT_THAT(fill(doc), Optional(kGreen));
 }
 
+TEST_F(CssImportTest, HtmlLinkStylesheetRefreshesAfterDomAttributeEdits) {
+  respond("a.css", "rect { fill: red; }");
+  respond("b.css", "rect { fill: blue; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+      "<link id='lnk' xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='a.css'/>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  auto link = doc.querySelector("#lnk");
+  ASSERT_THAT(link, Optional(testing::_));
+
+  // Changing `href` replaces the linked stylesheet.
+  link->setAttribute("href", "b.css");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // Changing `media` to a non-matching query deactivates the sheet; restoring reactivates it.
+  link->setAttribute("media", "print");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  link->setAttribute("media", "all");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // Non-CSS `type` deactivates the sheet; removing `type` restores default CSS handling.
+  link->setAttribute("type", "text/plain");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  link->removeAttribute("type");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // Changing or removing `rel` removes the linked stylesheet; restoring `rel="stylesheet"` re-adds
+  // it.
+  link->setAttribute("rel", "icon");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  link->setAttribute("rel", "stylesheet");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  link->removeAttribute("rel");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
 }  // namespace
 }  // namespace donner::svg

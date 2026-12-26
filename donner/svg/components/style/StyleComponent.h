@@ -18,8 +18,9 @@ namespace donner::svg::components {
  * `:focus`, `:focus-visible`, `:visited`).
  *
  * Mutating or emplacing this component does not automatically invalidate cached computed styles.
- * Callers must call \ref StyleSystem::invalidateComputed on the mutated element, and also on its
- * ancestor chain whenever `focused` changes (so `:focus-within` matches recompute).
+ * Because selectors such as `g:hover rect`, `a:focus + rect`, and `g:focus-within rect` can make
+ * descendants, following siblings, ancestors, or shadow instances depend on this element's state,
+ * callers must call \ref StyleSystem::invalidateForInteractiveStateChange on the mutated element.
  */
 struct PseudoClassStateComponent {
   bool hovered = false;       //!< Element matches `:hover`.

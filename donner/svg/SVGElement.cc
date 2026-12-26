@@ -1329,6 +1329,112 @@ void ApplyStylesheetMedia(EntityHandle handle, ElementType type,
   }
 }
 
+bool HasActiveHtmlLinkStylesheetRel(std::string_view rel) {
+  bool hasStylesheet = false;
+  for (std::string_view token : StringUtils::SplitAsciiWhitespace(rel)) {
+    const RcString tokenStr(token);
+    if (tokenStr.equalsLowercase("alternate")) {
+      return false;
+    }
+    if (tokenStr.equalsLowercase("stylesheet")) {
+      hasStylesheet = true;
+    }
+  }
+  return hasStylesheet;
+}
+
+bool IsHtmlLinkStylesheetAttr(const xml::XMLQualifiedNameRef& name) {
+  if (name.namespacePrefix == "xmlns") {
+    return true;
+  }
+  if (!name.namespacePrefix.empty()) {
+    return false;
+  }
+  return name.name == "href" || name.name == "rel" || name.name == "type" || name.name == "media" ||
+         name.name == "xmlns";
+}
+
+void RemoveLinkedStylesheet(EntityHandle handle) {
+  if (const auto* existing = handle.try_get<components::StylesheetComponent>();
+      existing != nullptr && existing->isDocumentLinkedStylesheet) {
+    handle.remove<components::StylesheetComponent>();
+    components::StyleSystem::discardComputedStyles(*handle.registry());
+  }
+}
+
+bool IsHtmlLinkElement(const std::optional<xml::XMLNode>& node) {
+  if (!node.has_value() || node->type() != xml::XMLNode::Type::Element) {
+    return false;
+  }
+  const xml::XMLQualifiedNameRef tagName = node->tagName();
+  return tagName.name == "link" &&
+         node->getNamespaceUri(tagName.namespacePrefix) == "http://www.w3.org/1999/xhtml";
+}
+
+struct HtmlLinkStylesheetSpec {
+  RcString href;
+  RcString type;
+  RcString media;
+};
+
+std::optional<HtmlLinkStylesheetSpec> ExtractActiveHtmlLinkSpec(
+    const donner::components::AttributesComponent& attrs) {
+  const std::optional<RcString> rel = attrs.getAttribute("rel");
+  const std::optional<RcString> href = attrs.getAttribute("href");
+  if (!rel || !href || href->empty() || !HasActiveHtmlLinkStylesheetRel(*rel)) {
+    return std::nullopt;
+  }
+  const std::optional<RcString> linkType = attrs.getAttribute("type");
+  if (linkType && !linkType->empty() && !linkType->equalsIgnoreCase("text/css")) {
+    return std::nullopt;
+  }
+  return HtmlLinkStylesheetSpec{
+      .href = *href,
+      .type = linkType.value_or(RcString()),
+      .media = attrs.getAttribute("media").value_or(RcString()),
+  };
+}
+
+/// Synchronize the linked \ref components::StylesheetComponent of an XHTML `<link>` element after
+/// a DOM attribute edit or removal.
+void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
+                            const xml::XMLQualifiedNameRef& name) {
+  if (type != ElementType::Unknown || !IsHtmlLinkStylesheetAttr(name)) {
+    return;
+  }
+
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+  const auto* attrs = handle.try_get<donner::components::AttributesComponent>();
+  if (!IsHtmlLinkElement(node) || attrs == nullptr) {
+    RemoveLinkedStylesheet(handle);
+    return;
+  }
+
+  const std::optional<HtmlLinkStylesheetSpec> spec = ExtractActiveHtmlLinkSpec(*attrs);
+  if (!spec) {
+    RemoveLinkedStylesheet(handle);
+    return;
+  }
+
+  css::ImportRule importRule;
+  importRule.url = spec->href;
+  importRule.sourceOffset = node->sourceStartOffset().value_or(FileOffset::Offset(0));
+  std::vector<css::ImportRule> imports;
+  imports.push_back(std::move(importRule));
+  css::Stylesheet::SecurityStats stats;
+  stats.hasImportRule = true;
+
+  auto& component = handle.emplace_or_replace<components::StylesheetComponent>();
+  component.isDocumentLinkedStylesheet = true;
+  component.type = spec->type;
+  component.applyMediaEnvironment(components::DocumentMediaEnvironment(*handle.registry()));
+  if (!spec->media.empty()) {
+    std::ignore = component.setMedia(spec->media);
+  }
+  component.stylesheet = css::Stylesheet({}, {}, std::move(imports), stats);
+  components::StyleSystem::discardComputedStyles(*handle.registry());
+}
+
 }  // namespace
 
 std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
@@ -1415,6 +1521,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), name, RcString(value));
   ApplyStylesheetMedia(handle_.resolve(), type(), name, value);
+  SyncHtmlLinkStylesheet(handle_.resolve(), type(), name);
   return std::nullopt;
 }
 
@@ -1454,6 +1561,7 @@ void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).removeAttribute(
       *handle_.registry(), name);
   ApplyStylesheetMedia(handle_.resolve(), type(), name, "");
+  SyncHtmlLinkStylesheet(handle_.resolve(), type(), name);
   if (IsUseHrefAttribute(handle_, name)) {
     RetargetUseFromAttributes(handle_);
   }
