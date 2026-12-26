@@ -1196,6 +1196,14 @@ private:
 
 protected:
   /**
+   * Set or clear an element's `href` reference attribute. Clearing removes both `href` and
+   * `xlink:href` in a single mutation batch so an XLink fallback cannot remain active.
+   *
+   * @param value New target IRI, or `std::nullopt` to clear both reference attributes.
+   */
+  void setHrefAttribute(std::optional<std::string_view> value);
+
+  /**
    * Set an attribute without forcing a settled-transform paint invalidation, preserving retained
    * move updates for typed transform setters.
    *

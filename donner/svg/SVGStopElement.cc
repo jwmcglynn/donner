@@ -2,6 +2,7 @@
 
 #include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
@@ -20,6 +21,9 @@ SVGStopElement SVGStopElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGStopElement::setOffset(float value) {
+  if (!details::IsFiniteNumber(value)) {
+    return;
+  }
   assert(value >= 0.0f && value <= 1.0f);
   (void)setAttribute("offset", donner::detail::FormatNumberForSVG(value));
 }
@@ -31,6 +35,9 @@ void SVGStopElement::setStopColor(css::Color value) {
 }
 
 void SVGStopElement::setStopOpacity(double value) {
+  if (!details::IsFiniteNumber(value)) {
+    return;
+  }
   assert(value >= 0.0 && value <= 1.0);
   (void)setAttribute("stop-opacity", donner::detail::FormatNumberForSVG(value));
 }

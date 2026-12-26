@@ -55,6 +55,7 @@ donner_cc_library(
         "ElementText.h",
         "FilterAttributes.cc",
         "FilterAttributes.h",
+        "NumericSetterGuards.h",
         "SVGAElement.cc",
         "SVGAnimateElement.cc",
         "SVGAnimateMotionElement.cc",

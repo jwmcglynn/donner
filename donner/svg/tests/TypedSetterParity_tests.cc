@@ -1,5 +1,7 @@
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -13,6 +15,9 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/parser/ListParser.h"
+#include "donner/svg/parser/PathParser.h"
+#include "donner/svg/parser/PointsListParser.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
@@ -355,6 +360,309 @@ TEST(TypedSetterParityTests, Issue3679TextPathRefreshesAfterPathLengthSetter) {
   editor::tests::CompareBitmapToBitmap(editedRenderer.takeSnapshot(), freshRenderer.takeSnapshot(),
                                        "issue_3679_pixels",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
+  auto expectCleared = [](SVGDocument& doc, SVGElement& element, std::string_view label,
+                          bool hasHref) {
+    EXPECT_FALSE(hasHref) << label;
+    EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("href"))) << label;
+    EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"))) << label;
+    const std::string source = doc.source().str();
+    EXPECT_EQ(source.find("xlink:href"), std::string::npos) << label << ": " << source;
+    EXPECT_EQ(source.find(" href="), std::string::npos) << label << ": " << source;
+    ExpectParity(doc, label);
+  };
+
+  auto pixelAtCenter = [](SVGDocument& doc) {
+    Renderer renderer;
+    renderer.draw(doc);
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    const std::size_t idx =
+        (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
+        (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
+    return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
+                                       bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
+  };
+
+  for (const std::string_view attrs :
+       {std::string_view(R"(xlink:href="#tmpl")"),
+        std::string_view(R"(href="#tmpl" xlink:href="#tmpl")")}) {
+    // Gradient: template provides the red stop.
+    {
+      const std::string svg =
+          R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" )"
+          R"(width="20" height="20"><defs><linearGradient id="tmpl">)"
+          R"(<stop offset="0" stop-color="red"/></linearGradient><linearGradient id="g" )" +
+          std::string(attrs) +
+          R"(/></defs><rect width="20" height="20" fill="url(#g)"/></svg>)";
+      SVGDocument doc = ParseOrFail(svg);
+      const auto before = pixelAtCenter(doc);
+      EXPECT_EQ(before[0], 255u) << attrs;
+      EXPECT_EQ(before[3], 255u) << attrs;
+
+      auto grad = doc.querySelector("#g")->cast<SVGGradientElement>();
+      grad.setHref(std::nullopt);
+      expectCleared(doc, grad, "gradient", grad.href().has_value());
+      const auto after = pixelAtCenter(doc);
+      EXPECT_EQ(after[3], 0u) << attrs;
+    }
+
+    // Pattern: template provides the red tile.
+    {
+      const std::string svg =
+          R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" )"
+          R"(width="20" height="20"><defs><pattern id="tmpl" width="10" height="10" )"
+          R"(patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="red"/></pattern>)"
+          R"(<pattern id="p" )" +
+          std::string(attrs) +
+          R"(/></defs><rect width="20" height="20" fill="url(#p)"/></svg>)";
+      SVGDocument doc = ParseOrFail(svg);
+      const auto before = pixelAtCenter(doc);
+      EXPECT_EQ(before[0], 255u) << attrs;
+      EXPECT_EQ(before[3], 255u) << attrs;
+
+      auto pat = doc.querySelector("#p")->cast<SVGPatternElement>();
+      pat.setHref(std::nullopt);
+      expectCleared(doc, pat, "pattern", pat.href().has_value());
+      const auto after = pixelAtCenter(doc);
+      EXPECT_EQ(after[3], 0u) << attrs;
+    }
+
+    // Filter: template provides the inherited href reference.
+    {
+      const std::string svg =
+          R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" )"
+          R"(width="20" height="20"><defs><filter id="tmpl" x="0%" y="0%" width="100%" height="100%">)"
+          R"(<feFlood flood-color="red"/></filter><filter id="f" )" +
+          std::string(attrs) +
+          R"(/></defs><rect width="20" height="20" fill="blue" filter="url(#f)"/></svg>)";
+      SVGDocument doc = ParseOrFail(svg);
+      auto fl = doc.querySelector("#f")->cast<SVGFilterElement>();
+      ASSERT_EQ(fl.href(), "#tmpl") << attrs;
+      fl.setHref(std::nullopt);
+      expectCleared(doc, fl, "filter", fl.href().has_value());
+    }
+
+    // MPath: template reference cleared across both attributes.
+    {
+      const std::string svg =
+          R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)"
+          R"(<defs><path id="tmpl" d="M 0 0 L 10 10"/></defs>)"
+          R"(<mpath id="mp" )" +
+          std::string(attrs) + R"(/></svg>)";
+      SVGDocument doc = ParseOrFail(svg);
+      auto mp = doc.querySelector("#mp")->cast<SVGMPathElement>();
+      ASSERT_EQ(mp.href(), "#tmpl") << attrs;
+      mp.setHref(std::nullopt);
+      expectCleared(doc, mp, "mpath", mp.href().has_value());
+    }
+  }
+}
+
+TEST(TypedSetterParityTests, ListAndPathSettersRejectOverLimitWithoutModifying) {
+  // Polygon and Polyline: PointsListParser::kMaximumPoints.
+  {
+    SVGDocument doc = ParseOrFail(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><polygon id="pg" points="1,2 3,4"/>)"
+        R"(<polyline id="pl" points="5,6 7,8"/></svg>)");
+    std::vector<Vector2d> atLimit;
+    atLimit.reserve(parser::PointsListParser::kMaximumPoints);
+    for (std::size_t i = 0; i < parser::PointsListParser::kMaximumPoints; ++i) {
+      atLimit.emplace_back(static_cast<double>(i % 100), static_cast<double>(i / 100));
+    }
+    std::vector<Vector2d> overLimit = atLimit;
+    overLimit[0] = Vector2d(999.0, 999.0);
+    overLimit.emplace_back(1.0, 2.0);
+
+    auto pg = doc.querySelector("#pg")->cast<SVGPolygonElement>();
+    pg.setPoints(atLimit);
+    EXPECT_EQ(pg.points().size(), parser::PointsListParser::kMaximumPoints);
+    const Vector2d pgFirstBefore = pg.points().front();
+    pg.setPoints(overLimit);
+    EXPECT_EQ(pg.points().size(), parser::PointsListParser::kMaximumPoints);
+    EXPECT_EQ(pg.points().front(), pgFirstBefore);
+
+    auto pl = doc.querySelector("#pl")->cast<SVGPolylineElement>();
+    pl.setPoints(atLimit);
+    EXPECT_EQ(pl.points().size(), parser::PointsListParser::kMaximumPoints);
+    const Vector2d plFirstBefore = pl.points().front();
+    pl.setPoints(overLimit);
+    EXPECT_EQ(pl.points().size(), parser::PointsListParser::kMaximumPoints);
+    EXPECT_EQ(pl.points().front(), plFirstBefore);
+  }
+
+  // Text positioning lists: ListParser::kMaximumItems.
+  {
+    SVGDocument doc = ParseOrFail(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="tx" x="1" rotate="5">hi</text></svg>)");
+    auto tx = doc.querySelector("#tx")->cast<SVGTextElement>();
+
+    SmallVector<Lengthd, 1> lengthsAtLimit;
+    lengthsAtLimit.reserve(parser::ListParser::kMaximumItems);
+    SmallVector<double, 1> rotatesAtLimit;
+    rotatesAtLimit.reserve(parser::ListParser::kMaximumItems);
+    for (std::size_t i = 0; i < parser::ListParser::kMaximumItems; ++i) {
+      lengthsAtLimit.push_back(Lengthd(static_cast<double>(i % 50), Lengthd::Unit::Px));
+      rotatesAtLimit.push_back(static_cast<double>(i % 360));
+    }
+    SmallVector<Lengthd, 1> lengthsOverLimit = lengthsAtLimit;
+    lengthsOverLimit[0] = Lengthd(999.0, Lengthd::Unit::Px);
+    lengthsOverLimit.push_back(Lengthd(9.0, Lengthd::Unit::Px));
+    SmallVector<double, 1> rotatesOverLimit = rotatesAtLimit;
+    rotatesOverLimit[0] = 777.0;
+    rotatesOverLimit.push_back(9.0);
+
+    tx.setXList(SmallVector<Lengthd, 1>(lengthsAtLimit));
+    EXPECT_EQ(tx.xList().size(), parser::ListParser::kMaximumItems);
+    const Lengthd xFirstBefore = tx.xList().front();
+    tx.setXList(std::move(lengthsOverLimit));
+    EXPECT_EQ(tx.xList().size(), parser::ListParser::kMaximumItems);
+    EXPECT_EQ(tx.xList().front(), xFirstBefore);
+
+    tx.setRotateList(SmallVector<double, 1>(rotatesAtLimit));
+    EXPECT_EQ(tx.rotateList().size(), parser::ListParser::kMaximumItems);
+    const double rotateFirstBefore = tx.rotateList().front();
+    tx.setRotateList(std::move(rotatesOverLimit));
+    EXPECT_EQ(tx.rotateList().size(), parser::ListParser::kMaximumItems);
+    EXPECT_DOUBLE_EQ(tx.rotateList().front(), rotateFirstBefore);
+  }
+
+  // Path::setSpline: PathParser::kMaximumCommands and kMaximumPoints.
+  {
+    SVGDocument doc = ParseOrFail(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><path id="p" d="M 1 2 L 3 4"/></svg>)");
+    auto p = doc.querySelector("#p")->cast<SVGPathElement>();
+    const RcString initialD = p.d();
+
+    PathBuilder tooManyCommands;
+    tooManyCommands.moveTo(Vector2d(0.0, 0.0));
+    for (std::size_t i = 0; i < parser::PathParser::kMaximumCommands; ++i) {
+      tooManyCommands.lineTo(Vector2d(static_cast<double>(i % 10), 1.0));
+    }
+    p.setSpline(tooManyCommands.build());
+    EXPECT_EQ(p.d(), initialD);
+
+    PathBuilder tooManyPoints;
+    tooManyPoints.moveTo(Vector2d(0.0, 0.0));
+    const std::size_t curvesNeeded = (parser::PathParser::kMaximumPoints / 3u) + 1u;
+    for (std::size_t i = 0; i < curvesNeeded; ++i) {
+      tooManyPoints.curveTo(Vector2d(1.0, 2.0), Vector2d(3.0, 4.0), Vector2d(5.0, 6.0));
+    }
+    p.setSpline(tooManyPoints.build());
+    EXPECT_EQ(p.d(), initialD);
+  }
+}
+
+TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValuesWithoutModifying) {
+  const double kNaN = std::numeric_limits<double>::quiet_NaN();
+  const double kInf = std::numeric_limits<double>::infinity();
+
+  SVGDocument doc = ParseOrFail(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)"
+      R"(<defs>)"
+      R"(<linearGradient id="lg" gradientTransform="translate(2 3)">)"
+      R"(<stop id="st" offset="0.25" stop-color="red" stop-opacity="0.5"/>)"
+      R"(</linearGradient>)"
+      R"(<pattern id="pt" patternTransform="scale(2 3)"/>)"
+      R"(<marker id="mk" orient="30"/>)"
+      R"(<filter id="fl"><feOffset id="fo" x="10%" y="10%" width="80%" height="80%"/></filter>)"
+      R"(</defs>)"
+      R"(<circle id="c" cx="10" cy="20" r="15"/>)"
+      R"(<polygon id="pg" points="0,0 10,0 10,10"/>)"
+      R"(<text id="tx" x="1 2 3" rotate="10 20 30">abc</text>)"
+      R"(<g id="grp" transform="translate(4 5)"/>)"
+      R"(<path id="p" d="M 0 0 L 10 10"/>)"
+      R"(</svg>)");
+
+  auto root = doc.svgElement();
+  const std::optional<Box2d> beforeViewBox = root.viewBox();
+  root.setViewBox(Box2d::FromXYWH(0, 0, kNaN, 100));
+  EXPECT_EQ(root.viewBox(), beforeViewBox);
+  root.setViewBox(Box2d::FromXYWH(0, 0, kInf, 100));
+  EXPECT_EQ(root.viewBox(), beforeViewBox);
+  root.setViewBox(Box2d(Vector2d(-1e308, 0.0), Vector2d(1e308, 100.0)));
+  EXPECT_EQ(root.viewBox(), beforeViewBox);
+
+  auto fo = doc.querySelector("#fo")->cast<SVGFEOffsetElement>();
+  const Lengthd beforeFoX = fo.x();
+  fo.setX(Lengthd(kNaN, Lengthd::Unit::Percent));
+  EXPECT_EQ(fo.x(), beforeFoX);
+  fo.setX(Lengthd(kInf, Lengthd::Unit::Percent));
+  EXPECT_EQ(fo.x(), beforeFoX);
+
+  auto c = doc.querySelector("#c")->cast<SVGCircleElement>();
+  const Lengthd beforeR = c.r();
+  c.setR(Lengthd(kNaN, Lengthd::Unit::Px));
+  EXPECT_EQ(c.r(), beforeR);
+  c.setR(Lengthd(kInf, Lengthd::Unit::Px));
+  EXPECT_EQ(c.r(), beforeR);
+
+  auto pg = doc.querySelector("#pg")->cast<SVGPolygonElement>();
+  const std::vector<Vector2d> beforePoints = pg.points();
+  pg.setPoints({Vector2d(1, 2), Vector2d(kNaN, 4), Vector2d(5, 6)});
+  EXPECT_EQ(pg.points(), beforePoints);
+  pg.setPoints({Vector2d(1, 2), Vector2d(3, kInf), Vector2d(5, 6)});
+  EXPECT_EQ(pg.points(), beforePoints);
+
+  auto tx = doc.querySelector("#tx")->cast<SVGTextElement>();
+  const SmallVector<double, 1> beforeRotate = tx.rotateList();
+  tx.setRotateList({10.0, kNaN, 30.0});
+  EXPECT_EQ(tx.rotateList(), beforeRotate);
+  tx.setRotateList({10.0, kInf, 30.0});
+  EXPECT_EQ(tx.rotateList(), beforeRotate);
+
+  const SmallVector<Lengthd, 1> beforeX = tx.xList();
+  tx.setXList({Lengthd(1, Lengthd::Unit::Px), Lengthd(kNaN, Lengthd::Unit::Px),
+               Lengthd(3, Lengthd::Unit::Px)});
+  EXPECT_EQ(tx.xList(), beforeX);
+  tx.setXList({Lengthd(1, Lengthd::Unit::Px), Lengthd(kInf, Lengthd::Unit::Px),
+               Lengthd(3, Lengthd::Unit::Px)});
+  EXPECT_EQ(tx.xList(), beforeX);
+
+  auto mk = doc.querySelector("#mk")->cast<SVGMarkerElement>();
+  const MarkerOrient beforeOrient = mk.orient();
+  mk.setOrient(MarkerOrient::AngleRadians(kNaN));
+  EXPECT_EQ(mk.orient(), beforeOrient);
+  mk.setOrient(MarkerOrient::AngleRadians(kInf));
+  EXPECT_EQ(mk.orient(), beforeOrient);
+
+  auto grp = doc.querySelector("#grp")->cast<SVGGraphicsElement>();
+  const Transform2d beforeTransform = grp.transform();
+  Transform2d badTransform;
+  badTransform.data[4] = kNaN;
+  grp.setTransform(badTransform);
+  EXPECT_EQ(grp.transform(), beforeTransform);
+  badTransform.data[4] = kInf;
+  grp.setTransform(badTransform);
+  EXPECT_EQ(grp.transform(), beforeTransform);
+
+  auto lg = doc.querySelector("#lg")->cast<SVGGradientElement>();
+  const Transform2d beforeGradTransform = lg.gradientTransform();
+  lg.setGradientTransform(badTransform);
+  EXPECT_EQ(lg.gradientTransform(), beforeGradTransform);
+
+  auto pt = doc.querySelector("#pt")->cast<SVGPatternElement>();
+  const Transform2d beforePatTransform = pt.patternTransform();
+  pt.setPatternTransform(badTransform);
+  EXPECT_EQ(pt.patternTransform(), beforePatTransform);
+
+  auto st = doc.querySelector("#st")->cast<SVGStopElement>();
+  const float beforeOffset = st.offset();
+  const double beforeOpacity = st.stopOpacity();
+  st.setOffset(static_cast<float>(kNaN));
+  EXPECT_FLOAT_EQ(st.offset(), beforeOffset);
+  st.setOffset(static_cast<float>(kInf));
+  EXPECT_FLOAT_EQ(st.offset(), beforeOffset);
+  st.setStopOpacity(kNaN);
+  EXPECT_DOUBLE_EQ(st.stopOpacity(), beforeOpacity);
+  st.setStopOpacity(kInf);
+  EXPECT_DOUBLE_EQ(st.stopOpacity(), beforeOpacity);
+
+  auto p = doc.querySelector("#p")->cast<SVGPathElement>();
+  const RcString beforeD = p.d();
+  p.setSpline(PathBuilder().moveTo(Vector2d(0, 0)).lineTo(Vector2d(kInf, 5)).build());
+  EXPECT_EQ(p.d(), beforeD);
 }
 
 }  // namespace

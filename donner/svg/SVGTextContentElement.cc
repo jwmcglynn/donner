@@ -7,6 +7,7 @@
 #include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -197,6 +198,9 @@ std::optional<Lengthd> SVGTextContentElement::textLength() const {
 
 void SVGTextContentElement::setTextLength(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("textLength", value->toRcString());
   } else {
     removeAttribute("textLength");

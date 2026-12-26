@@ -55,7 +55,8 @@ public:
   std::optional<Lengthd> x() const;
 
   /**
-   * Sets the `x` attribute list (absolute x-position for each character).
+   * Sets the `x` attribute list (absolute x-position for each character). Lists with more than
+   * 16,384 items or any non-finite value are ignored without modifying the element.
    *
    * @param value List of coordinate values.
    */
@@ -84,7 +85,8 @@ public:
   std::optional<Lengthd> y() const;
 
   /**
-   * Sets the `y` attribute list (absolute y-position for each character).
+   * Sets the `y` attribute list (absolute y-position for each character). Lists with more than
+   * 16,384 items or any non-finite value are ignored without modifying the element.
    *
    * @param value List of coordinate values.
    */
@@ -113,7 +115,8 @@ public:
   std::optional<Lengthd> dx() const;
 
   /**
-   * Sets the `dx` attribute list (relative shift in x for each character).
+   * Sets the `dx` attribute list (relative shift in x for each character). Lists with more than
+   * 16,384 items or any non-finite value are ignored without modifying the element.
    *
    * @param value List of coordinate values.
    */
@@ -142,7 +145,8 @@ public:
   std::optional<Lengthd> dy() const;
 
   /**
-   * Sets the `dy` attribute list (relative shift in y for each character).
+   * Sets the `dy` attribute list (relative shift in y for each character). Lists with more than
+   * 16,384 items or any non-finite value are ignored without modifying the element.
    *
    * @param value List of coordinate values.
    */
@@ -171,7 +175,8 @@ public:
   std::optional<double> rotate() const;
 
   /**
-   * Sets the `rotate` attribute list (rotation in degrees for each character).
+   * Sets the `rotate` attribute list (rotation in degrees for each character). Lists with more
+   * than 16,384 items or any non-finite value are ignored without modifying the element.
    *
    * @param value List of rotation values in degrees.
    */

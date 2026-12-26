@@ -1,5 +1,6 @@
 #include "donner/svg/SVGMaskElement.h"
 
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
@@ -42,6 +43,9 @@ void SVGMaskElement::setMaskContentUnits(MaskContentUnits value) {
 
 void SVGMaskElement::setX(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("x", value->toRcString());
   } else {
     removeAttribute("x");
@@ -50,6 +54,9 @@ void SVGMaskElement::setX(std::optional<Lengthd> value) {
 
 void SVGMaskElement::setY(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("y", value->toRcString());
   } else {
     removeAttribute("y");
@@ -58,6 +65,9 @@ void SVGMaskElement::setY(std::optional<Lengthd> value) {
 
 void SVGMaskElement::setWidth(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("width", value->toRcString());
   } else {
     removeAttribute("width");
@@ -66,6 +76,9 @@ void SVGMaskElement::setWidth(std::optional<Lengthd> value) {
 
 void SVGMaskElement::setHeight(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("height", value->toRcString());
   } else {
     removeAttribute("height");

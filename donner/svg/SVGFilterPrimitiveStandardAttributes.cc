@@ -1,6 +1,7 @@
 #include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
 
 #include "donner/svg/FilterAttributes.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 
@@ -59,18 +60,30 @@ Lengthd SVGFilterPrimitiveStandardAttributes::height() const {
 }
 
 void SVGFilterPrimitiveStandardAttributes::setX(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGFilterPrimitiveStandardAttributes::setY(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGFilterPrimitiveStandardAttributes::setWidth(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("width", value.toRcString());
 }
 
 void SVGFilterPrimitiveStandardAttributes::setHeight(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("height", value.toRcString());
 }
 

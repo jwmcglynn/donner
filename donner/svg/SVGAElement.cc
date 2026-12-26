@@ -19,11 +19,9 @@ SVGAElement SVGAElement::CreateOn(EntityHandle handle) {
 
 void SVGAElement::setHref(const std::optional<RcString>& value) {
   if (value) {
-    (void)setAttribute("href", *value);
+    setHrefAttribute(std::string_view(*value));
   } else {
-    DocumentMutationBatch mutation = handle_.mutationBatch();
-    removeAttribute("href");
-    removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    setHrefAttribute(std::nullopt);
   }
 }
 

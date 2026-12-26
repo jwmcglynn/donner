@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -118,15 +119,24 @@ SVGForeignObjectElement SVGForeignObjectElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGForeignObjectElement::setX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGForeignObjectElement::setY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGForeignObjectElement::setWidth(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("width", value->toRcString());
   } else {
     removeAttribute("width");
@@ -135,6 +145,9 @@ void SVGForeignObjectElement::setWidth(std::optional<Lengthd> value) {
 
 void SVGForeignObjectElement::setHeight(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("height", value->toRcString());
   } else {
     removeAttribute("height");

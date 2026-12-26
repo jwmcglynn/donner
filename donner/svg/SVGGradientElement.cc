@@ -1,6 +1,7 @@
 #include "donner/svg/SVGGradientElement.h"
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
@@ -54,9 +55,9 @@ GradientSpreadMethod SVGGradientElement::spreadMethod() const {
 
 void SVGGradientElement::setHref(const std::optional<RcString>& value) {
   if (value) {
-    (void)setAttribute("href", *value);
+    setHrefAttribute(std::string_view(*value));
   } else {
-    removeAttribute("href");
+    setHrefAttribute(std::nullopt);
   }
 }
 
@@ -66,6 +67,9 @@ void SVGGradientElement::setGradientUnits(GradientUnits value) {
 }
 
 void SVGGradientElement::setGradientTransform(const Transform2d& value) {
+  if (!details::IsFiniteTransform(value)) {
+    return;
+  }
   const RcString serialized = toSVGTransformString(value);
   (void)setAttribute("gradientTransform",
                      serialized.empty() ? RcString("matrix(1 0 0 1 0 0)") : serialized);

@@ -1468,6 +1468,16 @@ Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef
   return {};
 }
 
+void SVGElement::setHrefAttribute(std::optional<std::string_view> value) {
+  if (value) {
+    (void)setAttribute("href", *value);
+  } else {
+    DocumentMutationBatch mutation = handle_.mutationBatch();
+    removeAttribute("href");
+    removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  }
+}
+
 void SVGElement::setAttributeWithoutSettledTransformPaint(const xml::XMLQualifiedNameRef& name,
                                                           std::string_view value) {
   if (!IsValidAttributeName(name)) {

@@ -1,5 +1,6 @@
 #include "donner/svg/SVGTextPathElement.h"
 
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 
@@ -29,6 +30,9 @@ std::optional<RcString> SVGTextPathElement::href() const {
 
 void SVGTextPathElement::setStartOffset(std::optional<Lengthd> offset) {
   if (offset) {
+    if (!details::IsFiniteLength(*offset)) {
+      return;
+    }
     (void)setAttribute("startOffset", offset->toRcString());
   } else {
     removeAttribute("startOffset");

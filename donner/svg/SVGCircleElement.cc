@@ -2,6 +2,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/ComputedGeometryQuery.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -19,14 +20,23 @@ SVGCircleElement SVGCircleElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGCircleElement::setCx(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("cx", value.toRcString());
 }
 
 void SVGCircleElement::setCy(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("cy", value.toRcString());
 }
 
 void SVGCircleElement::setR(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("r", value.toRcString());
 }
 

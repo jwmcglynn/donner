@@ -4,7 +4,9 @@
 #include <string>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
+#include "donner/svg/parser/ListParser.h"
 
 namespace donner::svg {
 namespace {
@@ -44,9 +46,6 @@ std::string FormatLengthList(const SmallVector<Lengthd, 1>& values) {
 std::string FormatDoubleList(const SmallVector<double, 1>& values) {
   std::string text;
   for (const double value : values) {
-    if (!std::isfinite(value)) {
-      continue;
-    }
     if (!text.empty()) {
       text += ' ';
     }
@@ -58,6 +57,9 @@ std::string FormatDoubleList(const SmallVector<double, 1>& values) {
 void SetOptionalLengthAttr(SVGElement& element, std::string_view name,
                            std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)element.setAttribute(xml::XMLQualifiedNameRef(name), value->toRcString());
   } else {
     element.removeAttribute(xml::XMLQualifiedNameRef(name));
@@ -66,6 +68,9 @@ void SetOptionalLengthAttr(SVGElement& element, std::string_view name,
 
 void SetLengthListAttr(SVGElement& element, std::string_view name,
                        const SmallVector<Lengthd, 1>& values) {
+  if (values.size() > parser::ListParser::kMaximumItems || !details::AllFiniteLengths(values)) {
+    return;
+  }
   if (values.empty()) {
     element.removeAttribute(xml::XMLQualifiedNameRef(name));
   } else {
@@ -145,14 +150,20 @@ SmallVector<Lengthd, 1> SVGTextPositioningElement::dyList() const {
 }
 
 void SVGTextPositioningElement::setRotate(std::optional<double> degrees) {
-  if (degrees && std::isfinite(*degrees)) {
+  if (degrees) {
+    if (!details::IsFiniteNumber(*degrees)) {
+      return;
+    }
     (void)setAttribute("rotate", donner::detail::FormatNumberForSVG(*degrees));
-  } else if (!degrees) {
+  } else {
     removeAttribute("rotate");
   }
 }
 
 void SVGTextPositioningElement::setRotateList(SmallVector<double, 1>&& value) {
+  if (value.size() > parser::ListParser::kMaximumItems || !details::AllFiniteDoubles(value)) {
+    return;
+  }
   if (value.empty()) {
     removeAttribute("rotate");
   } else {

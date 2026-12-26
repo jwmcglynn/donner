@@ -147,8 +147,8 @@ public:
 
   /**
    * Set the path spline by serializing it to the `d` attribute so \ref d(), `getAttribute("d")`,
-   * and document source stay in sync. Non-finite coordinates are ignored without modifying the
-   * element.
+   * and document source stay in sync. Splines exceeding 131,072 commands, exceeding 262,144 points,
+   * or containing any non-finite coordinate are ignored without modifying the element.
    *
    * @param spline Path spline.
    */

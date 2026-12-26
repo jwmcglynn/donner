@@ -1,6 +1,7 @@
 #include "donner/svg/SVGMarkerElement.h"
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -25,6 +26,9 @@ SVGMarkerElement SVGMarkerElement::CreateOn(EntityHandle handle) {
 
 void SVGMarkerElement::setViewBox(OptionalRef<Box2d> viewBox) {
   if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
     const Vector2d size = viewBox->size();
     const RcString value = RcString::fromFormat(
         "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
@@ -51,6 +55,9 @@ PreserveAspectRatio SVGMarkerElement::preserveAspectRatio() const {
 }
 
 void SVGMarkerElement::setMarkerWidth(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("markerWidth", value.toRcString());
 }
 
@@ -60,6 +67,9 @@ Lengthd SVGMarkerElement::markerWidth() const {
 }
 
 void SVGMarkerElement::setMarkerHeight(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("markerHeight", value.toRcString());
 }
 
@@ -69,6 +79,9 @@ Lengthd SVGMarkerElement::markerHeight() const {
 }
 
 void SVGMarkerElement::setRefX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("refX", value.toRcString());
 }
 
@@ -78,6 +91,9 @@ Lengthd SVGMarkerElement::refX() const {
 }
 
 void SVGMarkerElement::setRefY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("refY", value.toRcString());
 }
 
@@ -104,6 +120,9 @@ void SVGMarkerElement::setOrient(MarkerOrient value) {
   } else {
     const double degrees =
         value.computeAngleRadians(Vector2d(1.0, 0.0)) * MathConstants<double>::kRadToDeg;
+    if (!details::IsFiniteNumber(degrees)) {
+      return;
+    }
     (void)setAttribute("orient", donner::detail::FormatNumberForSVG(degrees));
   }
 }

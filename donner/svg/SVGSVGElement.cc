@@ -5,6 +5,7 @@
 #include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGQuerySelector.h"
@@ -162,6 +163,9 @@ std::optional<Lengthd> SVGSVGElement::computedHeight() const {
 
 void SVGSVGElement::setViewBox(std::optional<Box2d> viewBox) {
   if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
     const Vector2d size = viewBox->size();
     const RcString value = RcString::fromFormat(
         "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
@@ -178,15 +182,24 @@ void SVGSVGElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRat
 }
 
 void SVGSVGElement::setX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGSVGElement::setY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGSVGElement::setWidth(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("width", value->toRcString());
   } else {
     removeAttribute("width");
@@ -195,6 +208,9 @@ void SVGSVGElement::setWidth(std::optional<Lengthd> value) {
 
 void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("height", value->toRcString());
   } else {
     removeAttribute("height");

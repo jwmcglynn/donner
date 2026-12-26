@@ -4,6 +4,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/ComputedGeometryQuery.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
@@ -50,15 +51,24 @@ PreserveAspectRatio SVGImageElement::preserveAspectRatio() const {
 }
 
 void SVGImageElement::setX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGImageElement::setY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGImageElement::setWidth(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("width", value->toRcString());
   } else {
     removeAttribute("width");
@@ -67,6 +77,9 @@ void SVGImageElement::setWidth(std::optional<Lengthd> value) {
 
 void SVGImageElement::setHeight(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("height", value->toRcString());
   } else {
     removeAttribute("height");

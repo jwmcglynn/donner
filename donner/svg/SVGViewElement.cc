@@ -1,6 +1,7 @@
 #include "donner/svg/SVGViewElement.h"
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -22,6 +23,9 @@ SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
 
 void SVGViewElement::setViewBox(OptionalRef<Box2d> viewBox) {
   if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
     const Vector2d size = viewBox->size();
     const RcString value = RcString::fromFormat(
         "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),

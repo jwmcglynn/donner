@@ -1,6 +1,7 @@
 #include "donner/svg/SVGPatternElement.h"
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -89,6 +90,9 @@ std::optional<RcString> SVGPatternElement::href() const {
 
 void SVGPatternElement::setViewBox(OptionalRef<Box2d> viewBox) {
   if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
     const Vector2d size = viewBox->size();
     const RcString value = RcString::fromFormat(
         "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
@@ -105,15 +109,24 @@ void SVGPatternElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspec
 }
 
 void SVGPatternElement::setX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGPatternElement::setY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGPatternElement::setWidth(OptionalRef<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("width", value->toRcString());
   } else {
     removeAttribute("width");
@@ -122,6 +135,9 @@ void SVGPatternElement::setWidth(OptionalRef<Lengthd> value) {
 
 void SVGPatternElement::setHeight(OptionalRef<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("height", value->toRcString());
   } else {
     removeAttribute("height");
@@ -140,6 +156,9 @@ void SVGPatternElement::setPatternContentUnits(PatternContentUnits value) {
 }
 
 void SVGPatternElement::setPatternTransform(Transform2d transform) {
+  if (!details::IsFiniteTransform(transform)) {
+    return;
+  }
   const RcString serialized = toSVGTransformString(transform);
   (void)setAttribute("patternTransform",
                      serialized.empty() ? RcString("matrix(1 0 0 1 0 0)") : serialized);
@@ -155,9 +174,9 @@ bool SVGPatternElement::setPatternTransformList(const std::vector<TransformFunct
 
 void SVGPatternElement::setHref(OptionalRef<RcStringOrRef> value) {
   if (value) {
-    (void)setAttribute("href", value.value());
+    setHrefAttribute(std::string_view(value.value()));
   } else {
-    removeAttribute("href");
+    setHrefAttribute(std::nullopt);
   }
 }
 

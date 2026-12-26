@@ -129,7 +129,8 @@ public:
 
   /**
    * Set the polygon's points, which will be used to draw a closed polygon with straight lines
-   * between them.
+   * between them. Lists with more than 16,384 points or any non-finite coordinate are ignored
+   * without modifying the element.
    *
    * @param value Points list.
    */

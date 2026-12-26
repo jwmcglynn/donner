@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
@@ -169,6 +170,9 @@ Transform2d SVGGraphicsElement::transform() const {
 }
 
 void SVGGraphicsElement::setTransform(const Transform2d& transform) {
+  if (!details::IsFiniteTransform(transform)) {
+    return;
+  }
   const RcString serialized = toSVGTransformString(transform);
   if (serialized.empty()) {
     removeAttribute("transform");

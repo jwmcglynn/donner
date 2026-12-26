@@ -1,6 +1,7 @@
 #include "donner/svg/SVGSymbolElement.h"
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -29,6 +30,9 @@ SVGSymbolElement SVGSymbolElement::CreateOn(EntityHandle handle) {
 
 void SVGSymbolElement::setViewBox(OptionalRef<Box2d> viewBox) {
   if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
     const Vector2d size = viewBox->size();
     const RcString value = RcString::fromFormat(
         "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
@@ -55,6 +59,9 @@ PreserveAspectRatio SVGSymbolElement::preserveAspectRatio() const {
 }
 
 void SVGSymbolElement::setX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
@@ -65,6 +72,9 @@ Lengthd SVGSymbolElement::x() const {
 }
 
 void SVGSymbolElement::setY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
@@ -76,6 +86,9 @@ Lengthd SVGSymbolElement::y() const {
 
 void SVGSymbolElement::setWidth(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("width", value->toRcString());
   } else {
     removeAttribute("width");
@@ -89,6 +102,9 @@ std::optional<Lengthd> SVGSymbolElement::width() const {
 
 void SVGSymbolElement::setHeight(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("height", value->toRcString());
   } else {
     removeAttribute("height");
@@ -101,6 +117,9 @@ std::optional<Lengthd> SVGSymbolElement::height() const {
 }
 
 void SVGSymbolElement::setRefX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("refX", value.toRcString());
 }
 
@@ -110,6 +129,9 @@ Lengthd SVGSymbolElement::refX() const {
 }
 
 void SVGSymbolElement::setRefY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("refY", value.toRcString());
 }
 

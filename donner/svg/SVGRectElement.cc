@@ -2,6 +2,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/ComputedGeometryQuery.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -20,23 +21,38 @@ SVGRectElement SVGRectElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGRectElement::setX(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGRectElement::setY(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGRectElement::setWidth(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("width", value.toRcString());
 }
 
 void SVGRectElement::setHeight(Lengthd value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("height", value.toRcString());
 }
 
 void SVGRectElement::setRx(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("rx", value->toRcString());
   } else {
     removeAttribute("rx");
@@ -45,6 +61,9 @@ void SVGRectElement::setRx(std::optional<Lengthd> value) {
 
 void SVGRectElement::setRy(std::optional<Lengthd> value) {
   if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
     (void)setAttribute("ry", value->toRcString());
   } else {
     removeAttribute("ry");

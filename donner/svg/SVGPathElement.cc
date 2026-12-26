@@ -4,20 +4,13 @@
 #include <cmath>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
+#include "donner/svg/parser/PathParser.h"
 
 namespace donner::svg {
-namespace {
-
-bool FinitePathPoints(const Path& path) {
-  return std::ranges::all_of(path.points(), [](const Vector2d& point) {
-    return std::isfinite(point.x) && std::isfinite(point.y);
-  });
-}
-
-}  // namespace
 
 SVGPathElement SVGPathElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -44,7 +37,9 @@ void SVGPathElement::setD(RcString d) {
 }
 
 void SVGPathElement::setSpline(const Path& spline) {
-  if (!FinitePathPoints(spline)) {
+  if (spline.commands().size() > parser::PathParser::kMaximumCommands ||
+      spline.points().size() > parser::PathParser::kMaximumPoints ||
+      !details::AllFinitePoints(spline.points())) {
     return;
   }
   auto mutation = mutationScope([this]() { invalidate(); });

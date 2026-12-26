@@ -1,6 +1,7 @@
 #include "donner/svg/SVGFilterElement.h"
 
 #include "donner/svg/FilterAttributes.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
@@ -67,26 +68,38 @@ std::optional<RcString> SVGFilterElement::href() const {
 }
 
 void SVGFilterElement::setX(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("x", value.toRcString());
 }
 
 void SVGFilterElement::setY(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("y", value.toRcString());
 }
 
 void SVGFilterElement::setWidth(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("width", value.toRcString());
 }
 
 void SVGFilterElement::setHeight(const Lengthd& value) {
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
   (void)setAttribute("height", value.toRcString());
 }
 
 void SVGFilterElement::setHref(OptionalRef<RcStringOrRef> value) {
   if (value) {
-    (void)setAttribute("href", value.value());
+    setHrefAttribute(std::string_view(value.value()));
   } else {
-    removeAttribute("href");
+    setHrefAttribute(std::nullopt);
   }
 }
 

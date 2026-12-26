@@ -4,9 +4,11 @@
 #include <string>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/shape/PolyComponent.h"
+#include "donner/svg/parser/PointsListParser.h"
 
 namespace donner::svg {
 namespace {
@@ -14,9 +16,6 @@ namespace {
 std::string FormatPointsAttribute(const std::vector<Vector2d>& points) {
   std::string out;
   for (std::size_t i = 0; i < points.size(); ++i) {
-    if (!std::isfinite(points[i].x) || !std::isfinite(points[i].y)) {
-      continue;
-    }
     if (!out.empty()) {
       out.push_back(' ');
     }
@@ -47,6 +46,10 @@ SVGPolylineElement SVGPolylineElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGPolylineElement::setPoints(std::vector<Vector2d> points) {
+  if (points.size() > parser::PointsListParser::kMaximumPoints ||
+      !details::AllFinitePoints(points)) {
+    return;
+  }
   (void)setAttribute("points", FormatPointsAttribute(points));
 }
 
