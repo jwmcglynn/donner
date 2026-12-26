@@ -674,6 +674,7 @@ donner_cc_test(
 donner_cc_test(
     name = "renderer_draw_access_tests",
     srcs = ["RendererDrawAccess_tests.cc"],
+    data = ["//third_party/web-platform-tests:fonts/Ahem.ttf"],
     opens_gpu_device = True,
     target_compatible_with = select({
         "//donner/base:threading_disabled": ["@platforms//:incompatible"],
@@ -682,9 +683,12 @@ donner_cc_test(
     variants = ["geode"],
     deps = [
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/base:gtest_timeout_main",
+        "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
+        "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/tests:parser_test_utils",

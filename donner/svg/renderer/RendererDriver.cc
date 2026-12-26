@@ -3478,7 +3478,11 @@ void RendererDriver::draw(SVGDocument& document) {
     if (snapshot.fontPayloadLimitExceeded()) {
       // A bounded snapshot may omit fonts. Render directly while holding document access so
       // ordinary draw() remains complete even when the snapshot font budget rejects capture.
-      DocumentWriteAccess access = document.writeAccess();
+      std::optional<DocumentWriteAccess> access =
+          acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
+      if (!access) {
+        return;
+      }
       const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(
           *externalUseStyleWork_, document.registry());
       prepareDocument(document);
@@ -3499,6 +3503,108 @@ void RendererDriver::draw(SVGDocument& document) {
   drawPreparedDocument(document);
 }
 
+components::ResourceManagerContext::PendingExternalFetches
+RendererDriver::collectPendingExternalResources(SVGDocument& document,
+                                                ParseWarningSink* warningSink,
+                                                ParseWarningSink* fontWarnings) {
+  Registry& registry = document.registry();
+  auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
+  if (resourceManager == nullptr) {
+    return {};
+  }
+
+  for (;;) {
+    // Prefetch and install stylesheet @imports first so any @font-face rules inside imported
+    // sheets are visible before we inspect font sources.
+    auto pendingImports = resourceManager->collectPendingExternalFetches(
+        /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
+    if (!pendingImports.urls.empty()) {
+      return pendingImports;
+    }
+
+    ParseWarningSink importWarnings =
+        warningSink != nullptr ? ParseWarningSink() : ParseWarningSink::Disabled();
+    const bool importsReloaded = resourceManager->loadStylesheetImports(importWarnings);
+    if (warningSink != nullptr) {
+      warningSink->merge(std::move(importWarnings));
+    }
+    if (importsReloaded) {
+      if (auto* renderState = registry.ctx().find<components::RenderTreeState>()) {
+        renderState->requestFullStyleRecompute();
+      }
+      components::StyleSystem::discardComputedStyles(registry);
+      continue;
+    }
+
+    components::StyleSystem::synchronizeDocumentFontFaces(registry);
+    ParseWarningSink disabledFontSink = ParseWarningSink::Disabled();
+    ParseWarningSink& targetFontSink = fontWarnings != nullptr ? *fontWarnings : disabledFontSink;
+    const bool fontsReady = resourceManager->loadResourcesForFontQuery(
+        targetFontSink, TextEngine::fontSourceCheck(registry));
+
+    std::vector<std::string> extraExternalUseUrls;
+    for (auto shadowView = registry.view<const components::ShadowTreeComponent>();
+         const Entity entity : shadowView) {
+      const auto& shadowTree = shadowView.get<const components::ShadowTreeComponent>(entity);
+      if (const auto href = shadowTree.mainHref(); href && !shadowTree.mainTargetEntity(registry)) {
+        const Reference ref(*href);
+        if (ref.isExternal()) {
+          extraExternalUseUrls.emplace_back(std::string_view(ref.documentUrl()));
+        }
+      }
+    }
+    std::vector<std::string_view> extraExternalUseViews;
+    extraExternalUseViews.reserve(extraExternalUseUrls.size());
+    for (const std::string& url : extraExternalUseUrls) {
+      extraExternalUseViews.push_back(url);
+    }
+
+    return resourceManager->collectPendingExternalFetches(
+        /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/!fontsReady,
+        extraExternalUseViews);
+  }
+}
+
+std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetchedResources(
+    SVGDocument& document, const std::function<bool()>& shouldCancel,
+    ParseWarningSink* warningSink) {
+  if (document.threadingMode() != ThreadingMode::ConcurrentDom ||
+      document.handle()->currentThreadHasAccess()) {
+    return document.writeAccess();
+  }
+
+  ParseWarningSink pendingFontWarnings =
+      warningSink != nullptr ? ParseWarningSink() : ParseWarningSink::Disabled();
+  for (;;) {
+    if (shouldCancel && shouldCancel()) {
+      return std::nullopt;
+    }
+
+    std::optional<DocumentWriteAccess> access(document.writeAccess());
+    const auto pending =
+        collectPendingExternalResources(document, warningSink, &pendingFontWarnings);
+    if (pending.urls.empty()) {
+      if (warningSink != nullptr) {
+        warningSink->merge(std::move(pendingFontWarnings));
+      }
+      return access;
+    }
+
+    access.reset();
+    auto fetched =
+        components::ResourceManagerContext::fetchPendingExternalResources(pending, shouldCancel);
+    if (shouldCancel && shouldCancel()) {
+      return std::nullopt;
+    }
+    access.emplace(document.writeAccess());
+    if (auto* resourceManager =
+            document.registry().ctx().find<components::ResourceManagerContext>()) {
+      resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                        std::move(fetched));
+    }
+  }
+}
+
 void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
                           const Transform2d& surfaceFromCanvas) {
   const DeferredWarnings deferredWarnings(*this);
@@ -3507,7 +3613,11 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
     const ScopedFrameResourceScope resourceScope(renderer_);
     RenderSnapshot snapshot;
     {
-      DocumentWriteAccess access = document.writeAccess();
+      std::optional<DocumentWriteAccess> access =
+          acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
+      if (!access) {
+        return;
+      }
       const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(
           *externalUseStyleWork_, document.registry());
 
@@ -3522,7 +3632,11 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       snapshotDriver.drawPreparedDocument(document, viewport, surfaceFromCanvas);
     }
     if (snapshot.fontPayloadLimitExceeded()) {
-      DocumentWriteAccess access = document.writeAccess();
+      std::optional<DocumentWriteAccess> access =
+          acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
+      if (!access) {
+        return;
+      }
       const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(
           *externalUseStyleWork_, document.registry());
       prepareDocument(document);
@@ -3548,7 +3662,11 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
                                        InterruptibleDrawTimings* timings) {
   const DeferredWarnings deferredWarnings(*this);
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
-  DocumentWriteAccess access = document.writeAccess();
+  std::optional<DocumentWriteAccess> access =
+      acquireWriteAccessWithPrefetchedResources(document, shouldCancel, warningSink_);
+  if (!access) {
+    return false;
+  }
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             document.registry());
   components::ScopedFontResourceRender fontRenderScope(
@@ -3598,7 +3716,11 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   const ScopedFrameResourceScope resourceScope(renderer_);
   RenderSnapshot snapshot;
-  DocumentWriteAccess access = document.writeAccess();
+  std::optional<DocumentWriteAccess> access =
+      acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
+  if (!access) {
+    return snapshot;
+  }
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             document.registry());
 

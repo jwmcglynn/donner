@@ -2446,4 +2446,218 @@ TEST(SubDocumentAdmissionTest, ReentrantLocalCacheCannotExceedDocumentLimit) {
   EXPECT_TRUE(cache.get("inner.svg"));
 }
 
+TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesPerResponseAndCumulativeByteBudget) {
+  resourceManager_->remainingResourceBytes_ = 10;
+  std::vector<std::string> requested;
+
+  class TrackingLoader : public ResourceLoaderInterface {
+  public:
+    TrackingLoader(std::vector<std::string>& requested,
+                   std::unordered_map<std::string, std::vector<uint8_t>> files)
+        : requested_(requested), files_(std::move(files)) {}
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      requested_.emplace_back(url);
+      if (const auto it = files_.find(std::string(url)); it != files_.end()) {
+        return it->second;
+      }
+      return ResourceLoaderError::NotFound;
+    }
+
+  private:
+    std::vector<std::string>& requested_;
+    std::unordered_map<std::string, std::vector<uint8_t>> files_;
+  };
+
+  setResourceLoader(std::make_unique<TrackingLoader>(
+      requested, std::unordered_map<std::string, std::vector<uint8_t>>{
+                     {"one.png", std::vector<uint8_t>(6, 1)},
+                     {"two.png", std::vector<uint8_t>(6, 2)},
+                     {"three.png", std::vector<uint8_t>(1, 3)},
+                 }));
+  addImage("one.png");
+  addImage("two.png");
+  addImage("three.png");
+
+  const auto pending = resourceManager_->collectPendingExternalFetches(
+      /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false);
+  ASSERT_EQ(pending.urls.size(), 3u);
+  EXPECT_EQ(pending.remainingBytes, 10u);
+
+  auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
+  EXPECT_THAT(requested, testing::ElementsAre("one.png", "two.png"))
+      << "Batch prefetch must stop after cumulative byte overflow without fetching later URLs";
+  ASSERT_EQ(fetched.size(), 2u);
+  ASSERT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
+  EXPECT_EQ(std::get<std::vector<uint8_t>>(fetched[0].second).size(), 6u);
+  ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(fetched[1].second));
+  EXPECT_EQ(std::get<ResourceLoaderError>(fetched[1].second), ResourceLoaderError::TooLarge);
+
+  resourceManager_->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                   std::move(fetched));
+  EXPECT_EQ(resourceManager_->remainingResourceBytes_, 0u)
+      << "Oversized non-import prefetch response must charge/latch remainingResourceBytes_";
+  EXPECT_TRUE(resourceManager_->fetchSecurityStats().rejected);
+  EXPECT_EQ(resourceManager_->fetchSecurityStats().cachedBytes, 6u);
+
+  // Per-response cap check.
+  requested.clear();
+  ResourceManagerContext perResponse(registry_, 100, 10);
+  perResponse.setResourceLoader(std::make_unique<TrackingLoader>(
+      requested, std::unordered_map<std::string, std::vector<uint8_t>>{
+                     {"big.png", std::vector<uint8_t>(5, 9)},
+                     {"small.png", std::vector<uint8_t>(1, 1)},
+                 }));
+  ResourceManagerContext::PendingExternalFetches singleCap;
+  singleCap.loader = perResponse.loader_;
+  singleCap.maximumResourceSize = 4;
+  singleCap.remainingBytes = 100;
+  singleCap.remainingAttempts = 10;
+  singleCap.urls = {{"big.png", false}, {"small.png", false}};
+  const auto capped = ResourceManagerContext::fetchPendingExternalResources(singleCap);
+  EXPECT_THAT(requested, testing::ElementsAre("big.png"));
+  ASSERT_EQ(capped.size(), 1u);
+  ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(capped[0].second));
+  EXPECT_EQ(std::get<ResourceLoaderError>(capped[0].second), ResourceLoaderError::TooLarge);
+}
+
+TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesAttemptBudget) {
+  ResourceManagerContext limited(registry_, 1024, 1);
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("a.png", {1, 2});
+  loader->addFile("b.png", {3, 4});
+  limited.setResourceLoader(std::move(loader));
+
+  ResourceManagerContext::PendingExternalFetches pending;
+  pending.loader = limited.loader_;
+  pending.maximumResourceSize = 1024;
+  pending.remainingBytes = 1024;
+  pending.remainingAttempts = 1;
+  pending.urls = {{"a.png", false}, {"b.png", false}};
+
+  const auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
+  ASSERT_EQ(fetched.size(), 2u);
+  EXPECT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
+  ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(fetched[1].second));
+  EXPECT_EQ(std::get<ResourceLoaderError>(fetched[1].second), ResourceLoaderError::TooLarge);
+}
+
+TEST_F(ResourceManagerContextTest, BatchPrefetchRejectsStaleCacheGenerationAndKeepsLoaderAlive) {
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("a.png", {1, 2, 3});
+  setResourceLoader(std::move(loader));
+  addImage("a.png");
+
+  const auto pending = resourceManager_->collectPendingExternalFetches(
+      /*includeImages=*/true, /*includeStylesheetImports=*/false, /*includeFonts=*/false);
+  ASSERT_EQ(pending.urls.size(), 1u);
+
+  // Replace the loader mid-fetch; shared ownership must keep pending.loader alive, and the stale
+  // cacheGeneration must prevent committing into the new loader's cache.
+  setResourceLoader(nullptr);
+  auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
+  ASSERT_EQ(fetched.size(), 1u);
+  ASSERT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
+
+  resourceManager_->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                   std::move(fetched));
+  EXPECT_TRUE(resourceManager_->externalFetchCache_.empty());
+  EXPECT_EQ(resourceManager_->fetchSecurityStats().attempts, 0u);
+}
+
+TEST_F(ResourceManagerContextTest, BatchPrefetchMismatchedUrlAborts) {
+  std::vector<ResourceManagerContext::PendingExternalUrl> entries = {{"expected.png", false}};
+  std::vector<std::pair<std::string, ResourceManagerContext::FetchedExternalResource>> fetched = {
+      {"different.png", std::vector<uint8_t>{1}}};
+  EXPECT_DEATH(
+      resourceManager_->commitFetchedExternalResources(resourceManager_->cacheGeneration(), entries,
+                                                       std::move(fetched)),
+      "Fetched external resource batch does not match collected metadata");
+}
+
+TEST_F(ResourceManagerContextTest, BatchPrefetchCrossKindUrlChargesOnce) {
+  const std::string css = "rect { fill: green; }";
+  const std::vector<uint8_t> cssBytes(css.begin(), css.end());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(shared.css);</style><rect/></svg>)",
+      warnings);
+  ASSERT_FALSE(parsed.hasError());
+  auto& doc = parsed.result();
+  auto& rm = doc.registry().ctx().get<ResourceManagerContext>();
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("shared.css", cssBytes);
+  rm.setResourceLoader(std::move(loader));
+
+  const size_t initialRemaining = rm.remainingResourceBytes_;
+  std::vector<ResourceManagerContext::PendingExternalUrl> entries = {
+      {"shared.css", /*isStylesheetImport=*/false}};
+  std::vector<std::pair<std::string, ResourceManagerContext::FetchedExternalResource>> fetched = {
+      {"shared.css", cssBytes}};
+  rm.commitFetchedExternalResources(rm.cacheGeneration(), entries, std::move(fetched));
+  EXPECT_EQ(rm.remainingResourceBytes_, initialRemaining - cssBytes.size());
+
+  EXPECT_TRUE(rm.loadStylesheetImports(warnings));
+  EXPECT_EQ(rm.remainingResourceBytes_, initialRemaining - cssBytes.size())
+      << "Consuming a precharged entry via @import must neither double-charge nor bypass budget";
+}
+
+TEST_F(ResourceManagerContextTest, BatchPrefetchPrechargedFontCreditExactAccounting) {
+  const std::vector<uint8_t> fontBytes(16, 0x42);
+  ResourceManagerContext exact(registry_, fontBytes.size(), 4);
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("exact.ttf", fontBytes);
+  exact.setResourceLoader(std::move(loader));
+
+  css::FontFace face;
+  face.familyName = RcString("Exact");
+  face.sources.push_back(css::FontFaceSource{css::FontFaceSource::Kind::Url, RcString("exact.ttf")});
+  exact.addFontFaces(std::span<const css::FontFace>(&face, 1));
+
+  const auto pending = exact.collectPendingExternalFetches(
+      /*includeImages=*/false, /*includeStylesheetImports=*/false, /*includeFonts=*/true);
+  ASSERT_EQ(pending.urls.size(), 1u);
+  auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
+  exact.commitFetchedExternalResources(pending.cacheGeneration, pending.urls, std::move(fetched));
+  EXPECT_EQ(exact.remainingResourceBytes_, 0u);
+  EXPECT_EQ(exact.prechargedExternalBytes_.size(), 1u);
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  exact.loadResources(warnings, AcceptAnyFont);
+  EXPECT_EQ(exact.remainingResourceBytes_, 0u);
+  EXPECT_TRUE(exact.prechargedExternalBytes_.empty());
+  EXPECT_EQ(exact.fontFaces()[0].sources[0].kind, css::FontFaceSource::Kind::Data)
+      << "Precharged font bytes must not be rejected against the already-decremented budget";
+}
+
+TEST_F(ResourceManagerContextTest, BatchPrefetchScansPastDataAndFailedFontSources) {
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("working.ttf", {1, 2, 3});
+  setResourceLoader(std::move(loader));
+
+  css::FontFace face;
+  face.familyName = RcString("Fallback");
+  face.sources.push_back(css::FontFaceSource{
+      css::FontFaceSource::Kind::Url, RcString("data:font/ttf;base64,dGVzdA==")});
+  face.sources.push_back(
+      css::FontFaceSource{css::FontFaceSource::Kind::Url, RcString("broken.ttf")});
+  face.sources.push_back(
+      css::FontFaceSource{css::FontFaceSource::Kind::Url, RcString("working.ttf")});
+  resourceManager_->addFontFaces(std::span<const css::FontFace>(&face, 1));
+
+  const auto firstPending = resourceManager_->collectPendingExternalFetches(
+      /*includeImages=*/false, /*includeStylesheetImports=*/false, /*includeFonts=*/true);
+  ASSERT_EQ(firstPending.urls.size(), 1u);
+  EXPECT_EQ(firstPending.urls[0].url, "broken.ttf");
+
+  auto firstFetched = ResourceManagerContext::fetchPendingExternalResources(firstPending);
+  resourceManager_->commitFetchedExternalResources(firstPending.cacheGeneration, firstPending.urls,
+                                                   std::move(firstFetched));
+
+  const auto secondPending = resourceManager_->collectPendingExternalFetches(
+      /*includeImages=*/false, /*includeStylesheetImports=*/false, /*includeFonts=*/true);
+  ASSERT_EQ(secondPending.urls.size(), 1u);
+  EXPECT_EQ(secondPending.urls[0].url, "working.ttf");
+}
+
 }  // namespace donner::svg::components

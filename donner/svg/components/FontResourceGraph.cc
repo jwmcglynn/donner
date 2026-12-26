@@ -493,6 +493,9 @@ void FontResourceGraph::addInstanceReferences(const Registry& registry, std::siz
   if (instance.markerEnd) {
     addSubtree(instance.markerEnd->subtreeInfo);
   }
+  for (const SpanPatternPaint& span : instance.spanPatternPaints) {
+    addSubtree(span.reference.subtreeInfo);
+  }
 }
 
 std::optional<std::size_t> FontResourceGraph::findInstanceIndex(Entity entity) const {
@@ -722,9 +725,19 @@ std::size_t WorkLevels(std::size_t count) {
 }
 
 std::size_t CollectionWork(const Registry& registry) {
-  const auto count = registry.view<const RenderingInstanceComponent>().size();
-  // Six resolved ranges each add at most 2 log(N) edges, plus the shared interval tree.
-  return AddWork(ScaleWork(count, 12 * WorkLevels(count) + 12),
+  const auto view = registry.view<const RenderingInstanceComponent>();
+  const auto count = view.size();
+  std::size_t rangeCount = ScaleWork(count, 6);
+  for (const Entity entity : view) {
+    rangeCount = AddWork(
+        rangeCount, view.get<const RenderingInstanceComponent>(entity).spanPatternPaints.size());
+    if (rangeCount > FontResourceGraphCache::kMaximumWork) {
+      break;
+    }
+  }
+  // Six fixed resolved ranges plus each instance's span pattern ranges add at most 2 log(N) edges
+  // each, plus the shared interval tree.
+  return AddWork(AddWork(ScaleWork(rangeCount, 2 * WorkLevels(count)), ScaleWork(count, 12)),
                  registry.view<const donner::components::TreeComponent>().size() + 1);
 }
 

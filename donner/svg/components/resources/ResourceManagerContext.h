@@ -87,9 +87,88 @@ public:
    */
   bool loadResourcesForFontQuery(ParseWarningSink& warningSink, const FontSourceCheck& checkFont);
 
+  /// Result of fetching one external URL outside document access.
+  using FetchedExternalResource = std::variant<std::vector<uint8_t>, ResourceLoaderError>;
+
+  /// One external URL queued for prefetch outside document access.
+  struct PendingExternalUrl {
+    std::string url;                  ///< Validated external URL to fetch.
+    bool isStylesheetImport = false;  ///< True when requested for a CSS `@import`.
+  };
+
+  /// Batch of external URLs to fetch without holding document access.
+  struct PendingExternalFetches {
+    /// Kept alive by shared ownership so a concurrent \ref setResourceLoader cannot free it.
+    std::shared_ptr<ResourceLoaderInterface> loader;
+    uint64_t cacheGeneration = 0;  ///< \ref cacheGeneration when collected.
+    /// Per-response byte limit enforced immediately during \ref fetchPendingExternalResources.
+    size_t maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize;
+    /// Cumulative remaining aggregate bytes enforced during \ref fetchPendingExternalResources.
+    size_t remainingBytes = 0;
+    /// Remaining external fetch attempts enforced during \ref fetchPendingExternalResources.
+    size_t remainingAttempts = 0;
+    std::vector<PendingExternalUrl> urls;  ///< Deduplicated URLs to fetch.
+  };
+
+  /**
+   * Collect external resource URLs that are not yet in the external fetch cache.
+   * Caller must hold document write access (or be single-threaded).
+   *
+   * For queued `@font-face` rules, scans past `data:` sources and negatively cached external URLs
+   * so fallback external sources are prefetched without eagerly fetching behind valid cached bytes.
+   *
+   * @param includeImages Include pending `<image>` URLs.
+   * @param includeStylesheetImports Include pending CSS `@import` URLs, including nested imports
+   *   discoverable from data URLs or already-cached stylesheets without mutating document state.
+   * @param includeFonts Include the next uncached external source of each queued `@font-face`.
+   * @param extraExternalUrls Additional external URLs (for example, external `<use>` references)
+   *   to include if uncached and valid.
+   */
+  PendingExternalFetches collectPendingExternalFetches(
+      bool includeImages, bool includeStylesheetImports, bool includeFonts,
+      std::span<const std::string_view> extraExternalUrls = {}) const;
+
+  /**
+   * Fetch URLs in \p pending using \p pending.loader without touching document state.
+   * Call with no document access held.
+   *
+   * Enforces \ref PendingExternalFetches::maximumResourceSize, cumulative
+   * \ref PendingExternalFetches::remainingBytes (discarding oversized responses immediately and
+   * stopping once exhausted), and \ref PendingExternalFetches::remainingAttempts. Multiple threads
+   * may call `ResourceLoaderInterface::fetchExternalResource()` concurrently without holding
+   * document access; callers replacing the loader via \ref setResourceLoader() in
+   * \ref ThreadingMode::ConcurrentDom must hold document write access while in-flight fetches remain
+   * memory-safe via shared ownership.
+   *
+   * @param pending Batch collected under document write access.
+   * @param shouldCancel Optional cancellation callback polled before each fetch. When triggered,
+   *   returns an empty vector immediately.
+   */
+  static std::vector<std::pair<std::string, FetchedExternalResource>> fetchPendingExternalResources(
+      const PendingExternalFetches& pending, const std::function<bool()>& shouldCancel = {});
+
+  /**
+   * Commit results from \ref fetchPendingExternalResources into the external fetch cache,
+   * applying the same generation, attempt, and aggregate byte limits as \ref loadResources.
+   * All admitted positive entries charge \ref remainingResourceBytes_ immediately so cached bytes
+   * cannot exceed the document budget across any resource kind.
+   * Caller must hold document write access (or be single-threaded).
+   *
+   * @param cacheGeneration Generation from the matching \ref PendingExternalFetches.
+   * @param entries Matching \ref PendingExternalFetches::urls metadata.
+   * @param fetched URL/result pairs returned by \ref fetchPendingExternalResources.
+   */
+  void commitFetchedExternalResources(
+      uint64_t cacheGeneration, std::span<const PendingExternalUrl> entries,
+      std::vector<std::pair<std::string, FetchedExternalResource>> fetched);
+
   /**
    * Set the user-supplied \ref ResourceLoaderInterface which handles loading URLs and returning
    * their contents.
+   *
+   * In \ref ThreadingMode::ConcurrentDom, callers must hold document write access. Any in-flight
+   * prefetch started before the replacement remains memory-safe via shared ownership, and its
+   * stale results are discarded on commit.
    *
    * @param loader Resource loader interface, which will be held until overridden. Call this API
    * again with \c nullptr to unset.
@@ -283,7 +362,7 @@ private:
 
   /// A user-supplied handler interface which handles loading URLs based on application-specific
   /// logic.
-  std::unique_ptr<ResourceLoaderInterface> loader_;
+  std::shared_ptr<ResourceLoaderInterface> loader_;
 
   /// All registered `@font-face` declarations (persistent, for FontRegistry resolution).
   std::vector<css::FontFace> fontFaces_;
@@ -345,6 +424,10 @@ private:
 
   /// Positive and negative external fetch cache, shared by images, fonts, and subdocuments.
   mutable VectorMap<std::string, CachedFetchResult> externalFetchCache_;
+
+  /// Raw byte counts already deducted from \ref remainingResourceBytes_ when prefetched entries
+  /// were committed to \ref externalFetchCache_, credited back once on first non-import load.
+  mutable VectorMap<std::string, size_t> prechargedExternalBytes_;
 
   /// An external SVG document admitted in the current admission pass.
   struct AdmittedExternalSvg {

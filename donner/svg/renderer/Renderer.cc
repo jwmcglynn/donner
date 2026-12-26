@@ -941,7 +941,11 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   }
 
   SVGDocument document = element.ownerDocument();
-  DocumentWriteAccess access = document.writeAccess();
+  std::optional<DocumentWriteAccess> access =
+      RendererDriver::acquireWriteAccessWithPrefetchedResources(document);
+  if (!access) {
+    return RendererImage{};
+  }
   Registry& registry = document.registry();
   // Text bounds load fonts, which discards layout. Do it before the state is saved and prepared.
   if (!registry.ctx().contains<FontMetricsProvider>()) {
@@ -1041,10 +1045,51 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
                               }),
                   lockOrder.end());
 
+  const bool anyCallerLocked = std::any_of(lockOrder.begin(), lockOrder.end(),
+                                           [](const SVGDocument* document) {
+                                             return document->handle()->currentThreadHasAccess();
+                                           });
+
   std::vector<DocumentWriteAccess> accessGuards;
-  accessGuards.reserve(lockOrder.size());
-  for (SVGDocument* document : lockOrder) {
-    accessGuards.emplace_back(document->writeAccess());
+  for (;;) {
+    accessGuards.clear();
+    accessGuards.reserve(lockOrder.size());
+    for (SVGDocument* document : lockOrder) {
+      accessGuards.emplace_back(document->writeAccess());
+    }
+    if (anyCallerLocked) {
+      break;
+    }
+
+    bool prefetchedAny = false;
+    for (SVGDocument* document : lockOrder) {
+      if (document->threadingMode() != ThreadingMode::ConcurrentDom) {
+        continue;
+      }
+      const auto pending = RendererDriver::collectPendingExternalResources(*document);
+      if (pending.urls.empty()) {
+        continue;
+      }
+      // Release all document locks in LIFO order before invoking ResourceLoader.
+      while (!accessGuards.empty()) {
+        accessGuards.pop_back();
+      }
+      auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending);
+      {
+        DocumentWriteAccess commitAccess = document->writeAccess();
+        if (auto* resourceManager =
+                document->registry().ctx().find<components::ResourceManagerContext>()) {
+          resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                            std::move(fetched));
+        }
+      }
+      prefetchedAny = true;
+      break;
+    }
+    if (!prefetchedAny) {
+      // All locks in lockOrder remain held directly into rendering with no TOCTOU gap.
+      break;
+    }
   }
 
   renderer.beginFrame(viewport);
@@ -1091,7 +1136,11 @@ std::vector<RendererImage> Renderer::renderElements(std::span<const SVGElement> 
 
   SVGElement firstElement = elements.front();
   SVGDocument document = firstElement.ownerDocument();
-  const DocumentWriteAccess access = document.writeAccess();
+  std::optional<DocumentWriteAccess> access =
+      RendererDriver::acquireWriteAccessWithPrefetchedResources(document);
+  if (!access) {
+    return std::vector<RendererImage>(elements.size());
+  }
   // Each image restores the state it found, so prepare the document here for all of them.
   const ScopedRenderInvalidationRestore restoreInvalidation(document.registry());
   ParseWarningSink warnings;

@@ -74,19 +74,25 @@ public:
   BudgetedCachingResourceLoader(ResourceLoaderInterface& loader, ExternalFetchCache& cache,
                                 ResourceManagerContext::FetchSecurityStats& securityStats,
                                 size_t& remainingAttempts, size_t maximumResourceSize,
-                                size_t& remainingResourceBytes)
+                                size_t& remainingResourceBytes,
+                                const VectorMap<std::string, size_t>* prechargedBytes = nullptr)
       : loader_(loader),
         cache_(cache),
         securityStats_(securityStats),
         remainingAttempts_(remainingAttempts),
         maximumResourceSize_(maximumResourceSize),
-        remainingResourceBytes_(remainingResourceBytes) {}
+        remainingResourceBytes_(remainingResourceBytes),
+        prechargedBytes_(prechargedBytes) {}
 
   std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
       std::string_view url) override {
     if (const auto* it = cache_.find(url); it != cache_.end()) {
       ++securityStats_.cacheHits;
-      if (ExceedsResourceBudget(it->second, maximumResourceSize_, remainingResourceBytes_)) {
+      const bool precharged =
+          prechargedBytes_ != nullptr && prechargedBytes_->find(url) != prechargedBytes_->end();
+      const size_t allowedRemaining =
+          precharged ? std::numeric_limits<size_t>::max() : remainingResourceBytes_;
+      if (ExceedsResourceBudget(it->second, maximumResourceSize_, allowedRemaining)) {
         // Inspect the resident vector before returning the variant by value. Otherwise a resource
         // that fit earlier in the document can be copied on every cache hit after the remaining
         // aggregate budget has fallen below its size, even though UrlLoader rejects each copy.
@@ -125,7 +131,23 @@ private:
   size_t& remainingAttempts_;
   size_t maximumResourceSize_;
   size_t& remainingResourceBytes_;
+  const VectorMap<std::string, size_t>* prechargedBytes_;
 };
+
+size_t PeekPrechargedCredit(const VectorMap<std::string, size_t>* prechargedBytes,
+                            std::string_view url) {
+  if (prechargedBytes == nullptr) {
+    return 0;
+  }
+  const auto* it = prechargedBytes->find(url);
+  return it != prechargedBytes->end() ? it->second : 0;
+}
+
+void ErasePrechargedCredit(VectorMap<std::string, size_t>* prechargedBytes, std::string_view url) {
+  if (prechargedBytes != nullptr) {
+    prechargedBytes->erase(url);
+  }
+}
 
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
     Registry& registry, const SubDocumentCache::ParseCallback& callback,
@@ -507,7 +529,8 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
                      const SubDocumentCache::ParseCallback& svgParseCallback,
                      size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                      ResourceManagerContext::FetchSecurityStats& securityStats,
-                     ParseWarningSink& warningSink, bool loadSvgSubDocuments = true) {
+                     ParseWarningSink& warningSink, bool loadSvgSubDocuments = true,
+                     VectorMap<std::string, size_t>* prechargedBytes = nullptr) {
   if (registry.all_of<LoadedSVGImageComponent>(entity)) {
     return;
   }
@@ -529,12 +552,22 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
   }
 
   std::shared_ptr<DecodedImageReservation> reservation;
-  size_t remainingBytesCandidate = remainingResourceBytes;
+  const size_t prechargedCredit = PeekPrechargedCredit(prechargedBytes, target.url);
+  size_t remainingBytesCandidate = remainingResourceBytes + prechargedCredit;
   auto loadedResult =
       LoadBudgetedImage(registry, loader, target.url, remainingBytesCandidate, reservation);
   auto& imageResult = loadedResult.result;
   if (const auto* error = std::get_if<UrlLoaderError>(&imageResult)) {
-    remainingResourceBytes = remainingBytesCandidate;
+    if (prechargedCredit > 0) {
+      ErasePrechargedCredit(prechargedBytes, target.url);
+    }
+    if (*error == UrlLoaderError::ResourceTooLarge) {
+      remainingResourceBytes = 0;
+    } else if (prechargedCredit == 0) {
+      remainingResourceBytes = remainingBytesCandidate;
+    } else {
+      remainingResourceBytes = std::min(remainingResourceBytes, remainingBytesCandidate);
+    }
     HandleImageLoadError(registry, entity, image, target, *error, loadedResult.deferredBytes,
                          failedUrls, warningSink);
     return;
@@ -543,10 +576,16 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     if (!loadSvgSubDocuments) {
       return;
     }
+    if (prechargedCredit > 0) {
+      ErasePrechargedCredit(prechargedBytes, target.url);
+    }
     remainingResourceBytes = remainingBytesCandidate;
     LoadSvgImage(registry, entity, target, *svgContent, svgParseCallback, remainingResourceBytes,
                  failedUrls, warningSink);
     return;
+  }
+  if (prechargedCredit > 0) {
+    ErasePrechargedCredit(prechargedBytes, target.url);
   }
   remainingResourceBytes = remainingBytesCandidate;
   registry.remove<DeferredDecodedImageComponent>(entity);
@@ -560,14 +599,15 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
                 size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
                 ResourceManagerContext::FetchSecurityStats& securityStats,
                 bool allowExternalResources, ParseWarningSink& warningSink,
-                bool loadSvgSubDocuments = true) {
+                bool loadSvgSubDocuments = true,
+                VectorMap<std::string, size_t>* prechargedBytes = nullptr) {
   for (auto view = registry.view<ImageComponent>(); auto entity : view) {
     // Secure-mode external references must not consult either the loader or a warmed cache.
     if (IsBlockedImageReference(&view.get<ImageComponent>(entity), allowExternalResources)) {
       continue;
     }
     LoadImageEntity(registry, entity, loader, svgParseCallback, remainingResourceBytes, failedUrls,
-                    securityStats, warningSink, loadSvgSubDocuments);
+                    securityStats, warningSink, loadSvgSubDocuments, prechargedBytes);
   }
 }
 
@@ -608,9 +648,28 @@ bool HasFontSourceToLoad(const css::FontFace& face, std::size_t first, bool load
 }
 
 /// Replace the URL of \p source by the bytes that it names. Returns false if that fails.
-bool LoadFontSource(css::FontFaceSource& source, const RcString& url, UrlLoader& urlLoader,
+bool LoadFontSource(css::FontFaceSource& source, const RcString& url,
+                    ResourceLoaderInterface& loader, size_t& remainingResourceBytes,
+                    UrlLoader& urlLoader, VectorMap<std::string, size_t>* prechargedBytes,
                     ParseWarningSink& warningSink) {
-  auto maybeFontData = urlLoader.fromUri(url);
+  const size_t prechargedCredit = PeekPrechargedCredit(prechargedBytes, url);
+  std::variant<UrlLoader::Result, UrlLoaderError> maybeFontData;
+  if (prechargedCredit > 0) {
+    size_t remainingBytesForUrl = remainingResourceBytes + prechargedCredit;
+    UrlLoader singleUrlLoader(loader, UrlLoader::kDefaultMaximumResourceSize,
+                              &remainingBytesForUrl);
+    maybeFontData = singleUrlLoader.fromUri(url);
+    ErasePrechargedCredit(prechargedBytes, url);
+    if (const auto* error = std::get_if<UrlLoaderError>(&maybeFontData)) {
+      remainingResourceBytes = *error == UrlLoaderError::ResourceTooLarge
+                                   ? 0
+                                   : std::min(remainingResourceBytes, remainingBytesForUrl);
+    } else {
+      remainingResourceBytes = remainingBytesForUrl;
+    }
+  } else {
+    maybeFontData = urlLoader.fromUri(url);
+  }
   if (const auto* error = std::get_if<UrlLoaderError>(&maybeFontData)) {
     warningSink.add(ParseDiagnostic::Error(
         RcString(std::string("Could not load font ") + url + ": " + std::string(ToString(*error))),
@@ -631,14 +690,19 @@ bool LoadFontSource(css::FontFaceSource& source, const RcString& url, UrlLoader&
  * check them again.
  *
  * @param face Font face to load.
- * @param urlLoader Loader for the entries.
+ * @param loader Loader for the entries.
+ * @param remainingResourceBytes Shared aggregate byte budget.
+ * @param urlLoader Loader helper for non-precharged entries.
+ * @param prechargedBytes Precharged byte credits for prefetched external entries.
  * @param loaderAvailable Whether external entries can be loaded.
  * @param fetched If not null, only external entries in this cache can be loaded.
  * @param checkFont Decides whether a loaded entry is a font.
  * @param warningSink Sink to collect warnings.
  * @return False if the next entry is external and not in \p fetched.
  */
-bool LoadFontFace(css::FontFace& face, UrlLoader& urlLoader, bool loaderAvailable,
+bool LoadFontFace(css::FontFace& face, ResourceLoaderInterface& loader,
+                  size_t& remainingResourceBytes, UrlLoader& urlLoader,
+                  VectorMap<std::string, size_t>* prechargedBytes, bool loaderAvailable,
                   const ExternalFetchCache* fetched, const FontSourceCheck& checkFont,
                   ParseWarningSink& warningSink) {
   const auto count = std::ranges::count(face.sources, css::FontFaceSource::Kind::Local,
@@ -656,7 +720,8 @@ bool LoadFontFace(css::FontFace& face, UrlLoader& urlLoader, bool loaderAvailabl
       if (fetched && NeedsExternalLoader(url) && fetched->find(url) == fetched->end()) {
         return false;
       }
-      if (!LoadFontSource(source, url, urlLoader, warningSink)) {
+      if (!LoadFontSource(source, url, loader, remainingResourceBytes, urlLoader, prechargedBytes,
+                          warningSink)) {
         index = NextFontSource(face, index + 1, loaderAvailable);
         continue;
       }
@@ -764,6 +829,7 @@ void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInt
   }
   registry_.clear<DeferredDecodedImageComponent>();
   externalFetchCache_.clear();
+  prechargedExternalBytes_.clear();
   admittedExternalSvgs_.clear();
   if (auto* cache = registry_.ctx().find<SubDocumentCache>()) {
     cache->clearFailures();
@@ -788,7 +854,7 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
               : static_cast<ResourceLoaderInterface&>(nullLoader);
   BudgetedCachingResourceLoader cachedLoader(
       uncappedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
-      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_);
+      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
 
   if (!loader_ && (HasExternalImagesToLoad(registry_) ||
                    HasExternalFontFacesToLoad(fontFaces_, fontFaceIndexesToLoad_))) {
@@ -797,7 +863,8 @@ void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
   }
 
   LoadImages(registry_, cachedLoader, svgParseCallback_, remainingResourceBytes_, failedImageUrls_,
-             fetchSecurityStats_, true, warningSink);
+             fetchSecurityStats_, true, warningSink, /*loadSvgSubDocuments=*/true,
+             &prechargedExternalBytes_);
   loadPendingFontFaces(cachedLoader, false, checkFont, warningSink);
 }
 
@@ -817,7 +884,7 @@ bool ResourceManagerContext::loadResourcesForFontQuery(ParseWarningSink& warning
   NullResourceLoader nullLoader;
   BudgetedCachingResourceLoader cachedLoader(
       nullLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
-      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_);
+      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
   return loadPendingFontFaces(cachedLoader, true, checkFont, warningSink);
 }
 
@@ -827,7 +894,8 @@ bool ResourceManagerContext::loadPendingFontFaces(ResourceLoaderInterface& loade
   UrlLoader urlLoader(loader, UrlLoader::kDefaultMaximumResourceSize, &remainingResourceBytes_);
   const ExternalFetchCache* fetched = onlyFetched ? &externalFetchCache_ : nullptr;
   for (const std::size_t index : fontFaceIndexesToLoad_) {
-    if (!LoadFontFace(fontFaces_[index], urlLoader, loader_ != nullptr, fetched, checkFont,
+    if (!LoadFontFace(fontFaces_[index], loader, remainingResourceBytes_, urlLoader,
+                      &prechargedExternalBytes_, loader_ != nullptr, fetched, checkFont,
                       warningSink)) {
       return false;
     }
@@ -838,6 +906,245 @@ bool ResourceManagerContext::loadPendingFontFaces(ResourceLoaderInterface& loade
   }
   fontFaceIndexesToLoad_.clear();
   return true;
+}
+
+ResourceManagerContext::PendingExternalFetches
+ResourceManagerContext::collectPendingExternalFetches(
+    bool includeImages, bool includeStylesheetImports, bool includeFonts,
+    std::span<const std::string_view> extraExternalUrls) const {
+  PendingExternalFetches pending;
+  if (processingMode_ == ProcessingMode::SecureStatic ||
+      processingMode_ == ProcessingMode::SecureAnimated || !loader_ ||
+      remainingResourceFetchAttempts_ == 0 || remainingResourceBytes_ == 0) {
+    return pending;
+  }
+
+  VectorMap<std::string, std::size_t> urlIndexes;
+  const auto recordUrl = [&](std::string_view rawUrl, bool isStylesheetImport) {
+    if (!NeedsExternalLoader(rawUrl) || UrlLoader::validateExternalUriRepresentation(rawUrl)) {
+      return;
+    }
+    if (externalFetchCache_.find(rawUrl) != externalFetchCache_.end()) {
+      return;
+    }
+    if (const auto* existing = urlIndexes.find(rawUrl); existing != urlIndexes.end()) {
+      pending.urls[existing->second].isStylesheetImport |= isStylesheetImport;
+      return;
+    }
+    if (pending.urls.size() >= remainingResourceFetchAttempts_) {
+      return;
+    }
+    std::string url(rawUrl);
+    urlIndexes.tryEmplace(url, pending.urls.size());
+    pending.urls.push_back(PendingExternalUrl{std::move(url), isStylesheetImport});
+  };
+
+  if (includeStylesheetImports) {
+    auto view = registry_.view<StylesheetComponent>();
+    const std::vector<Entity> importing = importingStylesheets();
+    const bool importsPending = importRootsChanged_ || importing != importRoots_ ||
+                                std::any_of(view.begin(), view.end(), [&](Entity entity) {
+                                  const auto& stylesheet = view.get<StylesheetComponent>(entity);
+                                  return IsAuthorCssStylesheet(registry_, entity, stylesheet) &&
+                                         stylesheet.importGeneration != cacheGeneration_;
+                                });
+    if (importsPending) {
+      StylesheetImportBudget budget;
+      const StylesheetImportFetch cacheOnlyFetch =
+          [&](std::string_view url,
+              std::size_t /*maximumBytes*/) -> std::variant<UrlLoader::Result, RcString> {
+        if (!NeedsExternalLoader(url)) {
+          NullResourceLoader nullLoader;
+          UrlLoader urlLoader(nullLoader, UrlLoader::kDefaultMaximumResourceSize);
+          auto result = urlLoader.fromUri(url);
+          if (const auto* error = std::get_if<UrlLoaderError>(&result)) {
+            return RcString(std::string(ToString(*error)));
+          }
+          return std::get<UrlLoader::Result>(std::move(result));
+        }
+        if (UrlLoader::validateExternalUriRepresentation(url)) {
+          return RcString("");
+        }
+        if (const auto* it = externalFetchCache_.find(url); it != externalFetchCache_.end()) {
+          // A cached positive entry was already admitted and charged when it entered the cache, so
+          // reuse it even if remainingResourceBytes_ has since dropped below its size.
+          if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&it->second)) {
+            return UrlLoader::Result{*bytes, std::string()};
+          }
+          return RcString("");
+        }
+        recordUrl(url, /*isStylesheetImport=*/true);
+        return RcString("");
+      };
+      for (const Entity entity : view) {
+        const auto& stylesheet = view.get<StylesheetComponent>(entity);
+        if (!IsAuthorCssStylesheet(registry_, entity, stylesheet) ||
+            stylesheet.stylesheet.imports().empty()) {
+          continue;
+        }
+        ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+        (void)LoadStylesheetImports(stylesheet.stylesheet, stylesheet.mediaEnvironment(),
+                                    cacheOnlyFetch, budget, disabledSink);
+      }
+    }
+  }
+
+  if (includeImages) {
+    const auto* subDocCache = registry_.ctx().find<SubDocumentCache>();
+    for (auto view = registry_.view<ImageComponent>(); const Entity entity : view) {
+      if (registry_.all_of<LoadedSVGImageComponent>(entity)) {
+        continue;
+      }
+      if (const auto* loaded = registry_.try_get<LoadedImageComponent>(entity);
+          loaded != nullptr &&
+          (loaded->image || !registry_.all_of<DeferredDecodedImageComponent>(entity))) {
+        continue;
+      }
+      const RcString href = StripUrlWhitespace(view.get<ImageComponent>(entity).href);
+      if (!NeedsExternalLoader(href)) {
+        continue;
+      }
+      const ImageTarget target{Reference(href)};
+      if (HasFailed(registry_, target, failedImageUrls_)) {
+        continue;
+      }
+      if (subDocCache != nullptr && subDocCache->contains(target.url)) {
+        continue;
+      }
+      recordUrl(target.url, /*isStylesheetImport=*/false);
+    }
+  }
+
+  if (!extraExternalUrls.empty()) {
+    const auto* subDocCache = registry_.ctx().find<SubDocumentCache>();
+    for (const std::string_view url : extraExternalUrls) {
+      if (!NeedsExternalLoader(url)) {
+        continue;
+      }
+      if (subDocCache != nullptr) {
+        const RcString key(url);
+        if (subDocCache->contains(key) || subDocCache->isRejected(key)) {
+          continue;
+        }
+      }
+      recordUrl(url, /*isStylesheetImport=*/false);
+    }
+  }
+
+  if (includeFonts) {
+    for (const std::size_t index : fontFaceIndexesToLoad_) {
+      const css::FontFace& face = fontFaces_[index];
+      for (std::size_t i = NextFontSource(face, 0, /*loaderAvailable=*/true);
+           i < face.sources.size(); i = NextFontSource(face, i + 1, /*loaderAvailable=*/true)) {
+        const css::FontFaceSource& source = face.sources[i];
+        if (source.kind != css::FontFaceSource::Kind::Url) {
+          continue;
+        }
+        const RcString url = StripUrlWhitespace(std::get<RcString>(source.payload));
+        if (!NeedsExternalLoader(url)) {
+          continue;
+        }
+        if (const auto* cached = externalFetchCache_.find(url);
+            cached != externalFetchCache_.end()) {
+          if (std::holds_alternative<ResourceLoaderError>(cached->second)) {
+            continue;
+          }
+          // Stop behind cached positive bytes; loadResourcesForFontQuery will advance past them
+          // only if checkFont rejects them.
+          break;
+        }
+        recordUrl(url, /*isStylesheetImport=*/false);
+        break;
+      }
+    }
+  }
+
+  if (!pending.urls.empty()) {
+    pending.loader = loader_;
+    pending.cacheGeneration = cacheGeneration_;
+    pending.maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize;
+    pending.remainingBytes = remainingResourceBytes_;
+    pending.remainingAttempts = remainingResourceFetchAttempts_;
+  }
+  return pending;
+}
+
+std::vector<std::pair<std::string, ResourceManagerContext::FetchedExternalResource>>
+ResourceManagerContext::fetchPendingExternalResources(const PendingExternalFetches& pending,
+                                                      const std::function<bool()>& shouldCancel) {
+  std::vector<std::pair<std::string, FetchedExternalResource>> results;
+  if (!pending.loader || pending.urls.empty()) {
+    return results;
+  }
+  size_t remainingBytes = pending.remainingBytes;
+  size_t remainingAttempts = pending.remainingAttempts;
+  results.reserve(pending.urls.size());
+  for (const PendingExternalUrl& entry : pending.urls) {
+    if (shouldCancel && shouldCancel()) {
+      return {};
+    }
+    if (remainingAttempts == 0 || remainingBytes == 0) {
+      results.emplace_back(entry.url, ResourceLoaderError::TooLarge);
+      break;
+    }
+    --remainingAttempts;
+    FetchedExternalResource result = pending.loader->fetchExternalResource(entry.url);
+    if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&result)) {
+      if (bytes->size() > pending.maximumResourceSize || bytes->size() > remainingBytes) {
+        // Discard oversized payloads immediately so a batch cannot exceed the document byte budget
+        // in temporary memory before commit runs.
+        remainingBytes = 0;
+        results.emplace_back(entry.url, ResourceLoaderError::TooLarge);
+        break;
+      }
+      remainingBytes -= bytes->size();
+    } else if (std::get<ResourceLoaderError>(result) == ResourceLoaderError::TooLarge) {
+      remainingBytes = 0;
+      results.emplace_back(entry.url, std::move(result));
+      break;
+    }
+    results.emplace_back(entry.url, std::move(result));
+  }
+  return results;
+}
+
+void ResourceManagerContext::commitFetchedExternalResources(
+    uint64_t cacheGeneration, std::span<const PendingExternalUrl> entries,
+    std::vector<std::pair<std::string, FetchedExternalResource>> fetched) {
+  if (cacheGeneration_ != cacheGeneration) {
+    return;
+  }
+  for (std::size_t i = 0; i < fetched.size(); ++i) {
+    UTILS_RELEASE_ASSERT_MSG(i < entries.size() && entries[i].url == fetched[i].first,
+                             "Fetched external resource batch does not match collected metadata");
+    auto& [url, result] = fetched[i];
+    if (externalFetchCache_.find(url) != externalFetchCache_.end()) {
+      continue;
+    }
+    if (remainingResourceFetchAttempts_ == 0 || remainingResourceBytes_ == 0) {
+      remainingResourceBytes_ = 0;
+      fetchSecurityStats_.rejected = true;
+      return;
+    }
+    --remainingResourceFetchAttempts_;
+    ++fetchSecurityStats_.attempts;
+    if (const auto* error = std::get_if<ResourceLoaderError>(&result)) {
+      if (*error == ResourceLoaderError::TooLarge) {
+        fetchSecurityStats_.rejected = true;
+        remainingResourceBytes_ = 0;
+      }
+    } else if (ExceedsResourceBudget(result, UrlLoader::kDefaultMaximumResourceSize,
+                                     remainingResourceBytes_)) {
+      fetchSecurityStats_.rejected = true;
+      remainingResourceBytes_ = 0;
+      result = ResourceLoaderError::TooLarge;
+    } else if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&result)) {
+      fetchSecurityStats_.cachedBytes += bytes->size();
+      remainingResourceBytes_ -= bytes->size();
+      prechargedExternalBytes_.insertOrAssign(url, bytes->size());
+    }
+    externalFetchCache_.tryEmplace(std::move(url), std::move(result));
+  }
 }
 
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
@@ -886,10 +1193,24 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   WriteAccessGuardedResourceLoader guardedLoader(registry_, *loader_);
   BudgetedCachingResourceLoader cachedLoader(
       guardedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
-      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_);
+      UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
+  const size_t prechargedCredit = PeekPrechargedCredit(&prechargedExternalBytes_, url);
+  size_t remainingBytesForUrl = remainingResourceBytes_ + prechargedCredit;
   UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize,
-                      &remainingResourceBytes_);
+                      &remainingBytesForUrl);
   auto fetchResult = urlLoader.fromUri(url);
+  if (prechargedCredit > 0) {
+    ErasePrechargedCredit(&prechargedExternalBytes_, url);
+    if (const auto* error = std::get_if<UrlLoaderError>(&fetchResult)) {
+      remainingResourceBytes_ = *error == UrlLoaderError::ResourceTooLarge
+                                    ? 0
+                                    : std::min(remainingResourceBytes_, remainingBytesForUrl);
+    } else {
+      remainingResourceBytes_ = remainingBytesForUrl;
+    }
+  } else {
+    remainingResourceBytes_ = remainingBytesForUrl;
+  }
   if (std::holds_alternative<UrlLoaderError>(fetchResult)) {
     ParseDiagnostic err;
     const auto loaderError = std::get<UrlLoaderError>(fetchResult);
@@ -1009,7 +1330,8 @@ std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStyleshee
   BudgetedCachingResourceLoader cachedLoader(
       guardedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
       UrlLoader::kDefaultMaximumResourceSize,
-      HasCachedBytes(externalFetchCache_, url) ? cacheHitAllowance : remainingResourceBytes_);
+      HasCachedBytes(externalFetchCache_, url) ? cacheHitAllowance : remainingResourceBytes_,
+      &prechargedExternalBytes_);
   // Data URLs decode without any loader; only external URLs reach the application's loader.
   ResourceLoaderInterface& loader = external ? static_cast<ResourceLoaderInterface&>(cachedLoader)
                                              : static_cast<ResourceLoaderInterface&>(nullLoader);

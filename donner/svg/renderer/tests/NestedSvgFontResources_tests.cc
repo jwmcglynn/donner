@@ -53,9 +53,7 @@ std::optional<SVGDocument> ParseDocument(std::string_view source) {
   return std::move(parsed.result());
 }
 
-std::string ChildUri() {
-  constexpr std::string_view source =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70"><text x="3" y="43" font-family="Inter" font-size="35">WiWmmm</text></svg>)svg";
+std::string EncodeSvgDataUri(std::string_view source) {
   constexpr char hex[] = "0123456789ABCDEF";
   std::string result = "data:image/svg+xml,";
   for (const unsigned char byte : source) {
@@ -64,6 +62,12 @@ std::string ChildUri() {
     result.push_back(hex[byte & 15]);
   }
   return result;
+}
+
+std::string ChildUri() {
+  constexpr std::string_view source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70"><text x="3" y="43" font-family="Inter" font-size="35">WiWmmm</text></svg>)svg";
+  return EncodeSvgDataUri(source);
 }
 
 std::string ImageSource(bool twoHosts = false, bool parentText = false) {
@@ -873,6 +877,105 @@ TEST(NestedSvgFontResourcesTest, PaintSnapshotsDoNotKeepDiscardedPreviewChildren
   ASSERT_EQ(StageInter(*store, catalog), true);
   EXPECT_EQ(store->adoptReadyAssets(), true);
   EXPECT_EQ(retainedSnapshots[0].document.expired(), true);
+}
+
+namespace {
+
+std::string TspanPatternSvg(std::string_view paintAttribute) {
+  return std::string(
+             R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70"><defs><pattern id="pat" patternUnits="userSpaceOnUse" width="80" height="70"><text x="3" y="43" font-family="Inter" font-size="35">Wi</text></pattern></defs><text id="host" x="3" y="43" font-size="35"><tspan id="span" )svg") +
+         std::string(paintAttribute) +
+         R"svg(="url(#pat)">Hi</tspan></text><rect id="unrelated" x="145" y="55" width="10" height="10"/></svg>)svg";
+}
+
+void ExpectTspanPatternReportsAndRefreshesFont(std::string_view paintAttribute) {
+  auto store = std::make_shared<CatalogEncodedFontStore>();
+  FontCatalog catalog(store);
+  ScopedDefaultProvider defaults(catalog);
+  const std::string source = TspanPatternSvg(paintAttribute);
+  auto parsed = ParseDocument(source);
+  ASSERT_TRUE(parsed.has_value());
+  auto& document = *parsed;
+
+  const auto host = *document.querySelector("#host");
+  const auto span = *document.querySelector("#span");
+  const Entity unrelated = document.querySelector("#unrelated")->unsafeEntityHandle().entity();
+
+  Renderer renderer;
+  renderer.draw(document);
+
+  EXPECT_TRUE(document.hasUnresolvedFontResources());
+  EXPECT_EQ(document.preflightFontResourcesForElement(host).status,
+            FontResourcePreflight::Status::PendingFonts);
+  ASSERT_THAT(document.fontDependenciesForElement(host), SizeIs(1));
+  EXPECT_EQ(document.fontDependenciesForElement(host)[0].family, "inter");
+  ASSERT_THAT(document.fontDependenciesForElement(span), SizeIs(1));
+  EXPECT_EQ(document.fontDependenciesForElement(span)[0].family, "inter");
+  ASSERT_THAT(document.renderedFontDependencies(), SizeIs(1));
+  EXPECT_EQ(document.renderedFontDependencies()[0].family, "inter");
+
+  ASSERT_TRUE(StageInter(*store, catalog));
+  ASSERT_TRUE(store->adoptReadyAssets());
+  ASSERT_TRUE(document.refreshFontResources());
+  EXPECT_TRUE(document.registry().all_of<components::DirtyFlagsComponent>(
+      host.unsafeEntityHandle().entity()));
+  EXPECT_FALSE(document.registry().all_of<components::DirtyFlagsComponent>(unrelated));
+
+  renderer.draw(document);
+  EXPECT_FALSE(document.hasUnresolvedFontResources());
+  EXPECT_EQ(document.preflightFontResourcesForElement(host).status,
+            FontResourcePreflight::Status::Ready);
+}
+
+void ExpectOuterImageReportsTspanPatternFont(std::string_view paintAttribute) {
+  auto store = std::make_shared<CatalogEncodedFontStore>();
+  FontCatalog catalog(store);
+  ScopedDefaultProvider defaults(catalog);
+  const std::string source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70"><image id="outer" width="160" height="70" href=")" +
+      EncodeSvgDataUri(TspanPatternSvg(paintAttribute)) + R"("/></svg>)";
+  auto parsed = ParseDocument(source);
+  ASSERT_TRUE(parsed.has_value());
+  auto& document = *parsed;
+  const auto outer = *document.querySelector("#outer");
+
+  Renderer renderer;
+  renderer.draw(document);
+
+  EXPECT_TRUE(document.hasUnresolvedFontResources());
+  EXPECT_EQ(document.preflightFontResourcesForElement(outer).status,
+            FontResourcePreflight::Status::PendingFonts);
+  ASSERT_THAT(document.fontDependenciesForElement(outer), SizeIs(1));
+  EXPECT_EQ(document.fontDependenciesForElement(outer)[0].family, "inter");
+  ASSERT_THAT(document.renderedFontDependencies(), SizeIs(1));
+  EXPECT_EQ(document.renderedFontDependencies()[0].family, "inter");
+
+  ASSERT_TRUE(StageInter(*store, catalog));
+  ASSERT_TRUE(store->adoptReadyAssets());
+  ASSERT_TRUE(document.refreshFontResources());
+
+  renderer.draw(document);
+  EXPECT_FALSE(document.hasUnresolvedFontResources());
+  EXPECT_EQ(document.preflightFontResourcesForElement(outer).status,
+            FontResourcePreflight::Status::Ready);
+}
+
+}  // namespace
+
+TEST(NestedSvgFontResourcesTest, TspanPatternFillReportsAndRefreshesPatternFont) {
+  ExpectTspanPatternReportsAndRefreshesFont("fill");
+}
+
+TEST(NestedSvgFontResourcesTest, TspanPatternStrokeReportsAndRefreshesPatternFont) {
+  ExpectTspanPatternReportsAndRefreshesFont("stroke");
+}
+
+TEST(NestedSvgFontResourcesTest, OuterImageReportsTspanPatternFillFont) {
+  ExpectOuterImageReportsTspanPatternFont("fill");
+}
+
+TEST(NestedSvgFontResourcesTest, OuterImageReportsTspanPatternStrokeFont) {
+  ExpectOuterImageReportsTspanPatternFont("stroke");
 }
 
 }  // namespace
