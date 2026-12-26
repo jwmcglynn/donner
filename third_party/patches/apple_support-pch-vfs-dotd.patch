@@ -1,0 +1,168 @@
+--- a/crosstool/wrapped_clang.cc
++++ b/crosstool/wrapped_clang.cc
+@@ -416,6 +416,103 @@
+   consumer("-ivfsoverlay" + vfs_overlay_file);
+   consumer("-Xclang");
+   consumer("-fmodule-map-file=" + developer_dir + "/vfs.modulemap");
++}
++
++class ScopedUnlinkFile {
++ public:
++  explicit ScopedUnlinkFile(std::string path) : path_(std::move(path)) {}
++  ScopedUnlinkFile(const ScopedUnlinkFile&) = delete;
++  ScopedUnlinkFile& operator=(const ScopedUnlinkFile&) = delete;
++  ScopedUnlinkFile(ScopedUnlinkFile&&) = delete;
++  ScopedUnlinkFile& operator=(ScopedUnlinkFile&&) = delete;
++  ~ScopedUnlinkFile() {
++    if (!path_.empty()) {
++      unlink(path_.c_str());
++    }
++  }
++  const std::string& GetPath() const { return path_; }
++
++ private:
++  std::string path_;
++};
++
++std::string EscapeJsonString(const std::string& input) {
++  static constexpr char kHex[] = "0123456789abcdef";
++  std::string out;
++  out.reserve(input.size());
++  for (unsigned char c : input) {
++    if (c == '\\' || c == '"') {
++      out.push_back('\\');
++      out.push_back(static_cast<char>(c));
++    } else if (c < 0x20) {
++      out.append("\\u00");
++      out.push_back(kHex[(c >> 4) & 0x0f]);
++      out.push_back(kHex[c & 0x0f]);
++    } else {
++      out.push_back(static_cast<char>(c));
++    }
++  }
++  return out;
++}
++
++bool AddPchRootVFS(const std::string& vfs_overlay_file, const std::string& cwd,
++                   std::function<void(const std::string&)> consumer) {
++  std::ofstream vfs_overlay_file_stream(vfs_overlay_file);
++  if (!vfs_overlay_file_stream.is_open()) {
++    std::cerr << "wrapped_clang: failed to open PCH VFS overlay file: "
++              << vfs_overlay_file << "\n";
++    return false;
++  }
++  vfs_overlay_file_stream
++      << R"EOF({"case-sensitive":true,"roots":[{"external-contents":")EOF"
++      << EscapeJsonString(cwd)
++      << R"EOF(","name":"/__bazel_pch_root__","type":"directory-remap"}],"use-external-names":false,"version":0})EOF"
++      << std::endl;
++  vfs_overlay_file_stream.flush();
++  if (!vfs_overlay_file_stream.good()) {
++    std::cerr << "wrapped_clang: failed to write PCH VFS overlay file: "
++              << vfs_overlay_file << "\n";
++    return false;
++  }
++  consumer("-ivfsoverlay" + vfs_overlay_file);
++  return true;
++}
++
++bool NormalizePchDotdFile(const std::string& dotd_file) {
++  std::ifstream in(dotd_file, std::ios::binary);
++  if (!in.is_open()) {
++    std::cerr << "wrapped_clang: failed to read dependency file: " << dotd_file
++              << "\n";
++    return false;
++  }
++  std::ostringstream buffer;
++  buffer << in.rdbuf();
++  if (in.bad()) {
++    std::cerr << "wrapped_clang: I/O error reading dependency file: "
++              << dotd_file << "\n";
++    return false;
++  }
++  in.close();
++  std::string content = buffer.str();
++  const std::string prefix = "/__bazel_pch_root__/";
++  if (content.find(prefix) == std::string::npos) {
++    return true;
++  }
++  FindAndReplace(prefix, "", &content);
++  std::ofstream out(dotd_file, std::ios::binary | std::ios::trunc);
++  if (!out.is_open()) {
++    std::cerr << "wrapped_clang: failed to open dependency file for write: "
++              << dotd_file << "\n";
++    return false;
++  }
++  out.write(content.data(), static_cast<std::streamsize>(content.size()));
++  out.flush();
++  if (!out.good()) {
++    std::cerr << "wrapped_clang: failed to write normalized dependency file: "
++              << dotd_file << "\n";
++    return false;
++  }
++  return true;
+ }
+ 
+ }  // namespace
+@@ -483,6 +580,48 @@
+                         consumer);
+   }
+ 
++  bool use_pch = false;
++  std::string dotd_file;
++  std::string output_file;
++  for (size_t i = 0; i < processed_args.size(); ++i) {
++    const std::string& arg = processed_args[i];
++    if (arg == "-include-pch" || arg == "-xc++-header") {
++      use_pch = true;
++    } else if (arg == "-x" && i + 1 < processed_args.size()) {
++      if (processed_args[i + 1] == "c++-header") {
++        use_pch = true;
++      }
++      ++i;
++    } else if (arg == "-MF" && i + 1 < processed_args.size()) {
++      dotd_file = processed_args[++i];
++    } else if (arg.size() > 3 && arg.compare(0, 3, "-MF") == 0) {
++      dotd_file = arg.substr(3);
++    } else if (arg == "-o" && i + 1 < processed_args.size()) {
++      output_file = processed_args[++i];
++    } else if (arg.size() > 2 && arg.compare(0, 2, "-o") == 0) {
++      output_file = arg.substr(2);
++    }
++  }
++  std::unique_ptr<TempFile> pch_vfs_temp_file;
++  std::unique_ptr<ScopedUnlinkFile> pch_vfs_scoped_file;
++  if (use_pch) {
++    if (!output_file.empty() && output_file != "/dev/null") {
++      pch_vfs_scoped_file = std::make_unique<ScopedUnlinkFile>(output_file + ".pch_vfs.yaml");
++      if (!AddPchRootVFS(pch_vfs_scoped_file->GetPath(), cwd, consumer)) {
++        return 1;
++      }
++    } else {
++      pch_vfs_temp_file = TempFile::Create("pch-vfs-overlay.XXXXXX");
++      if (!pch_vfs_temp_file) {
++        std::cerr << "wrapped_clang: failed to create temporary PCH VFS overlay file\n";
++        return 1;
++      }
++      if (!AddPchRootVFS(pch_vfs_temp_file->GetPath(), cwd, consumer)) {
++        return 1;
++      }
++    }
++  }
++
+   // Special mode that only prints the command. Used for testing.
+   if (getenv("__WRAPPED_CLANG_LOG_ONLY")) {
+     for (const std::string& arg : invocation_args) std::cout << arg << ' ';
+@@ -498,6 +637,12 @@
+     return 1;
+   }
+ 
++  if (use_pch && !dotd_file.empty()) {
++    if (!NormalizePchDotdFile(dotd_file)) {
++      return 1;
++    }
++  }
++
+   const char* header_parsing_output = getenv("HEADER_PARSING_OUTPUT");
+   if (header_parsing_output != nullptr) {
+     std::ofstream output(header_parsing_output);

@@ -1,0 +1,42 @@
+--- a/toolchain/cc_wrapper.sh.tpl
++++ b/toolchain/cc_wrapper.sh.tpl
+@@ -96,13 +96,23 @@
+ fi
+ 
+ OUTPUT=
++DOTD_FILE=
++HAS_PROC_CWD=0
+ 
+ function parse_option() {
+   local -r opt="$1"
+   if [[ "${OUTPUT}" = "1" ]]; then
+     OUTPUT=${opt}
++  elif [[ "${DOTD_FILE}" = "1" ]]; then
++    DOTD_FILE=${opt}
+   elif [[ "${opt}" = "-o" ]]; then
+     # output is coming
+     OUTPUT=1
++  elif [[ "${opt}" = "-MF" ]]; then
++    DOTD_FILE=1
++  elif [[ "${opt}" == -MF?* ]]; then
++    DOTD_FILE="${opt#-MF}"
++  elif [[ "${opt}" = "-working-directory=/proc/self/cwd" ]]; then
++    HAS_PROC_CWD=1
+   fi
+ }
+@@ -173,7 +183,15 @@
+ # Call the C++ compiler.
+ "${cmd[@]}"
+ 
++# Normalize /proc/self/cwd/ paths emitted by Clang PCH compiles back to execroot-relative paths.
++if [[ "${HAS_PROC_CWD}" = "1" && -n "${DOTD_FILE}" && "${DOTD_FILE}" != "1" && -f "${DOTD_FILE}" ]]; then
++  dotd_content=$(<"${DOTD_FILE}")
++  if [[ "${dotd_content}" == *"/proc/self/cwd/"* ]]; then
++    printf '%s\n' "${dotd_content///proc\/self\/cwd\//}" >"${DOTD_FILE}"
++  fi
++fi
++
+ if [[ -n ${interface_library_output} ]]; then
+   "${toolchain_path_prefix}bin/llvm-ifs" --input-format=ELF \
+     "--output-elf=${interface_library_output}" "${interface_library_input}"
+ fi

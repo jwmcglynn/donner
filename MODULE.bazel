@@ -26,6 +26,14 @@ http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_
 
 # Build dependencies
 bazel_dep(name = "apple_support", version = "2.13.0", repo_name = "build_bazel_apple_support")  # Must be before rules_cc
+single_version_override(
+    module_name = "apple_support",
+    patch_strip = 1,
+    patches = [
+        "//third_party/patches:apple_support-pch-vfs-dotd.patch",
+    ],
+    version = "2.13.0",
+)
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "bazel_features", version = "1.57.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
@@ -418,6 +426,7 @@ single_version_override(
         "//third_party/patches:toolchains_llvm-extra-compiler-module-headers.patch",
         "//third_party/patches:toolchains_llvm-worker-paths.patch",
         "//third_party/patches:toolchains_llvm-interface-shared-libraries.patch",
+        "//third_party/patches:toolchains_llvm-pch-dotd.patch",
     ],
 )
 

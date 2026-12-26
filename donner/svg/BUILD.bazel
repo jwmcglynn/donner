@@ -218,6 +218,7 @@ donner_cc_library(
         "SVGViewElement.h",
     ],
     copts = _SVG_ELEMENT_FASTBUILD_COPTS,
+    pch_profile = "o1",
     deps = [
         ":element_type",
         ":svg_document_handle",

@@ -63,7 +63,7 @@ build --experimental_remote_cache_eviction_retries=1
 build --experimental_output_paths=strip
 # Add mapping support without replacing other caller execution requirements.
 build --incompatible_modify_execution_info_additive
-build --modify_execution_info=CppCompile=+supports-path-mapping,CppArchive=+supports-path-mapping,CppModuleMap=+supports-path-mapping
+build --modify_execution_info=CppCompile=+supports-path-mapping,CppArchive=+supports-path-mapping,CppModuleMap=+supports-path-mapping,CppPchCompile=+supports-path-mapping
 # Emscripten response-file paths are not remapped; pass its arguments directly.
 build --features=-compiler_param_file
 build --features=-archive_param_file
@@ -680,9 +680,10 @@ test:fuzz-lane-production-soak --config=fuzz-lane-base
 # Required for bazel_clang_tidy to operate as expected
 build:clang-tidy --aspects @bazel_clang_tidy//clang_tidy:clang_tidy.bzl%clang_tidy_aspect
 build:clang-tidy --output_groups=report
-# Disable variant-neutral sharing so clang_tidy_aspect visits Donner's .cc targets directly,
-# and bind clang-tidy to the hermetic LLVM toolchain binary.
+# Disable variant-neutral sharing and precompiled headers so clang_tidy_aspect visits
+# Donner's .cc targets directly, and bind clang-tidy to the hermetic LLVM toolchain binary.
 build:clang-tidy --//build_defs:share_variant_neutral_compiles=false
+build:clang-tidy --//build_defs/pch:mode=off
 build:clang-tidy --@bazel_clang_tidy//:clang_tidy_executable=@llvm_toolchain_llvm//:clang-tidy
 build:clang-tidy --copt=-Wno-pragma-once-outside-header
 
@@ -693,6 +694,12 @@ build:clang-tidy --@bazel_clang_tidy//:clang_tidy_config=//:clang_tidy_config
 # target's `{name}_format` validation (//tools/format). Modules that depend on donner do not read
 # this file, so the check stays off for them.
 common --//tools/format:check
+
+# Enable the C++20 stdlib + EnTT precompiled header (//build_defs/pch:stdlib_entt_*) for eligible
+# Donner C++ targets on macOS and Linux builds using the hermetic LLVM toolchain (llvm_latest=1).
+# Modules that depend on donner do not read this file, so external consumers stay unaffected.
+# Pass `--//build_defs/pch:mode=off` to compile without the PCH.
+common --//build_defs/pch:mode=stdlib_entt
 
 ##
 ## Test config

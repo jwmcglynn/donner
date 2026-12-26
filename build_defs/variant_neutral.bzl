@@ -52,7 +52,7 @@ GENERATED_HEADER_ALLOWLIST = {
 }
 
 _COMPILED_EXTENSIONS = ["c", "cc", "cpp", "cxx", "S"]
-_HEADER_EXTENSIONS = ["h", "hh", "hpp", "hxx", "inc", "inl", "ipp", "def"]
+_HEADER_EXTENSIONS = ["h", "hh", "hpp", "hxx", "inc", "inl", "ipp", "def", "pch"]
 _COMPILE_MNEMONICS = ["CppCompile", "ObjcCompile", "ObjcppCompile"]
 
 # Attributes whose values reach a compile of the library's own sources.
