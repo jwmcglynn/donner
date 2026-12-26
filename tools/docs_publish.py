@@ -733,7 +733,7 @@ def _read_preflight_plan(work: Path) -> dict:
 
 def _preflight_record(record, prior, work, api, bootstrap=None):
     current = store.index(api, record["base_snapshot_commit"])
-    site.require("pending" not in current, "unfinished automatic publication must be reconciled first")
+    site.require("pending" not in current, "unfinished publication must be reconciled first")
     site.require(prior == current["current"] and record["previous_composition"] == prior,
                  "approved prior composition differs")
     site.require(record.get("bootstrap") == bootstrap, "publication differs from signed bootstrap selection")
@@ -857,17 +857,19 @@ def _retain_and_deploy(record, plan, previous_id, work, api, *, candidate_id):
                      "promotion did not publish; inspect result.json")
         return result
     durable, archive_record = _retain_composition(record, work)
-    new_index = {**plan["current"], "releases": (plan["current"]["releases"]
-                 if record.get("bootstrap") is not None else selected["releases"])}
+    track_pending = (
+        record.get("bootstrap") is None and plan["current"]["current"] is not None
+    )
+    new_index = dict(plan["current"])
     result = {"candidate": composition_id, "prior": plan["prior"],
               "snapshot_commit": plan.get("snapshot", record["base_snapshot_commit"])}
     _record_publication_stage(work, result, candidate_id, "retention-ready")
-    if plan.get("automatic") is True:
+    if track_pending:
         new_index["pending"] = composition_id
     tip = store.commit(api, plan.get("snapshot", record["base_snapshot_commit"]), durable, new_index)
     store.restore(archive_record, work / "retained.tar", lambda path: api.file(tip, path))
     result["snapshot_commit"] = tip
-    if plan.get("automatic") is True:
+    if track_pending:
         # Keep the retention commit even when later cleanup advances snapshot_commit.
         result["pending_snapshot_commit"] = tip
     _record_publication_stage(work, result, candidate_id, "pre-post")
@@ -912,15 +914,15 @@ def _activate_published_candidate(record, plan, work, api, tip, new_index, resul
 
 def _failed_publication(record, plan, previous_id, work, api, error, tip, new_index, result,
                         releases=None):
-    candidate_identity = (_candidate_identity(record, work)
-                          if plan.get("automatic") is True else None)
+    track_pending = plan.get("automatic") is True or "pending" in new_index
+    candidate_identity = _candidate_identity(record, work) if track_pending else None
     result.update(_recover(record, plan["prior_identity"], previous_id, api, str(error),
                            tip, _deployment_id(work), recovery_identity=plan.get("recovery_identity"),
                            candidate_identity=candidate_identity))
     if result["status"] == "candidate-live":
         _activate_published_candidate(record, plan, work, api, tip, new_index, result, releases)
         return
-    if plan.get("automatic") is True and result["status"] in {"unchanged", "restored"}:
+    if track_pending and result["status"] in {"unchanged", "restored"}:
         activation = work / "recovery-activation"
         activation.mkdir()
         try:
@@ -1016,7 +1018,7 @@ def rollback_preflight(target: str, snapshot: str, prior: str, work: Path, api=N
     site.require(site.DIGEST.fullmatch(target) and target != prior, "invalid rollback target")
     site.empty(work)
     current = store.index(api, snapshot)
-    site.require("pending" not in current, "unfinished automatic publication must be reconciled first")
+    site.require("pending" not in current, "unfinished publication must be reconciled first")
     site.require(current["current"] == prior, "prior composition differs")
     record, _ = _restore_composition(api, snapshot, target, work / "target")
     _require_current_address(work / "target/site")
@@ -1198,7 +1200,7 @@ def _pending_metadata(path: str) -> dict:
     return response
 
 
-def _pending_origins(record: dict) -> list[tuple[dict, int]]:
+def _pending_origins(record: dict, *, allow_manual: bool = False) -> list[tuple[dict, int]]:
     run_id = record["run_id"]
     site.require(type(run_id) is int and run_id > 0 and type(record.get("attempt")) is int
                  and record["attempt"] > 0, "pending publication identity is invalid")
@@ -1213,13 +1215,19 @@ def _pending_origins(record: dict) -> list[tuple[dict, int]]:
         origin = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
         site.require(isinstance(origin.get("repository"), dict),
                      "pending origin has no repository identity")
-        site.require(type(origin.get("id")) is int and origin["id"] == run_id
-                     and type(origin.get("run_attempt")) is int and origin["run_attempt"] == attempt
-                     and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
-                     and origin.get("head_branch") == "main"
-                     and origin.get("head_sha") == record["workflow_commit"]
-                     and repository_identity.is_donner(origin.get("repository"))
-                     and origin.get("status") == "completed",
+        common = (type(origin.get("id")) is int and origin["id"] == run_id
+                  and type(origin.get("run_attempt")) is int and origin["run_attempt"] == attempt
+                  and origin.get("path") == WORKFLOW
+                  and origin.get("head_branch") == "main"
+                  and origin.get("head_sha") == record["workflow_commit"]
+                  and repository_identity.is_donner(origin.get("repository"))
+                  and origin.get("status") == "completed")
+        if (allow_manual and attempt == record["attempt"]
+                and origin.get("event") == "workflow_dispatch"):
+            site.require(common and origin.get("conclusion") == "success",
+                         "pending publication is not a successful trusted-main manual attempt")
+            return [(origin, attempt)]
+        site.require(common and origin.get("event") == "workflow_run",
                      "pending publication is not a completed trusted automatic run")
         origins.append((origin, attempt))
     return origins
@@ -1619,6 +1627,62 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
     return tip, desired
 
 
+def _manifest_identities(manifest: object, message: str) -> dict:
+    site.require(isinstance(manifest, dict), message)
+    versions = manifest.get("versions")
+    site.require(isinstance(versions, dict), message)
+    identities = {}
+    for key, value in versions.items():
+        site.require(isinstance(value, dict) and "identity" in value, message)
+        identities[key] = value["identity"]
+    return identities
+
+
+def _release_identities(releases: object, message: str, *, require_schema: bool = False) -> dict:
+    site.require(isinstance(releases, dict), message)
+    if require_schema:
+        site.require(bool(releases), message)
+    identities = {}
+    for version, entry in releases.items():
+        site.require(isinstance(entry, dict) and "identity" in entry, message)
+        if require_schema:
+            site.require(isinstance(version, str) and bool(site.VERSION.fullmatch(version))
+                         and set(entry) == {"identity", "archive"}, message)
+        identities[version] = entry["identity"]
+    return identities
+
+
+def _manual_pending_scope(record: dict, selected: dict, current: dict, manifest: dict,
+                          candidate_manifest: dict) -> None:
+    site.require(isinstance(selected, dict), "pending manual publication metadata must be objects")
+    site.require(current["current"] is not None and record.get("bootstrap") is None
+                 and selected.get("bootstrap") is None,
+                 "pending manual publication cannot bootstrap")
+    release_ids = _release_identities(
+        selected.get("releases"), "pending manual publication has invalid releases",
+        require_schema=True)
+    current_ids = _release_identities(
+        current.get("releases"), "pending manual snapshot releases are invalid")
+    prior_ids = _manifest_identities(manifest, "pending manual prior manifest is invalid")
+    prior_ids.pop("main", None)
+    site.require(prior_ids == current_ids,
+                 "pending manual publication prior manifest differs from snapshot index")
+    require_preserved_releases(manifest, selected["releases"])
+    source_inputs = selected.get("source_inputs")
+    site.require(isinstance(source_inputs, dict)
+                 and source_inputs == {**release_ids, "main": source_inputs.get("main")},
+                 "pending manual release source differs from its signed roster")
+    site.require(record.get("base_snapshot_commit") == selected.get("base_snapshot_commit")
+                 and record.get("previous_composition") == selected.get("previous_composition")
+                 and selected.get("previous_composition") == current["current"],
+                 "pending manual assembly provenance differs")
+    candidate_ids = _manifest_identities(candidate_manifest, "pending manual manifest is invalid")
+    site.require("main" in candidate_ids, "pending manual manifest is invalid")
+    candidate_main = candidate_ids.pop("main")
+    site.require(candidate_ids == release_ids and candidate_main == source_inputs["main"],
+                 "pending manual manifest differs from its signed selection")
+
+
 def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[str, dict]:
     if "pending" not in current:
         return snapshot, current
@@ -1628,7 +1692,7 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
     prior_record, _ = _restore_composition(api, snapshot, current["current"], work / "prior")
     manifest = site.read_json(work / "prior/site/_docs/versions.json")
     try:
-        origins = _pending_origins(record)
+        origins = _pending_origins(record, allow_manual=True)
     except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
             subprocess.SubprocessError) as error:
         attempt = record.get("attempt")
@@ -1638,21 +1702,36 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
             reason="pending-origin-evidence-unreadable", attempt=validated_attempt)
         _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
         raise
-    _automatic_scope(record, selected, current, manifest)
-    source = selected["source_inputs"]["main"]
-    _verify_retained_auto_source(source)
-    site.require(_source_order(manifest["versions"]["main"]["identity"]["source_commit"],
-                               source["source_commit"]), "pending source is not a forward update")
+    is_manual = origins[-1][0].get("event") == "workflow_dispatch"
+    if is_manual:
+        candidate_manifest = site.read_json(work / "candidate/site/_docs/versions.json")
+        _manual_pending_scope(record, selected, current, manifest, candidate_manifest)
+    else:
+        _automatic_scope(record, selected, current, manifest)
+        source = selected["source_inputs"]["main"]
+        _verify_retained_auto_source(source)
+        site.require(_source_order(manifest["versions"]["main"]["identity"]["source_commit"],
+                                   source["source_commit"]), "pending source is not a forward update")
     for version, entry in selected["releases"].items():
         _verify_retained_release(api, snapshot, version, entry, work / "candidate")
     marker = site.verify_site(work / "candidate/site", record["manifest_sha256"])
     try:
         _verify_live(record["manifest_sha256"], marker)
     except ValueError:
+        if is_manual:
+            # Fail closed: record["run_id"] names the compose run rather than the publishing run,
+            # so abandoned-attempt evidence cannot prove the publishing request stopped.
+            failure = PendingRecoveryBlocked(
+                "pending manual publication is not the live site",
+                reason="pending-manual-live-mismatch",
+                attempt=origins[-1][1])
+            _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
+            raise failure from None
         return _reconcile_abandoned_pending(api, snapshot, current, pending, record,
                                             prior_record, origins, work)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
-    desired = {**current, "current": pending, "previous": current["current"]}
+    desired = {**current, "current": pending, "previous": current["current"],
+               "releases": selected["releases"]}
     desired.pop("pending")
     activation = work / "activation"
     activation.mkdir()

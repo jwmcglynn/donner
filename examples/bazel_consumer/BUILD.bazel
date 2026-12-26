@@ -1,4 +1,84 @@
-load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@donner//build_defs:rules.bzl", "donner_cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+filegroup(
+    name = "notice_txt",
+    srcs = ["@donner//third_party/licenses:notice_default"],
+    output_group = "notice",
+)
+
+genrule(
+    name = "embed_notice",
+    srcs = [":notice_txt"],
+    outs = [
+        "embedded/notice_embedded.h",
+        "embedded/notice_default_txt.cpp",
+    ],
+    cmd = """
+        mkdir -p $(@D)/embedded
+        $(location @donner//tools:embed_resources) \\
+            --out $(@D)/embedded \\
+            --header notice_embedded.h \\
+            kDonnerNotice=$(location :notice_txt)
+    """,
+    tools = ["@donner//tools:embed_resources"],
+)
+
+cc_library(
+    name = "embedded_notice",
+    srcs = ["embedded/notice_default_txt.cpp"],
+    hdrs = ["embedded/notice_embedded.h"],
+    includes = ["."],
+)
+
+genrule(
+    name = "notice_check_src",
+    outs = ["notice_check.cc"],
+    cmd = """cat <<'EOF' > $@
+#include <string_view>
+
+#include "embedded/notice_embedded.h"
+
+int main() {
+  const std::string_view text(
+      reinterpret_cast<const char*>(donner::embedded::kDonnerNotice.data()),
+      donner::embedded::kDonnerNotice.size());
+  return text.empty() ? 1 : 0;
+}
+EOF""",
+)
+
+cc_binary(
+    name = "third_party_notice",
+    srcs = [":notice_check_src"],
+    deps = [
+        ":embedded_notice",
+        "@donner",
+    ],
+)
+
+# Plain "main.cc" ensures _source_format_check emits donner_cc_binary_notice_check_format,
+# exercising clang_format_check_compatible_with() from an external Bazel module.
+donner_cc_binary(
+    name = "donner_cc_binary_notice_check",
+    testonly = True,
+    srcs = [
+        "main.cc",
+        "@donner//donner/editor/tests:BitmapCompareCommon.cc",
+        "@donner//donner/editor/tests:BitmapCompareCommon.h",
+        "@donner//donner/editor/tests:BitmapGoldenCompare.h",
+        "@donner//donner/editor/tests:BitmapToBitmapCompare.cc",
+        "@donner//tools/svg_suite:ImageCompare.cc",
+        "@donner//tools/svg_suite:ImageCompare.h",
+    ],
+    deps = [
+        ":embedded_notice",
+        "@com_google_gtest//:gtest_main",
+        "@donner//donner/svg",
+        "@donner//donner/svg/renderer",
+        "@pixelmatch-cpp17",
+    ],
+)
 
 cc_test(
     name = "render_svg",
@@ -13,6 +93,7 @@ cc_test(
         "@donner//tools/svg_suite:ImageCompare.h",
     ],
     deps = [
+        ":embedded_notice",
         "@com_google_gtest//:gtest_main",
         "@donner//donner/svg",
         "@donner//donner/svg/renderer",

@@ -444,6 +444,8 @@ filegroup(
     output_group = "notice",
 )
 
+# Root-repository only: brotli, harfbuzz, and woff2 are dev_dependency = True in MODULE.bazel,
+# so downstream Bazel modules must use :notice_default instead.
 donner_notice_file(
     name = "notice_text_full",
     licenses = TEXT_FULL_LICENSES,

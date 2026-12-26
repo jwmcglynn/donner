@@ -8,10 +8,10 @@ def clang_format_platform_compatible_with():
     The platforms here are the ones //tools/format:clang_format pins a binary for.
     """
     return select({
-        "//tools/format:linux_aarch64": [],
-        "//tools/format:linux_x86_64": [],
-        "//tools/format:macos_arm64": [],
-        "//conditions:default": ["@platforms//:incompatible"],
+        Label("//tools/format:linux_aarch64"): [],
+        Label("//tools/format:linux_x86_64"): [],
+        Label("//tools/format:macos_arm64"): [],
+        "//conditions:default": [Label("@platforms//:incompatible")],
     })
 
 def clang_format_check_compatible_with():
@@ -22,8 +22,8 @@ def clang_format_check_compatible_with():
     whole-tree check.
     """
     return select({
-        "//tools/format:check_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
+        Label("//tools/format:check_enabled"): [],
+        "//conditions:default": [Label("@platforms//:incompatible")],
     }) + clang_format_platform_compatible_with()
 
 def _clang_format_check_impl(ctx):
