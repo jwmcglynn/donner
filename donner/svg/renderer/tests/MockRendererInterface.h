@@ -43,6 +43,10 @@ public:
   MOCK_METHOD(void, popMask, (), (override));
   MOCK_METHOD(bool, beginPatternTile, (const Box2d& tileRect, const Transform2d& targetFromPattern),
               (override));
+  MOCK_METHOD(bool, beginPatternWindow,
+              (const Box2d& windowRect, const Transform2d& targetFromWindow,
+               const Vector2i& rasterSize),
+              (override));
   MOCK_METHOD(void, endPatternTile, (bool forStroke, std::optional<std::uint64_t> spanSlot),
               (override));
   MOCK_METHOD(void, setPaint, (const PaintParams& paint), (override));

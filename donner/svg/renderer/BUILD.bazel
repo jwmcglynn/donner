@@ -213,6 +213,7 @@ donner_perf_sensitive_cc_library(
     implementation_deps = [
         ":filter_region_context",
         ":image_sampling",
+        ":pattern_tile",
         ":renderer_utils",
         ":rendering_context",
         ":sub_document_warnings",

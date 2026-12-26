@@ -3509,6 +3509,71 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "font_relative_font_size_use_tests",
+    srcs = ["FontRelativeFontSizeUse_tests.cc"],
+    data = ["//third_party/public-sans:public-sans_resource_files"],
+    local_defines = ["DONNER_TEST_HAS_FONT"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# The same tests without a font to load, so that `ex` and `ch` use their fallbacks.
+donner_cc_test(
+    name = "font_relative_font_size_use_no_font_tests",
+    srcs = ["FontRelativeFontSizeUse_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "secure_animated_image_tests",
+    srcs = ["SecureAnimatedImage_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/resources:resource_loader_interface",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "retained_render_tree_update_tests",
     srcs = ["RetainedRenderTreeUpdate_tests.cc"],
     data = ["//third_party/public-sans:public-sans_resource_files"],
@@ -3594,9 +3659,10 @@ donner_perf_cc_test(
 # it with `--config=geode` for the GPU backend).
 donner_perf_cc_test(
     name = "external_use_sprite_tests",
-    # Twelve shards keep the long warning replay, sprite redraw and sheet edit cases apart, which
-    # fill the 60 s of a shard under ASan when several of them share it.
-    correctness_shard_count = 12,
+    # gtest deals the cases out to the shards in order, so a new case moves the ones after it. Two of
+    # the long warning replay, sprite redraw and sheet edit cases in one shard nearly fill its 60 s
+    # under ASan. With this count they stay apart; check it again when cases are added.
+    correctness_shard_count = 14,
     correctness_srcs = ["ExternalUseSpriteCorrectness_tests.cc"],
     correctness_variants = ["geode"],
     wallclock_srcs = ["ExternalUseSpriteWallclock_tests.cc"],

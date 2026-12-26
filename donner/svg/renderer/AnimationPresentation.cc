@@ -202,7 +202,7 @@ void RecomputeAnimationStyles(Registry& registry, bool enabled) {
   StyleSystem().computeAllStyles(registry, warnings);
 }
 
-void RestoreRejectedAnimationPresentation(Registry& registry) {
+void RestoreRejectedAnimationPresentation(Registry& registry, AnimationPass pass) {
   RestoreAnimationReferences(registry);
   RestoreAnimationAttributes(registry);
   ClearAnimatedGeometryPresentation(registry);
@@ -212,7 +212,7 @@ void RestoreRejectedAnimationPresentation(Registry& registry) {
   registry.clear<AnimationBaseBackup>();
   registry.clear<AnimatedValuesComponent>();
   RecomputeAnimationStyles(registry, false);
-  FinalizeAnimationReferences(registry);
+  FinalizeAnimationReferences(registry, pass);
 }
 
 bool IsTransformAnimationAttribute(std::string_view name) {
@@ -317,7 +317,7 @@ void ApplyAnimatedOverrides(Registry& registry) {
 
 }  // namespace
 
-void ApplyAnimationPresentation(Registry& registry) {
+void ApplyAnimationPresentation(Registry& registry, AnimationPass pass) {
   const double documentTime = registry.ctx().get<SVGDocumentContext>().documentTime;
   AnimationSystem().advance(registry, documentTime, nullptr);
   if (!registry.view<AnimatedValuesComponent>().empty()) {
@@ -326,11 +326,11 @@ void ApplyAnimationPresentation(Registry& registry) {
 
   if (!ReserveAnimationGeometryBackups(registry, registry.ctx().get<AnimationResourceBudget>()) ||
       !ApplyAnimationReferences(registry) || !ApplyAnimationAttributes(registry)) {
-    RestoreRejectedAnimationPresentation(registry);
+    RestoreRejectedAnimationPresentation(registry, pass);
     return;
   }
 
-  FinalizeAnimationReferences(registry);
+  FinalizeAnimationReferences(registry, pass);
   ApplyAnimatedOverrides(registry);
 }
 
