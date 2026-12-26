@@ -317,7 +317,7 @@ class SanitizerVariantsTest(unittest.TestCase):
         )
         self.assertEqual([test["name"] for test in tests], ["ci_tsan_render_worker_tests"])
         self.assertEqual(tests[0]["dep"], ":render_worker_tests")
-        self.assertEqual(tests[0]["shard_count"], 8)
+        self.assertEqual(tests[0]["shard_count"], 2)
         self.assertEqual(tests[0]["tags"], ["sanitizer_tsan", "ci-linux-only"])
 
     def test_routing_tags_are_rejected_with_the_source_label(self):

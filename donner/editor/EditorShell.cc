@@ -4318,6 +4318,22 @@ void EditorShell::applyWorkspacePanelActions(const MenuBarActions& menuActions) 
   }
 }
 
+void EditorShell::runFrameEndOfFrameTasks(EditorFrameKind frameKind) {
+  requestSessionFrame();
+  updateVisiblePreviewTasks();
+  adoptCatalogFontResources();
+  const double animationNow = AnimationPreviewClockSeconds();
+  applyPreviewPointerInput(animationNow);
+  if (const auto url = std::exchange(pendingPreviewWebUrl_, std::nullopt)) {
+    std::ignore = LaunchPreviewWebUrl(*url);
+  }
+  advanceAnimationPreview(animationNow, frameKind);
+  applyDeferredRenderRequest();
+  advanceVisiblePreviews();
+  renderCoordinator_.renderWorker().runIdleWork(std::chrono::milliseconds(4));
+  penDragFlushedThisFrame_ = false;
+}
+
 void EditorShell::runFrame() {
   initializeDeferredNativeCursors();
   publishEmbeddedIconFirstPresentationStats();
@@ -4453,19 +4469,7 @@ void EditorShell::runFrame() {
     renderSessionRecordingToolbar(paneOriginY - frameLayout.recordingToolbarHeight);
   }
   markPhase(mainFrameCost.splittersMs);
-  requestSessionFrame();
-  updateVisiblePreviewTasks();
-  adoptCatalogFontResources();
-  const double animationNow = AnimationPreviewClockSeconds();
-  applyPreviewPointerInput(animationNow);
-  if (const auto url = std::exchange(pendingPreviewWebUrl_, std::nullopt)) {
-    std::ignore = LaunchPreviewWebUrl(*url);
-  }
-  advanceAnimationPreview(animationNow, frameKind);
-  applyDeferredRenderRequest();
-  advanceVisiblePreviews();
-  renderCoordinator_.renderWorker().runIdleWork(std::chrono::milliseconds(4));
-  penDragFlushedThisFrame_ = false;
+  runFrameEndOfFrameTasks(frameKind);
   markPhase(mainFrameCost.endRenderRequestMs);
   recordFrameTelemetry(mainFrameCost, directPresentationCost);
 #ifndef __EMSCRIPTEN__
