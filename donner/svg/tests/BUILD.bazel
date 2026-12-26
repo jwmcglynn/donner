@@ -1,5 +1,6 @@
 load(
     "//build_defs:rules.bzl",
+    "donner_cc_fuzzer",
     "donner_cc_library",
     "donner_cc_test",
     "donner_transitioned_cc_test",
@@ -402,5 +403,72 @@ donner_cc_library(
         "//donner/svg/components:components_core",
         "//donner/svg/components/resources:resource_manager_context",
         "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_library(
+    name = "document_parity_check",
+    testonly = True,
+    srcs = ["DocumentParityCheck.cc"],
+    hdrs = ["DocumentParityCheck.h"],
+    variant_neutral = False,
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:rendering_context",
+        "//donner/svg/renderer/tests:computed_style_snapshot",
+    ],
+)
+
+donner_cc_test(
+    name = "document_parity_tests",
+    size = "small",
+    srcs = [
+        "DocumentParity_tests.cc",
+    ],
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    opens_gpu_device = True,
+    shard_count = 4,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":document_parity_check",
+        ":parser_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer/tests:renderer_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "document_parity_fuzzer",
+    testonly = True,
+    srcs = ["DocumentParity_fuzzer.cc"],
+    corpus = "document_parity_corpus",
+    data = [
+        "//third_party/public-sans:public-sans_resource_files",
+    ],
+    deps = [
+        ":document_parity_check",
+        "//donner/base",
+        "//donner/base:packaged_resource_test_fixture",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/parser",
     ],
 )
