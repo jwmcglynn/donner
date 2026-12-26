@@ -33,8 +33,8 @@ and you can embed it in your own application.
   The [text layout notes](docs/design_docs/0069-bidi_text_layout.md#current-implementation-scope)
   explain what works today for right-to-left and mixed-direction text.
 - **Security**: Donner is designed to open files you don't trust. Parsing and decoding have limits,
-  fuzzers run continuously, and nothing touches the network unless your application provides a
-  resource loader.
+  fuzzers run every day, and the library never touches the network unless your application provides
+  a resource loader.
 - **Embedding**: Add Donner to your project as a Bazel module or with CMake. The C++20 API doesn't
   use exceptions or RTTI, and there's a build optimized for size.
 
@@ -112,12 +112,15 @@ To run it: `bazel run //examples:svg_to_png -- donner_splash.svg`.
 
 ## Documentation
 
-- New to Donner? Start with [Getting Started](https://jwmcglynn.github.io/donner-svg/GettingStarted.html), then try the
+- New to Donner? Start with
+  [Getting Started](https://jwmcglynn.github.io/donner-svg/GettingStarted.html), then try the
   [examples](https://jwmcglynn.github.io/donner-svg/examples.html).
-- For details, see the [API documentation](https://jwmcglynn.github.io/donner-svg/DonnerAPI.html) and the
+- For details, see the
+  [API documentation](https://jwmcglynn.github.io/donner-svg/DonnerAPI.html) and the
   [SVG element reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html).
 - [Building Donner](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html) covers Bazel and the
-  [CMake build](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html#cmake-build), which uses the tiny_skia renderer.
+  [CMake build](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html#cmake-build),
+  which uses the tiny_skia renderer.
 - To see how it all fits together, read about the
   [system architecture](https://jwmcglynn.github.io/donner-svg/SystemArchitecture.html) and the
   [threat model](docs/threat-model.md).
