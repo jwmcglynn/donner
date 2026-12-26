@@ -154,8 +154,8 @@ while `main` points at the candidate commit. It runs only in this repository and
 
 - `candidate_commit`: the full candidate commit. Assembly fails if the dispatched commit differs.
 - `preflight_run`, `editor_run`, `docs_run`: `RUN_ID/ATTEMPT` of the successful BCR Preflight
-  (dispatched on `main`), Editor WASM and docs build (a `main` push) attempts whose artifacts the
-  record binds.
+  (dispatched on `main`), Editor WASM (nightly `schedule` or manual `workflow_dispatch` on
+  `main`), and docs build (a `main` push) attempts whose artifacts the record binds.
 - `ci_run`, `coverage_run`, `fuzz_run`, `sanitizers_run`: `RUN_ID/ATTEMPT` of the qualifying
   evidence runs.
 - `security_review_comment`, `supply_chain_review_comment`: the IDs of issue comments in this

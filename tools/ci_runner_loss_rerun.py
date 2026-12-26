@@ -36,7 +36,6 @@ import urllib.request
 # Workflows whose hosted-runner jobs may be rerun, by their path in the repository.
 RERUN_WORKFLOW_PATHS = frozenset({
     ".github/workflows/main.yml",
-    ".github/workflows/editor_wasm.yml",
 })
 
 LOST_COMMUNICATION = "The hosted runner lost communication with the server."

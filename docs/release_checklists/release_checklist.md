@@ -21,7 +21,8 @@ the version number.
 - [ ] **Hosted Firefox presentation gate passes on the exact candidate commit**. A green
       `bazel test //...` does not run the Firefox-only Splash-letter drag case. Require a successful
       `Editor WASM` test job from that commit, including its `firefox-geode-resize` lane. Manually
-      dispatch the workflow while `main` still points to that commit if no exact-commit run exists.
+      dispatch the workflow while `main` still points to that commit if no nightly scheduled or
+      manual exact-commit run exists.
       The Bazel
       `browser_matrix_tests` target checks that the hosted lane still selects the Splash case;
       the hosted job executes it and fails when the lane fails.
@@ -107,8 +108,9 @@ concern; the tag never moves retroactively.
       supplies the preflight evidence while it still points to the exact commit; candidate
       assembly and registry publication accept only such a dispatched run. Pushes to main do not run the preflight.
 - [ ] **Candidate record assembled**. While `main` still points at the exact final commit,
-      dispatch `Assemble release candidate` on `main` with that commit, the BCR Preflight, Editor
-      WASM, docs build, CI, coverage, fuzz and sanitizer run IDs and attempts, and the issue
+      dispatch `Assemble release candidate` on `main` with that commit, the BCR Preflight
+      (dispatched on `main`), Editor WASM (nightly scheduled or manually dispatched on `main`),
+      docs build, CI, coverage, fuzz and sanitizer run IDs and attempts, and the issue
       comment IDs of the two review reports. It verifies the
       [immutable release candidate record](../release_candidate.md),
       retains it for 90 days and attests it; it publishes nothing. Copy the

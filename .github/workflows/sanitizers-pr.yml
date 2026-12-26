@@ -10,7 +10,12 @@ on:
     paths:
       # A change to this workflow must run it, or the change merges untested.
       - ".github/workflows/sanitizers-pr.yml"
-      - "tools/ci/**"
+      - "tools/ci/BUILD.bazel"
+      - "tools/ci/remote_macos_xcode.bzl"
+      - "tools/ci/shipped_product.bzl"
+      - "tools/ci/wasm_execution_tests.bzl"
+      - "tools/ci/worker_toolchain_tests.bzl"
+      - "build_defs/sanitizer_variants.bzl"
       - ".github/actions/buildbuddy-cache/**"
       - "donner/gpu/shader/**"
       - "donner/svg/renderer/geode/**"
