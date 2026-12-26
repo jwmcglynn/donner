@@ -176,7 +176,7 @@ TEST(EditorShellTest, CssSourceColoringAndCompletionScreenshot) {
 }
 
 TEST(EditorShellTest, SampledFillChangesSelectedStylesInOneUndoAndDefaultsNewText) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -217,7 +217,7 @@ TEST(EditorShellTest, SampledFillChangesSelectedStylesInOneUndoAndDefaultsNewTex
 }
 
 TEST(EditorShellTest, StrokeTargetUpdatesAuthoringDefaultWithoutDocumentUndo) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -420,7 +420,7 @@ void ExpectFocusShowsSelectedElement(EditorShell& shell, std::string_view conten
 }  // namespace
 
 TEST(EditorShellTest, SourceFocusRevealsNewTextWhileCreatingAndTyping) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -466,7 +466,7 @@ TEST(EditorShellTest, SourceFocusRevealsNewTextWhileCreatingAndTyping) {
 }
 
 TEST(EditorShellTest, DisablingSourceFocusClearsPendingEditPartitionImmediately) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -509,7 +509,7 @@ TEST(EditorShellTest, DisablingSourceFocusClearsPendingEditPartitionImmediately)
 }
 
 TEST(EditorShellTest, SourceFocusWaitsForInsertedElementToReachSourcePane) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -541,7 +541,7 @@ TEST(EditorShellTest, SourceFocusWaitsForInsertedElementToReachSourcePane) {
 }
 
 TEST(EditorShellTest, SourceFocusRevealsNewPenPath) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -573,7 +573,7 @@ TEST(EditorShellTest, SourceFocusRevealsNewPenPath) {
 }
 
 TEST(EditorShellTest, SourceFocusRevealsPastedShape) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -600,7 +600,7 @@ TEST(EditorShellTest, SourceFocusRevealsPastedShape) {
 }
 
 TEST(EditorShellTest, SourceFocusFollowsSelectedElementMovedByDocumentEdit) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -659,7 +659,7 @@ TEST(EditorShellTest, SourceFocusFollowsSelectedElementMovedByDocumentEdit) {
 }
 
 TEST(EditorShellTest, SourceFocusFollowsZOrderAfterTypingThatChangedNothing) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1362,11 +1362,11 @@ struct DrawingCelListCase {
 class DrawingCelListTest : public testing::TestWithParam<DrawingCelListCase> {};
 
 TEST_P(DrawingCelListTest, SelectsTheReferencedDrawing) {
-  gui::EditorWindow window(TestWindowOptions({
-      .title = "Donner EditorShell drawing cel list",
-      .initialWidth = 1280,
-      .initialHeight = 800,
-  }));
+  gui::EditorWindow& window = AcquireReusableHiddenWindow({
+      .width = 1280,
+      .height = 800,
+      .contentScale = kTestContentScale,
+  });
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -1932,7 +1932,7 @@ constexpr std::string_view kInlineSvgImageSource =
 </svg>)svg";
 
 TEST(EditorShellTest, OpensAndSelectsInADocumentWithAnInlineSvgImage) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   EditorShell shell(window, OptionsWithSource(kInlineSvgImageSource));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
   RunIdleFramesToQuiescence(window, shell, 3);
@@ -1946,7 +1946,7 @@ TEST(EditorShellTest, OpensAndSelectsInADocumentWithAnInlineSvgImage) {
 }
 
 TEST(EditorShellTest, AcceptsAnInlineSvgImageFromAnEditAfterTheFirstRender) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   EditorShell shell(
       window,
       OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)"));
@@ -1971,7 +1971,7 @@ TEST(EditorShellTest, OpensDocumentsWithInlineSvgImagesThatDoNotLoad) {
   for (const std::string& image :
        {std::string("%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E"), tooLarge}) {
     SCOPED_TRACE(image.size());
-    gui::EditorWindow window = MakeHiddenWindow();
+    gui::EditorWindow& window = AcquireReusableHiddenWindow();
     EditorShell shell(
         window,
         OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)"
@@ -1987,7 +1987,7 @@ TEST(EditorShellTest, OpensDocumentsWithInlineSvgImagesThatDoNotLoad) {
 }
 
 TEST(EditorShellTest, AcceptsAnInlineSvgImageLoadedBeforeTheFirstRender) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   EditorShell shell(window, OptionsWithSource(kInlineSvgImageSource));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -2004,7 +2004,7 @@ TEST(EditorShellTest, AcceptsAnInlineSvgImageLoadedBeforeTheFirstRender) {
 }
 
 TEST(EditorShellTest, ReplacesASelectedDocumentWithOneThatHasAnInlineSvgImage) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   EditorShell shell(
       window, OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" )"
                                 R"(height="64"><path id="path" d="M20 20h20v20h-20z"/></svg>)"));

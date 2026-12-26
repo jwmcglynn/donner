@@ -63,6 +63,202 @@ void ExpectTestWindowScale(const gui::EditorWindow& window, const Vector2i& logi
                      static_cast<int>(std::lround(logicalSize.y * contentScale))));
 }
 
+namespace {
+
+struct ReusableHiddenWindowDefaults {
+  bool trickleEventQueue = true;
+  bool macOSXBehaviors = false;
+  int nativeWindowWidth = 0;
+  int nativeWindowHeight = 0;
+};
+
+/// Restores the hidden window's native size if a caller resized it directly.
+void RestoreNativeWindowSize(GLFWwindow* handle, const ReusableHiddenWindowDefaults& defaults) {
+  if (handle == nullptr || defaults.nativeWindowWidth <= 0 || defaults.nativeWindowHeight <= 0) {
+    return;
+  }
+  int currentWidth = 0;
+  int currentHeight = 0;
+  glfwGetWindowSize(handle, &currentWidth, &currentHeight);
+  if (currentWidth != defaults.nativeWindowWidth || currentHeight != defaults.nativeWindowHeight) {
+    glfwSetWindowSize(handle, defaults.nativeWindowWidth, defaults.nativeWindowHeight);
+  }
+}
+
+/// Closes any open ImGui popups left behind by the previous test outside an active frame.
+void CloseOpenImGuiPopups(ImGuiContext* context, ImGuiIO& io, ImGuiRuntimeRenderer* uiRenderer) {
+  if (context->OpenPopupStack.empty() || context->WithinFrameScope) {
+    return;
+  }
+  if (io.DeltaTime <= 0.0f) {
+    io.DeltaTime = 1.0f / 60.0f;
+  }
+  if (!io.Fonts->IsBuilt()) {
+    io.Fonts->Build();
+    if (uiRenderer != nullptr) {
+      (void)uiRenderer->buildFontAtlas(*io.Fonts);
+    }
+  }
+  ImGui::NewFrame();
+  ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
+  ImGui::Render();
+}
+
+/// Resets per-test window callbacks and ImGui input/focus/popup state before reusing a window.
+void ResetReusableHiddenWindow(gui::EditorWindow& window,
+                               const ReusableHiddenWindowOptions& options,
+                               const ReusableHiddenWindowDefaults& defaults,
+                               ImGuiRuntimeRenderer* uiRenderer) {
+  window.setWgpuUnderlayRenderCallback({});
+  window.setWgpuDirectRenderCallback({});
+  window.setPresentationCompletionProbeForTesting({});
+  window.forceUiPassFailureForTesting(false);
+  window.setFramebufferReadbackBudgetForTesting({});
+  window.clearLastFullyPresentedDocumentFrame();
+  if (window.rawHandle() != nullptr) {
+    glfwSetWindowShouldClose(window.rawHandle(), GLFW_FALSE);
+    RestoreNativeWindowSize(window.rawHandle(), defaults);
+  }
+  ImGuiContext* context = ImGui::GetCurrentContext();
+  if (context == nullptr) {
+    return;
+  }
+  ImGuiIO& io = ImGui::GetIO();
+  io.ClearEventsQueue();
+  io.ClearInputKeys();
+  io.ClearInputMouse();
+  io.WantTextInput = false;
+  io.ConfigMacOSXBehaviors = defaults.macOSXBehaviors;
+  io.ConfigInputTrickleEventQueue = defaults.trickleEventQueue;
+  io.DisplaySize = ImVec2(static_cast<float>(options.width), static_cast<float>(options.height));
+  ImGui::ClearActiveID();
+  ImGui::FocusWindow(nullptr);
+  CloseOpenImGuiPopups(context, io, uiRenderer);
+}
+
+/// Owns the process-scoped reusable hidden window and destroys it during gtest teardown.
+class ReusableHiddenWindowEnvironment final : public testing::Environment {
+public:
+  gui::EditorWindow& acquire(const ReusableHiddenWindowOptions& options) {
+    if (!isHealthy() || !(options_ == options)) {
+      recreate(options);
+    } else {
+      restoreGlobals();
+      ResetReusableHiddenWindow(*window_, options, defaults_, uiRenderer_);
+    }
+    return *window_;
+  }
+
+  void clearCurrentContextIfOwned() {
+    // INVARIANT: Detach the cached context between tests because ImGui::CreateContext() in a
+    // subsequent fresh EditorWindow only updates the current context when it is null.
+    if (imguiContext_ != nullptr && ImGui::GetCurrentContext() == imguiContext_) {
+      ImGui::SetCurrentContext(nullptr);
+    }
+  }
+
+  void TearDown() override { destroy(); }
+
+private:
+  bool isHealthy() const {
+    if (!window_.has_value() || !window_->valid()) {
+      return false;
+    }
+    const auto primary = window_->geodeDevice();
+    const auto framebuffer = window_->geodeFramebufferDevice();
+    const bool primaryOk = primary == nullptr || !primary->isDeviceLost();
+    const bool framebufferOk = framebuffer == nullptr || !framebuffer->isDeviceLost();
+    return primaryOk && framebufferOk;
+  }
+
+  void restoreGlobals() const {
+    // INVARIANT: Intervening MakeHiddenWindow() tests create and destroy their own ImGui
+    // context and runtime UI renderer, clearing both globals before this window is reused.
+    ImGui::SetCurrentContext(imguiContext_);
+    if (uiRenderer_ != nullptr) {
+      uiRenderer_->install();
+    }
+  }
+
+  void destroy() {
+    if (!window_.has_value()) {
+      return;
+    }
+    restoreGlobals();
+    window_.reset();
+    imguiContext_ = nullptr;
+    uiRenderer_ = nullptr;
+  }
+
+  void recreate(const ReusableHiddenWindowOptions& options) {
+    destroy();
+    options_ = options;
+    window_.emplace(TestWindowOptions(
+        {
+            .title = "Donner EditorShell reusable test",
+            .initialWidth = options.width,
+            .initialHeight = options.height,
+            .forceOffscreenRenderTarget = options.forceOffscreenRenderTarget,
+            .enableFramebufferReadback = options.enableFramebufferReadback,
+        },
+        options.contentScale));
+    captureDefaults();
+  }
+
+  void captureDefaults() {
+    imguiContext_ = ImGui::GetCurrentContext();
+    uiRenderer_ = CurrentImGuiRuntimeRenderer();
+    defaults_ = ReusableHiddenWindowDefaults{};
+    if (imguiContext_ != nullptr) {
+      const ImGuiIO& io = ImGui::GetIO();
+      defaults_.trickleEventQueue = io.ConfigInputTrickleEventQueue;
+      defaults_.macOSXBehaviors = io.ConfigMacOSXBehaviors;
+    }
+    if (window_->rawHandle() != nullptr) {
+      glfwGetWindowSize(window_->rawHandle(), &defaults_.nativeWindowWidth,
+                        &defaults_.nativeWindowHeight);
+    }
+  }
+
+  std::optional<gui::EditorWindow> window_;
+  ImGuiContext* imguiContext_ = nullptr;
+  ImGuiRuntimeRenderer* uiRenderer_ = nullptr;
+  ReusableHiddenWindowOptions options_;
+  ReusableHiddenWindowDefaults defaults_;
+};
+
+class ReusableHiddenWindowTestListener final : public testing::EmptyTestEventListener {
+public:
+  explicit ReusableHiddenWindowTestListener(ReusableHiddenWindowEnvironment* environment)
+      : environment_(environment) {}
+
+  void OnTestEnd(const testing::TestInfo&) override {
+    if (environment_ != nullptr) {
+      environment_->clearCurrentContextIfOwned();
+    }
+  }
+
+private:
+  ReusableHiddenWindowEnvironment* environment_ = nullptr;
+};
+
+ReusableHiddenWindowEnvironment& GetReusableHiddenWindowEnvironment() {
+  static ReusableHiddenWindowEnvironment* environment = [] {
+    auto* instance = new ReusableHiddenWindowEnvironment();
+    testing::AddGlobalTestEnvironment(instance);
+    testing::UnitTest::GetInstance()->listeners().Append(
+        new ReusableHiddenWindowTestListener(instance));
+    return instance;
+  }();
+  return *environment;
+}
+
+}  // namespace
+
+gui::EditorWindow& AcquireReusableHiddenWindow(const ReusableHiddenWindowOptions& options) {
+  return GetReusableHiddenWindowEnvironment().acquire(options);
+}
+
 /// Creates the hidden window that hosts a test's shells.
 ///
 /// A window hosts at most one live EditorShell, as in the shipped editor: each shell's async

@@ -1566,6 +1566,25 @@ gui::EditorWindowOptions TestWindowOptions(gui::EditorWindowOptions options,
                                            double contentScale = kTestContentScale);
 void ExpectTestWindowScale(const gui::EditorWindow& window, const Vector2i& logicalSize,
                            double contentScale);
+/// Keyed window configuration for \ref AcquireReusableHiddenWindow.
+struct ReusableHiddenWindowOptions {
+  int width = 640;                          //!< Logical window width.
+  int height = 480;                         //!< Logical window height.
+  double contentScale = kTestContentScale;  //!< Emulated offscreen content scale.
+  bool forceOffscreenRenderTarget = false;  //!< Force offscreen target on windowed platforms.
+  bool enableFramebufferReadback = false;   //!< Enable CPU framebuffer readback.
+
+  /// Compare all fields for exact cache reuse matching.
+  /// @param other Options to compare against.
+  bool operator==(const ReusableHiddenWindowOptions& other) const = default;
+};
+
+/// Returns a process-scoped hidden window matching @p options, recreating it on option mismatch or
+/// device loss and resetting callbacks and ImGui transient state between callers.
+/// @param options Window geometry, scale, and offscreen/readback flags.
+/// @return Borrowed hidden window; callers must destroy any attached \ref EditorShell before
+///   another test acquires the window.
+gui::EditorWindow& AcquireReusableHiddenWindow(const ReusableHiddenWindowOptions& options = {});
 gui::EditorWindow MakeHiddenWindow(double contentScale = kTestContentScale);
 std::filesystem::path TempPathForTest(std::string_view suffix);
 void WriteTextFile(const std::filesystem::path& path, std::string_view text);

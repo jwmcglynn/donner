@@ -784,7 +784,7 @@ TEST(EditorShellInternalTest, PaintReferenceStateIncludesSameDocumentSourceRange
 }
 
 TEST(EditorShellTest, AnimationPreviewWaitsForPresentationAndRestartsWithoutEdits) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -822,7 +822,7 @@ TEST(EditorShellTest, AnimationPreviewEventFrameDoesNotStartAnotherOrdinaryTick)
     <svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
       <rect width="8" height="8"><animate attributeName="x" from="0" to="16" dur="2s"/></rect>
     </svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& document = EditorShellTestAccess::App(shell).document();
@@ -877,7 +877,7 @@ std::string MakeTwoFrameGifSvg(std::uint16_t delayCentiseconds, std::uint16_t lo
 }  // namespace
 
 TEST(EditorShellTest, AnimationPreviewStaticDocumentStaysIdleAfterInitialPresentation) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   EditorShellTestAccess::DropBackgroundFontPreviews(shell);
@@ -902,7 +902,7 @@ TEST(EditorShellTest, AnimationPreviewStaticDocumentStaysIdleAfterInitialPresent
 }
 
 TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBoundaries) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   // INVARIANT: This GIF's repeat count adds one play after the first, ending on frame 1 at 210 ms.
   const std::string gifSvg = MakeTwoFrameGifSvg(/*delayCentiseconds=*/7, /*loopCount=*/1);
@@ -984,7 +984,7 @@ TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLarge
   };
 
   {
-    gui::EditorWindow window = MakeHiddenWindow();
+    gui::EditorWindow& window = AcquireReusableHiddenWindow();
     ASSERT_TRUE(window.valid());
     constexpr std::string_view kSetSvg =
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
@@ -999,7 +999,7 @@ TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLarge
   }
 
   {
-    gui::EditorWindow window = MakeHiddenWindow();
+    gui::EditorWindow& window = AcquireReusableHiddenWindow();
     ASSERT_TRUE(window.valid());
     constexpr std::string_view kAnimateSvg =
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
@@ -1015,7 +1015,7 @@ TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLarge
   }
 
   {
-    gui::EditorWindow window = MakeHiddenWindow();
+    gui::EditorWindow& window = AcquireReusableHiddenWindow();
     ASSERT_TRUE(window.valid());
     constexpr std::string_view kHugeBeginSvg =
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
@@ -1056,7 +1056,7 @@ TEST(EditorShellTest, AnimationPreviewHeaderRespondsToMouse) {
 }
 
 TEST(EditorShellTest, AnimationPreviewPresentsSuccessiveFrames) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   const EditorSample* sample = FindEditorSample("animation");
   ASSERT_NE(sample, nullptr);
@@ -1088,7 +1088,7 @@ TEST(EditorShellTest, PreviewHoverUsesCapturedTargetsWithoutSelectingOrEditing) 
         <set attributeName="fill" to="blue" begin="mouseover" end="mouseout"/>
       </rect>
     </svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& app = EditorShellTestAccess::App(shell);
@@ -1139,7 +1139,7 @@ TEST(EditorShellTest, QueuedPreviewClickStartsAtCurrentTimeUsingItsCapturedTarge
       </defs>
       <use id="pad-instance" href="#pad"/>
     </svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& app = EditorShellTestAccess::App(shell);
@@ -1207,7 +1207,7 @@ TEST(EditorShellTest, PreviewHoverDoesNotLeaveTheSharedAncestor) {
     <svg id="root" xmlns="http://www.w3.org/2000/svg"><g id="group">
       <rect id="a" width="10" height="10"/><rect id="b" x="20" width="10" height="10"/>
     </g></svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& document = EditorShellTestAccess::App(shell).document().document();
@@ -1260,7 +1260,7 @@ TEST(EditorShellTest, PreviewPointerOverUseTargetsTheStableUseElementAcrossTicks
         <set attributeName="visibility" to="visible" begin="u.mouseout"/>
       </rect>
     </svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& app = EditorShellTestAccess::App(shell);
@@ -1324,7 +1324,7 @@ TEST(EditorShellTest, LeavingPreviewRestoresAnAnimatedUseToItsAuthoredPosition) 
     </svg>)svg";
   const Vector2d authoredPoint(20, 50);
   const Vector2d animatedPoint(80, 50);
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   auto& app = EditorShellTestAccess::App(shell);
@@ -1373,7 +1373,7 @@ TEST(EditorShellTest, LeavingPreviewRestoresAnAnimatedUseToItsAuthoredPosition) 
 }
 
 TEST(EditorShellTest, PreviewOnGeodeSplashResolvesUseContentToDocumentElements) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   const EditorSample* splash = FindEditorSample("geode-splash");
   ASSERT_NE(splash, nullptr);
@@ -1403,7 +1403,7 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
       <defs><rect id="tile" width="40" height="40" fill="blue"/></defs>
       <use id="u" x="10" y="10" href="#tile"/>
     </svg>)svg";
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(source));
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -1467,7 +1467,7 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
 }
 
 TEST(EditorShellTest, ReplacingDocumentStopsAnimationPreview) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   EditorShellTestAccess::SetAnimationPreview(shell, true);
@@ -1527,7 +1527,7 @@ TEST(EditorShellTest, EmbeddedIconsStayGpuResidentThroughFirstFrame) {
 #endif
 
 TEST(EditorShellTest, FramesRetireReplacedLayerThumbnailSnapshots) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
@@ -1555,7 +1555,7 @@ TEST(EditorShellTest, FramesRetireReplacedLayerThumbnailSnapshots) {
 }
 
 TEST(EditorShellTest, FramesRetireReplacedSampleThumbnailSnapshots) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_THAT(window.valid(), testing::IsTrue());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
@@ -1583,7 +1583,7 @@ TEST(EditorShellTest, FramesRetireReplacedSampleThumbnailSnapshots) {
 }
 
 TEST(EditorShellTest, AlphaMaskModeIsPartOfSnapshotRegistrationIdentity) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
   }
@@ -1754,7 +1754,7 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
 }
 
 TEST(EditorShellTest, SettledEmptyDocumentDoesNotBlockFontPreviews) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
   }
@@ -1773,7 +1773,7 @@ TEST(EditorShellTest, SettledEmptyDocumentDoesNotBlockFontPreviews) {
 }
 
 TEST(EditorShellTest, InputFramesLeaveActiveFontPreviewRunning) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
   }
@@ -1970,12 +1970,19 @@ protected:
   static constexpr std::string_view kNoRendering = R"(display="none")";
   static constexpr std::string_view kVisible = R"(class="shown")";
 
+  void TearDown() override {
+    // INVARIANT: Destroy the shell before the next test borrows the shared hidden window.
+    shell_.reset();
+  }
+
   void open(std::string_view source) {
-    window_.emplace(TestWindowOptions({.title = "Empty frame",
-                                       .initialWidth = 800,
-                                       .initialHeight = 600,
-                                       .forceOffscreenRenderTarget = true,
-                                       .enableFramebufferReadback = true}));
+    window_ = &AcquireReusableHiddenWindow({
+        .width = 800,
+        .height = 600,
+        .contentScale = kTestContentScale,
+        .forceOffscreenRenderTarget = true,
+        .enableFramebufferReadback = true,
+    });
     if (!window_->valid()) {
       GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
     }
@@ -2091,7 +2098,7 @@ protected:
     EXPECT_EQ(posted, 0) << "a settled document must not be rendered again";
   }
 
-  std::optional<gui::EditorWindow> window_;
+  gui::EditorWindow* window_ = nullptr;
   std::unique_ptr<EditorShell> shell_;
   const Box2d canvas_ = Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0);
   svg::RendererBitmap blankFrame_;  //!< Whole frame without artwork.
@@ -2409,7 +2416,7 @@ TEST_F(EditorShellEmptyFrameTest, AnimationThatLeavesAndReturnsPresentsEachPose)
 }
 
 TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
@@ -2461,7 +2468,7 @@ TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
 }
 
 TEST(EditorShellTest, DueNothingToPresentRetryWaitsForTheSamplePickerWithoutWaking) {
-  gui::EditorWindow window = MakeHiddenWindow();
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
