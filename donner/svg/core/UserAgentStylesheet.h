@@ -23,7 +23,7 @@ svg:not(:root), image, marker, pattern, symbol { overflow: hidden; }
   transform-origin: 0 0;
 }
 
-:link, :visited {
+a:link, a:visited {
   cursor: pointer;
 }
 )";
@@ -44,7 +44,7 @@ svg:not(:root), image, marker, pattern, symbol { overflow: hidden; }
   transform-origin: 0 0;
 }
 
-:link, :visited {
+a:link, a:visited {
   cursor: pointer;
 }
 

@@ -5116,6 +5116,11 @@ bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
     if (!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) {
       continue;
     }
+    // The UA stylesheet's `a:link, a:visited` rule only depends on `href` for `<a>` elements,
+    // whose attribute writes already request a full style recompute; `<use>` retargeting does not.
+    if (sheet.isUserAgentStylesheet && localName == "href") {
+      continue;
+    }
     if (sheet.usesAttributeInSelector(localName)) {
       return true;
     }

@@ -608,13 +608,23 @@ void TrustDocumentFontFacesForTesting(SVGDocument& document) {
     }
   };
 
+  auto& resourceManager = document.registry().ctx().get<components::ResourceManagerContext>();
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  resourceManager.loadStylesheetImports(disabled);
+
   for (auto view = document.registry().view<components::StylesheetComponent>();
        const Entity entity : view) {
-    // Includes the faces of media conditions that do not match yet.
-    view.get<components::StylesheetComponent>(entity).stylesheet.editFontFaces(trustFace);
+    // Includes the faces of media conditions that do not match yet, and imported/linked sheets.
+    auto& sheet = view.get<components::StylesheetComponent>(entity);
+    sheet.stylesheet.editFontFaces(trustFace);
+    for (css::Stylesheet& imported : sheet.importedStylesheets) {
+      imported.editFontFaces(trustFace);
+    }
+    for (css::FontFace& face : sheet.combinedFontFaces) {
+      trustFace(face);
+    }
   }
 
-  auto& resourceManager = document.registry().ctx().get<components::ResourceManagerContext>();
   for (const css::FontFace& face : resourceManager.fontFaces()) {
     trustFace(const_cast<css::FontFace&>(face));
   }
