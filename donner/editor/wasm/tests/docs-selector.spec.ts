@@ -74,11 +74,21 @@ test('missing sections do not leave a stale fragment', async ({page}) => {
   await expect(page.getByRole('status')).toContainText('does not contain the section');
 });
 
-test('legacy root pages select the stable channel and switch into main', async ({page}) => {
-  await page.goto(`${site}api/type.html#member`);
+test('legacy root pages move to the stable release and switch into main', async ({page}) => {
+  await page.goto(`${site}api/type.html?from=link#member`);
+  await expect(page).toHaveURL(`${site}0.8.0/api/type.html?from=link#member`);
   await expect(page.getByLabel('Documentation version')).toHaveValue('0.8.0');
   await page.getByLabel('Documentation version').selectOption('main');
   await expect(page).toHaveURL(`${site}main/api/type.html#member`);
+});
+
+test('legacy root pages move to the stable release without scripts', async ({browser}) => {
+  const context = await browser.newContext({javaScriptEnabled: false});
+  const page = await context.newPage();
+  await serveSite(page);
+  await page.goto(`${site}api/type.html`);
+  await expect(page).toHaveURL(`${site}0.8.0/api/type.html`);
+  await context.close();
 });
 
 test('failed metadata keeps usable index navigation', async ({page}) => {

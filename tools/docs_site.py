@@ -247,6 +247,37 @@ def decorate(root: Path, current: str, identity: dict, versions: list[str], base
     return {"identity": identity, "pages_sha256": digest(data)}
 
 
+def redirect_page(target: str) -> str:
+    """A small page that sends an unversioned address to `target`, a percent-encoded site path."""
+    return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />'
+            '<title>Donner documentation</title>'
+            f'<link rel="canonical" href="{target}" />'
+            f'<script>location.replace("{target}" + location.search + location.hash)</script>'
+            f'<noscript><meta http-equiv="refresh" content="0; url={target}" /></noscript>'
+            f'</head><body><a href="{target}">Continue to this page</a></body></html>\n')
+
+
+def require_site_size(root: Path, archive: Path | None = None) -> None:
+    """Refuses a site above the publication limits and names what every version contributes.
+
+    Without `archive`, the size is estimated without the records that tar adds for long names.
+    """
+    sizes: dict[str, list[int]] = {}
+    for path in root.rglob("*"):
+        name = path.relative_to(root).parts[0]
+        part = sizes.setdefault(name if name == "main" or VERSION.fullmatch(name) else "root", [0, 0])
+        # Tar stores a 512-byte header for every member and pads the data to whole blocks.
+        part[0] += 512 + (0 if path.is_dir() else -(-path.stat().st_size // 512) * 512)
+        part[1] += 1
+    size = archive.stat().st_size if archive else sum(part[0] for part in sizes.values())
+    count = sum(part[1] for part in sizes.values())
+    require(size <= MAX_SITE and count < MAX_FILES,
+            f"the documentation site is too large to publish: {size:,} bytes of at most {MAX_SITE:,}"
+            f" and {count:,} files and directories of fewer than {MAX_FILES:,}; "
+            + "; ".join(f"{name}: {part[0]:,} bytes, {part[1]:,} files and directories"
+                        for name, part in sorted(sizes.items())))
+
+
 def _validate_pages_member(member: tarfile.TarInfo, seen: set[str], directories: set[str]) -> None:
     require(member.name == "." or member.name.startswith("./"), "Pages archive members must start with ./")
     normalized = pages_artifact.validate_member(member, seen)
@@ -309,6 +340,7 @@ def pack(root: Path, destination: Path) -> str:
             info.mode = 0o644
             with path.open("rb") as source:
                 tar.addfile(info, source)
+    require_site_size(root, destination)
     return bcr_source.digest(destination)
 
 
@@ -331,15 +363,12 @@ def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
         read_source(archive, identity, output / key)
         originals[key] = digest(canonical(inventory(output / key)))
         records[key] = decorate(output / key, key, identity, versions, base, recovery_release)
-    shutil.copytree(output / stable, output, dirs_exist_ok=True)
-    for path in output.rglob("*.html"):
-        relative = path.relative_to(output)
-        if relative.parts[0] in sources:
-            continue
-        text = path.read_text(encoding="utf-8")
-        canonical_url = base + stable + '/' + quote(relative.as_posix(), safe="/")
-        canonical_link = '<link rel="canonical" href="' + html.escape(canonical_url, quote=True) + '" />'
-        path.write_text(text.replace("</head>", canonical_link + "</head>", 1), encoding="utf-8")
+    for path in sorted((output / stable).rglob("*.html")):
+        relative = path.relative_to(output / stable).as_posix()
+        page = output / relative
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(redirect_page(base + stable + "/" + quote(relative, safe="/")), encoding="utf-8")
+    (output / "_docs").mkdir()
     chrome = {}
     for name in ("selector.js", "selector.css"):
         data = (ROOT / "docs" / name).read_bytes()
@@ -350,6 +379,7 @@ def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
     if recovery_release:
         manifest["recovery_release"] = recovery_release
     (output / "_docs/versions.json").write_bytes(canonical(manifest))
+    require_site_size(output)
     files = inventory(output)
     marker = {"schema": SCHEMA, "manifest_sha256": digest(canonical(manifest)), "files": files}
     (output / "docs-site.json").write_bytes(canonical(marker))

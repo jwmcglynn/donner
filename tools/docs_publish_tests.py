@@ -1705,6 +1705,91 @@ class DocsPublishTest(unittest.TestCase):
                 deploy.assert_not_called()
                 commit.assert_not_called()
 
+    def root_layouts(self):
+        """One composition with root redirects and with a full root copy, as older ones have."""
+        from tools import docs_fixture
+        inputs = self.root / "inputs"
+        inputs.mkdir()
+        sources = {"0.8.0": docs_fixture.source(inputs, "release"),
+                   "main": docs_fixture.source(inputs, "main")}
+        redirects, copied = inputs / "redirects", inputs / "copied"
+        marker = site.compose(sources, "0.8.0", redirects)
+        shutil.copytree(redirects, copied)
+        shutil.copytree(copied / "0.8.0", copied, dirs_exist_ok=True)
+        (copied / "docs-site.json").unlink()
+        (copied / "docs-site.json").write_bytes(
+            site.canonical({**marker, "files": site.inventory(copied)}))
+        return sources, {site.pack(folder, inputs / (folder.name + ".tar")): folder
+                         for folder in (copied, redirects)}
+
+    def test_root_redirects_and_an_older_root_copy_can_replace_each_other(self):
+        sources, folders = self.root_layouts()
+        copied, redirects = folders
+        self.assertNotEqual((folders[copied] / "index.html").read_bytes(),
+                            (folders[redirects] / "index.html").read_bytes())
+        live = {}
+
+        def not_live(seconds):
+            self.fail("the live site was not recognized")
+
+        def read(url, limit, **options):
+            return (live["folder"] / url.removeprefix(publish.SITE_URL)).read_bytes()
+
+        def restore(api, snapshot, target, output):
+            (output / "pages").mkdir(parents=True)
+            archive = output / "pages/artifact.tar"
+            shutil.copyfile(folders[target].with_suffix(".tar"), archive)
+            site.unpack(archive, output / "site")
+            site.verify_site(output / "site")
+            return record, {}
+
+        for name, prior, target in (("forward", copied, redirects), ("back", redirects, copied)):
+            manifest = site.read_json(folders[target] / "docs-site.json")["manifest_sha256"]
+            record = {"base_snapshot_commit": "a" * 40, "previous_composition": prior,
+                      "archive_sha256": target, "manifest_sha256": manifest, "bootstrap": None}
+            releases = {"0.8.0": {"identity": sources["0.8.0"][1]}}
+            current = {"current": prior, "releases": releases}
+            selected = {"base_snapshot_commit": "a" * 40, "previous_composition": prior,
+                        "bootstrap": None, "releases": releases,
+                        "source_inputs": {key: value[1] for key, value in sources.items()}}
+
+            def fetch(expected, output):
+                (output / "payload").mkdir()
+                (output / "payload/selection.json").write_bytes(site.canonical(selected))
+                return record
+
+            def publish_manually(work):
+                work.mkdir()
+                publish._preflight_record(record, prior, work, self.api)
+
+            preflights = {
+                "manual": publish_manually,
+                "automatic": lambda work: publish.preflight_auto("c" * 64, work, self.api),
+                "rollback": lambda work: publish.rollback_preflight(
+                    target, "a" * 40, prior, work, self.api)}
+            for kind, preflight in preflights.items():
+                work = self.root / (name + "-" + kind)
+                live["folder"] = folders[prior]
+                with self.subTest(direction=name, kind=kind), \
+                     mock.patch.object(publish.store, "index", return_value=current), \
+                     mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+                     mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+                     mock.patch.object(publish, "_verify_auto_source"), \
+                     mock.patch.object(publish, "_source_order", return_value=True), \
+                     mock.patch.object(publish, "_read_site_url", side_effect=read):
+                    preflight(work)
+                    before = publish._read_preflight_plan(work)["prior_identity"]
+                    site.validate_pages_archive(work / "previous-pages/artifact.tar")
+                    after = {"kind": "composition",
+                             "marker": site.read_json(folders[target] / "docs-site.json")}
+                    self.assertFalse(publish._live_identity(after))
+                    live["folder"] = folders[target]
+                    publish._wait_for_live(after, wait=not_live)
+                    self.assertFalse(publish._live_identity(before))
+                    # Recovery puts the prior archive back and waits for the same identity.
+                    live["folder"] = folders[prior]
+                    publish._wait_for_live(before, wait=not_live)
+
     def pending_fixture(self):
         work, record, selected, durable, approved, api, current = self.recovery_fixture()
         candidate = record["archive_sha256"]
