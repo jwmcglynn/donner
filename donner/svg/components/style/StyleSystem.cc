@@ -34,6 +34,7 @@
 #include "donner/css/VariableGraph.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/svg/components/ClassComponent.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -72,6 +73,9 @@
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
+#include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/components/text/TextPositioningComponent.h"
+#include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/properties/PropertyParsing.h"
@@ -5193,16 +5197,49 @@ bool HasNonWhitespaceText(std::string_view text) {
   });
 }
 
-Entity FindFirstLetterContainingEntityRecursive(Registry& registry, Entity current) {
+bool IsHiddenTextPathForFirstLetter(const Registry& registry, Entity current) {
+  const auto* textPath = registry.try_get<TextPathComponent>(current);
+  if (!textPath) {
+    return false;
+  }
+  const bool hasSource =
+      (textPath->inlinePath && !textPath->inlinePath->empty()) || !textPath->href.empty();
+  if (!hasSource) {
+    return true;
+  }
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+  return !tree || tree->parent() == entt::null ||
+         !registry.any_of<TextRootComponent>(tree->parent());
+}
+
+bool CanCollectFirstLetterSpan(const Registry& registry, Entity current, std::size_t depth) {
+  return registry.all_of<TextComponent, TextPositioningComponent>(current) &&
+         HasSvgNamespace(registry, current) &&
+         (depth == 0 || !registry.all_of<TextRootComponent>(current));
+}
+
+bool IsHiddenSpanForFirstLetter(const Registry& registry, Entity current,
+                                const ConditionalProcessingContext& conditionalContext) {
   if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
       style && style->properties() && style->properties()->display.get().value() == Display::None) {
+    return true;
+  }
+  if (const auto* conditional = registry.try_get<ConditionalProcessingComponent>(current);
+      conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext)) {
+    return true;
+  }
+  return IsHiddenTextPathForFirstLetter(registry, current);
+}
+
+Entity FindFirstLetterContainingEntityRecursive(
+    Registry& registry, Entity current, std::size_t depth,
+    const ConditionalProcessingContext& conditionalContext) {
+  if (!CanCollectFirstLetterSpan(registry, current, depth) ||
+      IsHiddenSpanForFirstLetter(registry, current, conditionalContext)) {
     return entt::null;
   }
-  const auto* text = registry.try_get<TextComponent>(current);
-  if (!text) {
-    return entt::null;
-  }
-  if (text->textChunks.empty() && HasNonWhitespaceText(text->text)) {
+  const auto& text = registry.get<TextComponent>(current);
+  if (text.textChunks.empty() && HasNonWhitespaceText(text.text)) {
     return current;
   }
   Entity found = entt::null;
@@ -5211,24 +5248,36 @@ Entity FindFirstLetterContainingEntityRecursive(Registry& registry, Entity curre
     if (found != entt::null) {
       return;
     }
-    const std::size_t chunkEnd = FirstChunkAfterChild(*text, child, chunkBegin);
-    if (HasNonWhitespaceText(JoinTextChunks(*text, chunkBegin, chunkEnd))) {
+    const std::size_t chunkEnd = FirstChunkAfterChild(text, child, chunkBegin);
+    if (HasNonWhitespaceText(JoinTextChunks(text, chunkBegin, chunkEnd))) {
       found = current;
       return;
     }
-    found = FindFirstLetterContainingEntityRecursive(registry, child.entity());
+    found = FindFirstLetterContainingEntityRecursive(registry, child.entity(), depth + 1,
+                                                     conditionalContext);
     chunkBegin = chunkEnd;
   });
   if (found != entt::null) {
     return found;
   }
-  return HasNonWhitespaceText(JoinTextChunks(*text, chunkBegin, text->textChunks.size()))
+  return HasNonWhitespaceText(JoinTextChunks(text, chunkBegin, text.textChunks.size()))
              ? current
              : entt::null;
 }
 
 Entity FindFirstLetterContainingEntity(Registry& registry, Entity rootEntity) {
-  const Entity found = FindFirstLetterContainingEntityRecursive(registry, rootEntity);
+  std::vector<RcString> defaultLanguages = {RcString("en")};
+  std::vector<RcString> defaultExtensions;
+  ConditionalProcessingContext conditionalContext{
+      .userLanguages = defaultLanguages,
+      .supportedExtensions = defaultExtensions,
+  };
+  if (const auto* documentContext = registry.ctx().find<SVGDocumentContext>()) {
+    conditionalContext.userLanguages = documentContext->userLanguages;
+    conditionalContext.supportedExtensions = documentContext->supportedExtensions;
+  }
+  const Entity found =
+      FindFirstLetterContainingEntityRecursive(registry, rootEntity, 0, conditionalContext);
   return found != entt::null ? found : rootEntity;
 }
 

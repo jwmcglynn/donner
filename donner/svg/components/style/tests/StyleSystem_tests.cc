@@ -5022,6 +5022,31 @@ TEST_F(StyleSystemTest, TextPseudoStylesFollowDocumentOrderAcrossUnlayeredStyleE
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
 }
 
+TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsConditionallyHiddenLeadingSpans) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; }
+        text::first-letter { font-size: 200%; }
+      </style>
+      <text id="ext"><tspan requiredExtensions="urn:unsupported" font-size="40">X</tspan><tspan font-size="20">Hello</tspan></text>
+      <text id="lang"><tspan systemLanguage="zz" font-size="40">X</tspan><tspan font-size="20">Hello</tspan></text>
+      <text id="tp"><textPath font-size="40">X</textPath><tspan font-size="20">Hello</tspan></text>
+    </svg>
+  )");
+
+  for (const char* id : {"#ext", "#lang", "#tp"}) {
+    SCOPED_TRACE(id);
+    const auto text = document.querySelector(id);
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(pseudo, NotNull());
+    ASSERT_THAT(pseudo->firstLetter, NotNull());
+    EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+                testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+  }
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(
