@@ -455,6 +455,9 @@ bool IsSubtreeSizeIndependent(const Registry& registry, RenderTreeState& renderS
   while (!pending.empty()) {
     const Entity entity = pending.back();
     pending.pop_back();
+    if (!registry.all_of<ElementTypeComponent>(entity)) {
+      continue;
+    }
     ++renderState.counters.sizeIndependenceVisits;
     if (IsDescriptive(registry, entity)) {
       continue;

@@ -27,6 +27,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
 
 using testing::AllOf;
@@ -1156,7 +1157,10 @@ TEST(SVGParser, AttributeDiagnosticsPrecedeContentBudgetDiagnostics) {
   const auto text = result.result().querySelector("text");
   ASSERT_THAT(text, testing::Ne(std::nullopt));
   EXPECT_THAT(text->getAttribute("stroke-width"), testing::Optional(RcString("invalid")));
-  EXPECT_THAT(text->cast<SVGTextElement>().textContent(), testing::IsEmpty());
+  // Text stays in the XML tree even when the projected TextComponent is rejected.
+  EXPECT_THAT(text->cast<SVGTextElement>().textContent(), testing::Eq("onetwo"));
+  const auto* projectedText = text->entityHandle().try_get<components::TextComponent>();
+  EXPECT_TRUE(projectedText == nullptr || projectedText->text.empty());
 }
 
 TEST(SVGParser, NestedElementsConsumeTextChunksButNotDescriptiveChunks) {
@@ -1176,8 +1180,12 @@ TEST(SVGParser, NestedElementsConsumeTextChunksButNotDescriptiveChunks) {
       ASSERT_THAT(parent, testing::Ne(std::nullopt));
       const bool rejected = tag == "text" && limit == 2;
       if (tag == "text") {
-        EXPECT_THAT(parent->cast<SVGTextElement>().textContent(),
-                    testing::Eq(rejected ? "" : "onetwo"));
+        // Text stays in the XML tree even when the projected TextComponent is rejected.
+        EXPECT_THAT(parent->cast<SVGTextElement>().textContent(), testing::Eq("onetwo"));
+        const auto* projectedText = parent->entityHandle().try_get<components::TextComponent>();
+        const std::string_view projected =
+            projectedText != nullptr ? std::string_view(projectedText->text) : std::string_view();
+        EXPECT_THAT(projected, testing::Eq(rejected ? "" : "onetwo"));
       } else {
         EXPECT_THAT(parent->entityHandle().get<components::DescriptiveTextComponent>().text,
                     testing::Eq("onetwo"));
@@ -1546,7 +1554,12 @@ TEST_P(NestedSvgOptionsTest, ContentProjectionLimitAppliesToDataChild) {
   auto child = SVGDocument::CreateFromHandle(childHandle);
   const DocumentReadAccess access = child.readAccess();
   ASSERT_TRUE(child.querySelector("#t"));
-  EXPECT_TRUE(child.querySelector("#t")->cast<SVGTextElement>().textContent().empty());
+  // Text stays in the XML tree even when the projected TextComponent is rejected.
+  EXPECT_THAT(child.querySelector("#t")->cast<SVGTextElement>().textContent(),
+              testing::Eq("onetwo"));
+  const auto* projectedText =
+      child.querySelector("#t")->entityHandle().try_get<components::TextComponent>();
+  EXPECT_TRUE(projectedText == nullptr || projectedText->text.empty());
   EXPECT_TRUE(child.registry()
                   .ctx()
                   .get<components::ParsedPayloadResourceBudget>()

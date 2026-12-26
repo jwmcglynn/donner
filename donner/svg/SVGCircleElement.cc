@@ -2,6 +2,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/ComputedGeometryQuery.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -19,24 +20,24 @@ SVGCircleElement SVGCircleElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGCircleElement::setCx(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::CircleComponent>(access).properties;
-  properties.cx.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("cx", value.toRcString());
 }
 
 void SVGCircleElement::setCy(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::CircleComponent>(access).properties;
-  properties.cy.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("cy", value.toRcString());
 }
 
 void SVGCircleElement::setR(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::CircleComponent>(access).properties;
-  properties.r.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("r", value.toRcString());
 }
 
 Lengthd SVGCircleElement::cx() const {

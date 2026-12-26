@@ -19,6 +19,7 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 
 namespace donner::svg::components {
@@ -58,6 +59,21 @@ bool HasRecord(const Registry& registry, Entity entity) {
   return slot && slot->style;
 }
 
+bool IsStyleableEntity(const Registry& registry, Entity entity) {
+  return registry.all_of<ElementTypeComponent>(entity) ||
+         registry.all_of<ShadowEntityComponent>(entity);
+}
+
+std::size_t StyleableEntityCount(const Registry& registry) {
+  return registry.view<const ElementTypeComponent>().size() +
+         registry.view<const ShadowEntityComponent>().size();
+}
+
+Entity StyleParent(const Registry& registry, Entity entity) {
+  const Entity parent = registry.get<TreeComponent>(entity).parent();
+  return parent != entt::null && IsStyleableEntity(registry, parent) ? parent : entt::null;
+}
+
 struct Forest {
   std::vector<Entity> requests;
   std::vector<Node> nodes;
@@ -71,7 +87,7 @@ struct Forest {
   Index offscreenRoots = kEnd;
 
   bool addRequest(const Registry& registry, Entity entity) {
-    if (HasRecord(registry, entity)) {
+    if (!IsStyleableEntity(registry, entity) || HasRecord(registry, entity)) {
       return true;
     }
     requests.push_back(entity);
@@ -83,17 +99,18 @@ struct Forest {
         return false;
       }
       std::ignore = indices.push(entity);
-      const Entity parent = registry.get<TreeComponent>(entity).parent();
+      const Entity parent = StyleParent(registry, entity);
       nodes.push_back({entity, parent});
       entity = parent;
-    } while (entity != entt::null && !HasRecord(registry, entity));
+    } while (entity != entt::null && IsStyleableEntity(registry, entity) &&
+             !HasRecord(registry, entity));
     return true;
   }
 
   bool collect(const Registry& registry, StylePassSelection selection, std::size_t threshold) {
     const auto size = selection == StylePassSelection::Dirty
                           ? registry.view<const DirtyFlagsComponent>().size()
-                          : registry.view<const TreeComponent>().size();
+                          : StyleableEntityCount(registry);
     const auto capacity = std::min<std::size_t>(size, Batch::kMaximumElements);
     nodes.reserve(capacity);
     requests.reserve(capacity);
@@ -133,8 +150,7 @@ struct Forest {
       phaseOf(entity, outside) = Phase::Visiting;
       path.push_back(entity);
       const Index known = indexOf(entity);
-      entity =
-          known == kEnd ? registry.get<TreeComponent>(entity).parent() : nodes[known].parentEntity;
+      entity = known == kEnd ? StyleParent(registry, entity) : nodes[known].parentEntity;
       current = phaseOf(entity, outside);
     }
     if (current == Phase::Visiting) {
@@ -550,7 +566,7 @@ bool HasShallowStylesheets(const Registry& registry) {
 }
 
 bool Eligible(const Registry& registry, std::size_t threshold) {
-  if (registry.view<const TreeComponent>().size() < threshold ||
+  if (StyleableEntityCount(registry) < threshold ||
       registry.ctx().contains<ExternalUseStyleContext>() ||
       !registry.view<const AnimatedValuesComponent>().empty()) {
     return false;
@@ -569,7 +585,8 @@ bool FrontierParentsReady(const Forest& forest, const Registry& registry) {
     const Index found = forest.indexOf(parent);
     const bool waitsForMain =
         node.phase == Phase::Offscreen && found != kEnd && forest.nodes[found].phase == Phase::Main;
-    if (parent != entt::null && !waitsForMain && !HasRecord(registry, parent)) {
+    if (parent != entt::null && IsStyleableEntity(registry, parent) && !waitsForMain &&
+        !HasRecord(registry, parent)) {
       return false;
     }
   }

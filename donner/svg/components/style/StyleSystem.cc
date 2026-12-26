@@ -1159,6 +1159,11 @@ const ComputedStyleComponent* FindRootStyle(const Registry& registry,
   return nullptr;
 }
 
+bool IsStyleableEntity(const Registry& registry, Entity entity) {
+  return registry.all_of<ElementTypeComponent>(entity) ||
+         registry.all_of<ShadowEntityComponent>(entity);
+}
+
 const ComputedStyleComponent* FindParentStyle(const Registry& registry,
                                               const ExternalUseStyleContext* occurrence,
                                               Entity parent) {
@@ -1950,7 +1955,7 @@ struct StyleSystem::RuleTraces {
   std::vector<RuleTrace> entries;
 
   bool collectRootChain(const Registry& view, Entity entity, std::vector<Entity>& chain) {
-    while (entity != entt::null) {
+    while (entity != entt::null && IsStyleableEntity(view, entity)) {
       const auto* slot = view.try_get<ComputedStyleComponent>(entity);
       if (slot && slot->style) {
         break;
@@ -2170,11 +2175,14 @@ private:
            !registry.any_of<StopComponent, FEFloodComponent, FEDropShadowComponent>(entity);
   }
 
-  static bool sameParentStyle(const ComputedStyleComponent* parent, const RuleTrace& witness) {
+  static bool sameParentStyle(const Registry& registry, Entity parentEntity,
+                              const ComputedStyleComponent* parent, const RuleTrace& witness) {
     const auto* previous = witness.parentSlot;
     return parent && parent->style && previous && parent->style.get() == previous->style.get() &&
            parent->externalFill == previous->externalFill &&
-           parent->externalStroke == previous->externalStroke;
+           parent->externalStroke == previous->externalStroke &&
+           registry.all_of<DoNotInheritFillOrStrokeTag>(parentEntity) ==
+               registry.all_of<DoNotInheritFillOrStrokeTag>(witness.parentEntity);
   }
 
   bool reuseTagStyle(const Registry& registry, Entity entity, const StyleComponent* local,
@@ -2184,16 +2192,14 @@ private:
         !defaultStyleInputs(registry, entity, local)) {
       return false;
     }
-    const Entity parentEntity = registry.get<donner::components::TreeComponent>(entity).parent();
-    const auto* parent = registry.try_get<ComputedStyleComponent>(parentEntity);
-    if (!sameParentStyle(parent, *witness) ||
-        registry.all_of<DoNotInheritFillOrStrokeTag>(parentEntity) !=
-            registry.all_of<DoNotInheritFillOrStrokeTag>(witness->parentEntity)) {
+    const Entity parentEntity = StyleParentElement(registry, entity);
+    if (parentEntity == entt::null) {
       return false;
     }
+    const auto* parent = registry.try_get<ComputedStyleComponent>(parentEntity);
     const auto* document = registry.ctx().find<SVGDocumentContext>();
-    return document && document->rootEntity != entity &&
-           installWitness(*witness, parentEntity, *parent, trace);
+    return sameParentStyle(registry, parentEntity, parent, *witness) && document &&
+           document->rootEntity != entity && installWitness(*witness, parentEntity, *parent, trace);
   }
 
   void setupTagWitness(const Registry& registry, Entity entity, RuleTrace& trace) {
@@ -2479,8 +2485,7 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
       ShadowEntityComponent, ShadowTreeRootComponent, xml::components::XMLNodeTypeComponent,
       xml::components::XMLValueComponent, StopComponent, FEFloodComponent, FEDropShadowComponent,
       FEDiffuseLightingComponent, FESpecularLightingComponent, DoNotInheritFillOrStrokeTag,
-      DescriptiveTextComponent, TextComponent, ProjectedNonWhitespaceTextTag,
-      SelectorRawTextAuthorityTag, SelectorRejectedTextTag, ComputedStyleComponent,
+      DescriptiveTextComponent, TextComponent, SelectorRejectedTextTag, ComputedStyleComponent,
       AnimatedValuesComponent, SVGDocumentContext, AnimationStyleContext,
       DisableMatchedPropertiesCacheForTesting, UnindexedCascadeForTesting, ExternalUseStyleContext,
       StyleResourceBudget, StyleCascadeMetrics, MatchedPropertiesCache, CascadeAncestorFilters,
@@ -3628,13 +3633,16 @@ void RestoreSizeAttributeVariables(const Registry& registry, Entity dataEntity,
 Entity ResolveStyleInheritanceParent(const Registry& registry,
                                      entt::basic_handle<const Registry> handle, Entity dataEntity,
                                      const ShadowEntityComponent* shadowComponent) {
-  const Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
+  Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
   if (treeParent == entt::null && shadowComponent != nullptr) {
     // Detached offscreen shadow roots (patterns, masks, markers) inherit CSS properties from
     // their light element's DOM parent. The light element can already be destroyed, because the
     // shadow tree is only rebuilt with the next frame.
     const auto* lightTree = registry.try_get<donner::components::TreeComponent>(dataEntity);
-    return lightTree != nullptr ? lightTree->parent() : Entity(entt::null);
+    treeParent = lightTree != nullptr ? lightTree->parent() : Entity(entt::null);
+  }
+  if (treeParent != entt::null && !IsStyleableEntity(registry, treeParent)) {
+    return entt::null;
   }
   return treeParent;
 }
@@ -5016,7 +5024,8 @@ void StyleSystem::computeDirtyStyles(Registry& registry, ParseWarningSink& warni
   }
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   for (auto entity : registry.view<DirtyFlagsComponent>()) {
-    if (!registry.get<DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::Style)) {
+    if (!registry.get<DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::Style) ||
+        !IsStyleableEntity(registry, entity)) {
       continue;
     }
 
@@ -5030,8 +5039,14 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
   // computed style components also creates the parents, and we can't modify the component list
   // while iterating it.
   auto view = registry.view<donner::components::TreeComponent>();
+  const auto isStyleable = [&](Entity entity) {
+    return registry.all_of<ElementTypeComponent>(entity) ||
+           registry.all_of<ShadowEntityComponent>(entity);
+  };
   for (auto entity : view) {
-    std::ignore = registry.get_or_emplace<ComputedStyleComponent>(entity);
+    if (isStyleable(entity)) {
+      std::ignore = registry.get_or_emplace<ComputedStyleComponent>(entity);
+    }
   }
 
   if (scheduler.tryCompute(registry, warningSink, StylePassSelection::Missing)) {
@@ -5040,7 +5055,9 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   // Compute the styles for all elements; computeStyle returns early for computed ones.
   for (auto entity : view) {
-    cascade.compute(entity);
+    if (isStyleable(entity)) {
+      cascade.compute(entity);
+    }
   }
 }
 
@@ -5238,7 +5255,7 @@ bool ExpandChangedStyleSubtrees(Registry& registry, std::vector<Entity>& affecte
     }
     for (Entity child = registry.get<Tree>(entity).firstChild(); child != entt::null;
          child = registry.get<Tree>(child).nextSibling()) {
-      if (!seen.contains(child)) {
+      if (IsStyleableEntity(registry, child) && !seen.contains(child)) {
         std::ignore = seen.push(child);
         affected.push_back(child);
       }

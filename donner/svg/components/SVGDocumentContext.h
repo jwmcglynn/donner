@@ -53,14 +53,6 @@ namespace donner::svg::components {
 
 class TreeMutation;
 
-/// Result of \ref SVGDocumentContext::reapplyTypedAttribute.
-struct TypedAttributeEdit {
-  /// Whether the edited attribute is one of the element's type-specific attributes.
-  bool typed = false;
-  /// The edited attribute's parse error or warning, if its value did not parse.
-  std::optional<ParseDiagnostic> diagnostic;
-};
-
 /**
  * Holds global state of an SVG document, such as the root element, id-to-element mapping, and the
  * document size.
@@ -176,43 +168,6 @@ public:
                                                const xml::XMLNode&)>
       parseEditedElementContents;
 
-  /// Process-wide default callback type for \ref reapplyTypedAttribute.
-  using DefaultTypedAttributeReapplierFn = TypedAttributeEdit (*)(std::string_view,
-                                                                  const SVGElement&,
-                                                                  const xml::XMLQualifiedNameRef&);
-
-  /**
-   * Register the process-wide default \ref reapplyTypedAttribute callback installed by
-   * `//donner/svg/parser` at startup for documents constructed programmatically without
-   * \ref parser::SVGParser.
-   *
-   * @param reapplier Non-null callback function pointer.
-   */
-  static void SetDefaultTypedAttributeReapplier(DefaultTypedAttributeReapplierFn reapplier);
-
-  /**
-   * Return the registered process-wide default \ref reapplyTypedAttribute callback installed by
-   * `//donner/svg/parser` at startup.
-   */
-  static DefaultTypedAttributeReapplierFn DefaultTypedAttributeReapplier();
-
-  /**
-   * Re-derives the state of one type-specific attribute of an element, such as a marker's `refX`, a
-   * polyline's `points` or a filter primitive's `dx`, after a mutation set or removed it, the way
-   * the parser that built this document does: a removed or invalid value takes its initial value
-   * exactly as a fresh parse gives. Every other attribute's state, including values set through the
-   * typed setters, is untouched. Initialized from \ref DefaultTypedAttributeReapplier for
-   * programmatic documents and overridden with the parse's \ref parser::SVGParser::Options for
-   * parsed documents.
-   *
-   * Takes the current document source, the element and the edited attribute's name, and returns
-   * whether that attribute is one of the element's type-specific attributes and, if its new value
-   * did not parse, the error or warning.
-   */
-  std::function<TypedAttributeEdit(std::string_view, const SVGElement&,
-                                   const xml::XMLQualifiedNameRef&)>
-      reapplyTypedAttribute;
-
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.
    *
@@ -265,6 +220,9 @@ public:
   bool hasActiveDetachedNodeCollectionDeferral() const {
     return getSharedDocumentState()->hasActiveDetachedNodeCollectionDeferral();
   }
+
+  /// Rehydrate the shared_ptr for the Registry.
+  std::shared_ptr<Registry> sharedRegistry() const { return getSharedRegistry(); }
 
   /// Current detached-node collection epoch high-water.
   std::uint64_t activeDetachedNodeCollectionEpoch() const {

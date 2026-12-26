@@ -176,6 +176,7 @@ std::optional<std::string> ApplySourceTextEdit(std::string_view source,
 bool CanRecoverWithEditorParser(const std::optional<xml::XMLParser::Options>& sourceOptions) {
   const auto editorOptions = EditorParseOptions();
   xml::XMLParser::Options expected;
+  expected.parseComments = true;
   expected.parseCustomEntities = true;
   expected.parseProcessingInstructions = true;
   expected.maximumInputSize = editorOptions.maximumInputSize;

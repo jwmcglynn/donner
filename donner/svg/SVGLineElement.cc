@@ -1,6 +1,7 @@
 #include "donner/svg/SVGLineElement.h"
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -32,27 +33,31 @@ SVGLineElement SVGLineElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGLineElement::setX1(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LineComponent>(access).x1 = value;
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x1", value.toRcString());
 }
 
 void SVGLineElement::setY1(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LineComponent>(access).y1 = value;
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y1", value.toRcString());
 }
 
 void SVGLineElement::setX2(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LineComponent>(access).x2 = value;
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x2", value.toRcString());
 }
 
 void SVGLineElement::setY2(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LineComponent>(access).y2 = value;
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y2", value.toRcString());
 }
 
 Lengthd SVGLineElement::x1() const {

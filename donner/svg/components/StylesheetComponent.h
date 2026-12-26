@@ -85,6 +85,13 @@ public:
   std::optional<std::size_t> mapToLocalCssOffset(std::size_t documentOffset) const;
 
   /**
+   * Shift document source offsets for every segment starting at or after \p offset +
+   * \p removedLength by `insertedLength - removedLength`.
+   */
+  void shiftSourceOffsets(std::size_t offset, std::size_t removedLength,
+                          std::size_t insertedLength);
+
+  /**
    * Get the stored mapping segments.
    */
   std::span<const StylesheetSourceMapSegment> segments() const UTILS_LIFETIME_BOUND {

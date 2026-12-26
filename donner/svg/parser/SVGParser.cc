@@ -16,6 +16,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/AllSVGElements.h"
+#include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -31,7 +32,6 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
-#include "donner/svg/parser/AttributeParser.h"
 #include "donner/svg/parser/details/SVGParserContext.h"
 
 namespace donner::svg::parser {
@@ -121,10 +121,22 @@ bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle, con
   return false;
 }
 
-void RecordDiscardedTextForParent(const std::optional<SVGElement>& element, const XMLNode& node) {
-  if (element) {
-    components::RecordDiscardedSelectorText(element->unsafeEntityHandle(), node);
+bool IsWhitespaceDataNode(const XMLNode& node) {
+  if (node.type() != XMLNode::Type::Data) {
+    return false;
   }
+  const std::optional<RcString> value = node.value();
+  return !value.has_value() ||
+         std::string_view(*value).find_first_not_of(" \t\r\n") == std::string_view::npos;
+}
+
+bool ShouldKeepNonElementNode(const std::optional<SVGElement>& parent, const XMLNode& node) {
+  if (!parent.has_value()) {
+    return false;
+  }
+  const XMLNode::Type type = node.type();
+  return type == XMLNode::Type::Data || type == XMLNode::Type::CData ||
+         type == XMLNode::Type::Comment;
 }
 
 struct ProjectedTextSize {
@@ -224,6 +236,8 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
         if (auto value = child->value(); value && !CheckedAdd(contentBytes, value->size())) {
           return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
         }
+      } else if (child->type() == XMLNode::Type::Comment) {
+        continue;
       } else {
         ParseDiagnostic err;
         err.reason = "Unexpected <style> element contents, expected text or CDATA, found '" +
@@ -438,43 +452,6 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGMetadataElement>(SVGParserCo
   return std::nullopt;
 }
 
-/// Whether \p node has a direct text or CDATA child.
-bool HasTextChild(const XMLNode& node) {
-  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Parse the text of a descriptive element after the parse, when the element has no text children
- * left. The SVG parser removes the text children of every element it converts, and the XML parser
- * keeps an element's last plain-text chunk as its value, which a later source edit of that text
- * updates. That value is therefore all the text such an element still has, whether it is a parsed
- * `<title>` whose text is edited or a retained foreign `<x:title>` that an `xmlns` edit moves into
- * the SVG namespace. As for projected `<text>`, only the last plain-text chunk survives: CDATA
- * content is lost, and text split by a comment or CDATA section keeps only its last plain-text
- * chunk.
- *
- * @param context The parser context.
- * @param element The descriptive element.
- * @param node The element's XML node.
- */
-void ParseRetainedDescriptiveText(SVGParserContext& context, const SVGElement& element,
-                                  const XMLNode& node) {
-  const RcString value = node.value().value_or(RcString(""));
-  if (!ReserveContentProjection(context, element.entityHandle(), value.size(),
-                                value.empty() ? 0 : 1,
-                                components::ParsedPayloadResourceBudget::Category::ProjectedText,
-                                "Descriptive content") ||
-      value.empty()) {
-    return;
-  }
-  element.entityHandle().get_or_emplace<components::DescriptiveTextComponent>().text = value;
-}
-
 /// Parse the contents that only the parser projects, after the parse: the text of a `<title>`,
 /// `<desc>` or `<metadata>` element.
 void ParseDescriptiveContents(SVGParserContext& context, const SVGElement& element,
@@ -482,13 +459,7 @@ void ParseDescriptiveContents(SVGParserContext& context, const SVGElement& eleme
   switch (element.type()) {
     case ElementType::Title:
     case ElementType::Desc:
-    case ElementType::Metadata:
-      if (HasTextChild(node)) {
-        ParseDescriptiveText(context, element, node);
-      } else {
-        ParseRetainedDescriptiveText(context, element, node);
-      }
-      break;
+    case ElementType::Metadata: ParseDescriptiveText(context, element, node); break;
     default: break;
   }
 }
@@ -546,44 +517,61 @@ void WarnRetainedAttribute(SVGParserContext& context, const SVGElement& element,
   context.addWarning(ParseDiagnostic::Warning(RcString(reason), range));
 }
 
+bool ShouldSkipForeignNamespaceAttribute(SVGParserContext& context, SVGElement element,
+                                         const XMLNode& node,
+                                         const XMLQualifiedNameRef& attributeName) {
+  if (attributeName.namespacePrefix.empty() || attributeName.namespacePrefix == "xmlns" ||
+      attributeName.namespacePrefix == "xlink") {
+    return false;
+  }
+  const std::optional<RcString> namespaceUri = node.getNamespaceUri(attributeName.namespacePrefix);
+  if (namespaceUri == "http://www.w3.org/2000/svg") {
+    return false;
+  }
+  if (!context.warningsEnabled()) {
+    return true;
+  }
+  if (namespaceUri == "http://www.w3.org/1999/xlink") {
+    // XLink attributes are interpreted by their literal `xlink` prefix.
+    WarnRetainedAttribute(context, element, attributeName,
+                          "Retaining XLink attribute '" + attributeName.toString() +
+                              "' without interpretation; only the 'xlink' prefix is interpreted");
+  } else if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
+    // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
+    WarnRetainedAttribute(context, element, attributeName,
+                          "Retaining attribute '" + attributeName.toString() +
+                              "' with undeclared namespace prefix '" +
+                              std::string(attributeName.namespacePrefix) +
+                              "' without SVG interpretation");
+  }
+  return true;
+}
+
 /// Parse each of \p node's attributes onto \p element. Attributes in a namespace other than SVG
 /// or XLink stay in the XML tree, readable through \ref SVGElement::getAttribute, without an SVG
 /// interpretation.
 std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVGElement element,
                                                   const XMLNode& node) {
   for (const XMLQualifiedNameRef& attributeName : node.attributes()) {
+    if (ShouldSkipForeignNamespaceAttribute(context, element, node, attributeName)) {
+      continue;
+    }
     const RcString value = node.getAttribute(attributeName).value();
 
-    if (!attributeName.namespacePrefix.empty() && attributeName.namespacePrefix != "xmlns" &&
-        attributeName.namespacePrefix != "xlink") {
-      const std::optional<RcString> namespaceUri =
-          node.getNamespaceUri(attributeName.namespacePrefix);
-      if (namespaceUri != "http://www.w3.org/2000/svg") {
-        if (!context.warningsEnabled()) {
-          continue;
-        }
-
-        if (namespaceUri == "http://www.w3.org/1999/xlink") {
-          // XLink attributes are interpreted by their literal `xlink` prefix.
-          WarnRetainedAttribute(
-              context, element, attributeName,
-              "Retaining XLink attribute '" + attributeName.toString() +
-                  "' without interpretation; only the 'xlink' prefix is interpreted");
-        } else if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
-          // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
-          std::string message = "Retaining attribute '";
-          message += attributeName.toString();
-          message += "' with undeclared namespace prefix '";
-          message += attributeName.namespacePrefix;
-          message += "' without SVG interpretation";
-          WarnRetainedAttribute(context, element, attributeName, std::move(message));
-        }
-        continue;
-      }
-    }
-
-    if (auto error =
-            AttributeParser::ParseAndSetAttribute(context, element, attributeName, value)) {
+    AttributeParseContext attrContext;
+    attrContext.warningSink = &context.warningSink();
+    attrContext.userData = &context;
+    attrContext.remapDiagnostic = [](void* userData, ParseDiagnostic&& err, std::string_view val) {
+      auto* ctx = static_cast<SVGParserContext*>(userData);
+      return ctx->fromSubparser(std::move(err), ctx->parserOriginFrom(val));
+    };
+    attrContext.attributeLocation =
+        [](void* userData, const SVGElement& el,
+           const XMLQualifiedNameRef& attrName) -> std::optional<SourceRange> {
+      return static_cast<SVGParserContext*>(userData)->getAttributeLocation(el, attrName);
+    };
+    attrContext.disableUserAttributes = context.options().disableUserAttributes;
+    if (auto error = ApplyLoadedElementAttribute(attrContext, element, attributeName, value)) {
       return error;
     }
   }
@@ -708,28 +696,6 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
     handle.emplace_or_replace<components::DescriptiveTextComponent>(std::move(*previous));
   }
   return error;
-}
-
-/**
- * Re-derive the state of an element's type-specific attribute after a mutation set or removed it,
- * as a fresh parse of the element would. The parser installs this as
- * \ref components::SVGDocumentContext::reapplyTypedAttribute.
- *
- * @param options Options of the parse that built the document.
- * @param source Current document source.
- * @param element The edited element.
- * @param name The attribute that was set or removed.
- * @return Whether the attribute is type-specific, and its parse error or warning, if any.
- */
-components::TypedAttributeEdit ReapplyTypedAttribute(const SVGParser::Options& options,
-                                                     std::string_view source,
-                                                     const SVGElement& element,
-                                                     const XMLQualifiedNameRef& name) {
-  // Collect warnings so a rejected value of the edited attribute reaches the edit's diagnostic.
-  ParseWarningSink warnings;
-  SVGParserContext context(source, warnings, options);
-  SVGElement mutableElement = element;
-  return AttributeParser::ReapplyTypedAttribute(context, mutableElement, name);
 }
 
 }  // namespace
@@ -991,11 +957,6 @@ public:
                                        const XMLNode& node) {
           return ParseEditedElementContents(options, source, element, node);
         };
-    documentContext.reapplyTypedAttribute = [options = context_.options()](
-                                                std::string_view source, const SVGElement& element,
-                                                const XMLQualifiedNameRef& attrName) {
-      return ReapplyTypedAttribute(options, source, element, attrName);
-    };
 
     auto maybeSvgElement = ParseAttributes(context_, document_->svgElement(), child);
     if (maybeSvgElement.hasError()) {
@@ -1028,10 +989,27 @@ public:
     return true;
   }
 
+  std::optional<ParseDiagnostic> handleNonElementChild(const std::optional<SVGElement>& element,
+                                                       bool foundRootSvg, XMLNode& node) {
+    if (TryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
+      return std::nullopt;
+    }
+    if (!ShouldKeepNonElementNode(element, node)) {
+      node.removeForProjection();
+      return std::nullopt;
+    }
+    if (!IsWhitespaceDataNode(node)) {
+      if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", node);
+      }
+      ++visitedTreeNodes_;
+    }
+    return std::nullopt;
+  }
+
   std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
                                               const XMLNode& rootNode, std::size_t parentDepth) {
     bool foundRootSvg = false;
-    RecordDiscardedTextForParent(element, rootNode);
 
     const std::size_t maxTotalVisitedNodes =
         SaturatingMul(context_.options().maximumTreeNodes, kTotalVisitedNodesMultiplier);
@@ -1044,8 +1022,8 @@ public:
       if (child->type() != XMLNode::Type::Element) {
         XMLNode node = child.value();
         child = child->nextSibling();
-        if (!TryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
-          node.removeForProjection();
+        if (auto error = handleNonElementChild(element, foundRootSvg, node)) {
+          return error;
         }
         continue;
       }
@@ -1132,6 +1110,7 @@ void ForgetParsedIdEdits(Registry& registry) {
 ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
                                                const SVGParser::Options& options) {
   xml::XMLParser::Options xmlOptions;
+  xmlOptions.parseComments = true;
   xmlOptions.parseCustomEntities = true;
   xmlOptions.parseProcessingInstructions = true;
   xmlOptions.maximumInputSize = options.maximumInputSize;

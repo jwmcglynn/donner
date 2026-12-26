@@ -19,6 +19,7 @@
 
 #include "donner/base/parser/LineOffsets.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 
 namespace donner::xml {
 
@@ -434,8 +435,7 @@ void ExerciseAggregateLimitMarkers(std::string_view input) {
       std::abort();
     }
     const std::string sourceBeforeRejection(document.source());
-    const std::string treeBeforeRejection(
-        std::string_view(root.serializeToString(0, /*prettyPrint=*/false)));
+    const std::string treeBeforeRejection = WriteXmlNode(root).value();
     const std::uint64_t versionBeforeRejection = document.sourceVersion();
 
     const auto rejected = document.applySourceEdit(XMLEditIntent{
@@ -450,7 +450,7 @@ void ExerciseAggregateLimitMarkers(std::string_view input) {
     }
     const XMLSourceStore::ResourceStats rejectedStats = store->resourceStats();
     if (rejected.applied || document.source() != sourceBeforeRejection ||
-        root.serializeToString(0, /*prettyPrint=*/false) != treeBeforeRejection ||
+        WriteXmlNode(root).value() != treeBeforeRejection ||
         document.sourceVersion() != versionBeforeRejection ||
         childrenAfterRejection != childrenBeforeRejection ||
         rejectedStats.liveAnchorCount != repeatedStats.liveAnchorCount ||

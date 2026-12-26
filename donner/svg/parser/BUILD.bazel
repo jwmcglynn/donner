@@ -20,10 +20,8 @@ donner_cc_library(
     copts = _PARSER_FASTBUILD_COPTS,
     visibility = ["//visibility:public"],
     deps = [
-        ":attribute_parser",
         ":parser_details",
         ":parser_header",
-        ":typed_attribute_reapplier_registration",
         "//donner/base:threading_config",
         "//donner/base/encoding:decompress",
         "//donner/base/xml",
@@ -31,17 +29,6 @@ donner_cc_library(
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/text:text_content_projection",
     ],
-)
-
-donner_cc_library(
-    name = "typed_attribute_reapplier_registration",
-    srcs = ["TypedAttributeReapplierRegistration.cc"],
-    deps = [
-        ":attribute_parser",
-        ":parser_details",
-        "//donner/svg/components:svg_document_context",
-    ],
-    alwayslink = True,
 )
 
 donner_cc_binary(
@@ -78,20 +65,6 @@ donner_cc_library(
         ":parser_core",
         ":parser_header",
         "//donner/base/parser:line_offsets",
-    ],
-)
-
-donner_cc_library(
-    name = "attribute_parser",
-    srcs = ["AttributeParser.cc"],
-    hdrs = ["AttributeParser.h"],
-    copts = _PARSER_FASTBUILD_COPTS,
-    deps = [
-        ":parser_core",
-        ":parser_details",
-        "//donner/svg:svg_core",
-        "//donner/svg/components:components_core",
-        "//donner/svg/components/filter:components",
     ],
 )
 
@@ -198,6 +171,7 @@ donner_cc_test(
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/animation:components",
         "//donner/svg/components/animation:value_sampler",
+        "//donner/svg/components/text:text_content_projection",
         "//donner/svg/renderer:renderer_utils",
         "@com_google_gtest//:gtest_main",
     ],

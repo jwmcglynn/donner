@@ -118,6 +118,11 @@ struct XMLTextSpanEdit {
   std::string replacement;                ///< Raw replacement bytes to splice into `[start, end)`.
 };
 
+class XMLDocument;
+namespace internal {
+XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
+}  // namespace internal
+
 /**
  * Represents an XML document, which holds a collection of \ref XMLNode as the document tree.
  *
@@ -433,6 +438,8 @@ public:
   void setSource(std::string source, std::size_t maximumSourceSize = 16 * 1024 * 1024);
 
 private:
+  friend XMLDocument internal::EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
+
   /// Internal constructor used to rehydrate an XMLDocument from an existing Registry.
   explicit XMLDocument(std::shared_ptr<Registry> registry);
 

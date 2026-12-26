@@ -127,21 +127,36 @@ struct ShadowExpansionCost {
   std::size_t maximumTraversalDepth = 0;
 };
 
+struct ShadowPreflightWorkItem {
+  Entity entity = entt::null;
+  Entity leavingReference = entt::null;
+  std::size_t referenceDepth = 0;
+  std::size_t traversalDepth = 0;
+};
+
+void PushElementChildren(const Registry& registry, const ShadowPreflightWorkItem& work,
+                         std::vector<ShadowPreflightWorkItem>& stack) {
+  const auto& tree = registry.get<donner::components::TreeComponent>(work.entity);
+  for (Entity child = tree.lastChild(); child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+    if (!registry.all_of<ElementTypeComponent>(child)) {
+      continue;
+    }
+    stack.push_back({.entity = child,
+                     .referenceDepth = work.referenceDepth,
+                     .traversalDepth = work.traversalDepth + 1});
+  }
+}
+
 std::optional<ShadowExpansionCost> PreflightShadowExpansion(
     Registry& registry, Entity lightTarget, const std::set<Entity>& shadowHostParents) {
-  struct WorkItem {
-    Entity entity = entt::null;
-    Entity leavingReference = entt::null;
-    std::size_t referenceDepth = 0;
-    std::size_t traversalDepth = 0;
-  };
-
-  std::vector<WorkItem> stack = {{.entity = lightTarget, .referenceDepth = 0, .traversalDepth = 1}};
+  std::vector<ShadowPreflightWorkItem> stack = {
+      {.entity = lightTarget, .referenceDepth = 0, .traversalDepth = 1}};
   std::unordered_set<Entity> activeReferences = {lightTarget};
   ShadowExpansionCost cost;
 
   while (!stack.empty()) {
-    const WorkItem work = stack.back();
+    const ShadowPreflightWorkItem work = stack.back();
     stack.pop_back();
     if (work.leavingReference != entt::null) {
       activeReferences.erase(work.leavingReference);
@@ -185,13 +200,7 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
       continue;
     }
 
-    const auto& tree = registry.get<donner::components::TreeComponent>(work.entity);
-    for (Entity child = tree.lastChild(); child != entt::null;
-         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
-      stack.push_back({.entity = child,
-                       .referenceDepth = work.referenceDepth,
-                       .traversalDepth = work.traversalDepth + 1});
-    }
+    PushElementChildren(registry, work, stack);
   }
 
   return cost;
@@ -608,6 +617,9 @@ Entity ShadowTreeSystem::createShadowAndChildren(
     for (auto child = registry.get<donner::components::TreeComponent>(lightTarget).firstChild();
          child != entt::null;
          child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+      if (!registry.all_of<ElementTypeComponent>(child)) {
+        continue;
+      }
       // The guard tracks href targets, not ordinary source-tree traversal. Adding a child here
       // makes a legal descent back through a referenced container look like a duplicate before
       // the nested href can be checked, and RecursionGuard::with() asserts. The nested-shadow path

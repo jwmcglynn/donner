@@ -16,6 +16,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
@@ -1829,7 +1830,7 @@ TEST_F(CompositorControllerTest, MandatoryChildDisplacesOverlappingParentInterac
   EXPECT_FALSE(compositor.isPromoted(entity));
   EXPECT_NE(compositor.findLayerForTest(childEntity), nullptr);
 
-  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(7.0, 11.0));
+  svg::internal::SetTransientElementTransform(*target, Transform2d::Translate(7.0, 11.0));
   compositor.renderFrame(RenderViewport{kTestSvgDefaultSize});
 
   const auto rowsAfterDrag = compositor.snapshotLayerInspectorRows();
@@ -2533,7 +2534,7 @@ TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks
   EXPECT_GT(offsetAtRasterize.y, 0.0);
 
   // Translate the group by (5, 10) in DOM space.
-  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(5.0, 10.0));
+  svg::internal::SetTransientElementTransform(*target, Transform2d::Translate(5.0, 10.0));
   compositor.renderFrame(RenderViewport{Vector2d(200, 100)});
 
   const auto* layerAfter = compositor.findLayerForTest(target->unsafeEntityHandle().entity());

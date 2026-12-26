@@ -33,9 +33,9 @@ constexpr bool kEnableStructuredTextEdits = true;
 constexpr bool kEnableArbitrarySourceEdits = true;
 constexpr bool kEnableParityAfterArbitrarySourceEdits =
     false;  // Blocked on #3273, #3296, #3409, #3494, #3631, #3703, #3706.
-constexpr bool kEnableElementMovesWithTrivia = false;  // Blocked on #3568, #3634.
-constexpr bool kEnableTypedSetters = false;            // Blocked on #3269, #3278, #3279, #3280.
-constexpr bool kEnableRawXmlNodeEdits = false;         // Blocked on #3429, #3500.
+constexpr bool kEnableElementMovesWithTrivia = true;
+constexpr bool kEnableTypedSetters = true;
+constexpr bool kEnableRawXmlNodeEdits = false;  // Blocked on #3429, #3500.
 
 constexpr std::size_t kMaxSteps = 12;
 constexpr std::size_t kMaxSourceBytes = 4096;
@@ -172,14 +172,72 @@ StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, SVGDocument& doc,
   return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = ok};
 }
 
-StepOutcome FuzzOptionalGates(SVGDocument& doc, SVGElement target) {
-  if (kEnableElementMovesWithTrivia && target != doc.svgElement()) {
-    doc.svgElement().appendChild(target);
-    return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = true};
+bool ApplyFuzzTypedGeometrySetter(FuzzedDataProvider& fdp, SVGElement target, uint8_t choice) {
+  switch (choice) {
+    case 0:
+      if (!target.isa<SVGRectElement>()) {
+        return false;
+      }
+      target.cast<SVGRectElement>().setX(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(0, 20), Lengthd::Unit::None));
+      return true;
+    case 1:
+      if (!target.isa<SVGRectElement>()) {
+        return false;
+      }
+      target.cast<SVGRectElement>().setWidth(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(1, 20), Lengthd::Unit::None));
+      return true;
+    case 2:
+      if (!target.isa<SVGCircleElement>()) {
+        return false;
+      }
+      target.cast<SVGCircleElement>().setCx(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(0, 20), Lengthd::Unit::None));
+      return true;
+    default:
+      if (!target.isa<SVGCircleElement>()) {
+        return false;
+      }
+      target.cast<SVGCircleElement>().setR(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(1, 10), Lengthd::Unit::None));
+      return true;
   }
-  if (kEnableTypedSetters && target.isa<SVGRectElement>()) {
-    target.cast<SVGRectElement>().setWidth(Lengthd(5, Lengthd::Unit::None));
-    return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = true};
+}
+
+StepOutcome FuzzTypedSetter(FuzzedDataProvider& fdp, SVGElement target) {
+  const std::string sourceBefore(target.ownerDocument().source());
+  const uint8_t choice = fdp.ConsumeIntegralInRange<uint8_t>(0, 6);
+  if (choice <= 3) {
+    if (!ApplyFuzzTypedGeometrySetter(fdp, target, choice)) {
+      return {};
+    }
+  } else if (choice == 4) {
+    if (!target.isa<SVGGraphicsElement>()) {
+      return {};
+    }
+    target.cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(
+        fdp.ConsumeIntegralInRange<int>(-5, 5), fdp.ConsumeIntegralInRange<int>(-5, 5)));
+  } else if (choice == 5) {
+    target.setClassName(fdp.ConsumeBool() ? "cls" : "alt");
+  } else {
+    target.setStyle(fdp.ConsumeBool() ? "opacity: 0.5" : "fill: blue");
+  }
+  const bool changed = target.ownerDocument().source() != sourceBefore;
+  return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = changed};
+}
+
+StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
+  if (kEnableElementMovesWithTrivia && target != doc.svgElement() && fdp.ConsumeBool()) {
+    const std::string sourceBefore(doc.source());
+    const bool alreadyLast =
+        target.parentElement() == doc.svgElement() && !target.nextSibling().has_value();
+    doc.svgElement().appendChild(target);
+    const bool changed = !alreadyLast || doc.source() != sourceBefore;
+    return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = changed};
+  }
+  if (kEnableTypedSetters && fdp.ConsumeBool()) {
+    return FuzzTypedSetter(fdp, target);
   }
   if (kEnableRawXmlNodeEdits) {
     if (auto node = doc.xmlDocument().root().firstChild()) {
@@ -188,6 +246,64 @@ StepOutcome FuzzOptionalGates(SVGDocument& doc, SVGElement target) {
     }
   }
   return {};
+}
+
+void AssertRefusedDomEditUnchanged(SVGDocument& doc, const std::string& sourceBefore,
+                                   std::uint64_t revisionBefore,
+                                   const std::vector<SVGElement>& elementsBefore,
+                                   std::string_view label) {
+  if (doc.source() != sourceBefore || doc.handle()->revision() != revisionBefore ||
+      CollectElements(doc) != elementsBefore) {
+    std::cerr << "Refused DOM edit mutated state: " << label << '\n';
+    std::abort();
+  }
+}
+
+void FuzzRefusedDomEdits(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
+  const std::string sourceBefore(doc.source());
+  const std::uint64_t revisionBefore = doc.handle()->revision();
+  const std::vector<SVGElement> elementsBefore = CollectElements(doc);
+  const uint8_t kind = fdp.ConsumeIntegralInRange<uint8_t>(0, 3);
+  if (kind == 0) {
+    const auto created = SVGElement::CreateElement(doc, "1invalid");
+    if (created.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
+                                  "CreateElement");
+  } else if (kind == 1) {
+    const auto cycle = target.appendChild(doc.svgElement());
+    if (cycle.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
+                                  "appendChild(root)");
+  } else if (kind == 2) {
+    SVGDocument other;
+    SVGElement foreign = SVGRectElement::Create(other);
+    const std::string otherSourceBefore(other.source());
+    const std::uint64_t otherRevisionBefore = other.handle()->revision();
+    const std::vector<SVGElement> otherElementsBefore = CollectElements(other);
+    const auto wrongDoc = target.appendChild(foreign);
+    if (wrongDoc.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
+                                  "appendChild(foreign)");
+    AssertRefusedDomEditUnchanged(other, otherSourceBefore, otherRevisionBefore,
+                                  otherElementsBefore, "appendChild(foreign:other)");
+  } else {
+    SVGElement detached = SVGRectElement::Create(doc);
+    const std::string detachedSourceBefore(doc.source());
+    const std::uint64_t detachedRevisionBefore = doc.handle()->revision();
+    const std::vector<SVGElement> detachedElementsBefore = CollectElements(doc);
+    const auto missing = target.removeChild(detached);
+    if (missing.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, detachedSourceBefore, detachedRevisionBefore,
+                                  detachedElementsBefore, "removeChild(detached)");
+  }
 }
 
 StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target,
@@ -199,7 +315,8 @@ StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, SVGDocument& doc
     case 3: return FuzzRemoveChild(doc, target);
     case 4: return FuzzSetText(fdp, target);
     case 5: return FuzzArbitrarySourceEdit(fdp, doc, hadArbitrarySourceEdit);
-    default: return FuzzOptionalGates(doc, target);
+    case 6: FuzzRefusedDomEdits(fdp, doc, target); return {};
+    default: return FuzzOptionalGates(fdp, doc, target);
   }
 }
 
@@ -213,7 +330,7 @@ void RunStep(FuzzedDataProvider& fdp, SVGDocument& doc, bool& hadArbitrarySource
     return;
   }
 
-  const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 6);
+  const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 7);
   SVGElement target = elements[fdp.ConsumeIntegralInRange<std::size_t>(0, elements.size() - 1)];
   const std::uint64_t beforeRevision = doc.handle()->revision();
   const StepOutcome outcome = DispatchFuzzOp(op, fdp, doc, target, hadArbitrarySourceEdit);

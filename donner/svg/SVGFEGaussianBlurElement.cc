@@ -1,5 +1,8 @@
 #include "donner/svg/SVGFEGaussianBlurElement.h"
 
+#include <cmath>
+
+#include "donner/base/FormatNumber.h"
 #include "donner/svg/FilterAttributes.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
@@ -23,12 +26,16 @@ double SVGFEGaussianBlurElement::stdDeviationY() const {
 }
 
 void SVGFEGaussianBlurElement::setStdDeviation(double valueX, double valueY) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  auto& feComponent = handle_.get_or_emplace<components::FEGaussianBlurComponent>(access);
-  feComponent.stdDeviationX = valueX;
-  feComponent.stdDeviationY = valueY;
-  invalidateFilter();
+  if (!std::isfinite(valueX) || !std::isfinite(valueY)) {
+    return;
+  }
+  if (valueX == valueY) {
+    (void)setAttribute("stdDeviation", donner::detail::FormatNumberForSVG(valueX));
+  } else {
+    const RcString value = RcString::fromFormat("{} {}", donner::detail::FormatNumberForSVG(valueX),
+                                                donner::detail::FormatNumberForSVG(valueY));
+    (void)setAttribute("stdDeviation", value);
+  }
 }
 
 FilterEdgeMode SVGFEGaussianBlurElement::edgeMode() const {

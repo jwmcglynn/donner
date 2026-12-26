@@ -18,7 +18,9 @@
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
+#include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 
 namespace donner::svg::components {
@@ -106,7 +108,11 @@ void ForSubtreeInclusive(EntityHandle root, const Func& func) {
 }
 
 void MarkDirtySubtree(EntityHandle root, uint16_t flags) {
-  ForSubtreeInclusive(root, [flags](EntityHandle node) { MarkDirty(node, flags); });
+  ForSubtreeInclusive(root, [flags](EntityHandle node) {
+    if (node.any_of<ElementTypeComponent, ShadowEntityComponent>()) {
+      MarkDirty(node, flags);
+    }
+  });
 }
 
 DetachedNodeState* FindDetachedNodeState(Registry& registry) {
@@ -219,19 +225,36 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
   const auto xmlNode = xml::XMLNode::TryCast(removed);
   if (!xmlNode || xmlNode->type() == xml::XMLNode::Type::Element) {
     MarkNeedsFullRebuild(parent);
-  } else if ((xmlNode->type() == xml::XMLNode::Type::Data ||
-              xmlNode->type() == xml::XMLNode::Type::CData) &&
-             HasNonWhitespaceValue(removed)) {
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+    return;
+  }
+  if ((xmlNode->type() == xml::XMLNode::Type::Data ||
+       xmlNode->type() == xml::XMLNode::Type::CData) &&
+      HasNonWhitespaceValue(removed)) {
     TreeMutation::InvalidateTextContentStyles(parent);
   }
-  MarkDirty(parent, components::DirtyFlagsComponent::All);
+  if (parent.all_of<components::TextComponent>()) {
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+  }
 }
 
 /// Invalidate \p parent and \p child after \p child was inserted, and update the lifetime state.
 void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
-  MarkNeedsFullRebuild(parent);
-  MarkDirty(parent, components::DirtyFlagsComponent::All);
-  MarkDirtySubtree(child, components::DirtyFlagsComponent::All);
+  const auto xmlNode = xml::XMLNode::TryCast(child);
+  if (!xmlNode || xmlNode->type() == xml::XMLNode::Type::Element) {
+    MarkNeedsFullRebuild(parent);
+    MarkDirty(parent, components::DirtyFlagsComponent::All);
+    MarkDirtySubtree(child, components::DirtyFlagsComponent::All);
+  } else {
+    if ((xmlNode->type() == xml::XMLNode::Type::Data ||
+         xmlNode->type() == xml::XMLNode::Type::CData) &&
+        HasNonWhitespaceValue(child)) {
+      TreeMutation::InvalidateTextContentStyles(parent);
+    }
+    if (parent.all_of<components::TextComponent>()) {
+      MarkDirty(parent, components::DirtyFlagsComponent::All);
+    }
+  }
   AdoptParentLifetime(parent, child);
   BumpMutationRevision(parent);
 }

@@ -953,8 +953,8 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
   }
 }
 
-// The typed setters write the attribute but not the source text, and later edits to an authored
-// attribute still apply.
+// The typed setters write the attribute and update the source text when stored, and later edits
+// to an authored attribute still apply.
 TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEditable) {
   std::optional<SVGDocument> document =
       Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
@@ -980,11 +980,16 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEd
     textPath.setSide(TextPathSide::Right);
   };
 
-  const std::string source(document->source());
   setAll();
   expectKeywords("after the typed setters", TextPathMethod::Stretch, TextPathSpacing::Auto,
                  TextPathSide::Right);
-  EXPECT_THAT(document->source(), Eq(source));
+  if (GetParam() == Source::Store) {
+    EXPECT_THAT(document->source(), testing::AllOf(testing::HasSubstr("method='stretch'"),
+                                                   testing::HasSubstr("spacing='auto'"),
+                                                   testing::HasSubstr("side='right'")));
+  } else {
+    EXPECT_EQ(document->source(), "");
+  }
 
   textPath.setAttribute("method", "align");
   textPath.setAttribute("spacing", "exact");

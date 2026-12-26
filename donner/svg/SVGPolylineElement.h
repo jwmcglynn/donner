@@ -128,7 +128,8 @@ public:
   }
 
   /**
-   * Set the line points, which will be connected with straight line segments.
+   * Set the line points, which will be connected with straight line segments. Lists with more than
+   * 16,384 points or any non-finite coordinate are ignored without modifying the element.
    *
    * @param value Points list.
    */

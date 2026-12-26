@@ -1984,6 +1984,12 @@ public:
    * by @p entity (i.e. the space its children live in). See \ref computeSubtreeContextBounds.
    */
   std::optional<Box2d> subtreeBoundsInLocalSpace(Entity entity) {
+    const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(entity);
+    const EntityHandle dataHandle(
+        registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : entity);
+    if (!isRenderedForSubtreeBounds(entity, dataHandle)) {
+      return std::nullopt;
+    }
     const std::optional<Transform2d> maybeWorldFromEntity =
         tryResolveWorldFromEntityTransform(entity);
     if (!maybeWorldFromEntity.has_value()) {
@@ -1995,26 +2001,17 @@ public:
       bounds = bounds ? Box2d::Union(*bounds, box) : box;
     };
 
-    {
-      const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(entity);
-      const EntityHandle dataHandle(
-          registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : entity);
-      if (!isRenderedForSubtreeBounds(entity, dataHandle)) {
-        return std::nullopt;
-      }
-      if (const auto* path = ShapeSystem::geometryHandle(EntityHandle(registry_, entity))
-                                 .try_get<ComputedPathComponent>();
-          path && !path->spline.empty()) {
-        addBox(path->localBounds());
-      }
-      if (const std::optional<Box2d> textBounds =
-              textObjectBoundsInLocalSpace(entity, dataHandle)) {
-        addBox(*textBounds);
-        return bounds;
-      }
-      if (RendersWithoutChildren(dataHandle.try_get<RenderingBehaviorComponent>())) {
-        return bounds;
-      }
+    if (const auto* path = ShapeSystem::geometryHandle(EntityHandle(registry_, entity))
+                               .try_get<ComputedPathComponent>();
+        path && !path->spline.empty()) {
+      addBox(path->localBounds());
+    }
+    if (const std::optional<Box2d> textBounds = textObjectBoundsInLocalSpace(entity, dataHandle)) {
+      addBox(*textBounds);
+      return bounds;
+    }
+    if (RendersWithoutChildren(dataHandle.try_get<RenderingBehaviorComponent>())) {
+      return bounds;
     }
 
     const Transform2d entityFromWorld = maybeWorldFromEntity->inverse();

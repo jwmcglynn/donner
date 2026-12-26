@@ -1,5 +1,7 @@
 #include "donner/svg/SVGViewElement.h"
 
+#include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -20,9 +22,19 @@ SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGViewElement::setViewBox(OptionalRef<Box2d> viewBox) {
-  auto mutation = mutationScope([this]() { components::LayoutSystem().invalidate(handle_); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::ViewBoxComponent>(access).viewBox = viewBox;
+  if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
+    const Vector2d size = viewBox->size();
+    const RcString value = RcString::fromFormat(
+        "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
+        donner::detail::FormatNumberForSVG(viewBox->topLeft.y),
+        donner::detail::FormatNumberForSVG(size.x), donner::detail::FormatNumberForSVG(size.y));
+    (void)setAttribute("viewBox", value);
+  } else {
+    removeAttribute("viewBox");
+  }
 }
 
 std::optional<Box2d> SVGViewElement::viewBox() const {
@@ -32,10 +44,7 @@ std::optional<Box2d> SVGViewElement::viewBox() const {
 }
 
 void SVGViewElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  auto mutation = mutationScope([this]() { components::LayoutSystem().invalidate(handle_); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
-      preserveAspectRatio;
+  (void)setAttribute("preserveAspectRatio", preserveAspectRatio.toAttributeValue());
 }
 
 PreserveAspectRatio SVGViewElement::preserveAspectRatio() const {

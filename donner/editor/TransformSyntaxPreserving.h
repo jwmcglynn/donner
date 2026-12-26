@@ -41,4 +41,10 @@ namespace donner::editor {
 [[nodiscard]] RcString serializeTransformForWriteback(const std::optional<RcString>& authorSource,
                                                       const Transform2d& target);
 
+/// Serialize @p parentFromEntity as a CSS `transform` property value for inline `style` writebacks.
+/// Emits `none` for identity so an inline declaration overrides any matching stylesheet rule,
+/// appends `px` to `translate()` lengths and `deg` to `rotate()` angles, and leaves `scale()` and
+/// `matrix()` arguments unitless.
+[[nodiscard]] RcString serializeTransformForCssStyle(const Transform2d& parentFromEntity);
+
 }  // namespace donner::editor

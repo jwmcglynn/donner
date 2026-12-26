@@ -1,6 +1,7 @@
 #include "donner/svg/SVGFilterElement.h"
 
 #include "donner/svg/FilterAttributes.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
@@ -67,44 +68,39 @@ std::optional<RcString> SVGFilterElement::href() const {
 }
 
 void SVGFilterElement::setX(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterComponent>(access).x = value;
-  InvalidateComputedFilters(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGFilterElement::setY(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterComponent>(access).y = value;
-  InvalidateComputedFilters(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGFilterElement::setWidth(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterComponent>(access).width = value;
-  InvalidateComputedFilters(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("width", value.toRcString());
 }
 
 void SVGFilterElement::setHeight(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterComponent>(access).height = value;
-  InvalidateComputedFilters(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("height", value.toRcString());
 }
 
 void SVGFilterElement::setHref(OptionalRef<RcStringOrRef> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
   if (value) {
-    handle_.get_or_emplace<components::FilterComponent>(access).href =
-        Reference(RcString(value.value()));
+    setHrefAttribute(std::string_view(value.value()));
   } else {
-    handle_.get_or_emplace<components::FilterComponent>(access).href = std::nullopt;
+    setHrefAttribute(std::nullopt);
   }
-
-  InvalidateComputedFilters(handle_);
 }
 
 FilterUnits SVGFilterElement::filterUnits() const {
@@ -113,10 +109,8 @@ FilterUnits SVGFilterElement::filterUnits() const {
 }
 
 void SVGFilterElement::setFilterUnits(FilterUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterComponent>(access).filterUnits = value;
-  InvalidateComputedFilters(handle_);
+  (void)setAttribute("filterUnits",
+                     value == FilterUnits::UserSpaceOnUse ? "userSpaceOnUse" : "objectBoundingBox");
 }
 
 PrimitiveUnits SVGFilterElement::primitiveUnits() const {
@@ -126,10 +120,9 @@ PrimitiveUnits SVGFilterElement::primitiveUnits() const {
 }
 
 void SVGFilterElement::setPrimitiveUnits(PrimitiveUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterComponent>(access).primitiveUnits = value;
-  InvalidateComputedFilters(handle_);
+  (void)setAttribute("primitiveUnits", value == PrimitiveUnits::ObjectBoundingBox
+                                           ? "objectBoundingBox"
+                                           : "userSpaceOnUse");
 }
 
 }  // namespace donner::svg

@@ -136,6 +136,35 @@ std::optional<std::size_t> StylesheetSourceMap::mapToLocalCssOffset(
   return std::nullopt;
 }
 
+void StylesheetSourceMap::shiftSourceOffsets(std::size_t offset, std::size_t removedLength,
+                                             std::size_t insertedLength) {
+  constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+  if (removedLength > kMax - offset) {
+    return;
+  }
+  const std::size_t removedEnd = offset + removedLength;
+  for (StylesheetSourceMapSegment& segment : segments_) {
+    if (!segment.documentStartOffset.offset.has_value()) {
+      continue;
+    }
+    const std::size_t start = *segment.documentStartOffset.offset;
+    const std::size_t segLen = segment.cssEndOffset - segment.cssStartOffset;
+    if (start >= removedEnd) {
+      const std::size_t shiftedBase = start - removedLength;
+      if (insertedLength <= kMax - shiftedBase) {
+        segment.documentStartOffset = FileOffset::Offset(shiftedBase + insertedLength);
+      } else {
+        segment.documentStartOffset.offset.reset();
+        segment.documentStartOffset.lineInfo.reset();
+      }
+    } else if (removedEnd > start && (segLen > kMax - start || offset < start + segLen)) {
+      // Edit overlapped or fell inside this segment; drop stale mapping.
+      segment.documentStartOffset.offset.reset();
+      segment.documentStartOffset.lineInfo.reset();
+    }
+  }
+}
+
 void StylesheetComponent::parseStylesheet(const RcStringOrRef& str) {
   parseStylesheet(str, StylesheetSourceMap());
 }

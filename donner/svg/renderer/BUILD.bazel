@@ -447,7 +447,10 @@ donner_cc_library(
         "ExternalUseStyleRetention.h",
         "RenderingContext.h",
     ],
-    visibility = ["//donner/svg:__pkg__"],
+    visibility = [
+        "//donner/svg:__pkg__",
+        "//donner/svg/internal:__pkg__",
+    ],
     deps = [
         "//donner/base",
         "//donner/svg/components:components_core",

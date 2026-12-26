@@ -775,6 +775,18 @@ bool CompositorController::claimMaskedChildDrag(std::optional<MaskedChildResolut
   return resolution.has_value();
 }
 
+namespace {
+
+bool HasSettledPaintLinearChange(Registry& registry, Entity entity) {
+  const auto* dirty = registry.try_get<components::DirtyFlagsComponent>(entity);
+  return dirty != nullptr && (dirty->flags & components::DirtyFlagsComponent::Paint) != 0 &&
+         !SameLinearPartNear(
+             CurrentWorldFromEntity(registry, entity),
+             registry.get<components::RenderingInstanceComponent>(entity).worldFromEntityTransform);
+}
+
+}  // namespace
+
 bool CompositorController::claimDirtyDescendant(
     Entity entity, const std::vector<Entity>& dirtyEntities,
     std::optional<MaskedChildResolution>& maskedChild,
@@ -791,7 +803,8 @@ bool CompositorController::claimDirtyDescendant(
   }
   // A shape drawn a second time elsewhere keeps the full render, which re-instantiates the copy.
   if (dirtyEntities.size() != 1u || maskedChild.has_value() ||
-      DrawsCopyOf(document().registry(), entity)) {
+      DrawsCopyOf(document().registry(), entity) ||
+      HasSettledPaintLinearChange(document().registry(), entity)) {
     return false;
   }
   patchedChild = captureDirtyEntityInvalidations(dirtyEntities).front();

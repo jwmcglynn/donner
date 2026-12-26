@@ -3,6 +3,7 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/tests/FramePresentationTestAccess.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -1366,6 +1367,7 @@ TEST(FramePresentationTest, CurrentCommittedCaptureReplacesAnOlderDisplayedOverr
   ASSERT_TRUE(app.flushFrame());
   tool.onMouseUp(app, Vector2d(35, 15));
   auto element = app.selectedElements().front().cast<svg::SVGGraphicsElement>();
+  svg::internal::ClearTransientElementTransform(element);
   element.setTransform(Transform2d::Translate(50, 0));
   const auto current = Capture(app, 2);
   const auto replacement =

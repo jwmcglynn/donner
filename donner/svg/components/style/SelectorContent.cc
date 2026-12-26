@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
@@ -110,57 +111,20 @@ void RejectSelectorContentProjection(EntityHandle parent) {
 }
 
 void AcceptSelectorTextValueProjection(EntityHandle parent) {
-  parent.remove<SelectorRejectedTextTag, ProjectedNonWhitespaceTextTag>();
-  if (RawTextChildren(parent).empty()) {
-    parent.remove<TextInTreeTag>();
-  }
+  parent.remove<SelectorRejectedTextTag>();
 }
 
 void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparsed) {
   if (contentsReparsed) {
-    parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
-                  SelectorRejectedTextTag>();
-    if (RetainedText(parent) && !RawTextChildren(parent).empty()) {
-      parent.get_or_emplace<SelectorRawTextAuthorityTag>();
-    }
+    parent.remove<SelectorRejectedTextTag>();
   }
 }
 
 void ResetSelectorTextContent(EntityHandle parent) {
-  parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag, SelectorRejectedTextTag,
-                TextInTreeTag>();
+  parent.remove<SelectorRejectedTextTag>();
   for (xml::XMLNode& text : RawTextChildren(parent)) {
     text.remove();
   }
-}
-
-void RecordAppendedSelectorText(EntityHandle parent, std::string_view text) {
-  if (parent.all_of<SelectorRawTextAuthorityTag>() && !IsIgnorableText(RcString(text), nullptr)) {
-    parent.get_or_emplace<ProjectedNonWhitespaceTextTag>();
-  }
-}
-
-void RecordDiscardedSelectorText(EntityHandle parent, const xml::XMLNode& node) {
-  // A retained string is authoritative. Preserve a summary only for otherwise lost content.
-  if (const auto text = RetainedText(parent); text && !text->empty()) {
-    return;
-  }
-  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    if (IsTextNode(*child) && !IsIgnorableText(child->value().value_or(RcString("")), nullptr)) {
-      parent.get_or_emplace<ProjectedNonWhitespaceTextTag>();
-      return;
-    }
-  }
-}
-
-bool TreeHoldsText(EntityHandle element) {
-  return element.all_of<TextInTreeTag>() || !RawTextChildren(element).empty();
-}
-
-bool HasOnlyStoredText(EntityHandle element) {
-  return element.get<donner::components::TreeComponent>().firstChild() == entt::null &&
-         !element.any_of<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
-                         SelectorRejectedTextTag, TextInTreeTag>();
 }
 
 bool IsSelectorEmpty(const Registry& registry, Entity dataEntity,
@@ -171,11 +135,8 @@ bool IsSelectorEmpty(const Registry& registry, Entity dataEntity,
     return false;
   }
   const entt::basic_handle<const Registry> data(registry, dataEntity);
-  if (data.all_of<ProjectedNonWhitespaceTextTag>()) {
-    return false;
-  }
   const bool rejectedText = data.all_of<SelectorRejectedTextTag>();
-  if (rejectedText || !data.all_of<SelectorRawTextAuthorityTag>()) {
+  if (rejectedText) {
     if (const auto text = RetainedText(data); text && !IsIgnorableText(*text, budget)) {
       return false;
     }

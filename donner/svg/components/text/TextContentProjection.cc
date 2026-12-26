@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 

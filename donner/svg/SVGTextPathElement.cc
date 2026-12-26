@@ -1,5 +1,6 @@
 #include "donner/svg/SVGTextPathElement.h"
 
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 
@@ -15,10 +16,7 @@ SVGTextPathElement SVGTextPathElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGTextPathElement::setHref(const RcStringOrRef& href) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPathComponent>(access).href = RcString(href);
-  invalidateTextGeometry();
+  (void)setAttribute("href", href);
 }
 
 std::optional<RcString> SVGTextPathElement::href() const {
@@ -31,10 +29,14 @@ std::optional<RcString> SVGTextPathElement::href() const {
 }
 
 void SVGTextPathElement::setStartOffset(std::optional<Lengthd> offset) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPathComponent>(access).startOffset = offset;
-  invalidateTextGeometry();
+  if (offset) {
+    if (!details::IsFiniteLength(*offset)) {
+      return;
+    }
+    (void)setAttribute("startOffset", offset->toRcString());
+  } else {
+    removeAttribute("startOffset");
+  }
 }
 
 std::optional<Lengthd> SVGTextPathElement::startOffset() const {
@@ -45,12 +47,7 @@ std::optional<Lengthd> SVGTextPathElement::startOffset() const {
 }
 
 void SVGTextPathElement::setMethod(TextPathMethod method) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPathComponent>(access).method = method;
-  (void)setAttributeFromXMLMutation("method",
-                                    method == TextPathMethod::Stretch ? "stretch" : "align");
-  invalidateTextGeometry();
+  (void)setAttribute("method", method == TextPathMethod::Stretch ? "stretch" : "align");
 }
 
 TextPathMethod SVGTextPathElement::method() const {
@@ -58,11 +55,7 @@ TextPathMethod SVGTextPathElement::method() const {
 }
 
 void SVGTextPathElement::setSpacing(TextPathSpacing spacing) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPathComponent>(access).spacing = spacing;
-  (void)setAttributeFromXMLMutation("spacing", spacing == TextPathSpacing::Auto ? "auto" : "exact");
-  invalidateTextGeometry();
+  (void)setAttribute("spacing", spacing == TextPathSpacing::Auto ? "auto" : "exact");
 }
 
 TextPathSpacing SVGTextPathElement::spacing() const {
@@ -70,11 +63,7 @@ TextPathSpacing SVGTextPathElement::spacing() const {
 }
 
 void SVGTextPathElement::setSide(TextPathSide side) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPathComponent>(access).side = side;
-  (void)setAttributeFromXMLMutation("side", side == TextPathSide::Right ? "right" : "left");
-  invalidateTextGeometry();
+  (void)setAttribute("side", side == TextPathSide::Right ? "right" : "left");
 }
 
 TextPathSide SVGTextPathElement::side() const {

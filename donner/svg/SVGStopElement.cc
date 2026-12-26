@@ -1,6 +1,8 @@
 #include "donner/svg/SVGStopElement.h"
 
+#include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
@@ -19,30 +21,25 @@ SVGStopElement SVGStopElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGStopElement::setOffset(float value) {
+  if (!details::IsFiniteNumber(value)) {
+    return;
+  }
   assert(value >= 0.0f && value <= 1.0f);
-
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::StopComponent>(access).properties.offset = value;
+  (void)setAttribute("offset", donner::detail::FormatNumberForSVG(value));
 }
 
 void SVGStopElement::setStopColor(css::Color value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::StopComponent>(access).properties.stopColor.set(
-      value, css::Specificity::Override());
+  const std::string formatted =
+      value.isCurrentColor() ? std::string("currentColor") : value.asRGBA().toHexString();
+  (void)setAttribute("stop-color", formatted);
 }
 
 void SVGStopElement::setStopOpacity(double value) {
+  if (!details::IsFiniteNumber(value)) {
+    return;
+  }
   assert(value >= 0.0 && value <= 1.0);
-
-  auto mutation = mutationScope([this]() {
-    components::StyleSystem().invalidateComputed(handle_);
-    invalidate();
-  });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::StopComponent>(access).properties.stopOpacity.set(
-      value, css::Specificity::Override());
+  (void)setAttribute("stop-opacity", donner::detail::FormatNumberForSVG(value));
 }
 
 float SVGStopElement::offset() const {

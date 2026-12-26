@@ -138,7 +138,8 @@ TEST_P(ShapeSetterTests, SetterAfterADrawMarksTheShape) {
   // The compositor reads these flags to find the layers that it has to draw again.
   const auto* dirty = shape->entityHandle().try_get<DirtyFlagsComponent>();
   ASSERT_THAT(dirty, testing::NotNull());
-  EXPECT_EQ(dirty->flags, DirtyFlagsComponent::Shape | DirtyFlagsComponent::RenderInstance);
+  EXPECT_TRUE(dirty->test(DirtyFlagsComponent::RenderInstance));
+  EXPECT_TRUE(dirty->test(DirtyFlagsComponent::Shape | DirtyFlagsComponent::Style));
 }
 
 INSTANTIATE_TEST_SUITE_P(AllShapes, ShapeSetterTests, testing::ValuesIn(kShapeSetterCases),

@@ -1567,6 +1567,7 @@ TEST_F(LayoutSystemTest, StandaloneLayoutDoesNotRetainMeasuredViewportAcrossMuta
   EXPECT_FALSE(document.registry().ctx().contains<OwnerMeasuredViewportContext>());
 
   document.svgElement().setWidth(Lengthd(300, Lengthd::Unit::Px));
+  StyleSystem().computeAllStyles(document.registry(), warnings);
   layoutSystem.instantiateAllComputedComponents(document.registry(), warnings);
   EXPECT_THAT(document.registry().get<ComputedSizedElementComponent>(root).bounds,
               BoxEq(Vector2d(0, 0), Vector2d(300, 512)));

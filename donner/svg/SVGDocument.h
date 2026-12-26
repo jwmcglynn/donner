@@ -837,7 +837,12 @@ private:
    *
    * @param result XML edit result whose mutations to apply.
    */
-  void applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit = false);
+  xml::ApplySourceEditResult setElementAttributeImpl(const SVGElement& element,
+                                                     const xml::XMLQualifiedNameRef& name,
+                                                     std::string_view value,
+                                                     bool markSettledTransformPaint);
+  void applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit = false,
+                         bool markSettledTransformPaint = true);
 
   /**
    * Apply a single XML mutation to this SVG document's semantic projection.
@@ -845,7 +850,8 @@ private:
    * @param mutation XML mutation emitted by the source-edit layer.
    */
   std::optional<ParseDiagnostic> applyXMLMutation(const xml::XMLMutation& mutation,
-                                                  std::span<const xml::XMLSourceDelta> deltas);
+                                                  std::span<const xml::XMLSourceDelta> deltas,
+                                                  bool markSettledTransformPaint = true);
 
   /**
    * Apply a text or CDATA value change to the SVG projection: the new content of a text or style
@@ -881,7 +887,8 @@ private:
   std::optional<ParseDiagnostic> setAttributeLikeParse(SVGElement& element,
                                                        const xml::XMLQualifiedNameRef& name,
                                                        std::string_view value,
-                                                       bool reportTypedDiagnostic = true);
+                                                       bool reportTypedDiagnostic = true,
+                                                       bool markSettledTransformPaint = true);
 
   /**
    * Apply an attribute set or removal to the SVG projection. A namespace declaration change
@@ -891,7 +898,8 @@ private:
    * @param handle Entity of the mutated element.
    */
   std::optional<ParseDiagnostic> applyAttributeXMLMutation(const xml::XMLMutation& mutation,
-                                                           EntityHandle handle);
+                                                           EntityHandle handle,
+                                                           bool markSettledTransformPaint = true);
 
   /**
    * Apply \p node's attributes to its projected SVG element. An attribute that cannot be parsed
@@ -1061,8 +1069,8 @@ public:
    * @param newNode Node to insert.
    * @param referenceNode Existing child to insert before, or \c std::nullopt.
    */
-  void insertBefore(SVGElement parent, const SVGElement& newNode,
-                    std::optional<SVGElement> referenceNode);
+  Expected<void, DomError> insertBefore(SVGElement parent, const SVGElement& newNode,
+                                        std::optional<SVGElement> referenceNode);
 
   /**
    * Append \p child to \p parent.
@@ -1070,7 +1078,7 @@ public:
    * @param parent Parent element to mutate.
    * @param child Child to append.
    */
-  void appendChild(SVGElement parent, const SVGElement& child);
+  Expected<void, DomError> appendChild(SVGElement parent, const SVGElement& child);
 
   /**
    * Replace \p oldChild with \p newChild under \p parent.
@@ -1079,7 +1087,8 @@ public:
    * @param newChild Child to insert.
    * @param oldChild Existing child to remove.
    */
-  void replaceChild(SVGElement parent, const SVGElement& newChild, const SVGElement& oldChild);
+  Expected<void, DomError> replaceChild(SVGElement parent, const SVGElement& newChild,
+                                        const SVGElement& oldChild);
 
   /**
    * Remove \p child from \p parent.
@@ -1087,7 +1096,7 @@ public:
    * @param parent Parent element to mutate.
    * @param child Child to remove.
    */
-  void removeChild(SVGElement parent, const SVGElement& child);
+  Expected<void, DomError> removeChild(SVGElement parent, const SVGElement& child);
 
   /**
    * Remove \p element from its parent, if it has one.

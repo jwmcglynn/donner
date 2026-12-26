@@ -1,5 +1,6 @@
 #include "donner/svg/SVGUseElement.h"
 
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/UseReference.h"
@@ -61,9 +62,7 @@ SVGUseElement SVGUseElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGUseElement::setHref(const RcString& value) {
-  // Like the other typed setters, this updates the DOM attribute without editing source text; the
-  // stored `href` attribute is what the reference is resolved from.
-  (void)setAttributeFromXMLMutation(xml::XMLQualifiedNameRef("href"), value);
+  (void)setAttribute(xml::XMLQualifiedNameRef("href"), value);
 }
 
 RcString SVGUseElement::href() const {
@@ -77,35 +76,39 @@ RcString SVGUseElement::href() const {
 }
 
 void SVGUseElement::setX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.x.set(
-      value, css::Specificity::Override());
-  InvalidateUseGeometry(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGUseElement::setY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.y.set(
-      value, css::Specificity::Override());
-  InvalidateUseGeometry(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGUseElement::setWidth(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.width.set(
-      value, css::Specificity::Override());
-  InvalidateUseGeometry(handle_);
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 void SVGUseElement::setHeight(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.height.set(
-      value, css::Specificity::Override());
-  InvalidateUseGeometry(handle_);
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 Lengthd SVGUseElement::x() const {

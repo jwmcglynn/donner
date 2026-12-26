@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
@@ -33,11 +34,11 @@ TEST(SVGElementCreate, CreatesEveryElementType) {
     (
         [&]<typename ElementT>() {
           SCOPED_TRACE(ElementT::Tag);
-          const std::optional<SVGElement> element =
+          const Expected<SVGElement, DomError> element =
               SVGElement::CreateElement(document, ElementT::Tag);
           const ElementType expected =
               details::IsExperimentalElement<ElementT>() ? ElementType::Unknown : ElementT::Type;
-          ASSERT_THAT(element, Optional(IsElement(expected, ElementT::Tag)));
+          ASSERT_THAT(element, HoldsValue(IsElement(expected, ElementT::Tag)));
           EXPECT_THAT(element->parentElement(), Eq(std::nullopt));
           EXPECT_THAT(element->attributes(), IsEmpty());
         }.template operator()<Types>(),
@@ -50,34 +51,43 @@ TEST(SVGElementCreate, UnknownNames) {
   for (const char* name : {"unknown", "RECT", "Rect", "lineargradient", "_a-b.c1", "\xC3\xA9"}) {
     SCOPED_TRACE(name);
     EXPECT_THAT(SVGElement::CreateElement(document, name),
-                Optional(IsElement(ElementType::Unknown, name)));
+                HoldsValue(IsElement(ElementType::Unknown, name)));
   }
 }
 
 TEST(SVGElementCreate, KeepsThePrefix) {
   SVGDocument document;
   EXPECT_THAT(SVGElement::CreateElement(document, {"svg", "rect"}),
-              Optional(IsElement(ElementType::Rect, "svg:rect")));
+              HoldsValue(IsElement(ElementType::Rect, "svg:rect")));
 }
 
 TEST(SVGElementCreate, RefusesInvalidNames) {
   SVGDocument document;
   // The last two contain invalid UTF-8 and U+FFFF.
   for (const char* name : {"", " ", "a b", " a", "a ", "1a", "-a", "svg:rect", "a/", "a>", "g/><g",
-                           "g onload='x'", "!--", "?a", "xmlns", "a\xC3", "a\xEF\xBF\xBF"}) {
+                           "g onload='x'", "!--", "?a", "a\xC3", "a\xEF\xBF\xBF"}) {
     SCOPED_TRACE(name);
-    EXPECT_THAT(SVGElement::CreateElement(document, name), Eq(std::nullopt));
+    EXPECT_THAT(SVGElement::CreateElement(document, name),
+                IsDomError(DomErrorType::InvalidCharacterError));
   }
-  for (const char* prefix : {"xml", "xmlns", "a b", "1a", "a:b"}) {
+  EXPECT_THAT(SVGElement::CreateElement(document, "xmlns"),
+              IsDomError(DomErrorType::NamespaceError));
+  for (const char* prefix : {"xml", "xmlns"}) {
     SCOPED_TRACE(prefix);
-    EXPECT_THAT(SVGElement::CreateElement(document, {prefix, "rect"}), Eq(std::nullopt));
+    EXPECT_THAT(SVGElement::CreateElement(document, {prefix, "rect"}),
+                IsDomError(DomErrorType::NamespaceError));
+  }
+  for (const char* prefix : {"a b", "1a", "a:b"}) {
+    SCOPED_TRACE(prefix);
+    EXPECT_THAT(SVGElement::CreateElement(document, {prefix, "rect"}),
+                IsDomError(DomErrorType::InvalidCharacterError));
   }
 }
 
 TEST(SVGElementCreate, InsertsIntoAParsedDocument) {
   auto document = instantiateSubtree(R"(<g id="target"/>)");
-  std::optional<SVGElement> circle = SVGElement::CreateElement(document, "circle");
-  ASSERT_THAT(circle, Ne(std::nullopt));
+  Expected<SVGElement, DomError> circle = SVGElement::CreateElement(document, "circle");
+  ASSERT_TRUE(circle.has_value());
   circle->setAttribute("r", "4");
   document.querySelector("#target")->appendChild(*circle);
 
@@ -89,8 +99,8 @@ TEST(SVGElementCreate, InsertsIntoAParsedDocument) {
 TEST(SVGElementCreate, WorksWithConcurrentDom) {
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  const std::optional<SVGElement> element = SVGElement::CreateElement(document, "rect");
-  ASSERT_THAT(element, Ne(std::nullopt));
+  const Expected<SVGElement, DomError> element = SVGElement::CreateElement(document, "rect");
+  ASSERT_TRUE(element.has_value());
   EXPECT_TRUE(element->isKnownType());
 }
 

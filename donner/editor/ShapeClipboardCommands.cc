@@ -17,6 +17,7 @@
 #include "donner/base/VectorSet.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/css/Serialize.h"
 #include "donner/css/Token.h"
 #include "donner/css/parser/StylesheetParser.h"
@@ -1515,7 +1516,8 @@ std::string MakeSessionSvgAsset(std::string_view id, std::string_view source) {
     return {};
   }
   xml::XMLDocument doc;
-  return InlineRecordingArtwork(doc, id, *root).serializeToString(0, false).str();
+  auto written = xml::WriteXmlNode(InlineRecordingArtwork(doc, id, *root));
+  return written.has_value() ? std::move(written).value() : std::string();
 }
 
 bool SubtreeHasStyleSnapshot(const xml::XMLNode& root, const StyleSnapshotMap& snapshots) {
@@ -1545,9 +1547,12 @@ std::optional<std::string> SerializeClipboardElement(const svg::SVGElement& elem
   }
   const std::optional<xml::XMLNode> sourceNode = xml::XMLNode::TryCast(element.entityHandle());
   if (sourceNode && SubtreeHasStyleSnapshot(*sourceNode, snapshots)) {
-    return cloneElementWithRenames(snapshotDocument, *sourceNode, {}, &snapshots)
-        .serializeToString(0, false)
-        .str();
+    auto written =
+        xml::WriteXmlNode(cloneElementWithRenames(snapshotDocument, *sourceNode, {}, &snapshots));
+    if (!written.has_value()) {
+      return std::nullopt;
+    }
+    return std::move(written).value();
   }
   return std::string(source.substr(range->first, range->second - range->first));
 }

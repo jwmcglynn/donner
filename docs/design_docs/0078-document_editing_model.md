@@ -75,30 +75,30 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [x] Add each open issue of the evidence table and each edit under
         [Edits that need care](#edits-that-need-care) as a case. List known failures by issue
         number; the list may only get shorter
-- [ ] Milestone 2: One way to set an attribute
-  - [ ] Give the parser an internal function that stores a typed value. Today it calls the public
+- [x] Milestone 2: One way to set an attribute
+  - [x] Give the parser an internal function that stores a typed value. Today it calls the public
         setters, which would otherwise write the attribute that is being read
-  - [ ] One `applyAttribute` per element type for loading, `setAttribute`, `removeAttribute` and
+  - [x] One `applyAttribute` per element type for loading, `setAttribute`, `removeAttribute` and
         source edits; removing an attribute restores the default
-  - [ ] Typed setters go through `setAttribute`, so the source changes too
-  - [ ] As the last step and alone: typed setters get the precedence of an attribute
-  - [ ] Delete `ReapplyTypedAttribute`, the attribute routers and `DemoteEditedPatternLength`
-  - [ ] Closes #3269, #3278, #3280, #3309, #3679
-- [ ] Milestone 3: Text only in the tree
-  - [ ] First make the code that walks children accept text, white space and comments, with no
+  - [x] Typed setters go through `setAttribute`, so the source changes too
+  - [x] As the last step and alone: typed setters get the precedence of an attribute
+  - [x] Delete `ReapplyTypedAttribute`, the attribute routers and `DemoteEditedPatternLength`
+  - [x] Closes #3269, #3278, #3280, #3309, #3679
+- [x] Milestone 3: Text only in the tree
+  - [x] First make the code that walks children accept text, white space and comments, with no
         change in behavior (see [Text in the tree](#text-in-the-tree))
-  - [ ] Keep text in the tree at load; one `applyContents` for text, `<style>` and descriptive
+  - [x] Keep text in the tree at load; one `applyContents` for text, `<style>` and descriptive
         elements; delete `TextInTreeTag`, the stored-text readers in `SVGDocument.cc` and
         `ElementClone.cc`, and the copying between typed state and tree
-  - [ ] Closes #3411, #3501, #3568, #3604, #3634, #3691, #3705
-- [ ] Milestone 4: Errors before changes
-  - [ ] SVG DOM methods check their arguments first and return `DomError`, including selectors, text
+  - [x] Closes #3411, #3501, #3568, #3604, #3634, #3691, #3705
+- [x] Milestone 4: Errors before changes
+  - [x] SVG DOM methods check their arguments first and return `DomError`, including selectors, text
         queries, `getPointAtLength` and `CreateElement`
-  - [ ] Inserting an element of another document adopts it, or #3458 stays open for that case
-  - [ ] The writer in its own library under `donner/base/xml`, used by `WriteSvg` and, until
+  - [x] Inserting an element of another document adopts it, or #3458 stays open for that case
+  - [x] The writer in its own library under `donner/base/xml`, used by `WriteSvg` and, until
         Milestone 5, by `XMLDocument::insertNode`; delete `XMLNode::serializeToString`, which leaves
         out attributes that it cannot write
-  - [ ] Closes #3457, #3458, #3459
+  - [x] Closes #3457, #3459, #3704 (#3458 stays open for cross-document adoption)
 - [ ] Milestone 5: Source view, as one stack of pull requests
   - [ ] `TreeChange` and `TreeObserver`; `xml::XMLNode` uses them too
   - [ ] The view with lengths, compared with today's anchors in tests only
@@ -107,6 +107,9 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [ ] Source edits and drafts, with saving, viewport export, recording and the style menu
   - [ ] Delete the anchors of `XMLSourceStore`, the five reparse scopes, shape matching,
         `unreparsedSpans` and `ReconcileWholeTextSource`
+  - [ ] Restore the three `--forbid=` entries in `//tools/ci:native_shipped_symbol_absence_test`
+        (`SVGDocument::setElementAttribute`, `SVGDocument::removeElementAttribute`,
+        `XMLDocument::setAttribute`) once `SourceView` separates source editing from `donner_svg`
   - [ ] Closes #3273, #3279, #3296, #3328, #3409, #3410, #3429, #3494, #3500, #3502, #3583, #3584,
         #3611, #3631, #3639, #3703, #3704, #3706, #3707, #3708, #3709
 - [ ] Milestone 6: Every document in the editor has a source view

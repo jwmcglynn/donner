@@ -48,6 +48,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/RenderingDiagnostics.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -129,9 +130,7 @@ inline svg::SVGGraphicsElement AsGraphicsElement(const svg::SVGElement& element)
 }
 
 inline void SetGraphicsElementTranslation(const svg::SVGElement& element, Vector2d translation) {
-  element.withWriteAccess([&element, translation](svg::DocumentWriteAccess&, EntityHandle) {
-    element.cast<svg::SVGGraphicsElement>().setTransform(Transform2d::Translate(translation));
-  });
+  svg::internal::SetTransientElementTransform(element, Transform2d::Translate(translation));
 }
 
 inline auto Vector2dNear(Vector2d expected, double tolerance) {

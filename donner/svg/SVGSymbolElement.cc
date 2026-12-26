@@ -1,5 +1,7 @@
 #include "donner/svg/SVGSymbolElement.h"
 
+#include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -10,14 +12,6 @@
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
-namespace {
-
-void InvalidateSymbol(EntityHandle handle) {
-  components::LayoutSystem().invalidate(handle);
-  components::RenderingContext(*handle.registry()).invalidateRenderTree();
-}
-
-}  // namespace
 
 SVGSymbolElement SVGSymbolElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -35,10 +29,19 @@ SVGSymbolElement SVGSymbolElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGSymbolElement::setViewBox(OptionalRef<Box2d> viewBox) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::ViewBoxComponent>(access).viewBox = viewBox;
-  InvalidateSymbol(handle_);
+  if (viewBox) {
+    if (!details::IsFiniteBox(*viewBox)) {
+      return;
+    }
+    const Vector2d size = viewBox->size();
+    const RcString value = RcString::fromFormat(
+        "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
+        donner::detail::FormatNumberForSVG(viewBox->topLeft.y),
+        donner::detail::FormatNumberForSVG(size.x), donner::detail::FormatNumberForSVG(size.y));
+    (void)setAttribute("viewBox", value);
+  } else {
+    removeAttribute("viewBox");
+  }
 }
 
 std::optional<Box2d> SVGSymbolElement::viewBox() const {
@@ -47,11 +50,7 @@ std::optional<Box2d> SVGSymbolElement::viewBox() const {
 }
 
 void SVGSymbolElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
-      preserveAspectRatio;
-  InvalidateSymbol(handle_);
+  (void)setAttribute("preserveAspectRatio", preserveAspectRatio.toAttributeValue());
 }
 
 PreserveAspectRatio SVGSymbolElement::preserveAspectRatio() const {
@@ -60,11 +59,10 @@ PreserveAspectRatio SVGSymbolElement::preserveAspectRatio() const {
 }
 
 void SVGSymbolElement::setX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.x.set(
-      value, css::Specificity::Override());
-  InvalidateSymbol(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x", value.toRcString());
 }
 
 Lengthd SVGSymbolElement::x() const {
@@ -74,11 +72,10 @@ Lengthd SVGSymbolElement::x() const {
 }
 
 void SVGSymbolElement::setY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.y.set(
-      value, css::Specificity::Override());
-  InvalidateSymbol(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y", value.toRcString());
 }
 
 Lengthd SVGSymbolElement::y() const {
@@ -88,11 +85,14 @@ Lengthd SVGSymbolElement::y() const {
 }
 
 void SVGSymbolElement::setWidth(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.width.set(
-      value, css::Specificity::Override());
-  InvalidateSymbol(handle_);
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 std::optional<Lengthd> SVGSymbolElement::width() const {
@@ -101,11 +101,14 @@ std::optional<Lengthd> SVGSymbolElement::width() const {
 }
 
 void SVGSymbolElement::setHeight(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SizedElementComponent>(access).properties.height.set(
-      value, css::Specificity::Override());
-  InvalidateSymbol(handle_);
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 std::optional<Lengthd> SVGSymbolElement::height() const {
@@ -114,10 +117,10 @@ std::optional<Lengthd> SVGSymbolElement::height() const {
 }
 
 void SVGSymbolElement::setRefX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SymbolComponent>(access).refX = value;
-  InvalidateSymbol(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("refX", value.toRcString());
 }
 
 Lengthd SVGSymbolElement::refX() const {
@@ -126,10 +129,10 @@ Lengthd SVGSymbolElement::refX() const {
 }
 
 void SVGSymbolElement::setRefY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::SymbolComponent>(access).refY = value;
-  InvalidateSymbol(handle_);
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("refY", value.toRcString());
 }
 
 Lengthd SVGSymbolElement::refY() const {

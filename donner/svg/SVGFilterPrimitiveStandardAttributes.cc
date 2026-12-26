@@ -1,6 +1,7 @@
 #include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
 
 #include "donner/svg/FilterAttributes.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 
@@ -59,31 +60,31 @@ Lengthd SVGFilterPrimitiveStandardAttributes::height() const {
 }
 
 void SVGFilterPrimitiveStandardAttributes::setX(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterPrimitiveComponent>(access).x = value;
-  invalidateFilter();
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGFilterPrimitiveStandardAttributes::setY(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterPrimitiveComponent>(access).y = value;
-  invalidateFilter();
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGFilterPrimitiveStandardAttributes::setWidth(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterPrimitiveComponent>(access).width = value;
-  invalidateFilter();
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("width", value.toRcString());
 }
 
 void SVGFilterPrimitiveStandardAttributes::setHeight(const Lengthd& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterPrimitiveComponent>(access).height = value;
-  invalidateFilter();
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("height", value.toRcString());
 }
 
 std::optional<RcString> SVGFilterPrimitiveStandardAttributes::result() const {
@@ -92,10 +93,7 @@ std::optional<RcString> SVGFilterPrimitiveStandardAttributes::result() const {
 }
 
 void SVGFilterPrimitiveStandardAttributes::setResult(const RcStringOrRef& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::FilterPrimitiveComponent>(access).result = value;
-  invalidateFilter();
+  (void)setAttribute("result", value);
 }
 
 }  // namespace donner::svg

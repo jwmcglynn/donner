@@ -18,6 +18,9 @@
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/ElementAttributeApply.h"
+#include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
 #include "donner/svg/SVGElement.h"
@@ -131,6 +134,71 @@ std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
                                                                          attributeCount);
 }
 
+bool AddAttributePayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
+                              const xml::XMLQualifiedNameRef& name, std::string_view value) {
+  if (!CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
+      !CheckedAddProjectionSize(sourceBytes, name.name.size()) ||
+      !CheckedAddProjectionSize(sourceBytes, value.size())) {
+    return false;
+  }
+  ++attributeCount;
+  return true;
+}
+
+std::optional<std::size_t> ProspectiveAttributePayloadBytes(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
+    std::optional<std::string_view> newValue) {
+  std::size_t sourceBytes = 0;
+  std::size_t attributeCount = 0;
+  bool sawEdited = false;
+  for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
+    std::optional<RcString> existingValue;
+    std::optional<std::string_view> effectiveValue = newValue;
+    if (attr == editedName) {
+      sawEdited = true;
+    } else {
+      existingValue = element.getAttribute(attr);
+      if (!existingValue.has_value()) {
+        return std::nullopt;
+      }
+      effectiveValue = *existingValue;
+    }
+    if (effectiveValue.has_value() &&
+        !AddAttributePayloadBytes(sourceBytes, attributeCount, attr, *effectiveValue)) {
+      return std::nullopt;
+    }
+  }
+  if (!sawEdited && newValue.has_value() &&
+      !AddAttributePayloadBytes(sourceBytes, attributeCount, editedName, *newValue)) {
+    return std::nullopt;
+  }
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
+                                                                         attributeCount);
+}
+
+std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name,
+    std::optional<std::string_view> newValue) {
+  const std::optional<std::size_t> currentBytes =
+      ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef(""), std::nullopt);
+  const std::optional<std::size_t> prospectiveBytes =
+      ProspectiveAttributePayloadBytes(element, name, newValue);
+  if (prospectiveBytes.has_value() && currentBytes.has_value() &&
+      *prospectiveBytes <= *currentBytes) {
+    return std::nullopt;
+  }
+  auto& budget =
+      element.entityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  if (prospectiveBytes.has_value() &&
+      budget.canReserve(element.entityHandle().entity(), *prospectiveBytes,
+                        components::ParsedPayloadResourceBudget::Category::Attribute)) {
+    return std::nullopt;
+  }
+  budget.recordRejection();
+  return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
+                                FallbackRange());
+}
+
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
@@ -209,9 +277,6 @@ bool DropReplacedText(EntityHandle handle, const xml::ApplySourceEditResult& res
       handle.all_of<components::TextComponent>() || IsDescriptiveElement(handle) ||
       handle.get<components::ElementTypeComponent>().type() == ElementType::Style;
   if (storesText) {
-    if (result.applied && !result.diagnostic) {
-      components::ResetSelectorTextContent(handle);
-    }
     return true;
   }
   if (emptied && result.applied) {
@@ -300,6 +365,21 @@ bool EnsureStylesheet(EntityHandle handle) {
   return handle.all_of<components::StylesheetComponent>();
 }
 
+bool IsIgnoredValueNodeType(xml::XMLNode::Type type) {
+  return type == xml::XMLNode::Type::Comment || type == xml::XMLNode::Type::ProcessingInstruction ||
+         type == xml::XMLNode::Type::DocType;
+}
+
+std::optional<xml::XMLNode> ResolveStyleNodeForValueMutation(const xml::XMLNode& node) {
+  if (node.type() == xml::XMLNode::Type::Element) {
+    return node;
+  }
+  if (node.type() == xml::XMLNode::Type::Data || node.type() == xml::XMLNode::Type::CData) {
+    return node.parentElement();
+  }
+  return std::nullopt;
+}
+
 std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
                                                      const xml::XMLMutation& mutation,
                                                      std::span<const xml::XMLSourceDelta> deltas) {
@@ -307,13 +387,8 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
     return ParseDiagnostic::Error("XML NodeValueChanged mutation is missing a value",
                                   MutationRange(source, mutation));
   }
-
-  std::optional<xml::XMLNode> targetNode;
-  if (mutation.node.type() == xml::XMLNode::Type::Element) {
-    targetNode = mutation.node;
-  } else if (mutation.node.type() == xml::XMLNode::Type::Data ||
-             mutation.node.type() == xml::XMLNode::Type::CData) {
-    targetNode = mutation.node.parentElement();
+  if (IsIgnoredValueNodeType(mutation.node.type())) {
+    return std::nullopt;
   }
 
   std::optional<EntityHandle> targetHandle = TextElementHandleForNodeValueMutation(mutation);
@@ -322,15 +397,13 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
         "XML NodeValueChanged mutation target is not SVG text or style content",
         MutationRange(source, mutation));
   }
-
   if (targetHandle->all_of<components::TextComponent>()) {
     return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
-
+  std::optional<xml::XMLNode> targetNode = ResolveStyleNodeForValueMutation(mutation.node);
   if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
     return ApplyStylesheetValueChanged(*targetHandle, *targetNode, deltas);
   }
-
   return ParseDiagnostic::Error(
       "XML NodeValueChanged mutation target is not SVG text or style content",
       MutationRange(source, mutation));
@@ -576,71 +649,6 @@ SourceRange FallbackRange() {
   return SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)};
 }
 
-/// The direct text that \p element stores, split at its child elements, or std::nullopt if it does
-/// not store any. An element that does not record where its text was returns one piece. The
-/// function with this name in ElementClone.cc relies on what this returns for a copy.
-std::optional<std::vector<RcString>> StoredDirectText(EntityHandle element) {
-  if (const auto* text = element.try_get<components::TextComponent>()) {
-    std::vector<RcString> pieces;
-    std::size_t begin = 0;
-    components::ForAllChildrenSplittingText(element, [&](EntityHandle child) {
-      const std::size_t end = components::FirstChunkAfterChild(*text, child, begin);
-      pieces.push_back(components::JoinTextChunks(*text, begin, end));
-      begin = end;
-    });
-    pieces.push_back(components::JoinTextChunks(*text, begin, text->textChunks.size()));
-    return pieces;
-  }
-  if (const auto* text = element.try_get<components::DescriptiveTextComponent>()) {
-    return std::vector<RcString>{text->text};
-  }
-  if (const auto* style = element.try_get<components::StylesheetComponent>();
-      style != nullptr && !style->isUserAgentStylesheet && style->isCssType()) {
-    return std::vector<RcString>{style->text};
-  }
-  return std::nullopt;
-}
-
-/**
- * Add stored text to the XML tree of the detached element \p node and its descendants, so that an
- * insertion into the source writes it. Elements whose tree already holds their text keep it, see
- * \ref components::TreeHoldsText.
- *
- * @param node Detached element.
- * @param written Receives the text nodes that were added. Removing them restores the tree.
- */
-void WriteDomTextToXML(xml::XMLNode node, std::vector<xml::XMLNode>& written) {
-  if (const std::optional<std::vector<RcString>> stored = StoredDirectText(node.entityHandle());
-      stored && !components::TreeHoldsText(node.entityHandle())) {
-    std::vector<xml::XMLNode::DirectTextPiece> pieces;
-    for (std::size_t i = 0; i < stored->size(); ++i) {
-      // Text that XML cannot represent would make the whole insertion fail.
-      if (!(*stored)[i].empty() && xml::EscapeTextContent((*stored)[i]).has_value()) {
-        pieces.push_back({.value = (*stored)[i], .elementsBefore = i});
-      }
-    }
-    const std::vector<xml::XMLNode> added = node.replaceDirectText(pieces);
-    written.insert(written.end(), added.begin(), added.end());
-  }
-
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Element) {
-      WriteDomTextToXML(*child, written);
-    }
-  }
-}
-
-/// The tree of \p node was read from the source and has all of its text. Projecting it can stop at
-/// an error, so mark the whole subtree first.
-void MarkTextInTree(const xml::XMLNode& node) {
-  if (node.type() == xml::XMLNode::Type::Element) {
-    node.entityHandle().emplace_or_replace<components::TextInTreeTag>();
-  }
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
-    MarkTextInTree(*child);
-  }
-}
-
 /// The source and the text of an element before an edit that may leave both as they are.
 struct ContentsBeforeEdit {
   std::string source;    ///< Source of the document.
@@ -679,21 +687,6 @@ bool HasChangedContents(std::string_view source, const SVGElement& element,
   return !before || before->source != source || before->textContent != element.textContent();
 }
 
-/// In a document with entities or at a limit, deleting the last piece of text of an element in
-/// the source is refused, so the element still stores its text. Record that the tree of \p node,
-/// which has no text either, is newer.
-void MarkTextDeletedInSource(const xml::ApplySourceEditResult& result,
-                             const std::optional<xml::XMLNode>& node) {
-  if (!result.applied || !result.diagnostic || !node ||
-      node->type() != xml::XMLNode::Type::Element) {
-    return;
-  }
-  const std::optional<SourceRange> text = node->getValueLocation();
-  if (text && text->start.offset == text->end.offset) {
-    node->entityHandle().emplace_or_replace<components::TextInTreeTag>();
-  }
-}
-
 xml::XMLNode EnsureXMLSubtreeForSVGElement(xml::XMLDocument& document, const SVGElement& element) {
   std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
   const bool createMissingDescendants = !node.has_value();
@@ -709,6 +702,20 @@ xml::XMLNode EnsureXMLSubtreeForSVGElement(xml::XMLDocument& document, const SVG
   }
 
   return *node;
+}
+
+void ResetOverLimitTextComponent(EntityHandle handle, const xml::XMLNode& node) {
+  auto& text = handle.get<components::TextComponent>();
+  text.text = RcString();
+  text.textChunks.clear();
+  text.textChunks.emplace_back();
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    child->entityHandle().remove<components::TextChunkPositionComponent>();
+  }
+  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  (void)budget.reserve(handle.entity(), 0,
+                       components::ParsedPayloadResourceBudget::Category::ProjectedText);
+  (void)components::InvalidateTextLayout(handle);
 }
 
 std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xml::XMLNode& node) {
@@ -728,6 +735,7 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
       ++chunkCount;
       if (const auto value = child->value();
           value && !CheckedAddProjectionSize(contentBytes, value->size())) {
+        ResetOverLimitTextComponent(handle, node);
         return ParseDiagnostic::Error("Text content size overflow",
                                       node.getNodeLocation().value_or(FallbackRange()));
       }
@@ -735,6 +743,7 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
       ++chunkCount;
     }
     if (chunkCount > maximumChunks) {
+      ResetOverLimitTextComponent(handle, node);
       return ParseDiagnostic::Error("Text content has too many chunks",
                                     node.getNodeLocation().value_or(FallbackRange()));
     }
@@ -748,6 +757,7 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
     }
   }
   if (chunkCount > maximumChunks) {
+    ResetOverLimitTextComponent(handle, node);
     return ParseDiagnostic::Error("Text content has too many chunks",
                                   node.getNodeLocation().value_or(FallbackRange()));
   }
@@ -760,6 +770,7 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
     if (!projectedBytes.has_value()) {
       budget.recordRejection();
     }
+    ResetOverLimitTextComponent(handle, node);
     return ParseDiagnostic::Error("Text content exceeds the document parsed-payload budget",
                                   node.getNodeLocation().value_or(FallbackRange()));
   }
@@ -822,6 +833,19 @@ struct ProjectedStyleSize {
   std::size_t chunks;
 };
 
+ParseResult<ProjectedStyleSize> FallbackDirectStyleSize(const xml::XMLNode& node,
+                                                        std::size_t maximumChunks) {
+  ProjectedStyleSize size{0, 0};
+  if (const std::optional<RcString> value = node.value(); value.has_value()) {
+    size = ProjectedStyleSize{value->size(), value->empty() ? std::size_t{0} : std::size_t{1}};
+  }
+  if (size.chunks > maximumChunks) {
+    return ParseDiagnostic::Error("Stylesheet has too many content chunks",
+                                  node.getNodeLocation().value_or(FallbackRange()));
+  }
+  return size;
+}
+
 ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
                                                      std::size_t maximumChunks) {
   std::size_t contentBytes = 0;
@@ -829,31 +853,23 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
   bool foundContentChild = false;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      foundContentChild = true;
-      ++chunkCount;
-      if (const auto value = child->value();
-          value && !CheckedAddProjectionSize(contentBytes, value->size())) {
-        return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
-      }
-      if (chunkCount > maximumChunks) {
-        return ParseDiagnostic::Error("Stylesheet has too many content chunks",
-                                      FileOffset::Offset(0));
-      }
+    if (child->type() != xml::XMLNode::Type::Data && child->type() != xml::XMLNode::Type::CData) {
+      continue;
+    }
+    foundContentChild = true;
+    ++chunkCount;
+    if (const auto value = child->value();
+        value && !CheckedAddProjectionSize(contentBytes, value->size())) {
+      return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
+    }
+    if (chunkCount > maximumChunks) {
+      return ParseDiagnostic::Error("Stylesheet has too many content chunks",
+                                    FileOffset::Offset(0));
     }
   }
-  if (!foundContentChild) {
-    if (const std::optional<RcString> value = node.value(); value.has_value()) {
-      contentBytes = value->size();
-      chunkCount = value->empty() ? 0 : 1;
-    }
-  }
-  if (chunkCount > maximumChunks) {
-    return ParseDiagnostic::Error("Stylesheet has too many content chunks",
-                                  node.getNodeLocation().value_or(FallbackRange()));
-  }
-
-  return ProjectedStyleSize{contentBytes, chunkCount};
+  return foundContentChild
+             ? ParseResult<ProjectedStyleSize>(ProjectedStyleSize{contentBytes, chunkCount})
+             : FallbackDirectStyleSize(node, maximumChunks);
 }
 
 struct ProjectedStyleContents {
@@ -898,6 +914,8 @@ ParseResult<ProjectedStyleContents> ReadStyleProjection(const xml::XMLNode& node
 
         AddProjectedSourceSegment(sourceMap, childValueLocation, cssStartOffset, value->size());
       }
+    } else if (child->type() == xml::XMLNode::Type::Comment) {
+      continue;
     } else {
       return ParseDiagnostic::Error(
           "Unexpected <style> element contents",
@@ -1075,6 +1093,34 @@ std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml:
   return std::nullopt;
 }
 
+/// Update raw text on a non-CSS `<style>` element without parsing it as CSS.
+void SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
+                          components::StylesheetComponent& stylesheet) {
+  std::string rawText;
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      if (const std::optional<RcString> value = child->value()) {
+        rawText.append(value->data(), value->size());
+      }
+    }
+  }
+  stylesheet = stylesheet.withoutContents();
+  stylesheet.text = RcString(rawText);
+  (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+      handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
+void MaybeSyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node) {
+  const auto* elementType = handle.try_get<components::ElementTypeComponent>();
+  if (elementType == nullptr || elementType->type() != ElementType::Style) {
+    return;
+  }
+  if (auto* nonCss = handle.try_get<components::StylesheetComponent>();
+      nonCss != nullptr && !nonCss->isCssType()) {
+    SyncNonCssStylesheet(handle, node, *nonCss);
+  }
+}
+
 /// Apply a source edit to the stylesheet of \p handle. Only the edited rules are parsed again if
 /// \p deltas allow it.
 std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const xml::XMLNode& node,
@@ -1082,6 +1128,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
                                                     bool* narrowed) {
   components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
   if (stylesheet == nullptr) {
+    MaybeSyncNonCssStylesheet(handle, node);
     return std::nullopt;
   }
   auto contents = ReadStyleWithinLimits(handle, node);
@@ -1297,22 +1344,25 @@ void SVGDocumentMutation::removeAttribute(SVGElement element,
   element.removeAttribute(name);
 }
 
-void SVGDocumentMutation::insertBefore(SVGElement parent, const SVGElement& newNode,
-                                       std::optional<SVGElement> referenceNode) {
-  parent.insertBefore(newNode, std::move(referenceNode));
+Expected<void, DomError> SVGDocumentMutation::insertBefore(
+    SVGElement parent, const SVGElement& newNode, std::optional<SVGElement> referenceNode) {
+  return parent.insertBefore(newNode, std::move(referenceNode));
 }
 
-void SVGDocumentMutation::appendChild(SVGElement parent, const SVGElement& child) {
-  parent.appendChild(child);
+Expected<void, DomError> SVGDocumentMutation::appendChild(SVGElement parent,
+                                                          const SVGElement& child) {
+  return parent.appendChild(child);
 }
 
-void SVGDocumentMutation::replaceChild(SVGElement parent, const SVGElement& newChild,
-                                       const SVGElement& oldChild) {
-  parent.replaceChild(newChild, oldChild);
+Expected<void, DomError> SVGDocumentMutation::replaceChild(SVGElement parent,
+                                                           const SVGElement& newChild,
+                                                           const SVGElement& oldChild) {
+  return parent.replaceChild(newChild, oldChild);
 }
 
-void SVGDocumentMutation::removeChild(SVGElement parent, const SVGElement& child) {
-  parent.removeChild(child);
+Expected<void, DomError> SVGDocumentMutation::removeChild(SVGElement parent,
+                                                          const SVGElement& child) {
+  return parent.removeChild(child);
 }
 
 void SVGDocumentMutation::remove(SVGElement element) {
@@ -1469,309 +1519,6 @@ bool SVGDocument::endAnimation(const SVGElement& animation, double offset) {
 }
 
 namespace {
-
-/// Whether \p name is a `<line>` coordinate, which the generic attribute projection parses into
-/// the line's typed state itself.
-bool IsLineCoordinate(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
-  return element.type() == ElementType::Line && name.namespacePrefix.empty() &&
-         (name.name == "x1" || name.name == "y1" || name.name == "x2" || name.name == "y2");
-}
-
-bool IsSeparatedViewBoxElementType(ElementType type) {
-  switch (type) {
-    case ElementType::SVG:
-    case ElementType::Symbol:
-    case ElementType::Marker:
-    case ElementType::Pattern:
-    case ElementType::View: return true;
-    default: return false;
-  }
-}
-
-bool IsSeparatedGeometryElementType(ElementType type) {
-  switch (type) {
-    case ElementType::Circle:
-    case ElementType::Ellipse:
-    case ElementType::Rect:
-    case ElementType::Line:
-    case ElementType::Polyline:
-    case ElementType::Polygon:
-    case ElementType::Path: return true;
-    default: return false;
-  }
-}
-
-template <std::size_t N>
-bool MatchesAttributeName(std::string_view name,
-                          const std::array<std::string_view, N>& candidates) {
-  return std::find(candidates.begin(), candidates.end(), name) != candidates.end();
-}
-
-bool IsSeparatedBoxLengthName(std::string_view name) {
-  return MatchesAttributeName(name, std::array<std::string_view, 4>{"x", "y", "width", "height"});
-}
-
-bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handle,
-                                            std::string_view name) {
-  if (name == "points") {
-    return type == ElementType::Polygon || type == ElementType::Polyline;
-  }
-  if (name == "pathLength") {
-    return IsSeparatedGeometryElementType(type);
-  }
-  if (name == "viewBox") {
-    return IsSeparatedViewBoxElementType(type);
-  }
-  if (name == "preserveAspectRatio") {
-    return IsSeparatedViewBoxElementType(type) || type == ElementType::Image ||
-           type == ElementType::FeImage;
-  }
-  return IsSeparatedBoxLengthName(name) &&
-         handle.any_of<components::SizedElementComponent, components::PatternComponent,
-                       components::MaskComponent, components::FilterComponent>();
-}
-
-bool IsSeparatedGradientOrPaintAttribute(EntityHandle handle, std::string_view name) {
-  if (handle.all_of<components::LinearGradientComponent>() &&
-      MatchesAttributeName(name, std::array<std::string_view, 4>{"x1", "y1", "x2", "y2"})) {
-    return true;
-  }
-  if (handle.all_of<components::RadialGradientComponent>() &&
-      MatchesAttributeName(name,
-                           std::array<std::string_view, 6>{"cx", "cy", "r", "fx", "fy", "fr"})) {
-    return true;
-  }
-  if (handle.all_of<components::GradientComponent>() &&
-      MatchesAttributeName(name,
-                           std::array<std::string_view, 2>{"gradientUnits", "spreadMethod"})) {
-    return true;
-  }
-  return (handle.all_of<components::StopComponent>() && name == "offset") ||
-         (handle.all_of<components::ClipPathComponent>() && name == "clipPathUnits");
-}
-
-bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view name) {
-  if (handle.all_of<components::PatternComponent>() &&
-      MatchesAttributeName(
-          name, std::array<std::string_view, 2>{"patternUnits", "patternContentUnits"})) {
-    return true;
-  }
-  if (handle.all_of<components::MaskComponent>() &&
-      MatchesAttributeName(name,
-                           std::array<std::string_view, 2>{"maskUnits", "maskContentUnits"})) {
-    return true;
-  }
-  if (handle.all_of<components::SymbolComponent>() &&
-      MatchesAttributeName(name, std::array<std::string_view, 2>{"refX", "refY"})) {
-    return true;
-  }
-  return handle.all_of<components::MarkerComponent>() &&
-         MatchesAttributeName(name, std::array<std::string_view, 2>{"markerUnits", "orient"});
-}
-
-/// Whether \p handle has \p Component and \p name is one of \p names.
-template <typename Component>
-bool HasNamedParameter(EntityHandle handle, std::string_view name,
-                       std::initializer_list<std::string_view> names) {
-  return handle.all_of<Component>() && std::find(names.begin(), names.end(), name) != names.end();
-}
-
-/// Whether \p name is a parameter of a primitive that combines or maps colors that animation stores
-/// separately.
-bool IsSeparatedColorFilterParameter(EntityHandle handle, std::string_view name) {
-  return HasNamedParameter<components::FEBlendComponent>(handle, name, {"mode"}) ||
-         HasNamedParameter<components::FECompositeComponent>(
-             handle, name, {"operator", "k1", "k2", "k3", "k4"}) ||
-         HasNamedParameter<components::FEColorMatrixComponent>(handle, name, {"type", "values"}) ||
-         HasNamedParameter<components::FEFuncComponent>(
-             handle, name,
-             {"type", "tableValues", "slope", "intercept", "amplitude", "exponent", "offset"}) ||
-         HasNamedParameter<components::FEMergeNodeComponent>(handle, name, {"in"});
-}
-
-/// Whether \p name is a parameter of a primitive that moves, samples or generates pixels that
-/// animation stores separately.
-bool IsSeparatedSamplingFilterParameter(EntityHandle handle, std::string_view name) {
-  return HasNamedParameter<components::FEGaussianBlurComponent>(handle, name,
-                                                                {"stdDeviation", "edgeMode"}) ||
-         HasNamedParameter<components::FEOffsetComponent>(handle, name, {"dx", "dy"}) ||
-         HasNamedParameter<components::FEConvolveMatrixComponent>(
-             handle, name,
-             {"order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode",
-              "preserveAlpha"}) ||
-         HasNamedParameter<components::FEDisplacementMapComponent>(
-             handle, name, {"scale", "xChannelSelector", "yChannelSelector"}) ||
-         HasNamedParameter<components::FEDropShadowComponent>(handle, name,
-                                                              {"dx", "dy", "stdDeviation"}) ||
-         HasNamedParameter<components::FEMorphologyComponent>(handle, name,
-                                                              {"operator", "radius"}) ||
-         HasNamedParameter<components::FETurbulenceComponent>(
-             handle, name, {"type", "baseFrequency", "numOctaves", "seed", "stitchTiles"});
-}
-
-/// Whether \p name is a parameter of a lighting primitive or light source that animation stores
-/// separately.
-bool IsSeparatedLightingFilterParameter(EntityHandle handle, std::string_view name) {
-  return HasNamedParameter<components::FEDiffuseLightingComponent>(
-             handle, name, {"surfaceScale", "diffuseConstant"}) ||
-         HasNamedParameter<components::FESpecularLightingComponent>(
-             handle, name, {"surfaceScale", "specularConstant", "specularExponent"}) ||
-         HasNamedParameter<components::LightSourceComponent>(
-             handle, name,
-             {"azimuth", "elevation", "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
-              "specularExponent", "limitingConeAngle"});
-}
-
-bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
-  if (handle.all_of<components::FilterComponent>() &&
-      MatchesAttributeName(name,
-                           std::array<std::string_view, 2>{"filterUnits", "primitiveUnits"})) {
-    return true;
-  }
-  if (handle.all_of<components::FilterPrimitiveComponent>() &&
-      MatchesAttributeName(name, std::array<std::string_view, 3>{"result", "in", "in2"})) {
-    return true;
-  }
-  return IsSeparatedColorFilterParameter(handle, name) ||
-         IsSeparatedSamplingFilterParameter(handle, name) ||
-         IsSeparatedLightingFilterParameter(handle, name);
-}
-
-bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
-  if (handle.all_of<components::TextComponent>() && name == "lengthAdjust") {
-    return true;
-  }
-  // Text on a path ignores the positioning attributes, so an animation of one stores no value.
-  return handle.all_of<components::TextPathComponent>() &&
-         MatchesAttributeName(name,
-                              std::array<std::string_view, 5>{"x", "y", "dx", "dy", "rotate"});
-}
-
-/// Whether an active SMIL animation of \p name on \p element leaves the authored typed component
-/// alone, because its override is stored in a dedicated presentation component or has no effect.
-/// Edits during playback update the authored typed component immediately instead of waiting for
-/// animation teardown. Attributes sampled for each use, such as a marker's `refX`, need no entry:
-/// they are never stored as an override.
-bool UsesSeparatedAnimationGeometry(const SVGElement& element,
-                                    const xml::XMLQualifiedNameRef& name) {
-  if (!name.namespacePrefix.empty()) {
-    return false;
-  }
-  const EntityHandle handle = element.entityHandle();
-  return IsSeparatedViewportOrGeometryAttribute(element.type(), handle, name.name) ||
-         IsSeparatedGradientOrPaintAttribute(handle, name.name) ||
-         IsSeparatedContainerOrMarkerAttribute(handle, name.name) ||
-         IsSeparatedFilterAttribute(handle, name.name) ||
-         IsSeparatedTextAttribute(handle, name.name);
-}
-
-/// Whether an edit of \p name may change typed state the generic attribute projection does not
-/// derive. `id`, `class`, `style` and `<line>` coordinates are handled by that projection. While an
-/// animation overrides an in-place attribute, the animation owns its typed state and applies the
-/// edited value as the new base once the animation no longer overrides it.
-bool HasTypedStateToReapply(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
-  if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
-      name == xml::XMLQualifiedNameRef("style") || IsLineCoordinate(element, name)) {
-    return false;
-  }
-  if (UsesSeparatedAnimationGeometry(element, name)) {
-    return true;
-  }
-  const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
-  return animated == nullptr || !animated->overrides.contains(name.toString());
-}
-
-/// Drops the computed graph of the filter that owns \p element and invalidates the render tree,
-/// since a computed filter graph otherwise survives into later frames.
-void DropComputedFilterGraph(Registry& registry, const SVGElement& element) {
-  std::optional<SVGElement> owner = element;
-  while (owner.has_value() && owner->type() != ElementType::Filter) {
-    owner = owner->parentElement();
-  }
-  if (owner.has_value()) {
-    owner->entityHandle().remove<components::ComputedFilterComponent>();
-  }
-  components::RenderingContext(registry).invalidateRenderTree();
-}
-
-/// Invokes the document's typed-attribute reapplier, falling back to the process-wide default
-/// registered by `//donner/svg/parser` if the document was constructed before static registration
-/// completed. Returns `std::nullopt` if no reapplier is registered.
-std::optional<components::TypedAttributeEdit> InvokeTypedAttributeReapplier(
-    const components::SVGDocumentContext& context, std::string_view source,
-    const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
-  if (context.reapplyTypedAttribute) {
-    return context.reapplyTypedAttribute(source, element, name);
-  }
-  if (const auto defaultReapply =
-          components::SVGDocumentContext::DefaultTypedAttributeReapplier()) {
-    return defaultReapply(source, element, name);
-  }
-  return std::nullopt;
-}
-
-/// Gives a `<pattern>` tile length edited while an animation overrides it the precedence of an
-/// attribute, below author rules. The attribute parser stores it through the typed setter, whose
-/// override precedence is meant for values set from C++.
-void DemoteEditedPatternLength(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
-  const auto* animated = handle.try_get<components::AnimatedValuesComponent>();
-  auto* pattern = handle.try_get<components::PatternComponent>();
-  if (!pattern || !animated || !animated->overrides.contains(name.toString())) {
-    return;
-  }
-  using Properties = components::SizedElementProperties;
-  for (const auto field :
-       {&Properties::x, &Properties::y, &Properties::width, &Properties::height}) {
-    auto& property = pattern->sizeProperties.*field;
-    if (property.name == std::string_view(name.name)) {
-      property.specificity = css::Specificity();
-    }
-  }
-}
-
-/**
- * Re-derives the typed state of an element's attribute after it was set or removed, with the same
- * per-element-type attribute parser that built the document, so that the element's type-specific
- * attributes, such as a marker's `refX` or a polyline's `points`, reach the next frame as the typed
- * setters do. The generic attribute projection stores these attributes without interpreting them.
- * For an attribute of a filter element, this also drops the owning filter's computed graph and
- * invalidates the render tree, since a computed filter graph otherwise survives into later frames.
- *
- * @param source Current document source.
- * @param element The edited element.
- * @param name The attribute that was set or removed.
- * @return The attribute's parse error or warning, if any.
- */
-std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
-                                                     const SVGElement& element,
-                                                     const xml::XMLQualifiedNameRef& name) {
-  if (!HasTypedStateToReapply(element, name)) {
-    return std::nullopt;
-  }
-  const bool filterFamily = IsFilterElementFamily(element.type());
-  Registry& registry = *element.entityHandle().registry();
-  const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
-  std::optional<components::TypedAttributeEdit> edit =
-      InvokeTypedAttributeReapplier(documentContext, source, element, name);
-  if (!edit.has_value()) {
-    if (!filterFamily) {
-      return std::nullopt;
-    }
-    return ParseDiagnostic::Warning(
-        RcString("Attribute '" + name.toString() +
-                 "' was stored but not applied: typed attribute reapplication requires the SVG "
-                 "parser"),
-        FileOffset::Offset(0));
-  }
-  if (!edit->typed) {
-    return std::nullopt;
-  }
-  DemoteEditedPatternLength(element.entityHandle(), name);
-  if (filterFamily) {
-    DropComputedFilterGraph(registry, element);
-  }
-  return std::move(edit->diagnostic);
-}
 
 bool IsAttachedAnimation(EntityHandle handle) {
   return handle.valid() && handle.all_of<components::AnimationTimingComponent>() &&
@@ -2485,6 +2232,40 @@ std::uint64_t SVGDocument::sourceVersion() const {
   return store != nullptr ? store->sourceVersion() : 0;
 }
 
+namespace {
+
+std::optional<xml::XMLNode> FindEmptiedElementAtOffset(xml::XMLDocument& document,
+                                                       std::size_t offset) {
+  std::optional<xml::XMLNode> node = document.nodeAtSourceOffset(offset);
+  if (node &&
+      (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData)) {
+    node = node->parentElement();
+  }
+  if (!node || node->type() != xml::XMLNode::Type::Element) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> valueLoc = node->getValueLocation();
+  if (!valueLoc || valueLoc->start.offset != offset ||
+      valueLoc->start.offset != valueLoc->end.offset) {
+    return std::nullopt;
+  }
+  return node;
+}
+
+void ClearEmptiedElementValueOnPartialDelete(xml::XMLDocument& document,
+                                             const xml::XMLEditIntent& intent,
+                                             const xml::ApplySourceEditResult& result) {
+  const std::optional<std::size_t> offset = intent.range.start.offset;
+  if (!result.applied || !result.diagnostic || !offset || !intent.replacement.empty()) {
+    return;
+  }
+  if (std::optional<xml::XMLNode> node = FindEmptiedElementAtOffset(document, *offset)) {
+    details::ReplaceContentWithText(node->entityHandle(), RcString());
+  }
+}
+
+}  // namespace
+
 xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent& intent) {
   if (!documentState_->registry().ctx().contains<xml::components::XMLDocumentContext>()) {
     xml::ApplySourceEditResult result;
@@ -2515,14 +2296,7 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     }
     xml::XMLDocument document = xmlDocument();
     result = document.applySourceEdit(intent);
-    if (const std::optional<std::size_t> offset = intent.range.start.offset;
-        result.diagnostic && offset && intent.replacement.empty()) {
-      // An edit elsewhere in the element, such as of an attribute, does not delete its text.
-      const std::optional<xml::XMLNode> node = document.nodeAtSourceOffset(*offset);
-      if (node && node->getValueLocation() && node->getValueLocation()->start.offset == offset) {
-        MarkTextDeletedInSource(result, node);
-      }
-    }
+    ClearEmptiedElementValueOnPartialDelete(document, intent, result);
     applyXMLMutations(result, true);
     if (HasChangedContents(source(), svgElement(), result, before)) {
       mutation.access().bumpMutationRevision();
@@ -2645,31 +2419,40 @@ bool SVGDocument::prepareInsertionOutsideSource(const SVGElement& parent, const 
 xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& element,
                                                             const xml::XMLQualifiedNameRef& name,
                                                             std::string_view value) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `element.handle_` below (resolve() through the guarded path)
-  // don't fire the scoped-access assert under ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  return setElementAttributeImpl(element, name, value, /*markSettledTransformPaint=*/true);
+}
+
+xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
+    bool markSettledTransformPaint) {
+  DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
+      if (std::optional<ParseDiagnostic> refusal =
+              CheckAttributePayloadBudget(element, name, value)) {
+        xml::ApplySourceEditResult result;
+        result.applied = false;
+        result.scope = xml::ReparseScope::ElementSubtree;
+        result.diagnostic = std::move(refusal);
+        return result;
+      }
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
-      applyXMLMutations(result);
+      applyXMLMutations(result, /*sourceEdit=*/false, markSettledTransformPaint);
       return result;
     }
   }
 
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
-  result.diagnostic = setAttributeLikeParse(mutableElement, name, value);
+  result.diagnostic = setAttributeLikeParse(
+      mutableElement, name, value, /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
   return result;
 }
 
 xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `element.handle_` below don't fire the scoped-access assert under
-  // ThreadingMode::ConcurrentDom.
-  [[maybe_unused]] DocumentWriteAccess access = writeAccess();
+  DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
@@ -2682,7 +2465,7 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   SVGElement mutableElement(element.handle_);
   mutableElement.removeAttributeFromXMLMutation(name);
   xml::ApplySourceEditResult result;
-  result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
+  result.diagnostic = ApplyEditedTypedAttribute(mutableElement, name);
   return result;
 }
 
@@ -2760,19 +2543,11 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   if (treeOnlyParent != entt::null) {
     components::TreeMutation::Remove(handle);
   }
-  std::vector<xml::XMLNode> writtenText;
-  if (!IsInSource(handle)) {
-    WriteDomTextToXML(node, writtenText);
-  }
   xml::XMLDocument document = xmlDocument();
   xml::ApplySourceEditResult result = document.insertNode(parent, node, sourceReference);
   applyXMLMutations(result);
   // An applied insertion can still have a diagnostic, such as for an invalid attribute.
   const bool inserted = result.applied || !result.diagnostic;
-  if (!inserted) {
-    // Otherwise a later insertion would write this text instead of a newer one.
-    std::ranges::for_each(writtenText, &xml::XMLNode::remove);
-  }
   if (!inserted && treeOnlyParent != entt::null) {
     components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
                                          EntityHandle(*handle.registry(), oldNextSibling));
@@ -3014,14 +2789,10 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   }
 
   const EntityHandle handle = elementNode->entityHandle();
-  const bool hasChildElements = element.firstChild().has_value();
-  if (hasChildElements) {
-    // The edit removes the children, so refuse text that cannot take their place.
-    if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(handle, text.size())) {
-      result.diagnostic = ParseDiagnostic::Error(
-          std::move(*refusal), elementNode->getNodeLocation().value_or(FallbackRange()));
-      return result;
-    }
+  if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(handle, text.size())) {
+    result.diagnostic = ParseDiagnostic::Error(
+        std::move(*refusal), elementNode->getNodeLocation().value_or(FallbackRange()));
+    return result;
   }
 
   {
@@ -3063,7 +2834,6 @@ xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
       before.emplace(source(), element);
     }
     result = xmlDocument().replaceElementTextSpans(*elementNode, edits);
-    MarkTextDeletedInSource(result, elementNode);
     applyXMLMutations(result, /*sourceEdit=*/true);
     if (HasChangedContents(source(), element, result, before)) {
       mutation.access().bumpMutationRevision();
@@ -3117,35 +2887,77 @@ std::optional<SVGElement> SVGDocument::getElementById(std::string_view id) const
   return details::FindElementById(id, root);
 }
 
-xml::XMLDocument SVGDocument::xmlDocument() const {
-  return xml::XMLDocument::CreateFromRegistry(documentState_->sharedRegistry());
+namespace {
+
+bool HasProjectedAncestor(Registry& registry, Entity entity,
+                          const std::unordered_set<Entity>& projectedRoots) {
+  for (std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+       node; node = node->parentElement()) {
+    if (projectedRoots.contains(node->entityHandle().entity())) {
+      return true;
+    }
+  }
+  return false;
 }
 
-void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit) {
+void ShiftUnprojectedStylesheetOffsets(Registry& registry,
+                                       const std::unordered_set<Entity>& projectedRoots,
+                                       const std::unordered_set<Entity>& reprojectedStylesheets,
+                                       std::span<const xml::XMLSourceDelta> sourceDeltas) {
+  if (sourceDeltas.empty()) {
+    return;
+  }
+  for (auto view = registry.view<components::StylesheetComponent>(); auto entity : view) {
+    if (reprojectedStylesheets.contains(entity) || projectedRoots.contains(entity)) {
+      continue;
+    }
+    auto& sheet = view.get<components::StylesheetComponent>(entity);
+    if (sheet.isUserAgentStylesheet || sheet.sourceMap.empty() ||
+        HasProjectedAncestor(registry, entity, projectedRoots)) {
+      continue;
+    }
+    for (const xml::XMLSourceDelta& delta : sourceDeltas) {
+      sheet.sourceMap.shiftSourceOffsets(delta.offset, delta.removedLength, delta.insertedLength);
+    }
+  }
+}
+
+}  // namespace
+
+xml::XMLDocument SVGDocument::xmlDocument() const {
+  return xml::internal::EnsureXMLDocumentFromRegistry(documentState_->sharedRegistry());
+}
+
+void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit,
+                                    bool markSettledTransformPaint) {
   const std::span<const xml::XMLSourceDelta> deltas =
       sourceEdit ? std::span<const xml::XMLSourceDelta>(result.sourceDeltas)
                  : std::span<const xml::XMLSourceDelta>();
   std::unordered_set<Entity> projectedRoots;
+  std::unordered_set<Entity> reprojectedStylesheets;
   for (const xml::XMLMutation& mutation : result.mutations) {
     // Subtree projection already consumes the final child/value state in this XML edit batch.
-    bool covered = false;
-    for (std::optional<xml::XMLNode> node = mutation.node; node; node = node->parentElement()) {
-      if (projectedRoots.contains(node->entityHandle().entity())) {
-        covered = true;
-        break;
-      }
-    }
-    if (covered && mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
+    if (HasProjectedAncestor(documentState_->registry(), mutation.node.entityHandle().entity(),
+                             projectedRoots) &&
+        mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
       continue;
     }
-    std::optional<ParseDiagnostic> projectionDiagnostic = applyXMLMutation(mutation, deltas);
+    std::optional<ParseDiagnostic> projectionDiagnostic =
+        applyXMLMutation(mutation, deltas, markSettledTransformPaint);
     if (projectionDiagnostic.has_value() && !result.diagnostic.has_value()) {
       result.diagnostic = std::move(projectionDiagnostic);
+    } else if (!projectionDiagnostic.has_value() &&
+               mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
+      if (const std::optional<xml::XMLNode> element = NodeValueMutationElement(mutation)) {
+        reprojectedStylesheets.insert(element->entityHandle().entity());
+      }
     }
     if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
       projectedRoots.insert(mutation.node.entityHandle().entity());
     }
   }
+  ShiftUnprojectedStylesheetOffsets(documentState_->registry(), projectedRoots,
+                                    reprojectedStylesheets, result.sourceDeltas);
 }
 
 namespace {
@@ -3164,7 +2976,8 @@ bool HasValidElementOrDocumentTarget(EntityHandle handle, const xml::XMLMutation
 }  // namespace
 
 std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
-    const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas) {
+    const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas,
+    bool markSettledTransformPaint) {
   if (mutation.kind == xml::XMLMutation::Kind::SourceDiagnosticChanged) {
     // Never an edit failure: the wrapped XML result already carries this edit's own failure,
     // while this mutation also fires when an unrelated older span shifts under a successful
@@ -3183,7 +2996,6 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
   }
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeInserted) {
-    MarkTextInTree(mutation.node);
     if (std::optional<ParseDiagnostic> diagnostic =
             projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
       return diagnostic;
@@ -3199,10 +3011,9 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
   }
 
   if (IsAttributeMutation(mutation.kind)) {
-    return applyAttributeXMLMutation(mutation, handle);
+    return applyAttributeXMLMutation(mutation, handle, markSettledTransformPaint);
   }
   if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
-    MarkTextInTree(mutation.node);
     if (std::optional<ParseDiagnostic> diagnostic =
             projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
       return diagnostic;
@@ -3250,12 +3061,13 @@ std::optional<ParseDiagnostic> SVGDocument::reparseDescriptiveText(const xml::XM
 
 std::optional<ParseDiagnostic> SVGDocument::setAttributeLikeParse(
     SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
-    bool reportTypedDiagnostic) {
+    bool reportTypedDiagnostic, bool markSettledTransformPaint) {
+  DocumentMutationBatch batch(*documentState_, /*commitOnScopeExit=*/false);
   bool consumedAsPresentationAttribute = false;
-  std::optional<ParseDiagnostic> diagnostic =
-      element.setAttributeFromXMLMutation(name, value, &consumedAsPresentationAttribute);
+  std::optional<ParseDiagnostic> diagnostic = element.setAttributeFromXMLMutation(
+      name, value, &consumedAsPresentationAttribute, markSettledTransformPaint);
   if (!consumedAsPresentationAttribute) {
-    std::optional<ParseDiagnostic> typedDiagnostic = ReapplyTypedAttribute(source(), element, name);
+    std::optional<ParseDiagnostic> typedDiagnostic = ApplyEditedTypedAttribute(element, name);
     if (reportTypedDiagnostic && !diagnostic.has_value()) {
       diagnostic = std::move(typedDiagnostic);
     }
@@ -3264,7 +3076,8 @@ std::optional<ParseDiagnostic> SVGDocument::setAttributeLikeParse(
 }
 
 std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
-    const xml::XMLMutation& mutation, EntityHandle handle) {
+    const xml::XMLMutation& mutation, EntityHandle handle, bool markSettledTransformPaint) {
+  DocumentMutationBatch batch(*documentState_, /*commitOnScopeExit=*/false);
   if (IsNamespaceDeclaration(mutation.attributeName)) {
     UpdateNamespaceMembership(mutation.node);
     MarkSubtreeReplaced(handle);
@@ -3282,7 +3095,8 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
       return diagnostic;
     }
     std::optional<ParseDiagnostic> diagnostic =
-        setAttributeLikeParse(element, mutation.attributeName, *mutation.value);
+        setAttributeLikeParse(element, mutation.attributeName, *mutation.value,
+                              /*reportTypedDiagnostic=*/true, markSettledTransformPaint);
     if (diagnostic.has_value()) {
       diagnostic->range = MutationRange(source(), mutation);
     }
@@ -3296,7 +3110,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
   }
   element.removeAttributeFromXMLMutation(mutation.attributeName);
   std::optional<ParseDiagnostic> diagnostic =
-      ReapplyTypedAttribute(source(), element, mutation.attributeName);
+      ApplyEditedTypedAttribute(element, mutation.attributeName);
   if (diagnostic.has_value()) {
     diagnostic->range = MutationRange(source(), mutation);
   }
@@ -3373,7 +3187,7 @@ void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
     SVGElement element(handle);
     for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
       if (const std::optional<RcString> value = node.getAttribute(name)) {
-        (void)element.setAttributeWithRouter(name, *value, nullptr, nullptr);
+        (void)ApplyLoadedCommonAttribute(element, name, *value, nullptr);
       }
     }
     // The parser also sets what depends on the element type. It stops at an error, so it is last.

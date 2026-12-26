@@ -18,19 +18,14 @@ public:
   explicit AttributeWriter(const SVGElement& element) : SVGElement(element) {}
 
   /// See \ref WriteFilterAttribute.
-  void write(std::string_view name, std::string_view value, FilterAttributeApplier apply) {
-    DocumentMutationBatch mutation = handle_.mutationBatch();
-    (void)setAttributeFromXMLMutation(name, value);
-    apply(handle_, mutation.access(), name, value);
-    InvalidateComputedFilters(handle_);
+  Expected<void, DomError> write(std::string_view name, std::string_view value,
+                                 FilterAttributeApplier /*apply*/) {
+    return setAttribute(xml::XMLQualifiedNameRef(name), value);
   }
 
   /// See \ref RemoveFilterAttribute.
-  void remove(std::string_view name, FilterAttributeApplier apply) {
-    DocumentMutationBatch mutation = handle_.mutationBatch();
-    (void)removeAttributeFromXMLMutation(name);
-    apply(handle_, mutation.access(), name, "");
-    InvalidateComputedFilters(handle_);
+  void remove(std::string_view name, FilterAttributeApplier /*apply*/) {
+    removeAttribute(xml::XMLQualifiedNameRef(name));
   }
 };
 
@@ -98,7 +93,7 @@ components::LightSourceComponent ParseAuthoredLight(const SVGElement& element,
 
 void WriteFilterAttribute(const SVGElement& element, std::string_view name, std::string_view value,
                           FilterAttributeApplier apply) {
-  AttributeWriter(element).write(name, value, apply);
+  (void)AttributeWriter(element).write(name, value, apply);
 }
 
 void RemoveFilterAttribute(const SVGElement& element, std::string_view name,
@@ -123,8 +118,7 @@ Expected<void, DomError> WriteFilterNumberList(const SVGElement& element, std::s
   if (!ListAttributeFits(element, name, text->size())) {
     return Unexpected(ListTooLargeError());
   }
-  WriteFilterAttribute(element, name, *text, apply);
-  return {};
+  return AttributeWriter(element).write(name, *text, apply);
 }
 
 void WriteFilterNumberPair(const SVGElement& element, std::string_view name, double x, double y,

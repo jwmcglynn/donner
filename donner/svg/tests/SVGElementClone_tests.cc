@@ -314,11 +314,12 @@ TEST(SVGElementClone, CopiesTransformLists) {
   EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Translate({5, 6}),
                                                 TransformFunction::Rotate(30, {10, 10})));
 
-  // A matrix from the typed setter takes the place of the attribute, in the copy too.
+  // A matrix from the typed setter serializes through setAttribute and matches in the copy too.
   const Transform2d matrix = Transform2d::Translate(3, 4);
   rect.setTransform(matrix);
-  EXPECT_THAT(rect.cloneNode().cast<SVGRectElement>().transformList(),
-              ElementsAre(TransformFunction::Matrix(matrix)));
+  const auto cloned = rect.cloneNode().cast<SVGRectElement>();
+  EXPECT_THAT(cloned.transformList(), ElementsAre(TransformFunction::Translate({3, 4})));
+  EXPECT_THAT(cloned.transform(), Eq(matrix));
 }
 
 TEST(SVGElementClone, UseKeepsItsReference) {
@@ -615,7 +616,7 @@ TEST(SVGElementClone, KeepsTextAroundAChildOfATitle) {
               testing::StartsWith(R"(<title id="title">a<text>b</text>c</title>)"));
 }
 
-TEST(SVGElementClone, LeavesOutTextThatXmlCannotRepresent) {
+TEST(SVGElementClone, RefusesTextThatXmlCannotRepresent) {
   auto document = instantiateSubtree(R"svg(<g id="to"/>)svg");
   auto group = SVGGElement::Create(document);
   auto text = SVGTextElement::Create(document);
@@ -623,12 +624,16 @@ TEST(SVGElementClone, LeavesOutTextThatXmlCannotRepresent) {
   group.appendChild(text);
   group.appendChild(SVGRectElement::Create(document));
   SVGElement target = document.querySelector("#to").value();
+  const std::string sourceBefore(document.source());
 
-  target.appendChild(text.cloneNode(true));
-  target.appendChild(group.cloneNode(true));
+  const auto textResult = target.appendChild(text.cloneNode(true));
+  const auto groupResult = target.appendChild(group.cloneNode(true));
 
-  EXPECT_THAT(document.source(),
-              testing::ContainsRegex("<text/>[ \n]*<g>[ \n]*<text/>[ \n]*<rect/>[ \n]*</g>"));
+  EXPECT_FALSE(textResult.has_value());
+  EXPECT_EQ(textResult.error().type, DomErrorType::OperationError);
+  EXPECT_FALSE(groupResult.has_value());
+  EXPECT_EQ(groupResult.error().type, DomErrorType::OperationError);
+  EXPECT_EQ(document.source(), sourceBefore);
 }
 
 TEST(SVGElementClone, DoesNotWriteCopiedTextThatWasReplaced) {

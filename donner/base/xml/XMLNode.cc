@@ -28,6 +28,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 
 namespace donner::xml {
 
@@ -159,27 +160,6 @@ void ClearTextProjectionProvenance(EntityHandle handle) {
     }
   }
   handle.remove<ProjectedTextParentComponent>();
-}
-
-/// Serialize an XMLQualifiedNameRef to XML syntax (ns:name or just name).
-void AppendQualifiedName(std::string& out, const XMLQualifiedNameRef& qname) {
-  if (!qname.namespacePrefix.empty()) {
-    out.append(qname.namespacePrefix);
-    out.push_back(':');
-  }
-  out.append(qname.name);
-}
-
-/// Returns true if any direct child is a non-Data/non-CData element (i.e. an Element node).
-/// Used to decide whether to apply block-level indentation.
-bool HasElementChildren(const XMLNode& node) {
-  for (std::optional<XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() == XMLNode::Type::Element) {
-      return true;
-    }
-  }
-  return false;
 }
 
 XMLSourceStore* GetSourceStore(EntityHandle handle) {
@@ -1420,6 +1400,35 @@ std::optional<XMLNode> XMLNode::nextSibling() const {
   return toOptionalNode(XmlNodeAtOrBeyond(registry(), entity, &TreeComponent::nextSibling));
 }
 
+namespace {
+
+bool IsSameOrAncestorEntity(EntityHandle maybeAncestor, EntityHandle node) {
+  if (maybeAncestor.entity() == node.entity()) {
+    return true;
+  }
+  const Registry& registry = *node.registry();
+  for (Entity cursor = node.get<TreeComponent>().parent(); cursor != entt::null;
+       cursor = registry.get<TreeComponent>(cursor).parent()) {
+    if (cursor == maybeAncestor.entity()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool CanInsertXmlChild(EntityHandle parent, EntityHandle newNode, EntityHandle referenceNode) {
+  if (parent.registry() != newNode.registry() || IsSameOrAncestorEntity(newNode, parent)) {
+    return false;
+  }
+  if (referenceNode && (referenceNode.registry() != parent.registry() ||
+                        referenceNode.get<TreeComponent>().parent() != parent.entity())) {
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 // `TreeMutationContext` is an invariant of any registry created through the document facades
 // (XMLDocument's ctor installs the basic XML defaults; a document model built on top may override
 // them). We can therefore call through the context unconditionally instead of
@@ -1427,29 +1436,44 @@ std::optional<XMLNode> XMLNode::nextSibling() const {
 void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
                                         std::optional<XMLNode> referenceNode) {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(newNode.liveHandle());
-  ClearOverlappingTextProjection(newNode.liveHandle(), handle.entity());
+  const EntityHandle newHandle = newNode.liveHandle();
+  const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
+  if (!CanInsertXmlChild(handle, newHandle, refHandle) ||
+      newHandle.entity() == refHandle.entity()) {
+    return;
+  }
+  ClearTextProjectionProvenance(newHandle);
+  ClearOverlappingTextProjection(newHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  mutations.insertBefore(handle, newNode.liveHandle(),
-                         referenceNode ? referenceNode->liveHandle() : EntityHandle());
+  mutations.insertBefore(handle, newHandle, refHandle);
 }
 
 void XMLNode::appendChildWithoutReport(const XMLNode& child) {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(child.liveHandle());
-  ClearOverlappingTextProjection(child.liveHandle(), handle.entity());
+  const EntityHandle childHandle = child.liveHandle();
+  if (!CanInsertXmlChild(handle, childHandle, EntityHandle())) {
+    return;
+  }
+  ClearTextProjectionProvenance(childHandle);
+  ClearOverlappingTextProjection(childHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  mutations.appendChild(handle, child.liveHandle());
+  mutations.appendChild(handle, childHandle);
 }
 
 void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild) {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(newChild.liveHandle());
-  ClearTextProjectionProvenance(oldChild.liveHandle());
-  ClearOverlappingTextProjection(newChild.liveHandle(), handle.entity());
-  ClearOverlappingTextProjection(oldChild.liveHandle(), handle.entity());
+  const EntityHandle newHandle = newChild.liveHandle();
+  const EntityHandle oldHandle = oldChild.liveHandle();
+  if (!CanInsertXmlChild(handle, newHandle, oldHandle) ||
+      newHandle.entity() == oldHandle.entity()) {
+    return;
+  }
+  ClearTextProjectionProvenance(newHandle);
+  ClearTextProjectionProvenance(oldHandle);
+  ClearOverlappingTextProjection(newHandle, handle.entity());
+  ClearOverlappingTextProjection(oldHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  mutations.replaceChild(handle, newChild.liveHandle(), oldChild.liveHandle());
+  mutations.replaceChild(handle, newHandle, oldHandle);
 }
 
 namespace {
@@ -1474,23 +1498,40 @@ void ReportInsertion(const XMLNode& inserted, const std::function<void()>& chang
 }  // namespace
 
 void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode) {
+  const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
+  if (!CanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle) ||
+      newNode.liveHandle().entity() == refHandle.entity()) {
+    return;
+  }
   ReportInsertion(newNode, [&] { insertBeforeWithoutReport(newNode, referenceNode); });
 }
 
 void XMLNode::appendChild(const XMLNode& child) {
+  if (!CanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle())) {
+    return;
+  }
   ReportInsertion(child, [&] { appendChildWithoutReport(child); });
 }
 
 void XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
+  if (!CanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle()) ||
+      newChild.liveHandle().entity() == oldChild.liveHandle().entity()) {
+    return;
+  }
   ReportInsertion(newChild, [&] { replaceChildWithoutReport(newChild, oldChild); });
 }
 
 void XMLNode::removeChild(const XMLNode& child) {
   const EntityHandle handle = liveHandle();
-  ClearTextProjectionProvenance(child.liveHandle());
-  ClearOverlappingTextProjection(child.liveHandle(), handle.entity());
+  const EntityHandle childHandle = child.liveHandle();
+  if (childHandle.registry() != handle.registry() ||
+      childHandle.get<TreeComponent>().parent() != handle.entity()) {
+    return;
+  }
+  ClearTextProjectionProvenance(childHandle);
+  ClearOverlappingTextProjection(childHandle, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  mutations.removeChild(handle, child.liveHandle());
+  mutations.removeChild(handle, childHandle);
 }
 
 void XMLNode::remove() {
@@ -1696,172 +1737,15 @@ void XMLNode::clearSourceLocation() {
   handle.remove<SourceOffsetComponent>();
 }
 
-RcString XMLNode::serializeToString(int indentLevel, bool prettyPrint) const {
-  std::string indent(prettyPrint ? static_cast<size_t>(indentLevel) * 2 : 0, ' ');
-  std::string out;
-
-  switch (type()) {
-    case Type::Document: {
-      // Serialize all children of the document node directly.
-      for (std::optional<XMLNode> child = firstChild(); child.has_value();
-           child = child->nextSibling()) {
-        out.append(child->serializeToString(indentLevel, prettyPrint));
-        if (prettyPrint) {
-          out.push_back('\n');
-        }
-      }
-      break;
-    }
-
-    case Type::Element: {
-      const XMLQualifiedNameRef tag = tagName();
-      out.append(indent);
-      out.push_back('<');
-      AppendQualifiedName(out, tag);
-
-      // Emit attributes.
-      for (const XMLQualifiedNameRef& attrName : attributes()) {
-        std::optional<RcString> attrValue = getAttribute(attrName);
-        if (!attrValue.has_value()) {
-          continue;
-        }
-        std::optional<RcString> escaped = EscapeAttributeValue(*attrValue, '"');
-        if (!escaped.has_value()) {
-          // Cannot represent this value in well-formed XML; skip attribute.
-          continue;
-        }
-        out.push_back(' ');
-        AppendQualifiedName(out, attrName);
-        out.append("=\"");
-        out.append(*escaped);
-        out.push_back('"');
-      }
-
-      const std::optional<XMLNode> firstChildNode = firstChild();
-      if (!firstChildNode.has_value()) {
-        // Self-closing empty element.
-        out.append("/>");
-      } else {
-        out.push_back('>');
-
-        // Decide whether to apply block indentation.  If all children are text/cdata we keep
-        // everything inline; if any child is an Element we indent.
-        const bool blockIndent = prettyPrint && HasElementChildren(*this);
-
-        for (std::optional<XMLNode> child = firstChildNode; child.has_value();
-             child = child->nextSibling()) {
-          if (blockIndent) {
-            out.push_back('\n');
-            out.append(child->serializeToString(indentLevel + 1, prettyPrint));
-          } else {
-            out.append(child->serializeToString(0, prettyPrint));
-          }
-        }
-
-        if (blockIndent) {
-          out.push_back('\n');
-          out.append(indent);
-        }
-        out.append("</");
-        AppendQualifiedName(out, tag);
-        out.push_back('>');
-      }
-      break;
-    }
-
-    case Type::Data: {
-      const std::optional<RcString> val = value();
-      if (val.has_value()) {
-        out.append(indent);
-        if (std::optional<RcString> escaped = donner::xml::EscapeTextContent(*val);
-            escaped.has_value()) {
-          out.append(*escaped);
-        } else {
-          // Best-effort serialization for values that are not representable in
-          // well-formed XML character data.
-          out.append(*val);
-        }
-      }
-      break;
-    }
-
-    case Type::CData: {
-      const std::optional<RcString> val = value();
-      out.append(indent);
-      out.append("<![CDATA[");
-      if (val.has_value()) {
-        out.append(*val);
-      }
-      out.append("]]>");
-      break;
-    }
-
-    case Type::Comment: {
-      const std::optional<RcString> val = value();
-      out.append(indent);
-      out.append("<!--");
-      if (val.has_value()) {
-        out.append(*val);
-      }
-      out.append("-->");
-      break;
-    }
-
-    case Type::DocType: {
-      const std::optional<RcString> val = value();
-      out.append(indent);
-      out.append("<!DOCTYPE ");
-      if (val.has_value()) {
-        out.append(*val);
-      }
-      out.push_back('>');
-      break;
-    }
-
-    case Type::ProcessingInstruction: {
-      const std::optional<RcString> val = value();
-      out.append(indent);
-      out.append("<?");
-      AppendQualifiedName(out, tagName());
-      if (val.has_value() && !val->empty()) {
-        out.push_back(' ');
-        out.append(*val);
-      }
-      out.append("?>");
-      break;
-    }
-
-    case Type::XMLDeclaration: {
-      out.append(indent);
-      out.append("<?xml");
-      for (const XMLQualifiedNameRef& attrName : attributes()) {
-        std::optional<RcString> attrValue = getAttribute(attrName);
-        if (!attrValue.has_value()) {
-          continue;
-        }
-        std::optional<RcString> escaped = EscapeAttributeValue(*attrValue, '"');
-        if (!escaped.has_value()) {
-          continue;
-        }
-        out.push_back(' ');
-        AppendQualifiedName(out, attrName);
-        out.append("=\"");
-        out.append(*escaped);
-        out.push_back('"');
-      }
-      out.append("?>");
-      break;
-    }
-  }
-
-  return RcString(out);
-}
-
 Entity XMLNode::CreateEntity(Registry& registry, Type type, const XMLQualifiedNameRef& tagName) {
   Entity entity = registry.create();
   registry.emplace<TreeComponent>(entity, tagName);
   registry.emplace<XMLNodeTypeComponent>(entity, type);
   return EntityHandle(registry, entity);
+}
+
+Expected<std::string, WriteError> WriteXmlNode(const XMLNode& node) {
+  return internal::WriteXmlEntity(node.entityHandle());
 }
 
 }  // namespace donner::xml

@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -12,6 +13,7 @@
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
 #include "donner/base/Utils.h"
+#include "donner/base/xml/XMLNodeType.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 
 namespace donner::xml {
@@ -19,6 +21,9 @@ namespace donner::xml {
 // Forward declaration, #include "donner/base/xml/XMLDocument.h"
 class XMLDocument;
 class XMLSourceStore;
+namespace internal {
+XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
+}  // namespace internal
 
 /// Resolved source metadata for one serialized XML attribute.
 struct XMLAttributeSourceLocation {
@@ -94,6 +99,7 @@ private:
 class XMLNode {
 protected:
   friend class XMLDocument;
+  friend XMLDocument internal::EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
 
   /**
    * Internal constructor to create an XMLNode from an \ref EntityHandle.
@@ -111,56 +117,7 @@ protected:
 public:
   /// Node type, use \ref type() to query the value. To create nodes of different types, use the
   /// relevant static method constructor, such as \ref CreateElementNode and \ref CreateCommentNode.
-  enum class Type : uint8_t {
-    /// Document node, which is the root of the document tree. This is created automatically by
-    /// \ref donner::xml::XMLDocument. \ref tagName() and \ref value() are empty.
-    Document,
-    /// Element node, representing a regular XML tag, such as `<svg>`. \ref tagName() is the tag
-    /// name. The parser sets \ref value() to the text of each data child as it reads it, so it
-    /// holds the last one.
-    /// @see https://www.w3.org/TR/xml/#dt-element
-    Element,
-    /// Data node, containing verbatim text. \ref value() contains the data, and \ref tagName() is
-    /// empty.
-    Data,
-    /// CDATA node, such as `<![CDATA[ ... ]]>` . \ref value() contains the data, and \ref tagName()
-    /// is empty.
-    /// @see https://www.w3.org/TR/xml/#sec-cdata-sect
-    CData,
-    /// Comment node, such as `<!-- ... -->`. \ref value() contains the comment text, and \ref
-    /// tagName() is empty.
-    /// @see https://www.w3.org/TR/xml/#sec-comments
-    Comment,
-    /// Document Type Declaration (DTD) node, such as `<!DOCTYPE ...>`. \ref tagName() is empty, and
-    /// \ref value() contains the contents of the node.
-    /// @see https://www.w3.org/TR/xml/#dtd
-    DocType,
-    /// Processing Instruction (PI) node, such as `<?php ... ?>`. \ref tagName() is the PI
-    /// target, e.g. "php". \ref value() contains the remaining content.
-    /// @see https://www.w3.org/TR/xml/#sec-pi
-    ProcessingInstruction,
-    /// XML Declaration node, such as `<?xml ... ?>`. This is a special case of
-    /// \ref donner::xml::XMLNode::Type::ProcessingInstruction with target "xml"; contents are
-    /// parsed as attributes. \ref tagName() and \ref value() are empty.
-    /// @see https://www.w3.org/TR/xml/#sec-prolog-dtd
-    XMLDeclaration,
-  };
-
-  /// Ostream output operator.
-  friend std::ostream& operator<<(std::ostream& os, const Type& type) {
-    switch (type) {
-      case Type::Document: return os << "Document";
-      case Type::Element: return os << "Element";
-      case Type::Data: return os << "Data";
-      case Type::CData: return os << "CData";
-      case Type::Comment: return os << "Comment";
-      case Type::DocType: return os << "DocType";
-      case Type::ProcessingInstruction: return os << "ProcessingInstruction";
-      case Type::XMLDeclaration: return os << "XMLDeclaration";
-    }
-
-    UTILS_UNREACHABLE();
-  }
+  using Type = XMLNodeType;
 
   /**
    * Create a new XML node for an element bound to \p document. Note that this does not insert the
@@ -702,37 +659,6 @@ public:
    * resolve the removed node to a collapsed range at the deletion point.
    */
   void clearSourceLocation();
-
-  /**
-   * Serialize this node to an XML string.
-   *
-   * Produces a normalized XML representation suitable for programmatically-created nodes
-   * (e.g. nodes created by canvas tools that have no original source location). This
-   * function does **not** preserve original author whitespace.
-   *
-   * Serialization rules per node type:
-   * - `Element` → `<tagName attr="val">children</tagName>`, or `<tagName .../>` when childless.
-   * - `Data` → text content with `<`, `>`, and `&` escaped.
-   * - `CData` → `<![CDATA[content]]>`.
-   * - `Comment` → `<!--content-->`.
-   * - `DocType` → `<!DOCTYPE content>`.
-   * - `ProcessingInstruction` → `<?name content?>`.
-   * - `XMLDeclaration` → `<?xml attributes?>`.
-   *
-   * Attribute values are escaped via \ref donner::xml::EscapeAttributeValue. If an attribute
-   * value cannot be represented in well-formed XML (e.g. it contains NUL bytes), it is
-   * omitted from the output. Data text that cannot be represented in well-formed XML is written
-   * unescaped.
-   *
-   * When \p prettyPrint is set and an element has at least one element child, every child,
-   * including text, is written on its own line indented by `indentLevel + 1` levels (2 spaces
-   * per level). An element whose children are all text-like is written inline.
-   *
-   * @param indentLevel Current indentation depth; each level adds 2 spaces of leading whitespace.
-   * @param prettyPrint Whether to insert indentation whitespace between child elements.
-   * @return The serialized XML string.
-   */
-  RcString serializeToString(int indentLevel = 0, bool prettyPrint = true) const;
 
   /**
    * Returns true if the two XMLNode handles reference the same node.

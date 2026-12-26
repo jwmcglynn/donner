@@ -20,11 +20,7 @@ MixBlendMode SVGFEBlendElement::mode() const {
 void SVGFEBlendElement::setMode(MixBlendMode value) {
   std::ostringstream keyword;
   keyword << value;
-
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  handle_.get_or_emplace<components::FEBlendComponent>(mutation.access()).mode = value;
-  (void)setAttributeFromXMLMutation("mode", keyword.str());
-  invalidateFilter();
+  (void)setAttribute("mode", keyword.str());
 }
 
 }  // namespace donner::svg

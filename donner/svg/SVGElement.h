@@ -60,9 +60,6 @@ struct NodeExternalRefState;
 
 namespace parser {
 
-// Forward declaration, for parser-only attribute projection.
-class AttributeParser;
-
 // Forward declaration, for friend internal data access.
 class SVGParserImpl;
 
@@ -269,10 +266,14 @@ private:
 class SVGElement {
   friend class donner::editor::AsyncSVGDocument;
   friend class donner::editor::CapturedPresentation;
-  friend class parser::AttributeParser;
   friend class DonnerController;
   friend class SVGUseElement;
   friend class SVGDocument;
+  friend std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
+      SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
+      bool* consumedAsPresentationAttribute);
+  friend void RemoveLoadedCommonAttribute(SVGElement& element,
+                                          const xml::XMLQualifiedNameRef& name);
 
 protected:
   /**
@@ -321,11 +322,12 @@ public:
    *
    * @param document Containing document.
    * @param tagName Tag name, with an optional namespace prefix.
-   * @return The new element, or \c std::nullopt if \p tagName is not a valid XML name, or uses the
-   * reserved names `xml` or `xmlns` as a prefix, or is `xmlns`.
+   * @return The new element, \ref DomErrorType::InvalidCharacterError if \p tagName is not a valid
+   * XML name, or \ref DomErrorType::NamespaceError if it uses the reserved `xml` or `xmlns` prefix
+   * or is `xmlns`.
    */
-  static std::optional<SVGElement> CreateElement(SVGDocument& document,
-                                                 const xml::XMLQualifiedNameRef& tagName);
+  static Expected<SVGElement, DomError> CreateElement(SVGDocument& document,
+                                                      const xml::XMLQualifiedNameRef& tagName);
 
   /// Create another reference to the same SVGElement.
   SVGElement(const SVGElement& other);
@@ -731,21 +733,23 @@ public:
    * descendant would create a cycle, which is undefined behavior).
    *
    * @param newNode New node to insert.
-   * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt. Must
-   * be a child of the current node.
+   * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt.
+   * @return Success, or a \ref DomError (\ref DomErrorType::WrongDocumentError,
+   * \ref DomErrorType::HierarchyRequestError, \ref DomErrorType::NotFoundError, or
+   * \ref DomErrorType::OperationError) leaving the tree and source unchanged.
    */
-  void insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode);
+  Expected<void, DomError> insertBefore(const SVGElement& newNode,
+                                        std::optional<SVGElement> referenceNode);
 
   /**
    * Append \p child as a child of the current node.
    *
    * If child is already in the tree, it is first removed from its parent before reinsertion.
    *
-   * @pre \p child must not be an ancestor of this element (would create a cycle).
-   *
    * @param child Node to append.
+   * @return Success, or a \ref DomError leaving the tree and source unchanged.
    */
-  void appendChild(const SVGElement& child);
+  Expected<void, DomError> appendChild(const SVGElement& child);
 
   /**
    * Replace \p oldChild with \p newChild in the tree, removing \p oldChild and inserting \p
@@ -753,19 +757,19 @@ public:
    *
    * If \p newChild is already in the tree, it is first removed from its parent before reinsertion.
    *
-   * @pre \p newChild must not be an ancestor of this element (would create a cycle).
-   *
    * @param newChild New child to insert.
    * @param oldChild Old child to remove, must be a child of the current node.
+   * @return Success, or a \ref DomError leaving the tree and source unchanged.
    */
-  void replaceChild(const SVGElement& newChild, const SVGElement& oldChild);
+  Expected<void, DomError> replaceChild(const SVGElement& newChild, const SVGElement& oldChild);
 
   /**
    * Remove \p child from this node.
    *
    * @param child Child to remove, must be a child of the current node.
+   * @return Success, or a \ref DomError leaving the tree and source unchanged.
    */
-  void removeChild(const SVGElement& child);
+  Expected<void, DomError> removeChild(const SVGElement& child);
 
   /**
    * Remove this node from its parent, if it has one. Has no effect if this has no parent or is the
@@ -1130,7 +1134,7 @@ protected:
    */
   std::optional<ParseDiagnostic> setAttributeFromXMLMutation(
       const xml::XMLQualifiedNameRef& name, std::string_view value,
-      bool* consumedAsPresentationAttribute = nullptr);
+      bool* consumedAsPresentationAttribute = nullptr, bool markSettledTransformPaint = true);
 
   /**
    * Remove an attribute from an XML mutation without writing back to XML source.
@@ -1161,8 +1165,6 @@ protected:
                                  const std::vector<TransformFunction>& functions);
 
 private:
-  // The parser shares the attribute writers but has no previous render to invalidate.
-  using StyleEditRouter = bool (*)(EntityHandle, std::string_view, std::string_view);
   using PresentationAttributeStore = void (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
   /// Which value a presentation attribute contributes to the cascade.
@@ -1170,21 +1172,47 @@ private:
     Authored,  //!< The attribute's text, which is rejected when it does not parse.
     Initial,   //!< The property's initial value, whatever the text is.
   };
-  void setClassNameWithRouter(std::string_view name, StyleEditRouter route);
-  void setStyleWithRouter(std::string_view style, StyleEditRouter route);
-  ParseResult<bool> trySetPresentationAttributeWithRouter(
-      std::string_view name, std::string_view value, StyleEditRouter route,
+  template <bool kLiveStyle>
+  void setIdImpl(std::string_view id);
+  template <bool kLiveStyle>
+  void setClassNameImpl(std::string_view name);
+  template <bool kLiveStyle>
+  void setStyleImpl(std::string_view style);
+  template <bool kLiveStyle>
+  ParseResult<bool> trySetPresentationAttributeImpl(
+      std::string_view name, std::string_view value,
       PresentationAttributeStore syncSource = nullptr,
-      PresentationValue applied = PresentationValue::Authored);
+      PresentationValue applied = PresentationValue::Authored,
+      bool markSettledTransformPaint = true);
   /// Stores \p value, which did not parse, and applies the property's initial value for it.
-  void setInvalidPresentationAttribute(std::string_view name, std::string_view value,
-                                       StyleEditRouter route);
-  std::optional<ParseDiagnostic> setAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
-                                                        std::string_view value, bool* consumed,
-                                                        StyleEditRouter route);
-  void removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name, StyleEditRouter route);
+  template <bool kLiveStyle>
+  void setInvalidPresentationAttributeImpl(std::string_view name, std::string_view value);
+  template <bool kLiveStyle>
+  std::optional<ParseDiagnostic> setAttributeImpl(const xml::XMLQualifiedNameRef& name,
+                                                  std::string_view value, bool* consumed,
+                                                  bool markSettledTransformPaint = true);
+  template <bool kLiveStyle>
+  void removeAttributeImpl(const xml::XMLQualifiedNameRef& name);
 
 protected:
+  /**
+   * Set or clear an element's `href` reference attribute. Clearing removes both `href` and
+   * `xlink:href` in a single mutation batch so an XLink fallback cannot remain active.
+   *
+   * @param value New target IRI, or `std::nullopt` to clear both reference attributes.
+   */
+  void setHrefAttribute(std::optional<std::string_view> value);
+
+  /**
+   * Set an attribute without forcing a settled-transform paint invalidation, preserving retained
+   * move updates for typed transform setters.
+   *
+   * @param name Attribute name to set.
+   * @param value Raw unescaped attribute value.
+   */
+  void setAttributeWithoutSettledTransformPaint(const xml::XMLQualifiedNameRef& name,
+                                                std::string_view value);
+
   /**
    * Acquire write access for creating an element in a document.
    *

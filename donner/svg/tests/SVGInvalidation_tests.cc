@@ -1612,6 +1612,12 @@ TEST_F(SVGInvalidationTests, GenericAttributeMutationInvalidatesCanvasSizeAndWor
 
   SVGRectElement rect = box->cast<SVGRectElement>();
   rect.setWidth(Lengthd(80, Lengthd::Unit::Px));
+  // `#box` stylesheet rule outranks the presentation attribute from `setWidth`.
+  ASSERT_TRUE(rect.computedSpline().has_value());
+  EXPECT_NEAR(rect.computedSpline()->bounds().width(), 120.0, 1e-3);
+  EXPECT_NEAR(rect.computedPathLength(), 320.0, 1e-3);
+
+  rect.setStyle("width: 80px");
   ASSERT_TRUE(rect.computedSpline().has_value());
   EXPECT_NEAR(rect.computedSpline()->bounds().width(), 80.0, 1e-3);
   EXPECT_NEAR(rect.computedPathLength(), 240.0, 1e-3);

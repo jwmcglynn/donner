@@ -1,13 +1,18 @@
 #include "donner/svg/ElementText.h"
 
+#include <string>
 #include <vector>
 
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
@@ -15,6 +20,7 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
+#include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg::details {
 
@@ -40,44 +46,63 @@ TextStorage StorageOf(EntityHandle element) {
     case ElementType::Title:
     case ElementType::Desc:
     case ElementType::Metadata: return TextStorage::Descriptive;
-    case ElementType::Style: {
-      const auto* style = element.try_get<components::StylesheetComponent>();
-      return style == nullptr || style->isCssType() ? TextStorage::Stylesheet : TextStorage::None;
-    }
+    case ElementType::Style: return TextStorage::Stylesheet;
     default: return TextStorage::None;
   }
 }
 
-/// An element whose text is being read.
-struct ReadPosition {
-  EntityHandle element;
-  Entity nextChild = entt::null;
-  std::size_t nextChunk = 0;  //!< First chunk of direct text that has not been read.
-};
-
-ReadPosition StartReading(EntityHandle element, std::string& result) {
-  switch (StorageOf(element)) {
-    case TextStorage::Descriptive:
-      if (const auto* text = element.try_get<components::DescriptiveTextComponent>()) {
-        result += std::string_view(text->text);
-      }
-      break;
-    case TextStorage::Stylesheet:
-      if (const auto* style = element.try_get<components::StylesheetComponent>()) {
-        result += std::string_view(style->text);
-      }
-      break;
-    case TextStorage::Direct:
-    case TextStorage::None: break;
-  }
-  return {.element = element, .nextChild = element.get<TreeComponent>().firstChild()};
+bool IsTextXmlNode(EntityHandle child) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(child);
+  return node.has_value() &&
+         (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData);
 }
 
-/// Read the direct text of an element up to chunk \p end.
-void ReadChunks(ReadPosition& position, std::size_t end, std::string& result) {
-  const auto& text = position.element.get<components::TextComponent>();
-  result += std::string_view(components::JoinTextChunks(text, position.nextChunk, end));
-  position.nextChunk = end;
+void ReplaceXmlTextChildren(EntityHandle element, const RcString& text) {
+  if (text.empty()) {
+    return;
+  }
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+      element.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+  xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
+  components::TreeMutation::AppendChild(element, data.entityHandle());
+}
+
+void ApplyElementContents(EntityHandle element, const RcString& text) {
+  switch (StorageOf(element)) {
+    case TextStorage::Direct: {
+      auto& component = element.get<components::TextComponent>();
+      component.text = text;
+      component.textChunks.clear();
+      component.textChunks.emplace_back(text);
+      (void)components::InvalidateTextLayout(element);
+      break;
+    }
+    case TextStorage::Descriptive:
+      element.get_or_emplace<components::DescriptiveTextComponent>().text = text;
+      break;
+    case TextStorage::Stylesheet: {
+      auto& stylesheetComponent = components::GetOrCreateStylesheet(element);
+      if (!stylesheetComponent.isCssType()) {
+        stylesheetComponent = stylesheetComponent.withoutContents();
+        stylesheetComponent.text = text;
+        if (auto* budget = element.registry()->ctx().find<Budget>()) {
+          const std::optional<std::size_t> retainedBytes =
+              text.empty() ? std::optional<std::size_t>(0)
+                           : Budget::estimateProjectedContentBytes(text.size(), 1);
+          if (retainedBytes.has_value()) {
+            (void)budget->reserve(element.entity(), *retainedBytes, Budget::Category::Stylesheet);
+          } else {
+            budget->recordRejection();
+          }
+        }
+        components::RenderingContext(*element.registry()).invalidateRenderTree();
+      } else {
+        ElementFactory::TryWrapStyle(element)->setContents(text);
+      }
+      break;
+    }
+    case TextStorage::None: break;
+  }
 }
 
 }  // namespace
@@ -85,28 +110,32 @@ void ReadChunks(ReadPosition& position, std::size_t end, std::string& result) {
 std::string ReadTextContent(EntityHandle element) {
   Registry& registry = *element.registry();
   std::string result;
-  std::vector<ReadPosition> open{StartReading(element, result)};
-  while (!open.empty()) {
-    ReadPosition& position = open.back();
-    const auto* text = position.element.try_get<components::TextComponent>();
-    if (position.nextChild == entt::null) {
-      if (text != nullptr) {
-        ReadChunks(position, text->textChunks.size(), result);
+  std::vector<Entity> stack{element.get<TreeComponent>().firstChild()};
+  while (!stack.empty()) {
+    const Entity child = stack.back();
+    stack.pop_back();
+    if (child == entt::null) {
+      continue;
+    }
+    const EntityHandle handle(registry, child);
+    stack.push_back(handle.get<TreeComponent>().nextSibling());
+    if (handle.all_of<components::ShadowEntityComponent>()) {
+      continue;
+    }
+    if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle)) {
+      if (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData) {
+        if (const std::optional<RcString> value = node->value()) {
+          result.append(value->data(), value->size());
+        }
+        continue;
       }
-      open.pop_back();
-      continue;
+      if (node->type() != xml::XMLNode::Type::Element) {
+        continue;
+      }
     }
-
-    const EntityHandle child(registry, position.nextChild);
-    position.nextChild = child.get<TreeComponent>().nextSibling();
-    if (child.all_of<components::ShadowEntityComponent>() || !components::SplitsDirectText(child)) {
-      continue;
+    if (components::SplitsDirectText(handle)) {
+      stack.push_back(handle.get<TreeComponent>().firstChild());
     }
-    if (text != nullptr) {
-      ReadChunks(position, components::FirstChunkAfterChild(*text, child, position.nextChunk),
-                 result);
-    }
-    open.push_back(StartReading(child, result));
   }
   return result;
 }
@@ -136,6 +165,7 @@ std::optional<RcString> WhyTextCannotBeStored(EntityHandle element, std::size_t 
 
 void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   Registry& registry = *element.registry();
+  const bool wasEmpty = components::IsSelectorEmpty(registry, element.entity(), nullptr);
   for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;) {
     const Entity next = registry.get<TreeComponent>(child).nextSibling();
     if (!registry.all_of<components::ShadowEntityComponent>(child)) {
@@ -144,22 +174,22 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
     child = next;
   }
 
-  const bool wasEmpty = components::IsSelectorEmpty(registry, element.entity(), nullptr);
   components::ResetSelectorTextContent(element);
-  switch (StorageOf(element)) {
-    case TextStorage::Direct: {
-      auto& component = element.get<components::TextComponent>();
-      component.text = text;
-      component.textChunks.clear();
-      component.textChunks.emplace_back(text);
-      (void)components::InvalidateTextLayout(element);
-      break;
+  ApplyElementContents(element, text);
+  if (!text.empty() && StorageOf(element) != TextStorage::None) {
+    // Stylesheet CSS path may already have replaced direct text nodes; ensure exactly one Data
+    // node.
+    bool hasDataChild = false;
+    for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
+         child = registry.get<TreeComponent>(child).nextSibling()) {
+      if (IsTextXmlNode(EntityHandle(registry, child))) {
+        hasDataChild = true;
+        break;
+      }
     }
-    case TextStorage::Descriptive:
-      element.get_or_emplace<components::DescriptiveTextComponent>().text = text;
-      break;
-    case TextStorage::Stylesheet: ElementFactory::TryWrapStyle(element)->setContents(text); break;
-    case TextStorage::None: break;
+    if (!hasDataChild) {
+      ReplaceXmlTextChildren(element, text);
+    }
   }
   if (wasEmpty != components::IsSelectorEmpty(registry, element.entity(), nullptr)) {
     components::TreeMutation::InvalidateTextContentStyles(element);

@@ -112,6 +112,16 @@ public:
     /// transform attribute before the drag.
     std::optional<RcString> sourceTransformAttributeValue;
 
+    /// True when the element's `transform` came from a CSS rule or inline `style`, so writeback
+    /// updates inline `style` instead of writing a `transform` presentation attribute.
+    bool writesToInlineStyle = false;
+
+    /// True when the winning CSS `transform` declaration is marked `!important`.
+    bool writesImportantInlineStyle = false;
+
+    /// Original `style` attribute bytes captured at drag start when `writesToInlineStyle` is true.
+    std::optional<RcString> sourceStyleAttributeValue;
+
     /// Additional writeback entries for extra elements in a multi-element
     /// drag. One per non-primary element that had a capturable writeback
     /// target. Empty for single-element drags.
@@ -309,6 +319,9 @@ private:
     /// render would hit `entt::fast_mod` assertions when the worker is
     /// resizing a dense-map bucket array.
     std::optional<RcString> sourceTransformAttributeValue;
+    bool writesToInlineStyle = false;
+    bool writesImportantInlineStyle = false;
+    std::optional<RcString> sourceStyleAttributeValue;
   };
 
   struct DragState {

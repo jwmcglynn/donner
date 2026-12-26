@@ -20,6 +20,7 @@
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/geode/tests/FakeBrowserGeodeContext.h"
@@ -90,8 +91,8 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
 
   for (const HeldFrame& frame : kHeldFrames) {
     SCOPED_TRACE(testing::Message() << "held move to x=" << frame.x);
-    target->cast<svg::SVGGraphicsElement>().setTransform(
-        Transform2d::Translate(Vector2d(frame.x, 0)));
+    svg::internal::SetTransientElementTransform(*target,
+                                                Transform2d::Translate(Vector2d(frame.x, 0)));
     // The render worker repeats the active-drag request on every held move.
     ASSERT_EQ(compositor.promoteEntity(target->entity(), InteractionHint::ActiveDrag),
               CompositorController::PromoteResult::OwningTilesRequired);

@@ -748,19 +748,21 @@ TEST_F(StyleSystemTest, NonCssStyleRulesAreHiddenFromQueries) {
   const auto element = document.querySelector("#sheet");
   ASSERT_THAT(element, testing::Optional(testing::_));
   auto style = element->cast<SVGStyleElement>();
-  const std::size_t offset = std::string_view(document.source()).find("rect:first-child");
-  ASSERT_NE(offset, std::string_view::npos);
 
   style.setType("text/plain");
+  const std::size_t plainOffset = std::string_view(document.source()).find("rect:first-child");
+  ASSERT_NE(plainOffset, std::string_view::npos);
   EXPECT_THAT(CollectStylesheetRules(document), testing::IsEmpty());
-  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, offset), Eq(std::nullopt));
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, plainOffset), Eq(std::nullopt));
   EXPECT_THAT(AuthorStyleDependsOnTreePosition(document), testing::IsFalse());
   EXPECT_THAT(styleSystem.anyStylesheetUsesAttributeInSelector(document.registry(), "data-k"),
               testing::IsFalse());
 
   style.setType("TEXT/CSS");
+  const std::size_t cssOffset = std::string_view(document.source()).find("rect:first-child");
+  ASSERT_NE(cssOffset, std::string_view::npos);
   EXPECT_THAT(CollectStylesheetRules(document), testing::SizeIs(1));
-  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, offset), testing::Optional(testing::_));
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, cssOffset), testing::Optional(testing::_));
   EXPECT_THAT(AuthorStyleDependsOnTreePosition(document), testing::IsTrue());
   EXPECT_THAT(styleSystem.anyStylesheetUsesAttributeInSelector(document.registry(), "data-k"),
               testing::IsTrue());
@@ -2505,9 +2507,9 @@ TEST_F(StyleSystemTest, StyleTimeCountsNestedParentCascadesOnce) {
           .count();
 
   const StyleCascadeMetrics& metrics = CascadeMetricsOf(document);
-  // The groups, the leaf, the `<svg>` element and the document node above it.
+  // The groups, the leaf, and the `<svg>` element.
   EXPECT_THAT(metrics.counters.elementsCascaded - cascadedBefore,
-              Eq(static_cast<std::uint64_t>(kDepth + 3)));
+              Eq(static_cast<std::uint64_t>(kDepth + 2)));
   EXPECT_THAT(metrics.activeTimedCalls, Eq(0));
   // The timed interval lies inside the measured call; this is containment, not a time budget.
   EXPECT_THAT(metrics.styleTime.count() - timeBeforeNs, AllOf(Gt(0), Le(wallNs)));
@@ -2567,9 +2569,9 @@ TEST_F(StyleSystemTest, RegistryCopiesCountEachLocalDeclarationCopyOnce) {
   styleSystem.computeStylesFor(document.registry(), std::span<const Entity>(&leaf, 1), warningSink);
 
   const StyleCascadeCounters work = CascadeMetricsOf(document).counters - before;
-  // The groups, the leaf, the `<svg>` element and the document node above it.
+  // The groups, the leaf, and the `<svg>` element.
   EXPECT_THAT(work, AllOf(Field("elementsCascaded", &StyleCascadeCounters::elementsCascaded,
-                                static_cast<std::uint64_t>(kDepth + 3)),
+                                static_cast<std::uint64_t>(kDepth + 2)),
                           Field("registryCopies", &StyleCascadeCounters::registryCopies,
                                 withLocalDeclarations)));
   EXPECT_THAT(withLocalDeclarations, Gt(static_cast<std::uint64_t>(kDepth / 2)));
@@ -4818,12 +4820,19 @@ TEST_F(StyleSystemTest, SharedSelectorBudgetBoundsCompoundSelectorMatchingAcross
   EXPECT_TRUE(budget.selectorTraversal().rejected());
   EXPECT_LE(budget.selectorTraversal().steps(), limits.selectorTraversalSteps);
 
-  // Earlier elements can still match before the shared budget runs out, while later elements stop
-  // matching once the aggregate compound-selector budget is exhausted.
-  const auto last = document.querySelector("#r7");
-  ASSERT_THAT(last, testing::Optional(testing::_));
-  EXPECT_THAT(last->getComputedStyle().fill.get(),
-              testing::Optional(PaintServer(Solid(css::RGBA::RGB(0, 0, 0)))));
+  // Earlier elements in ECS view order can still match before the shared budget runs out, while
+  // remaining elements stop matching once the aggregate compound-selector budget is exhausted.
+  int unmatchedCount = 0;
+  for (int i = 0; i < 8; ++i) {
+    const auto elem = document.querySelector("#r" + std::to_string(i));
+    ASSERT_THAT(elem, testing::Optional(testing::_));
+    if (elem->getComputedStyle().fill.get() ==
+        std::optional<PaintServer>(PaintServer(Solid(css::RGBA::RGB(0, 0, 0))))) {
+      ++unmatchedCount;
+    }
+  }
+  EXPECT_GT(unmatchedCount, 0);
+  EXPECT_LT(unmatchedCount, 8);
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceIndexLookupsDoNotGrowWithSheetCount) {

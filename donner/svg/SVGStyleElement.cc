@@ -1,9 +1,13 @@
 #include "donner/svg/SVGStyleElement.h"
 
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -46,6 +50,23 @@ bool ReserveStylesheetBudget(components::ParsedPayloadResourceBudget& budget, En
                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
 }
 
+bool TryReserveNonCssStyleText(components::ParsedPayloadResourceBudget* budget, Entity entity,
+                               std::string_view style) {
+  if (budget == nullptr) {
+    return true;
+  }
+  const std::optional<std::size_t> projectedSourceBytes =
+      style.empty()
+          ? std::optional<std::size_t>(0)
+          : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(), 1);
+  if (!projectedSourceBytes.has_value()) {
+    budget->recordRejection();
+    return false;
+  }
+  return budget->reserve(entity, *projectedSourceBytes,
+                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
 }  // namespace
 
 SVGStyleElement SVGStyleElement::CreateOn(EntityHandle handle) {
@@ -60,22 +81,37 @@ RcString SVGStyleElement::stylesheetType() const {
 }
 
 void SVGStyleElement::setType(const RcStringOrRef& type) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
-  stylesheetComponent.type = RcString(type);
-  components::RenderingContext(*handle_.registry()).invalidateRenderTree();
+  (void)setAttribute("type", type);
+}
+
+void AppendStyleDataNode(EntityHandle handle, std::string_view style) {
+  if (style.empty()) {
+    return;
+  }
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+      handle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+  xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, style);
+  components::TreeMutation::AppendChild(handle, data.entityHandle());
 }
 
 void SVGStyleElement::setContents(std::string_view style) {
   DocumentWriteAccess contentsAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
   auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
+  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   if (!stylesheetComponent.isCssType()) {
-    mutation.cancel();
+    if (!TryReserveNonCssStyleText(budget, handle_.entity(), style)) {
+      mutation.cancel();
+      return;
+    }
+    components::ResetSelectorTextContent(unsafeEntityHandle());
+    AppendStyleDataNode(unsafeEntityHandle(), style);
+    stylesheetComponent = stylesheetComponent.withoutContents();
+    stylesheetComponent.text = RcString(style);
+    components::RenderingContext(*handle_.registry()).invalidateRenderTree();
     return;
   }
 
-  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   if (style.empty()) {
     components::ResetSelectorTextContent(unsafeEntityHandle());
     stylesheetComponent.parseStylesheet(style);
@@ -106,6 +142,7 @@ void SVGStyleElement::setContents(std::string_view style) {
   }
 
   components::ResetSelectorTextContent(unsafeEntityHandle());
+  AppendStyleDataNode(unsafeEntityHandle(), style);
   stylesheetComponent = std::move(projected);
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }
@@ -155,7 +192,7 @@ RcString SVGStyleElement::media() const {
 }
 
 void SVGStyleElement::setMedia(const RcStringOrRef& value) {
-  (void)setAttributeFromXMLMutation("media", value);
+  (void)setAttribute("media", value);
 }
 
 RcString SVGStyleElement::title() const {
@@ -163,7 +200,7 @@ RcString SVGStyleElement::title() const {
 }
 
 void SVGStyleElement::setTitle(const RcStringOrRef& value) {
-  (void)setAttributeFromXMLMutation("title", value);
+  (void)setAttribute("title", value);
 }
 
 bool SVGStyleElement::disabled() const {

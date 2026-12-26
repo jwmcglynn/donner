@@ -1,6 +1,7 @@
 #include "donner/svg/SVGGradientElement.h"
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
@@ -53,23 +54,25 @@ GradientSpreadMethod SVGGradientElement::spreadMethod() const {
 }
 
 void SVGGradientElement::setHref(const std::optional<RcString>& value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::GradientComponent>(access).href = value;
-  // Force the shadow tree to be regenerated.
-  components::ShadowTreeSystem().teardownInstances(handle_);
-  handle_.remove<components::ComputedShadowTreeComponent>(access);
+  if (value) {
+    setHrefAttribute(std::string_view(*value));
+  } else {
+    setHrefAttribute(std::nullopt);
+  }
 }
 
 void SVGGradientElement::setGradientUnits(GradientUnits value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::GradientComponent>(access).gradientUnits = value;
+  (void)setAttribute("gradientUnits", value == GradientUnits::UserSpaceOnUse ? "userSpaceOnUse"
+                                                                             : "objectBoundingBox");
 }
 
 void SVGGradientElement::setGradientTransform(const Transform2d& value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  components::LayoutSystem().setRawEntityFromParentTransform(handle_, value);
+  if (!details::IsFiniteTransform(value)) {
+    return;
+  }
+  const RcString serialized = toSVGTransformString(value);
+  (void)setAttribute("gradientTransform",
+                     serialized.empty() ? RcString("matrix(1 0 0 1 0 0)") : serialized);
 }
 
 std::vector<TransformFunction> SVGGradientElement::gradientTransformList() const {
@@ -81,9 +84,13 @@ bool SVGGradientElement::setGradientTransformList(const std::vector<TransformFun
 }
 
 void SVGGradientElement::setSpreadMethod(GradientSpreadMethod value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::GradientComponent>(access).spreadMethod = value;
+  std::string_view keyword = "pad";
+  if (value == GradientSpreadMethod::Reflect) {
+    keyword = "reflect";
+  } else if (value == GradientSpreadMethod::Repeat) {
+    keyword = "repeat";
+  }
+  (void)setAttribute("spreadMethod", keyword);
 }
 
 void SVGGradientElement::invalidate() const {

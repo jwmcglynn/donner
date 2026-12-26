@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/PathLengthComponent.h"
@@ -47,12 +48,13 @@ std::optional<double> SVGGeometryElement::pathLength() const {
 }
 
 void SVGGeometryElement::setPathLength(std::optional<double> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
   if (value) {
-    handle_.emplace_or_replace<components::PathLengthComponent>(access, value.value());
+    if (!std::isfinite(*value)) {
+      return;
+    }
+    (void)setAttribute("pathLength", donner::detail::FormatNumberForSVG(*value));
   } else {
-    handle_.remove<components::PathLengthComponent>(access);
+    removeAttribute("pathLength");
   }
 }
 

@@ -246,7 +246,7 @@ TEST_F(ForeignObjectInvalidationTest, BindingAlongsideAnEditAddsNoWork) {
     renderer_.draw(*document_);
     const PreparationWork after = CaptureWork(*document_, *layout_);
     return PreparationWork{
-        .sourceVersion = after.sourceVersion,
+        .sourceVersion = after.sourceVersion - before.sourceVersion,
         .rootEntity = after.rootEntity,
         .elementsCascaded = after.elementsCascaded - before.elementsCascaded,
         .layoutComponents = after.layoutComponents - before.layoutComponents,

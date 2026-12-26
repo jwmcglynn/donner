@@ -816,8 +816,13 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceTracksCompleteMergedInlineStyle) 
 
   target->updateStyle("--tone: gold !important");
   std::ignore = target->getComputedStyle();
-  EXPECT_THAT(FindCustomPropertyDeclaration(*target, "--tone"), testing::Eq(std::nullopt))
-      << "a semantic attribute edit invalidates the old document-source projection";
+  const auto updated = FindCustomPropertyDeclaration(*target, "--tone");
+  ASSERT_THAT(updated, Optional(testing::_))
+      << "updateStyle updates the source attribute and refreshes declaration offsets";
+  const auto updatedStart = doc.source().find("--tone: gold !important");
+  ASSERT_NE(updatedStart, std::string_view::npos);
+  EXPECT_EQ(updated->start, FileOffset::Offset(updatedStart));
+  EXPECT_EQ(updated->end, FileOffset::Offset(updatedStart + 6));
   const auto merged = target->getAttribute("style");
   ASSERT_THAT(merged, Optional(testing::_));
   auto reparsed = instantiateSubtree(R"(<rect id="target" style=")" +
@@ -868,7 +873,12 @@ TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandU
 
   text->updateStyle("font-size: 30px; font-size: invalid");
   EXPECT_THAT(text->getComputedStyle().fontSize.get(), Optional(Lengthd(30, Lengthd::Unit::Px)));
-  EXPECT_THAT(FindCustomPropertyDeclaration(*text, "--tone"), testing::Eq(std::nullopt));
+  const auto refreshedTone = FindCustomPropertyDeclaration(*text, "--tone");
+  ASSERT_THAT(refreshedTone, Optional(testing::_));
+  const auto refreshedToneStart = doc.source().find("--tone: green");
+  ASSERT_NE(refreshedToneStart, std::string_view::npos);
+  EXPECT_THAT(refreshedTone->start, testing::Eq(FileOffset::Offset(refreshedToneStart)));
+  EXPECT_THAT(refreshedTone->end, testing::Eq(FileOffset::Offset(refreshedToneStart + 6)));
   text->updateStyle("font-size: 36px !important; font-size: invalid");
   EXPECT_THAT(text->getComputedStyle().fontSize.get(), Optional(Lengthd(36, Lengthd::Unit::Px)));
 
@@ -1642,15 +1652,17 @@ TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
   EXPECT_THAT(use.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
 
-  // C++ typed setters write at Override specificity, beating stylesheet and inline !important
-  // rules, and survive removing the XML attribute.
+  // C++ typed setters write through setAttribute, so they have presentation-attribute precedence
+  // (losing to inline !important styles) and take effect once the inline style is cleared.
   use.setStyle("x: 9px !important; y: 10px !important");
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(13.0, 13.0))));
 
   use.setX(Lengthd(2.0, Lengthd::Unit::Px));
   use.setY(Lengthd(4.0, Lengthd::Unit::Px));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(13.0, 13.0))));
+  use.setStyle("");
   use.removeAttribute("y");
-  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(2.0, 4.0), Vector2d(6.0, 7.0))));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(2.0, 6.0), Vector2d(6.0, 9.0))));
 }
 
 TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) {

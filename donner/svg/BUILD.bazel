@@ -44,6 +44,10 @@ donner_cc_library(
         "ComputedGeometryQuery.cc",
         "ComputedGeometryQuery.h",
         "DonnerController.cc",
+        "ElementAttributeApply.cc",
+        "ElementAttributeApply.h",
+        "ElementAttributeEdit.cc",
+        "ElementAttributeEdit.h",
         "ElementClone.cc",
         "ElementClone.h",
         "ElementFactory.cc",
@@ -51,6 +55,7 @@ donner_cc_library(
         "ElementText.h",
         "FilterAttributes.cc",
         "FilterAttributes.h",
+        "NumericSetterGuards.h",
         "SVGAElement.cc",
         "SVGAnimateElement.cc",
         "SVGAnimateMotionElement.cc",
@@ -349,6 +354,26 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "svg_writer",
+    srcs = ["SVGWriter.cc"],
+    hdrs = ["SVGWriter.h"],
+    implementation_deps = [
+        "//donner/base/xml:xml_node_type",
+        "//donner/base/xml:xml_writer_entity",
+        "//donner/base/xml/components",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components/shadow:components",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":svg",
+        "//donner/base",
+        "//donner/base/xml:xml_writer",
+    ],
+)
+
+donner_cc_library(
     name = "svg",
     hdrs = [
         "SVG.h",
@@ -361,13 +386,4 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/properties:property_parsing",
     ],
-)
-
-configured_dependency_audit_test(
-    name = "svg_reapplier_registration_audit_test",
-    size = "small",
-    required = [
-        "//donner/svg/parser:typed_attribute_reapplier_registration",
-    ],
-    target = ":svg",
 )

@@ -653,23 +653,29 @@ TEST_P(ListAttributeLimitTest, SetterRefusesWhatTheGetterWouldRefuse) {
   // Many entries and one that fills the rest, so that the separators count too.
   constexpr std::size_t kShortEntries = 300;
   std::vector<RcString> values(kShortEntries, RcString("x"));
-  const std::size_t rest =
-      LongestValue(attribute.name) - kShortEntries * (1 + attribute.separator.size());
-  values.emplace_back(std::string(rest, 'y'));
+  const std::size_t parsedRest =
+      LongestParsedValue(attribute.name) - kShortEntries * (1 + attribute.separator.size());
+  values.emplace_back(std::string(parsedRest, 'y'));
   EXPECT_THAT((rect.*attribute.set)(values), Succeeds());
   EXPECT_THAT((rect.*attribute.get)(), HoldsValue(Optional(Eq(values))));
 
-  std::vector<RcString> tooLong = values;
-  tooLong.back() = RcString(std::string(rest + 1, 'y'));
-  EXPECT_THAT((rect.*attribute.set)(tooLong), IsDomError(DomErrorType::OperationError));
+  std::vector<RcString> parsedTooLong = values;
+  parsedTooLong.back() = RcString(std::string(parsedRest + 1, 'y'));
+  EXPECT_THAT((rect.*attribute.set)(parsedTooLong), IsDomError(DomErrorType::OperationError));
   EXPECT_THAT((rect.*attribute.get)(), HoldsValue(Optional(Eq(values))));
 
-  // An element that is not in the document has the same limit.
+  // An element that is not in the source is bounded only by ListAttributeFits.
+  std::vector<RcString> detachedValues(kShortEntries, RcString("x"));
+  const std::size_t detachedRest =
+      LongestValue(attribute.name) - kShortEntries * (1 + attribute.separator.size());
+  detachedValues.emplace_back(std::string(detachedRest, 'y'));
+  std::vector<RcString> detachedTooLong = detachedValues;
+  detachedTooLong.back() = RcString(std::string(detachedRest + 1, 'y'));
   SVGGraphicsElement detached = SVGRectElement::Create(document);
-  EXPECT_THAT((detached.*attribute.set)(values), Succeeds());
-  EXPECT_THAT((detached.*attribute.get)(), HoldsValue(Optional(Eq(values))));
+  EXPECT_THAT((detached.*attribute.set)(detachedValues), Succeeds());
+  EXPECT_THAT((detached.*attribute.get)(), HoldsValue(Optional(Eq(detachedValues))));
   EXPECT_THAT((detached.*attribute.set)(std::nullopt), Succeeds());
-  EXPECT_THAT((detached.*attribute.set)(tooLong), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT((detached.*attribute.set)(detachedTooLong), IsDomError(DomErrorType::OperationError));
   EXPECT_THAT(detached.getAttribute(attribute.name), Eq(std::nullopt));
 
   EXPECT_THAT((rect.*attribute.set)(std::nullopt), Succeeds());

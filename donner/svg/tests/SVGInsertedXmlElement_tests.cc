@@ -26,6 +26,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -393,7 +394,7 @@ TEST(SVGInsertedXmlElement, RefusedTextLeavesTheElementAndItsSiblings) {
   const std::optional<SVGElement> inserted = document.querySelector("text");
   ASSERT_THAT(inserted, Ne(std::nullopt));
   const auto element = inserted->cast<SVGTextElement>();
-  EXPECT_THAT(element.textContent(), Eq(""));
+  EXPECT_THAT(element.textContent(), Eq("aaa"));
   EXPECT_THAT(element.xList(), ElementsAre(Lengthd(5)));
   EXPECT_THAT(document.querySelector("text + circle"), Ne(std::nullopt));
 }
@@ -1100,7 +1101,9 @@ SVGDocument DocumentAfterARefusedMove() {
   SetSourceEditLimits(document, 100, 100, 1);
   document.svgElement().appendChild(Find(document, "#s"));
   EXPECT_THAT(Find(document, "#s").parentElement(), Optional(Eq(Find(document, "#t"))));
-  EXPECT_THAT(XmlNode(Find(document, "#s")).firstChild(), Eq(std::nullopt));
+  const std::optional<xml::XMLNode> child = XmlNode(Find(document, "#s")).firstChild();
+  EXPECT_THAT(child, Optional(testing::_));
+  EXPECT_THAT(child ? child->value() : std::nullopt, Optional(Eq("b")));
   SetSourceEditLimits(document, 100, 100, 100);
   return document;
 }
@@ -1204,9 +1207,7 @@ TEST_P(SVGRefusedTextInsertionTest, ChangesNothing) {
     testCase.changeTree(xmlDocument, XmlNode(element));
   }
   const std::string source(document.source());
-  const auto serialize = [&] {
-    return XmlNode(element).serializeToString(0, /*prettyPrint=*/false).str();
-  };
+  const auto serialize = [&] { return xml::WriteXmlNode(XmlNode(element)).value(); };
   const std::string tree = serialize();
   const std::optional<SVGElement> parent = element.parentElement();
   const RendererBitmap bitmap = Render(document);
@@ -1243,13 +1244,13 @@ INSTANTIATE_TEST_SUITE_P(
                             .written = "a<tspan>b<tspan>c</tspan>d</tspan>e"},
             RefusedTextCase{.name = "CData",
                             .content = "a<![CDATA[<b>]]><tspan>c</tspan>d",
-                            .written = "a&lt;b&gt;<tspan>c</tspan>d"},
+                            .written = "a<![CDATA[<b>]]><tspan>c</tspan>d"},
             RefusedTextCase{.name = "Comments",
                             .content = "a<!--x-->b<tspan>c<!--y--></tspan>d",
-                            .written = "ab<tspan>c</tspan>d"},
+                            .written = "a<!--x-->b<tspan>c<!--y--></tspan>d"},
             RefusedTextCase{.name = "TextInTheTree",
                             .content = "a<tspan>b</tspan>c",
-                            .written = "<tspan>b</tspan>tree",
+                            .written = "a<tspan>b</tspan>ctree",
                             .changeTree =
                                 [](xml::XMLDocument& document, xml::XMLNode element) {
                                   element.appendChild(
@@ -1257,7 +1258,7 @@ INSTANTIATE_TEST_SUITE_P(
                                 }},
             RefusedTextCase{.name = "CDataInTheTree",
                             .content = "a<tspan>b</tspan>c",
-                            .written = "<tspan>b</tspan><![CDATA[<tree>]]>",
+                            .written = "a<tspan>b</tspan>c<![CDATA[<tree>]]>",
                             .changeTree =
                                 [](xml::XMLDocument& document, xml::XMLNode element) {
                                   element.appendChild(
@@ -1266,7 +1267,7 @@ INSTANTIATE_TEST_SUITE_P(
             RefusedTextCase{
                 .name = "CommentsInTheTree",
                 .content = "a<tspan>b</tspan>c",
-                .written = "<!--x-->a<tspan>b</tspan><!--y-->c",
+                .written = "<!--x-->a<tspan>b</tspan>c<!--y-->",
                 .changeTree =
                     [](xml::XMLDocument& document, xml::XMLNode element) {
                       element.insertBefore(xml::XMLNode::CreateCommentNode(document, "x"),
@@ -1454,6 +1455,25 @@ TEST(SVGInsertedXmlElement, WorksWithConcurrentDom) {
         .appendChild(xml::XMLNode::CreateElementNode(xmlDocument, "circle"));
   });
   EXPECT_THAT(document.querySelectorAll("circle").size(), Eq(1u));
+}
+
+TEST(SVGInsertedXmlElement, RemovesTreeOnlyChildFromDetachedParentInParsedDocument) {
+  SVGDocument document = ParseSVG(Source(""));
+  SVGGElement detachedParent = SVGGElement::Create(document);
+  SVGRectElement detachedChild = SVGRectElement::Create(document);
+  ASSERT_TRUE(detachedParent.appendChild(detachedChild).has_value());
+
+  const auto removeDetached = detachedParent.removeChild(detachedChild);
+  ASSERT_TRUE(removeDetached.has_value());
+  EXPECT_FALSE(detachedChild.parentElement().has_value());
+
+  SVGElement inSourceParent = document.querySelector("#to").value();
+  SVGRectElement inSourceChild = SVGRectElement::Create(document);
+  ASSERT_TRUE(inSourceParent.appendChild(inSourceChild).has_value());
+
+  const auto removeInSource = inSourceParent.removeChild(inSourceChild);
+  ASSERT_TRUE(removeInSource.has_value());
+  EXPECT_FALSE(inSourceChild.parentElement().has_value());
 }
 
 }  // namespace

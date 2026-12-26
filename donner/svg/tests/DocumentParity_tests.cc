@@ -434,17 +434,15 @@ TEST(DocumentParityTests, CareCase_DoctypeAndEntityEditReparses) {
 // =============================================================================
 
 TEST(DocumentParityTests, Issue3269_MoveParsedElementUndoesTypedSetter) {
-  ExpectKnownFailure(3269, "Issue3269_MoveParsedElementUndoesTypedSetter", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><use id="u" href="#a"/></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    auto use = doc.querySelector("#u")->cast<SVGUseElement>();
-    use.setHref("#b");
-    doc.querySelector("#to")->appendChild(use);
-    EXPECT_THAT(use.href(), Eq("#b"));
-    EXPECT_THAT(use.getAttribute("href"), Optional(Eq("#b")));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><use id="u" href="#a"/></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  auto use = doc.querySelector("#u")->cast<SVGUseElement>();
+  use.setHref("#b");
+  doc.querySelector("#to")->appendChild(use);
+  EXPECT_THAT(use.href(), Eq("#b"));
+  EXPECT_THAT(use.getAttribute("href"), Optional(Eq("#b")));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3273_UnbalancedQuoteLetsAttrEditWriteWrongTag) {
@@ -466,7 +464,7 @@ TEST(DocumentParityTests, Issue3273_UnbalancedQuoteLetsAttrEditWriteWrongTag) {
 }
 
 TEST(DocumentParityTests, Issue3278_TypedSettersDoNotUpdateContentAttribute) {
-  ExpectKnownFailure(3278, "Issue3278_TypedSetters_Geometry", []() {
+  {
     SVGDocument doc = MustParseSVG(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="1" height="2" rx="1"/></svg>)");
     const std::uint64_t beforeRev = doc.handle()->revision();
@@ -474,9 +472,9 @@ TEST(DocumentParityTests, Issue3278_TypedSettersDoNotUpdateContentAttribute) {
     rect.setWidth(Lengthd(7, Lengthd::Unit::None));
     rect.setRx(std::nullopt);
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  }
 
-  ExpectKnownFailure(3278, "Issue3278_TypedSetters_PaintAndGradient", []() {
+  {
     SVGDocument doc = MustParseSVG(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g" x1="1"><stop id="s" offset="0.1"/></linearGradient></defs></svg>)");
     const std::uint64_t beforeRev = doc.handle()->revision();
@@ -484,7 +482,7 @@ TEST(DocumentParityTests, Issue3278_TypedSettersDoNotUpdateContentAttribute) {
         Lengthd(7, Lengthd::Unit::None));
     doc.querySelector("#s")->cast<SVGStopElement>().setOffset(0.5f);
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  }
 }
 
 TEST(DocumentParityTests, Issue3279_DomSettersDoNotUpdateSourceText) {
@@ -504,15 +502,13 @@ TEST(DocumentParityTests, Issue3279_DomSettersDoNotUpdateSourceText) {
 }
 
 TEST(DocumentParityTests, Issue3280_SetAttributeIgnoredAfterTypedSetter) {
-  ExpectKnownFailure(3280, "Issue3280_SetAttributeIgnoredAfterTypedSetter", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="1" height="2"/></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    auto rect = doc.querySelector("#r")->cast<SVGRectElement>();
-    rect.setWidth(Lengthd(7, Lengthd::Unit::None));
-    rect.setAttribute("width", "3");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="1" height="2"/></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  auto rect = doc.querySelector("#r")->cast<SVGRectElement>();
+  rect.setWidth(Lengthd(7, Lengthd::Unit::None));
+  rect.setAttribute("width", "3");
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3296_SplittingSelfClosingTagPreservesNewElement) {
@@ -527,24 +523,22 @@ TEST(DocumentParityTests, Issue3296_SplittingSelfClosingTagPreservesNewElement) 
 }
 
 TEST(DocumentParityTests, Issue3309_PatternLengthEditedDuringAnimation) {
-  ExpectKnownFailure(3309, "Issue3309_PatternLengthEditedDuringAnimation", []() {
-    SVGDocument doc = MustParseSVG(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><style>pattern { width: 6px; }</style><defs><pattern id="p" patternUnits="userSpaceOnUse" width="4" height="16"><set attributeName="width" to="8" dur="1s"/><rect width="2" height="16" fill="red"/></pattern></defs><rect width="16" height="16" fill="url(#p)"/></svg>)svg");
-    doc.setTime(0.5);
-    (void)RenderDocumentWithActiveBackend(doc);
+  SVGDocument doc = MustParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><style>pattern { width: 6px; }</style><defs><pattern id="p" patternUnits="userSpaceOnUse" width="4" height="16"><set attributeName="width" to="8" dur="1s"/><rect width="2" height="16" fill="red"/></pattern></defs><rect width="16" height="16" fill="url(#p)"/></svg>)svg");
+  doc.setTime(0.5);
+  (void)RenderDocumentWithActiveBackend(doc);
 
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)doc.querySelector("#p")->setAttribute("width", "12");
-    doc.setTime(2.0);
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)doc.querySelector("#p")->setAttribute("width", "12");
+  doc.setTime(2.0);
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 
-    SVGDocument fresh = MustParseSVG(doc.source());
-    fresh.setTime(2.0);
-    const RendererBitmap actual = RenderDocumentWithActiveBackend(doc);
-    const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
-    editor::tests::CompareBitmapToBitmap(actual, expected, "issue-3309-pattern-width",
-                                         editor::tests::PixelmatchIdentityParams());
-  });
+  SVGDocument fresh = MustParseSVG(doc.source());
+  fresh.setTime(2.0);
+  const RendererBitmap actual = RenderDocumentWithActiveBackend(doc);
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
+  editor::tests::CompareBitmapToBitmap(actual, expected, "issue-3309-pattern-width",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(DocumentParityTests, Issue3328_RemovedXmlNodeKeepsStaleSourcePosition) {
@@ -583,7 +577,7 @@ TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributeLosesChildren)
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
   });
 
-  ExpectKnownFailure(3409, "Issue3409_AddedElementText", []() {
+  {
     SVGDocument doc = MustParseSVG(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><g><text id="t">old</text></g></svg>)");
     const std::uint64_t beforeRev = doc.handle()->revision();
@@ -591,7 +585,7 @@ TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributeLosesChildren)
         doc, R"(<text id="t">old</text>)",
         R"(<text id="t" fill="%%">new</text><text id="u" fill="%%">u</text>)");
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  }
 
   ExpectKnownFailure(3409, "Issue3409_NamespaceEditWithInvalidAttribute", []() {
     SVGDocument doc = MustParseSVG(
@@ -614,18 +608,16 @@ TEST(DocumentParityTests, Issue3410_MovingTspanChangesWhitespaceInSource) {
 }
 
 TEST(DocumentParityTests, Issue3411_TextOverContentLimitReordersText) {
-  ExpectKnownFailure(3411, "Issue3411_TextOverContentLimitReordersText", []() {
-    parser::SVGParser::Options opts;
-    opts.maximumContentProjectionChunks = 5;
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t" x="10" y="40">a<tspan id="p">P</tspan>WWW<tspan id="q">Q</tspan></text></svg>)",
-        opts);
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(doc, "</text>", "<tspan/>b<tspan/>c</text>");
-    DocumentParityOptions parityOpts;
-    parityOpts.parseOptions = opts;
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, parityOpts));
-  });
+  parser::SVGParser::Options opts;
+  opts.maximumContentProjectionChunks = 5;
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="t" x="10" y="40">a<tspan id="p">P</tspan>WWW<tspan id="q">Q</tspan></text></svg>)",
+      opts);
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)ReplaceFirstInSource(doc, "</text>", "<tspan/>b<tspan/>c</text>");
+  DocumentParityOptions parityOpts;
+  parityOpts.parseOptions = opts;
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, parityOpts));
 }
 
 TEST(DocumentParityTests, Issue3429_XmlNodeMutationDoesNotUpdateSvgState) {
@@ -642,17 +634,15 @@ TEST(DocumentParityTests, Issue3429_XmlNodeMutationDoesNotUpdateSvgState) {
 }
 
 TEST(DocumentParityTests, Issue3458_XmlNodeAncestorAppendLeavesCycle) {
-  ExpectKnownFailure(3458, "Issue3458_XmlNodeAncestorAppendLeavesCycle", []() {
-    auto parsed = xml::XMLParser::Parse(R"(<svg><g id="p"><rect id="c"/></g></svg>)");
-    ASSERT_FALSE(parsed.hasError());
-    xml::XMLDocument xmlDoc = std::move(parsed.result());
-    xml::XMLNode p = xmlDoc.root().firstChild()->firstChild().value();
-    xml::XMLNode c = p.firstChild().value();
-    c.appendChild(p);
-    // Expected: ancestor insertion rejected; p must still be parent of c, not child of c.
-    EXPECT_THAT(c.firstChild(), Eq(std::nullopt));
-    EXPECT_THAT(p.firstChild(), Optional(Eq(c)));
-  });
+  auto parsed = xml::XMLParser::Parse(R"(<svg><g id="p"><rect id="c"/></g></svg>)");
+  ASSERT_FALSE(parsed.hasError());
+  xml::XMLDocument xmlDoc = std::move(parsed.result());
+  xml::XMLNode p = xmlDoc.root().firstChild()->firstChild().value();
+  xml::XMLNode c = p.firstChild().value();
+  c.appendChild(p);
+  // Ancestor insertion is rejected; p must still be parent of c, not child of c.
+  EXPECT_THAT(c.firstChild(), Eq(std::nullopt));
+  EXPECT_THAT(p.firstChild(), Optional(Eq(c)));
 }
 
 TEST(DocumentParityTests, Issue3459_SetAttributeRejectsInvalidName) {
@@ -731,13 +721,11 @@ TEST(DocumentParityTests, Issue3500_XmlNodeMoveWrittenToSourceTwice) {
 }
 
 TEST(DocumentParityTests, Issue3501_XmlnsEditDropsStyleRulesAfterComment) {
-  ExpectKnownFailure(3501, "Issue3501_XmlnsEditDropsStyleRulesAfterComment", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><style>rect{opacity:.2}<!--x--><![CDATA[rect{stroke-width:3}]]></style><rect/></g></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(doc, "<g id", R"(<g xmlns:x="http://example.test/x" id)");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><style>rect{opacity:.2}<!--x--><![CDATA[rect{stroke-width:3}]]></style><rect/></g></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)ReplaceFirstInSource(doc, "<g id", R"(<g xmlns:x="http://example.test/x" id)");
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3502_NodeLimitReplacementCountsRemovedNodes) {
@@ -764,39 +752,33 @@ TEST(DocumentParityTests, Issue3502_NodeLimitReplacementCountsRemovedNodes) {
 }
 
 TEST(DocumentParityTests, Issue3568_MovingElementAddsWhitespaceNodesToXmlTree) {
-  ExpectKnownFailure(3568, "Issue3568_MovingElementAddsWhitespaceNodesToXmlTree", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><g id="moved"> <rect/> </g></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    doc.querySelector("#to")->appendChild(*doc.querySelector("#moved"));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><g id="moved"> <rect/> </g></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  doc.querySelector("#to")->appendChild(*doc.querySelector("#moved"));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3604_StyleSetTextContentIgnoredWhileNonCss) {
-  ExpectKnownFailure(3604, "Issue3604_StyleSetTextContentIgnoredWhileNonCss", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }</style><rect/></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    auto style = doc.querySelector("style")->cast<SVGStyleElement>();
-    style.setType("text/x");
-    (void)style.setTextContent("");
-    style.setType("text/css");
-    EXPECT_THAT(style.textContent(), Eq(""));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect { fill: red }</style><rect/></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  auto style = doc.querySelector("style")->cast<SVGStyleElement>();
+  style.setType("text/x");
+  (void)style.setTextContent("");
+  style.setType("text/css");
+  EXPECT_THAT(style.textContent(), Eq(""));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3611_WhitespaceEditInEmptyGroupReportsError) {
-  ExpectKnownFailure(3611, "Issue3611_WhitespaceEditInEmptyGroupReportsError", []() {
-    SVGDocument doc =
-        MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g> </g><rect id="a"/></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    const auto res = ReplaceFirstInSource(doc, "<g> </g>", "<g>  </g>");
-    EXPECT_TRUE(res.applied);
-    EXPECT_THAT(res.diagnostic, Eq(std::nullopt));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc =
+      MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g> </g><rect id="a"/></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res = ReplaceFirstInSource(doc, "<g> </g>", "<g>  </g>");
+  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res.diagnostic, Eq(std::nullopt));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3631_RenamingClosingTagFirstKeepsOldElement) {
@@ -813,16 +795,14 @@ TEST(DocumentParityTests, Issue3631_RenamingClosingTagFirstKeepsOldElement) {
 }
 
 TEST(DocumentParityTests, Issue3634_RemoveAndReinsertGroupLosesTextAndComments) {
-  ExpectKnownFailure(3634, "Issue3634_RemoveAndReinsertGroupLosesTextAndComments", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><g id="x"><!--c-->a<rect/>b</g></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    SVGElement element = doc.querySelector("#x").value();
-    element.remove();
-    doc.querySelector("#to")->appendChild(element);
-    EXPECT_THAT(std::string(doc.source()), testing::HasSubstr("<!--c-->a<rect/>b"));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><g id="x"><!--c-->a<rect/>b</g></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  SVGElement element = doc.querySelector("#x").value();
+  element.remove();
+  doc.querySelector("#to")->appendChild(element);
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr("<!--c-->a<rect/>b"));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3639_ReplaceChildKeepsBothOnSourceAnchorLimit) {
@@ -851,11 +831,9 @@ TEST(DocumentParityTests, Issue3639_ReplaceChildKeepsBothOnSourceAnchorLimit) {
 }
 
 TEST(DocumentParityTests, Issue3691_DescriptiveTextContentOrderWithChildren) {
-  ExpectKnownFailure(3691, "Issue3691_DescriptiveTextContentOrderWithChildren", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><desc id="d">a<text>b</text>c</desc></svg>)");
-    EXPECT_THAT(doc.querySelector("#d")->cast<SVGDescElement>().textContent(), Eq("abc"));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><desc id="d">a<text>b</text>c</desc></svg>)");
+  EXPECT_THAT(doc.querySelector("#d")->cast<SVGDescElement>().textContent(), Eq("abc"));
 }
 
 TEST(DocumentParityTests, Issue3698_SourceTextEditRaisesDocumentRevision) {
@@ -880,36 +858,31 @@ TEST(DocumentParityTests, Issue3703_RemoveAfterSplitTextElementDeletesNextElemen
 }
 
 TEST(DocumentParityTests, Issue3704_SetElementTextContentMutatesSourceOnError) {
-  ExpectKnownFailure(3704, "Issue3704_SetElementTextContentMutatesSourceOnError", []() {
-    SVGDocument doc = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
-    const std::string sourceBefore = std::string(doc.source());
-    const std::uint64_t revBefore = doc.handle()->revision();
-    const auto res = doc.setElementTextContent(doc.querySelector("#g").value(), "hello");
-    EXPECT_FALSE(res.applied);
-    EXPECT_THAT(std::string(doc.source()), Eq(sourceBefore));
-    DocumentParityOptions opts;
-    opts.expectMutation = false;
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, revBefore, opts));
-  });
+  SVGDocument doc = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
+  const std::string sourceBefore = std::string(doc.source());
+  const std::uint64_t revBefore = doc.handle()->revision();
+  const auto res = doc.setElementTextContent(doc.querySelector("#g").value(), "hello");
+  EXPECT_FALSE(res.applied);
+  EXPECT_THAT(std::string(doc.source()), Eq(sourceBefore));
+  DocumentParityOptions opts;
+  opts.expectMutation = false;
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, revBefore, opts));
 }
 
 TEST(DocumentParityTests, Issue3705_ReplaceTextSpansInStyleWithCommentDropsRules) {
-  ExpectKnownFailure(3705, "Issue3705_ReplaceTextSpansInStyleWithCommentDropsRules", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">#a{fill:red}<!--c-->#a{stroke:red}</style><rect id="b"/></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    // "#a{fill:red}" is 12 bytes and "<!--c-->" is 8 bytes, so the second "#a" starts at byte 20.
-    const xml::XMLTextSpanEdit edits[2] = {
-        xml::XMLTextSpanEdit{.startOffset = 0, .endOffset = 2, .replacement = "#b"},
-        xml::XMLTextSpanEdit{.startOffset = 20, .endOffset = 22, .replacement = "#b"},
-    };
-    const auto res = doc.replaceElementTextSpans(doc.querySelector("#s").value(), edits);
-    EXPECT_TRUE(res.applied);
-    EXPECT_THAT(res.diagnostic, Eq(std::nullopt));
-    EXPECT_THAT(std::string(doc.source()),
-                testing::HasSubstr("#b{fill:red}<!--c-->#b{stroke:red}"));
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">#a{fill:red}<!--c-->#a{stroke:red}</style><rect id="b"/></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  // "#a{fill:red}" is 12 bytes and "<!--c-->" is 8 bytes, so the second "#a" starts at byte 20.
+  const xml::XMLTextSpanEdit edits[2] = {
+      xml::XMLTextSpanEdit{.startOffset = 0, .endOffset = 2, .replacement = "#b"},
+      xml::XMLTextSpanEdit{.startOffset = 20, .endOffset = 22, .replacement = "#b"},
+  };
+  const auto res = doc.replaceElementTextSpans(doc.querySelector("#s").value(), edits);
+  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr("#b{fill:red}<!--c-->#b{stroke:red}"));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3706_RootClosingTagRepairLeavesElementWithoutSourcePosition) {

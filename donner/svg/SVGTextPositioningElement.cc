@@ -1,6 +1,12 @@
 #include "donner/svg/SVGTextPositioningElement.h"
 
+#include <cmath>
+#include <string>
+
+#include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
+#include "donner/svg/parser/ListParser.h"
 
 namespace donner::svg {
 namespace {
@@ -26,6 +32,52 @@ std::optional<T> FirstPosition(const Handle& handle,
   return (component->*member)[0];
 }
 
+std::string FormatLengthList(const SmallVector<Lengthd, 1>& values) {
+  std::string text;
+  for (const Lengthd& value : values) {
+    if (!text.empty()) {
+      text += ' ';
+    }
+    text += value.toRcString().str();
+  }
+  return text;
+}
+
+std::string FormatDoubleList(const SmallVector<double, 1>& values) {
+  std::string text;
+  for (const double value : values) {
+    if (!text.empty()) {
+      text += ' ';
+    }
+    text += donner::detail::FormatNumberForSVG(value);
+  }
+  return text;
+}
+
+void SetOptionalLengthAttr(SVGElement& element, std::string_view name,
+                           std::optional<Lengthd> value) {
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)element.setAttribute(xml::XMLQualifiedNameRef(name), value->toRcString());
+  } else {
+    element.removeAttribute(xml::XMLQualifiedNameRef(name));
+  }
+}
+
+void SetLengthListAttr(SVGElement& element, std::string_view name,
+                       const SmallVector<Lengthd, 1>& values) {
+  if (values.size() > parser::ListParser::kMaximumItems || !details::AllFiniteLengths(values)) {
+    return;
+  }
+  if (values.empty()) {
+    element.removeAttribute(xml::XMLQualifiedNameRef(name));
+  } else {
+    (void)element.setAttribute(xml::XMLQualifiedNameRef(name), FormatLengthList(values));
+  }
+}
+
 }  // namespace
 
 SVGTextPositioningElement::SVGTextPositioningElement(EntityHandle handle)
@@ -34,23 +86,11 @@ SVGTextPositioningElement::SVGTextPositioningElement(EntityHandle handle)
 }
 
 void SVGTextPositioningElement::setX(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  SmallVector<Lengthd, 1>& x =
-      handle_.get_or_emplace<components::TextPositioningComponent>(access).x;
-  if (value) {
-    x = {*value};
-  } else {
-    x.clear();
-  }
-  invalidateTextGeometry();
+  SetOptionalLengthAttr(*this, "x", value);
 }
 
 void SVGTextPositioningElement::setXList(SmallVector<Lengthd, 1>&& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPositioningComponent>(access).x = std::move(value);
-  invalidateTextGeometry();
+  SetLengthListAttr(*this, "x", value);
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::x() const {
@@ -62,23 +102,11 @@ SmallVector<Lengthd, 1> SVGTextPositioningElement::xList() const {
 }
 
 void SVGTextPositioningElement::setY(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  SmallVector<Lengthd, 1>& y =
-      handle_.get_or_emplace<components::TextPositioningComponent>(access).y;
-  if (value) {
-    y = {*value};
-  } else {
-    y.clear();
-  }
-  invalidateTextGeometry();
+  SetOptionalLengthAttr(*this, "y", value);
 }
 
 void SVGTextPositioningElement::setYList(SmallVector<Lengthd, 1>&& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPositioningComponent>(access).y = std::move(value);
-  invalidateTextGeometry();
+  SetLengthListAttr(*this, "y", value);
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::y() const {
@@ -90,23 +118,11 @@ SmallVector<Lengthd, 1> SVGTextPositioningElement::yList() const {
 }
 
 void SVGTextPositioningElement::setDx(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  SmallVector<Lengthd, 1>& dx =
-      handle_.get_or_emplace<components::TextPositioningComponent>(access).dx;
-  if (value) {
-    dx = {*value};
-  } else {
-    dx.clear();
-  }
-  invalidateTextGeometry();
+  SetOptionalLengthAttr(*this, "dx", value);
 }
 
 void SVGTextPositioningElement::setDxList(SmallVector<Lengthd, 1>&& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPositioningComponent>(access).dx = std::move(value);
-  invalidateTextGeometry();
+  SetLengthListAttr(*this, "dx", value);
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::dx() const {
@@ -118,23 +134,11 @@ SmallVector<Lengthd, 1> SVGTextPositioningElement::dxList() const {
 }
 
 void SVGTextPositioningElement::setDy(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  SmallVector<Lengthd, 1>& dy =
-      handle_.get_or_emplace<components::TextPositioningComponent>(access).dy;
-  if (value) {
-    dy = {*value};
-  } else {
-    dy.clear();
-  }
-  invalidateTextGeometry();
+  SetOptionalLengthAttr(*this, "dy", value);
 }
 
 void SVGTextPositioningElement::setDyList(SmallVector<Lengthd, 1>&& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPositioningComponent>(access).dy = std::move(value);
-  invalidateTextGeometry();
+  SetLengthListAttr(*this, "dy", value);
 }
 
 std::optional<Lengthd> SVGTextPositioningElement::dy() const {
@@ -146,24 +150,25 @@ SmallVector<Lengthd, 1> SVGTextPositioningElement::dyList() const {
 }
 
 void SVGTextPositioningElement::setRotate(std::optional<double> degrees) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  SmallVector<double, 1>& rotateDegrees =
-      handle_.get_or_emplace<components::TextPositioningComponent>(access).rotateDegrees;
   if (degrees) {
-    rotateDegrees = {*degrees};
+    if (!details::IsFiniteNumber(*degrees)) {
+      return;
+    }
+    (void)setAttribute("rotate", donner::detail::FormatNumberForSVG(*degrees));
   } else {
-    rotateDegrees.clear();
+    removeAttribute("rotate");
   }
-  invalidateTextGeometry();
 }
 
 void SVGTextPositioningElement::setRotateList(SmallVector<double, 1>&& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextPositioningComponent>(access).rotateDegrees =
-      std::move(value);
-  invalidateTextGeometry();
+  if (value.size() > parser::ListParser::kMaximumItems || !details::AllFiniteDoubles(value)) {
+    return;
+  }
+  if (value.empty()) {
+    removeAttribute("rotate");
+  } else {
+    (void)setAttribute("rotate", FormatDoubleList(value));
+  }
 }
 
 std::optional<double> SVGTextPositioningElement::rotate() const {

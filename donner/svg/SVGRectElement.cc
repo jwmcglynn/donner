@@ -2,6 +2,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/ComputedGeometryQuery.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -20,45 +21,53 @@ SVGRectElement SVGRectElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGRectElement::setX(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.x.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGRectElement::setY(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.y.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGRectElement::setWidth(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.width.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("width", value.toRcString());
 }
 
 void SVGRectElement::setHeight(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.height.set(value, css::Specificity::Override());
+  if (!details::IsFiniteLength(value)) {
+    return;
+  }
+  (void)setAttribute("height", value.toRcString());
 }
 
 void SVGRectElement::setRx(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.rx.set(value, css::Specificity::Override());
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)setAttribute("rx", value->toRcString());
+  } else {
+    removeAttribute("rx");
+  }
 }
 
 void SVGRectElement::setRy(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.ry.set(value, css::Specificity::Override());
+  if (value) {
+    if (!details::IsFiniteLength(*value)) {
+      return;
+    }
+    (void)setAttribute("ry", value->toRcString());
+  } else {
+    removeAttribute("ry");
+  }
 }
 
 Lengthd SVGRectElement::x() const {

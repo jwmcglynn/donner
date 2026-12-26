@@ -382,7 +382,7 @@ TEST(EditorSyncTest, AttributeCommandsEditAttributeFromTypedSetter) {
   use.setHref(RcString("#a"));
   app.applyMutation(EditorCommand::RemoveAttributeCommand(use, "href"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::IsEmpty());
+  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
   EXPECT_THAT(use.getAttribute("href"), testing::Eq(std::nullopt));
   EXPECT_EQ(document.source(), kUseSvg);
 }
@@ -2784,7 +2784,7 @@ TEST(EditorSyncTest, LoadingFormattedSiblingsHasLinearProjectionSpanWork) {
   const auto work = xml::internal::ProjectedTextSpanResolutionCountForTesting(*root);
   RecordProperty("initial_projection_span_resolutions", std::to_string(work));
   EXPECT_THAT(work, testing::Le(6 * (kSiblingCount + 1)));
-  EXPECT_THAT(root->projectedTextChildren(), testing::SizeIs(kSiblingCount + 1));
+  EXPECT_THAT(root->projectedTextChildren(), testing::IsEmpty());
   std::string previousSource(source);
   const std::size_t lastWidth = source.rfind("width=\"1\"");
   ASSERT_THAT(lastWidth, testing::Ne(std::string::npos));
@@ -2793,12 +2793,12 @@ TEST(EditorSyncTest, LoadingFormattedSiblingsHasLinearProjectionSpanWork) {
               testing::IsTrue());
   app.flushFrame();
   const auto beforeRefresh = xml::internal::ProjectedTextSpanResolutionCountForTesting(*root);
-  EXPECT_THAT(root->projectedTextChildren(), testing::SizeIs(kSiblingCount + 1));
+  EXPECT_THAT(root->projectedTextChildren(), testing::IsEmpty());
   const auto afterRefresh = xml::internal::ProjectedTextSpanResolutionCountForTesting(*root);
   RecordProperty("late_edit_projection_span_resolutions",
                  std::to_string(afterRefresh - beforeRefresh));
   EXPECT_THAT(afterRefresh - beforeRefresh, testing::Le(2 * (kSiblingCount + 1)));
-  EXPECT_THAT(root->projectedTextChildren(), testing::SizeIs(kSiblingCount + 1));
+  EXPECT_THAT(root->projectedTextChildren(), testing::IsEmpty());
   EXPECT_EQ(xml::internal::ProjectedTextSpanResolutionCountForTesting(*root), afterRefresh);
   ASSERT_THAT(app.loadFromString(source), testing::IsTrue());
   const auto reloaded = app.document().document().xmlDocument().root().firstChild();

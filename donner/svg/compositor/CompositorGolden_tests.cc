@@ -35,6 +35,7 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
@@ -1098,9 +1099,9 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
   // Two resize-gesture steps, each flushed through a renderFrame like the
   // editor's per-mouse-move DOM writes - these take the bitmap-reuse fast
   // path (affine canvasFromBitmap, dirty flags cleared).
-  group->cast<SVGGraphicsElement>().setTransform(Transform2d::Scale(1.25, 1.2));
+  svg::internal::SetTransientElementTransform(*group, Transform2d::Scale(1.25, 1.2));
   compositor.renderFrame(viewport_);
-  group->cast<SVGGraphicsElement>().setTransform(Transform2d::Scale(1.5, 1.375));
+  svg::internal::SetTransientElementTransform(*group, Transform2d::Scale(1.5, 1.375));
   compositor.renderFrame(viewport_);
   ASSERT_GT(compositor.fastPathCountersForTesting().fastPathFrames, 0u)
       << "gesture frames must engage the transform-only fast path for this repro to be faithful";
@@ -2660,7 +2661,8 @@ TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
     ASSERT_TRUE(childLayer->payloadRaster().has_value());
     EXPECT_NE(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
 
-    ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx, 0.0));
+    svg::internal::SetTransientElementTransform(*ancestor,
+                                                Transform2d::Translate(testCase.dx, 0.0));
     compositor.renderFrame(squareViewport);
     const RendererBitmap composited = renderer_.takeSnapshot();
 
@@ -2696,7 +2698,7 @@ TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
               CompositorController::PromoteResult::PromotedLayer);
     ASSERT_TRUE(compositor.isPromoted(childEntity));
 
-    child->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx, 0.0));
+    svg::internal::SetTransientElementTransform(*child, Transform2d::Translate(testCase.dx, 0.0));
     compositor.renderFrame(squareViewport);
     const RendererBitmap firstDrag = renderer_.takeSnapshot();
     RendererDriver driver(renderer_);
@@ -2712,7 +2714,8 @@ TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
     EXPECT_EQ(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
     const uint64_t unclippedGen = childLayer->generation();
 
-    child->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(testCase.dx + 6.0, 0.0));
+    svg::internal::SetTransientElementTransform(*child,
+                                                Transform2d::Translate(testCase.dx + 6.0, 0.0));
     compositor.renderFrame(squareViewport);
     const RendererBitmap secondDrag = renderer_.takeSnapshot();
     driver.draw(document);
@@ -2751,7 +2754,7 @@ TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
     EXPECT_EQ(childLayer->payloadRaster()->clippedCanvasEdges, CompositorLayer::kClipEdgeNone);
     const uint64_t initialGen = childLayer->generation();
 
-    ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(12.0, 0.0));
+    svg::internal::SetTransientElementTransform(*ancestor, Transform2d::Translate(12.0, 0.0));
     compositor.renderFrame(squareViewport);
     const RendererBitmap composited = renderer_.takeSnapshot();
     RendererDriver driver(renderer_);
@@ -2792,7 +2795,7 @@ TEST_F(CompositorGoldenTest, MovingAncestorRevealsClippedDescendantLayer) {
 
     auto verifyStep = [&](double dx, const char* label) {
       SCOPED_TRACE(label);
-      ancestor->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(dx, 0.0));
+      svg::internal::SetTransientElementTransform(*ancestor, Transform2d::Translate(dx, 0.0));
       compositor.renderFrame(squareViewport);
       const RendererBitmap composited = renderer_.takeSnapshot();
       RendererDriver driver(renderer_);
@@ -3145,7 +3148,7 @@ TEST_F(CompositorGoldenTest, RotationDragCarriesAffineInCanvasFromBitmapForLocks
   const Vector2d center(100.0, 50.0);
   const Transform2d documentFromElement =
       Transform2d::Translate(center) * Transform2d::Rotate(0.5) * Transform2d::Translate(-center);
-  target->cast<SVGGraphicsElement>().setTransform(documentFromElement);
+  svg::internal::SetTransientElementTransform(*target, documentFromElement);
   compositor.renderFrame(viewport_);
 
   const std::optional<Transform2d> canvasFromBitmap = dragLayerCanvasFromBitmap();
@@ -3222,7 +3225,7 @@ TEST_F(CompositorGoldenTest, DraggingFilterGroupSubtreeEngagesFastPath) {
   // != layer.lastEntity()` - the single-entity fast-path gate would
   // have rejected this, forcing a full `prepareDocumentForRendering`
   // re-run every frame.
-  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(10.0, 0.0)));
+  svg::internal::SetTransientElementTransform(*target, Transform2d::Translate(Vector2d(10.0, 0.0)));
   compositor.renderFrame(viewport);
 
   const CompositorLayer* layerAfterDrag = compositor.findLayerForTest(entity);
@@ -3291,7 +3294,7 @@ TEST_F(CompositorGoldenTest, FilterGroupRotationDragReusesCachedBitmapForLockste
   const Vector2d center(80.0, 90.0);
   const Transform2d documentFromElement =
       Transform2d::Translate(center) * Transform2d::Rotate(0.4) * Transform2d::Translate(-center);
-  target->cast<SVGGraphicsElement>().setTransform(documentFromElement);
+  svg::internal::SetTransientElementTransform(*target, documentFromElement);
   compositor.renderFrame(viewport);
 
   const CompositorLayer* afterDrag = compositor.findLayerForTest(entity);
@@ -8367,8 +8370,8 @@ void PrintTo(const ReferenceTargetEditCase& value, std::ostream* os) {
 }
 
 void TranslateElement(SVGDocument& document, const char* selector, Vector2d offset) {
-  document.querySelector(selector)->cast<SVGGraphicsElement>().setTransform(
-      Transform2d::Translate(offset));
+  svg::internal::SetTransientElementTransform(*document.querySelector(selector),
+                                              Transform2d::Translate(offset));
 }
 
 void TranslateTarget(SVGDocument& document, Vector2d offset) {
@@ -9695,13 +9698,14 @@ TEST(CompositorGoldenTestStandalone, AffineDragWritebackAcrossHitTestRerasterize
   compositor.renderFrame(viewport);
 
   // Fast-path affine drag stretches the cached bitmap until the settled XML writeback lands.
-  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Scale(Vector2d(2.0, 2.0)) *
-                                                  Transform2d::Translate(Vector2d(10, 4)));
+  svg::internal::SetTransientElementTransform(
+      *target, Transform2d::Scale(Vector2d(2.0, 2.0)) * Transform2d::Translate(Vector2d(10, 4)));
   compositor.renderFrame(viewport);
   const CompositorLayer* layerBefore = compositor.findLayerForTest(targetEntity);
   ASSERT_THAT(layerBefore, testing::NotNull());
   const uint64_t generationBefore = layerBefore->generation();
 
+  svg::internal::ClearTransientElementTransform(*target);
   target->setAttribute("transform", "translate(10 4) scale(2)");
   DonnerController hitTester(document);
   const auto hitAfterWriteback = hitTester.findIntersecting(Vector2d(34, 28));

@@ -162,14 +162,13 @@ TEST(SVGTransformListTests, CssTransformOverridesTheMatrixOnly) {
   EXPECT_THAT(cssOnly.transform(), TransformIs(3, 0, 0, 3, 0, 0));
 }
 
-/// `setTransform` stores a matrix, and a later list replaces it.
+/// `setTransform` writes the serialized transform attribute, and a later list replaces it.
 TEST(SVGTransformListTests, CombinesWithSetTransform) {
   SVGDocument document = ParseDocument(R"svg(<rect id="r" transform="rotate(30 10 10)"/>)svg");
   SVGRectElement rect = Get<SVGRectElement>(document, "#r");
 
   rect.setTransform(Transform2d::Translate({3, 4}));
-  EXPECT_THAT(rect.transformList(),
-              ElementsAre(TransformFunction::Matrix(Transform2d::Translate({3, 4}))));
+  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Translate({3, 4})));
 
   EXPECT_TRUE(rect.setTransformList({TransformFunction::Scale({2, 5})}));
   EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Scale({2, 5})));
@@ -204,7 +203,7 @@ TEST(SVGTransformListTests, AnimationKeepsTheAuthoredList) {
               ElementsAre(TransformFunction::Rotate(30, {10, 10})));
 }
 
-/// A matrix from a typed setter is still the value of the list while an animation is presented.
+/// A typed setter writes the transform attribute, which persists while an animation is presented.
 TEST(SVGTransformListTests, AnimationKeepsTheMatrixOfSetTransform) {
   SVGDocument document = ParseDocument(R"svg(
     <rect id="r" width="4" height="4" transform="rotate(30 10 10)">
@@ -216,7 +215,7 @@ TEST(SVGTransformListTests, AnimationKeepsTheMatrixOfSetTransform) {
   rect.setTransform(parentFromLocal);
   document.setTime(1.0);
   Draw(document);
-  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Matrix(parentFromLocal)));
+  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Translate({3, 4})));
 }
 
 /// A list set while an animation is presented replaces the matrix that the animation covers.
@@ -292,7 +291,9 @@ TEST(SVGTransformListTests, RendersElementEdit) {
   SVGGraphicsElement element = Get<SVGGraphicsElement>(document, "#t");
   EXPECT_TRUE(element.setTransformList(
       {TransformFunction::Translate({2, 0}), TransformFunction::Rotate(70, {16, 16})}));
-  EXPECT_EQ(document.source(), source);
+  EXPECT_NE(document.source(), source);
+  EXPECT_THAT(std::string(document.source()),
+              ::testing::HasSubstr("transform='translate(2) rotate(70 16 16)'"));
   ExpectDrawsLike(document, before, content("translate(2 0) rotate(70 16 16)"),
                   "transform_list_element");
 }
@@ -317,8 +318,7 @@ TEST(SVGTransformListTests, GradientTransform) {
   ExpectDrawsLike(document, before, content("rotate(90 0.5 0.5)"), "transform_list_gradient");
 
   gradient.setGradientTransform(Transform2d::Scale(2.0));
-  EXPECT_THAT(gradient.gradientTransformList(),
-              ElementsAre(TransformFunction::Matrix(Transform2d::Scale(2.0))));
+  EXPECT_THAT(gradient.gradientTransformList(), ElementsAre(TransformFunction::Scale({2, 2})));
 }
 
 /// A template's transform is inherited by the computed matrix only.
@@ -351,8 +351,31 @@ TEST(SVGTransformListTests, PatternTransform) {
   ExpectDrawsLike(document, before, content("skewX(20)"), "transform_list_pattern");
 
   pattern.setPatternTransform(Transform2d::Scale(2.0));
-  EXPECT_THAT(pattern.patternTransformList(),
-              ElementsAre(TransformFunction::Matrix(Transform2d::Scale(2.0))));
+  EXPECT_THAT(pattern.patternTransformList(), ElementsAre(TransformFunction::Scale({2, 2})));
+}
+
+TEST(SVGTransformListTests, IdentityPaintTransformOverridesTemplate) {
+  {
+    SVGDocument document = ParseDocument(R"svg(
+      <linearGradient id="base" gradientTransform="translate(10 20)"/>
+      <linearGradient id="g" href="#base" gradientTransform="scale(2)"/>
+    )svg");
+    SVGGradientElement gradient = Get<SVGGradientElement>(document, "#g");
+    gradient.setGradientTransform(Transform2d());
+    EXPECT_THAT(gradient.getAttribute("gradientTransform"), Optional(Eq("matrix(1 0 0 1 0 0)")));
+    EXPECT_THAT(gradient.gradientTransform(), TransformEq(Transform2d()));
+  }
+
+  {
+    SVGDocument document = ParseDocument(R"svg(
+      <pattern id="base" width="8" height="8" patternTransform="translate(10 20)"/>
+      <pattern id="p" href="#base" patternTransform="scale(2)"/>
+    )svg");
+    SVGPatternElement pattern = Get<SVGPatternElement>(document, "#p");
+    pattern.setPatternTransform(Transform2d());
+    EXPECT_THAT(pattern.getAttribute("patternTransform"), Optional(Eq("matrix(1 0 0 1 0 0)")));
+    EXPECT_THAT(pattern.patternTransform(), TransformEq(Transform2d()));
+  }
 }
 
 TEST(SVGTransformListTests, ClipPathTransform) {

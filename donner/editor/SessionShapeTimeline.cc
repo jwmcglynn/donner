@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/editor/PresentationPose.h"
@@ -247,7 +248,11 @@ std::optional<Revision> Parse(const SessionArtworkRevision& sample) {
     Revision result{doc, *node, {}, {}, {}, sample.time};
     AnalyzeStylesheetDependencies(*node, result);
     Extract(*node, result);
-    result.structure = node->serializeToString(0, false).str();
+    auto written = xml::WriteXmlNode(*node);
+    if (!written.has_value()) {
+      return std::nullopt;
+    }
+    result.structure = std::move(written).value();
     return result;
   }
   return std::nullopt;
@@ -471,7 +476,8 @@ std::string PlaceScene(Revision& scene, std::size_t start, std::size_t count,
   for (auto track : scene.linkedTracks) {
     camera.appendChild(track);
   }
-  return camera.serializeToString(0, false).str();
+  auto written = xml::WriteXmlNode(camera);
+  return written.has_value() ? std::move(written).value() : std::string();
 }
 // Reconcile drawable insertions and removals before making animation tracks. Resource
 // definitions must still agree: hiding a gradient, for example, does not disable its use.
@@ -507,10 +513,14 @@ std::string LiteralChildren(const Node& node) {
     if (c->type() == Node::Type::Element) {
       continue;
     }
-    auto content = c->serializeToString(0, false);
+    auto written = xml::WriteXmlNode(*c);
+    if (!written.has_value()) {
+      continue;
+    }
+    const std::string& content = written.value();
     if (node.tagName().name == "text" ||
-        content.str().find_first_not_of(" \r\n\t") != std::string::npos) {
-      value += std::format("{}:{}", value.size(), content.str());
+        content.find_first_not_of(" \r\n\t") != std::string::npos) {
+      value += std::format("{}:{}", value.size(), content);
     }
   }
   return value;
@@ -872,7 +882,8 @@ std::string AnimateSessionPointers(std::span<const SessionCameraSample> cameras,
     });
     root.appendChild(use);
   }
-  return root.serializeToString(0, false).str();
+  auto written = xml::WriteXmlNode(root);
+  return written.has_value() ? std::move(written).value() : std::string();
 }
 
 }  // namespace donner::editor

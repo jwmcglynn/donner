@@ -33,6 +33,7 @@ _COMPOSITOR_GOLDEN_TEST_DEPS = [
     "//donner/editor/tests:bitmap_golden_compare",
     "//donner/svg/components",
     "//donner/svg/components/style:style_system",
+    "//donner/svg/internal:transient_transform",
     "//donner/svg/renderer",
     "//donner/svg/renderer:renderer_interface",
     "//donner/svg/resources:resource_loader_interface",
@@ -106,6 +107,7 @@ donner_cc_test(
     deps = [
         ":compositor",
         "//donner/svg/components/style:style_system",
+        "//donner/svg/internal:transient_transform",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/renderer:renderer_utils",
         "//donner/svg/renderer/tests:mock_renderer_interface",

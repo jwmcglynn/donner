@@ -8,10 +8,13 @@
 #include <vector>
 
 #include "donner/base/xml/XMLTokenizer.h"
+#include "donner/css/CSS.h"
+#include "donner/css/Declaration.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/TextPatch.h"
 #include "donner/editor/TransformSyntaxPreserving.h"
+#include "donner/svg/internal/TransientTransform.h"
 
 namespace donner::editor {
 
@@ -508,6 +511,86 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
   return {};
 }
 
+std::string MergeCssTransformIntoStyle(const std::optional<RcString>& baseStyle,
+                                       const Transform2d& parentFromEntity,
+                                       bool important = false) {
+  std::string update = "transform: " + std::string(serializeTransformForCssStyle(parentFromEntity));
+  if (important) {
+    update += " !important";
+  }
+  const std::vector<css::Declaration> updateDeclarations = css::CSS::ParseStyleAttribute(update);
+  const std::vector<css::Declaration> existingDeclarations = css::CSS::ParseStyleAttribute(
+      baseStyle.has_value() ? std::string_view(*baseStyle) : std::string_view());
+  return css::mergeStyleDeclarations(existingDeclarations, updateDeclarations);
+}
+
+xml::ApplySourceEditResult ApplyInlineStyleTransformWriteback(
+    svg::SVGDocument& document, const svg::SVGElement& element,
+    const EditorApp::CompletedTransformWriteback& writeback) {
+  if (writeback.restoreSourceStyleAttributeValue) {
+    return writeback.sourceStyleAttributeValue.has_value()
+               ? document.setElementAttribute(element, "style",
+                                              *writeback.sourceStyleAttributeValue)
+               : document.removeElementAttribute(element, "style");
+  }
+  std::optional<RcString> baseStyle = element.getAttribute("style");
+  if (!baseStyle.has_value()) {
+    baseStyle = writeback.sourceStyleAttributeValue;
+  }
+  return document.setElementAttribute(
+      element, "style",
+      MergeCssTransformIntoStyle(baseStyle, writeback.transform,
+                                 writeback.writesImportantInlineStyle));
+}
+
+xml::ApplySourceEditResult ApplySingleTransformWriteback(
+    svg::SVGDocument& document, const svg::SVGElement& element,
+    const EditorApp::CompletedTransformWriteback& writeback) {
+  svg::internal::ClearTransientElementTransform(element);
+  if (writeback.writesToInlineStyle) {
+    return ApplyInlineStyleTransformWriteback(document, element, writeback);
+  }
+  if (writeback.restoreSourceTransformAttributeValue) {
+    return writeback.sourceTransformAttributeValue.has_value()
+               ? document.setElementAttribute(element, "transform",
+                                              *writeback.sourceTransformAttributeValue)
+               : document.removeElementAttribute(element, "transform");
+  }
+  const RcString serialized =
+      serializeTransformForWriteback(writeback.sourceTransformAttributeValue, writeback.transform);
+  return std::string_view(serialized).empty()
+             ? document.removeElementAttribute(element, "transform")
+             : document.setElementAttribute(element, "transform", serialized);
+}
+
+std::optional<TextPatch> BuildTransformWritebackPatch(
+    std::string_view source, const EditorApp::CompletedTransformWriteback& writeback) {
+  if (writeback.writesToInlineStyle) {
+    if (writeback.restoreSourceStyleAttributeValue) {
+      return writeback.sourceStyleAttributeValue.has_value()
+                 ? buildAttributeWriteback(source, writeback.target, "style",
+                                           std::string_view(*writeback.sourceStyleAttributeValue))
+                 : buildAttributeRemoveWriteback(source, writeback.target, "style");
+    }
+    const std::string merged =
+        MergeCssTransformIntoStyle(writeback.sourceStyleAttributeValue, writeback.transform,
+                                   writeback.writesImportantInlineStyle);
+    return buildAttributeWriteback(source, writeback.target, "style", merged);
+  }
+  if (writeback.restoreSourceTransformAttributeValue) {
+    return writeback.sourceTransformAttributeValue.has_value()
+               ? buildAttributeWriteback(source, writeback.target, "transform",
+                                         std::string_view(*writeback.sourceTransformAttributeValue))
+               : buildAttributeRemoveWriteback(source, writeback.target, "transform");
+  }
+  const RcString serialized =
+      serializeTransformForWriteback(writeback.sourceTransformAttributeValue, writeback.transform);
+  return std::string_view(serialized).empty()
+             ? buildAttributeRemoveWriteback(source, writeback.target, "transform")
+             : buildAttributeWriteback(source, writeback.target, "transform",
+                                       std::string_view(serialized));
+}
+
 void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& selectTool,
                                                     TextEditor& textEditor) {
   const AsyncSVGDocument::FlushResult& lastFlush = app.document().lastFlushResult();
@@ -526,12 +609,18 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
         .target = std::move(completed->target),
         .transform = completed->transform,
         .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
+        .writesToInlineStyle = completed->writesToInlineStyle,
+        .writesImportantInlineStyle = completed->writesImportantInlineStyle,
+        .sourceStyleAttributeValue = std::move(completed->sourceStyleAttributeValue),
     });
     for (auto& extra : completed->extras) {
       pendingTransformWritebacks_.push_back(EditorApp::CompletedTransformWriteback{
           .target = std::move(extra.target),
           .transform = extra.transform,
           .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
+          .writesToInlineStyle = extra.writesToInlineStyle,
+          .writesImportantInlineStyle = extra.writesImportantInlineStyle,
+          .sourceStyleAttributeValue = std::move(extra.sourceStyleAttributeValue),
       });
     }
   }
@@ -590,24 +679,8 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
         continue;
       }
 
-      xml::ApplySourceEditResult result;
-      if (writeback.restoreSourceTransformAttributeValue) {
-        if (writeback.sourceTransformAttributeValue.has_value()) {
-          result = document.setElementAttribute(*element, "transform",
-                                                *writeback.sourceTransformAttributeValue);
-        } else {
-          result = document.removeElementAttribute(*element, "transform");
-        }
-      } else {
-        const RcString serialized = serializeTransformForWriteback(
-            writeback.sourceTransformAttributeValue, writeback.transform);
-        if (std::string_view(serialized).empty()) {
-          result = document.removeElementAttribute(*element, "transform");
-        } else {
-          result = document.setElementAttribute(*element, "transform", serialized);
-        }
-      }
-
+      const xml::ApplySourceEditResult result =
+          ApplySingleTransformWriteback(document, *element, writeback);
       mirroredSourceDeltas =
           mirrorSourceDeltas(app, textEditor, result.sourceDeltas) || mirroredSourceDeltas;
     }
@@ -623,25 +696,8 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
   std::vector<TextPatch> patches;
   patches.reserve(pendingTransformWritebacks_.size());
   for (const auto& writeback : pendingTransformWritebacks_) {
-    std::optional<TextPatch> patch;
-    if (writeback.restoreSourceTransformAttributeValue) {
-      if (writeback.sourceTransformAttributeValue.has_value()) {
-        patch = buildAttributeWriteback(source, writeback.target, "transform",
-                                        std::string_view(*writeback.sourceTransformAttributeValue));
-      } else {
-        patch = buildAttributeRemoveWriteback(source, writeback.target, "transform");
-      }
-    } else {
-      const RcString serialized = serializeTransformForWriteback(
-          writeback.sourceTransformAttributeValue, writeback.transform);
-      if (std::string_view(serialized).empty()) {
-        patch = buildAttributeRemoveWriteback(source, writeback.target, "transform");
-      } else {
-        patch = buildAttributeWriteback(source, writeback.target, "transform",
-                                        std::string_view(serialized));
-      }
-    }
-    if (patch.has_value()) {
+    if (std::optional<TextPatch> patch = BuildTransformWritebackPatch(source, writeback);
+        patch.has_value()) {
       patches.push_back(*std::move(patch));
     }
   }

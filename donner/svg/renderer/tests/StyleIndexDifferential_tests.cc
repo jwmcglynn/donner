@@ -29,9 +29,11 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -539,15 +541,16 @@ CascadePassSnapshot CaptureCascadePass(SVGDocument& document, ParseWarningSink& 
                                        const StyleCascadeCounters& before) {
   Registry& registry = document.registry();
   const auto* budget = registry.ctx().find<StyleResourceBudget>();
+  const StyleCascadeCounters work = Counters(document) - before;
   return CascadePassSnapshot{
       .styles = PositionedStyles(document),
       .rules = MatchedRules(document),
       .warnings = warnings.warnings(),
-      .counters = Counters(document) - before,
+      .counters = work,
       .warningAttempts = warnings.warningAttempts(),
       .warningBytes = warnings.warningBytes(),
       .warningLimitExceeded = warnings.resourceLimitExceeded(),
-      .styleBudgetRejected = budget && budget->rejected(),
+      .styleBudgetRejected = (budget && budget->rejected()) || work.budgetRejections > 0,
   };
 }
 
@@ -1215,7 +1218,10 @@ TEST_P(StyleIndexKeyEdgeCaseTest, IndexedCascadeMatchesEveryRuleCascade) {
     for (const auto& [id, className] : GetParam().classWrites) {
       std::optional<SVGElement> element = document->querySelector("#" + id);
       ASSERT_TRUE(element.has_value()) << id;
-      element->setClassName(className);
+      const EntityHandle handle = element->entityHandle();
+      handle.get_or_emplace<ClassComponent>().className = RcString(className);
+      handle.get_or_emplace<donner::components::AttributesComponent>().setAttribute(
+          *handle.registry(), xml::XMLQualifiedNameRef("class"), RcString(className));
     }
     PrepareFrame(*document);
   }

@@ -111,7 +111,7 @@ TEST(SVGPathElementTests, DAttributeAndSetters) {
 
   const Path spline = PathBuilder().moveTo(Vector2d(10, 20)).lineTo(Vector2d(30, 40)).build();
   fragment->setSpline(spline);
-  EXPECT_EQ(fragment->d(), "");
+  EXPECT_EQ(fragment->d(), spline.toSVGPathData());
   ASSERT_TRUE(fragment->computedSpline().has_value());
   EXPECT_THAT(fragment->computedSpline().value(),
               PointsAndCommandsAre(

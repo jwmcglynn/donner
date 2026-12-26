@@ -1,10 +1,14 @@
 #include "donner/svg/SVGPathElement.h"
 
+#include <algorithm>
 #include <cmath>
 
+#include "donner/base/FormatNumber.h"
+#include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
+#include "donner/svg/parser/PathParser.h"
 
 namespace donner::svg {
 
@@ -28,18 +32,19 @@ RcString SVGPathElement::d() const {
 
 void SVGPathElement::setD(RcString d) {
   auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& path = handle_.get_or_emplace<components::PathComponent>(access);
-  path.d.set(d, css::Specificity::Override());
-  path.splineOverride.reset();
+  handle_.get_or_emplace<components::PathComponent>(mutation.access()).splineOverride.reset();
+  (void)setAttribute("d", d);
 }
 
 void SVGPathElement::setSpline(const Path& spline) {
+  if (spline.commands().size() > parser::PathParser::kMaximumCommands ||
+      spline.points().size() > parser::PathParser::kMaximumPoints ||
+      !details::AllFinitePoints(spline.points())) {
+    return;
+  }
   auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& path = handle_.get_or_emplace<components::PathComponent>(access);
-  path.d.clear();
-  path.splineOverride = spline;
+  handle_.get_or_emplace<components::PathComponent>(mutation.access()).splineOverride.reset();
+  (void)setAttribute("d", spline.toSVGPathData());
 }
 
 Expected<std::optional<std::size_t>, DomError> SVGPathElement::getPathSegmentAtLength(

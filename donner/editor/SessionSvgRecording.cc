@@ -11,6 +11,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/editor/ShapeClipboardCommands.h"
 #include "donner/editor/TextToOutlines.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -270,7 +271,8 @@ std::string SessionArtworkCapture::capture(const svg::SVGDocument& document, con
   if (artwork.tagName().namespacePrefix.empty() && !artwork.getAttribute("xmlns")) {
     artwork.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   }
-  std::string result = artwork.serializeToString(0, false).str();
+  auto written = xml::WriteXmlNode(artwork);
+  std::string result = written.has_value() ? std::move(written).value() : std::string();
   state_->restorePoses(poses);
   if (pen != state_->elements.end()) {
     RestoreAttribute(pen->second.output, "d", pen->second.path);

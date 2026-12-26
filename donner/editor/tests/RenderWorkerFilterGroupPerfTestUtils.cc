@@ -17,17 +17,12 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/compositor/ScopedCompositorHint.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
 namespace {
-
-svg::SVGGraphicsElement AsGraphicsElement(const svg::SVGElement& element) {
-  return element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
-    return element.cast<svg::SVGGraphicsElement>();
-  });
-}
 
 std::optional<RenderResult> WaitForResult(RenderWorker* renderWorker) {
   return donner::tests::PollForResult([&] { return renderWorker->pollResult(); });
@@ -76,8 +71,8 @@ void RunFilterGroupSubtreeDragPerfScenario(FilterGroupSubtreeDragPerfResult* res
   double maxDragFrameMs = 0.0;
   double sumDragFrameMs = 0.0;
   for (int i = 0; i < kDragFrames; ++i) {
-    AsGraphicsElement(*targetElement)
-        .setTransform(Transform2d::Translate(Vector2d(static_cast<double>(i + 1) * 3.0, 0.0)));
+    svg::internal::SetTransientElementTransform(
+        *targetElement, Transform2d::Translate(Vector2d(static_cast<double>(i + 1) * 3.0, 0.0)));
     const auto start = std::chrono::steady_clock::now();
     postRequest(/*version=*/static_cast<uint64_t>(i + 2), /*activeDrag=*/true);
     auto renderResult = WaitForResult(&renderWorker);

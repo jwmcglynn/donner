@@ -13,6 +13,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 
 using testing::AllOf;
 using testing::ElementsAre;
@@ -587,228 +588,233 @@ TEST_F(XMLNodeTests, ClearSourceLocationRemovesNodeAndAttributeSourceAnchors) {
 }
 
 // ---------------------------------------------------------------------------
-// serializeToString tests
+// WriteXmlNode / WriteXmlDocument tests
 // ---------------------------------------------------------------------------
 
-TEST_F(XMLNodeTests, SerializeToString_SelfClosingElement) {
+TEST_F(XMLNodeTests, WriteXmlNode_SelfClosingElement) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "br");
-  EXPECT_EQ(el.serializeToString(), "<br/>");
+  ASSERT_TRUE(WriteXmlNode(el).has_value());
+  EXPECT_EQ(WriteXmlNode(el).value(), "<br/>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_ElementWithAttributes) {
+TEST_F(XMLNodeTests, WriteXmlNode_ElementWithAttributes) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "rect");
   el.setAttribute("width", "100");
   el.setAttribute("height", "200");
-  const std::string s(std::string_view(el.serializeToString()));
-  // Must start with <rect, contain both attributes, and self-close.
+  ASSERT_TRUE(WriteXmlNode(el).has_value());
+  const std::string s = WriteXmlNode(el).value();
   EXPECT_THAT(s, testing::StartsWith("<rect "));
   EXPECT_THAT(s, testing::HasSubstr("width=\"100\""));
   EXPECT_THAT(s, testing::HasSubstr("height=\"200\""));
   EXPECT_THAT(s, testing::EndsWith("/>"));
 }
 
-TEST_F(XMLNodeTests, SerializeToString_AttributeEscaping) {
+TEST_F(XMLNodeTests, WriteXmlNode_AttributeEscaping) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "node");
   el.setAttribute("val", "a&b<c>d\"e");
-  const std::string s(std::string_view(el.serializeToString()));
-  EXPECT_THAT(s, testing::HasSubstr("val=\"a&amp;b&lt;c&gt;d&quot;e\""));
+  ASSERT_TRUE(WriteXmlNode(el).has_value());
+  EXPECT_THAT(WriteXmlNode(el).value(), testing::HasSubstr("val=\"a&amp;b&lt;c&gt;d&quot;e\""));
 }
 
-TEST_F(XMLNodeTests, SerializeToString_SkipsInvalidAttributeValues) {
+TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidAttributeValues) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "node");
   el.setAttribute("valid", "yes");
   el.setAttribute("invalid", std::string("bad\001value", 9));
 
-  const std::string s(std::string_view(el.serializeToString()));
-
-  EXPECT_THAT(s, testing::HasSubstr("valid=\"yes\""));
-  EXPECT_THAT(s, testing::Not(testing::HasSubstr("invalid=")));
+  const auto written = WriteXmlNode(el);
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().type, WriteErrorType::InvalidCharacter);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_ElementWithTextChild) {
+TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidNames) {
+  XMLDocument doc;
+  XMLNode el = XMLNode::CreateElementNode(doc, "1bad");
+  const auto badElement = WriteXmlNode(el);
+  ASSERT_FALSE(badElement.has_value());
+  EXPECT_EQ(badElement.error().type, WriteErrorType::InvalidName);
+
+  XMLNode valid = XMLNode::CreateElementNode(doc, "rect");
+  valid.setAttribute("a:b:c", "1");
+  const auto badAttr = WriteXmlNode(valid);
+  ASSERT_FALSE(badAttr.has_value());
+  EXPECT_EQ(badAttr.error().type, WriteErrorType::InvalidName);
+}
+
+TEST_F(XMLNodeTests, WriteXmlNode_ElementWithTextChild) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "text");
   XMLNode data = XMLNode::CreateDataNode(doc, "Hello, world!");
   el.appendChild(data);
-  EXPECT_EQ(el.serializeToString(), "<text>Hello, world!</text>");
+  EXPECT_EQ(WriteXmlNode(el).value(), "<text>Hello, world!</text>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_TextDataEscaping) {
+TEST_F(XMLNodeTests, WriteXmlNode_TextDataEscaping) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "p");
   XMLNode data = XMLNode::CreateDataNode(doc, "a<b>&c");
   el.appendChild(data);
-  EXPECT_EQ(el.serializeToString(), "<p>a&lt;b&gt;&amp;c</p>");
+  EXPECT_EQ(WriteXmlNode(el).value(), "<p>a&lt;b&gt;&amp;c</p>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_InvalidTextDataFallsBackToRawValue) {
+TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidTextData) {
   XMLDocument doc;
   const std::string invalidText("bad\001value", 9);
   XMLNode data = XMLNode::CreateDataNode(doc, std::string_view(invalidText));
 
-  EXPECT_EQ(data.serializeToString(), invalidText);
+  const auto written = WriteXmlNode(data);
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().type, WriteErrorType::InvalidCharacter);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_NestedElements) {
-  XMLDocument doc;
-  XMLNode parent = XMLNode::CreateElementNode(doc, "svg");
-  XMLNode child = XMLNode::CreateElementNode(doc, "g");
-  XMLNode grandchild = XMLNode::CreateElementNode(doc, "rect");
-  child.appendChild(grandchild);
-  parent.appendChild(child);
-
-  const std::string s(std::string_view(parent.serializeToString()));
-  EXPECT_EQ(s,
-            "<svg>\n"
-            "  <g>\n"
-            "    <rect/>\n"
-            "  </g>\n"
-            "</svg>");
-}
-
-TEST_F(XMLNodeTests, SerializeToString_PrettyPrintCanBeDisabledForNestedElements) {
+TEST_F(XMLNodeTests, WriteXmlNode_NestedElementsWithoutAddedWhitespace) {
   XMLDocument doc;
   XMLNode parent = XMLNode::CreateElementNode(doc, "svg");
   XMLNode child = XMLNode::CreateElementNode(doc, "g");
   child.appendChild(XMLNode::CreateElementNode(doc, "rect"));
   parent.appendChild(child);
 
-  EXPECT_EQ(parent.serializeToString(0, /*prettyPrint=*/false), "<svg><g><rect/></g></svg>");
+  EXPECT_EQ(WriteXmlNode(parent).value(), "<svg><g><rect/></g></svg>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_DocumentNodeWithAndWithoutPrettyNewlines) {
+TEST_F(XMLNodeTests, WriteXmlDocument_WritesChildrenWithoutAddedWhitespace) {
   XMLDocument doc;
-  XMLNode first = XMLNode::CreateElementNode(doc, "a");
-  XMLNode second = XMLNode::CreateElementNode(doc, "b");
-  doc.root().appendChild(first);
-  doc.root().appendChild(second);
+  doc.root().appendChild(XMLNode::CreateElementNode(doc, "a"));
+  doc.root().appendChild(XMLNode::CreateElementNode(doc, "b"));
 
-  EXPECT_EQ(doc.root().serializeToString(), "<a/>\n<b/>\n");
-  EXPECT_EQ(doc.root().serializeToString(0, /*prettyPrint=*/false), "<a/><b/>");
+  EXPECT_EQ(WriteXmlNode(doc.root()).value(), "<a/><b/>");
+  EXPECT_EQ(WriteXmlDocument(doc).value(), "<a/><b/>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_IndentLevel) {
-  XMLDocument doc;
-  XMLNode el = XMLNode::CreateElementNode(doc, "rect");
-  // At indent level 2 the element should have 4 leading spaces.
-  const std::string s(std::string_view(el.serializeToString(2)));
-  EXPECT_EQ(s, "    <rect/>");
-}
-
-TEST_F(XMLNodeTests, SerializeToString_Comment) {
+TEST_F(XMLNodeTests, WriteXmlNode_CommentAndInvalidComments) {
   XMLDocument doc;
   XMLNode comment = XMLNode::CreateCommentNode(doc, " this is a comment ");
-  EXPECT_EQ(comment.serializeToString(), "<!-- this is a comment -->");
+  EXPECT_EQ(WriteXmlNode(comment).value(), "<!-- this is a comment -->");
+
+  XMLNode doubleDash = XMLNode::CreateCommentNode(doc, "a--b");
+  const auto badDoubleDash = WriteXmlNode(doubleDash);
+  ASSERT_FALSE(badDoubleDash.has_value());
+  EXPECT_EQ(badDoubleDash.error().type, WriteErrorType::InvalidComment);
+
+  XMLNode trailingDash = XMLNode::CreateCommentNode(doc, "end-");
+  const auto badTrailingDash = WriteXmlNode(trailingDash);
+  ASSERT_FALSE(badTrailingDash.has_value());
+  EXPECT_EQ(badTrailingDash.error().type, WriteErrorType::InvalidComment);
+
+  XMLNode singleDash = XMLNode::CreateCommentNode(doc, "-");
+  const auto badSingleDash = WriteXmlNode(singleDash);
+  ASSERT_FALSE(badSingleDash.has_value());
+  EXPECT_EQ(badSingleDash.error().type, WriteErrorType::InvalidComment);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_CData) {
+TEST_F(XMLNodeTests, WriteXmlNode_CDataAndInvalidCData) {
   XMLDocument doc;
   XMLNode cdata = XMLNode::CreateCDataNode(doc, "raw <data> & more");
-  EXPECT_EQ(cdata.serializeToString(), "<![CDATA[raw <data> & more]]>");
+  EXPECT_EQ(WriteXmlNode(cdata).value(), "<![CDATA[raw <data> & more]]>");
+
+  XMLNode invalid = XMLNode::CreateCDataNode(doc, "bad]]>end");
+  const auto written = WriteXmlNode(invalid);
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().type, WriteErrorType::InvalidCData);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_DocType) {
+TEST_F(XMLNodeTests, WriteXmlNode_DocType) {
   XMLDocument doc;
   XMLNode dt = XMLNode::CreateDocTypeNode(doc, "svg");
-  EXPECT_EQ(dt.serializeToString(), "<!DOCTYPE svg>");
+  EXPECT_EQ(WriteXmlNode(dt).value(), "<!DOCTYPE svg>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_ProcessingInstruction) {
+TEST_F(XMLNodeTests, WriteXmlNode_ProcessingInstructionAndValidation) {
   XMLDocument doc;
   XMLNode pi = XMLNode::CreateProcessingInstructionNode(doc, "xml-stylesheet",
                                                         "type=\"text/css\" href=\"style.css\"");
-  EXPECT_EQ(pi.serializeToString(), "<?xml-stylesheet type=\"text/css\" href=\"style.css\"?>");
+  EXPECT_EQ(WriteXmlNode(pi).value(), "<?xml-stylesheet type=\"text/css\" href=\"style.css\"?>");
+
+  XMLNode emptyPi = XMLNode::CreateProcessingInstructionNode(doc, "foo", "");
+  EXPECT_EQ(WriteXmlNode(emptyPi).value(), "<?foo?>");
+
+  XMLNode badBody = XMLNode::CreateProcessingInstructionNode(doc, "foo", "a?>b");
+  const auto badBodyRes = WriteXmlNode(badBody);
+  ASSERT_FALSE(badBodyRes.has_value());
+  EXPECT_EQ(badBodyRes.error().type, WriteErrorType::InvalidProcessingInstruction);
+
+  XMLNode reservedTarget = XMLNode::CreateProcessingInstructionNode(doc, "xMl", "version=\"1.0\"");
+  const auto reservedRes = WriteXmlNode(reservedTarget);
+  ASSERT_FALSE(reservedRes.has_value());
+  EXPECT_EQ(reservedRes.error().type, WriteErrorType::InvalidProcessingInstruction);
+
+  XMLNode colonTarget = XMLNode::CreateProcessingInstructionNode(doc, "ns:pi", "data");
+  const auto colonRes = WriteXmlNode(colonTarget);
+  ASSERT_FALSE(colonRes.has_value());
+  EXPECT_EQ(colonRes.error().type, WriteErrorType::InvalidProcessingInstruction);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_ProcessingInstructionNoValue) {
+TEST_F(XMLNodeTests, WriteXmlEntity_RefusesInvalidHandleAndExcessiveDepth) {
+  const auto invalidRes = internal::WriteXmlEntity(EntityHandle());
+  ASSERT_FALSE(invalidRes.has_value());
+  EXPECT_EQ(invalidRes.error().type, WriteErrorType::InvalidName);
+
   XMLDocument doc;
-  XMLNode pi = XMLNode::CreateProcessingInstructionNode(doc, "foo", "");
-  EXPECT_EQ(pi.serializeToString(), "<?foo?>");
+  XMLNode root = XMLNode::CreateElementNode(doc, "a");
+  XMLNode current = root;
+  for (int i = 0; i < 520; ++i) {
+    XMLNode next = XMLNode::CreateElementNode(doc, "b");
+    current.appendChild(next);
+    current = next;
+  }
+  const auto deepRes = WriteXmlNode(root);
+  ASSERT_FALSE(deepRes.has_value());
+  EXPECT_EQ(deepRes.error().type, WriteErrorType::NestingLimitExceeded);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_XMLDeclaration) {
+TEST_F(XMLNodeTests, WriteXmlNode_XMLDeclaration) {
   XMLDocument doc;
   XMLNode decl = XMLNode::CreateXMLDeclarationNode(doc);
   decl.setAttribute("version", "1.0");
   decl.setAttribute("encoding", "UTF-8");
-  const std::string s(std::string_view(decl.serializeToString()));
+  const std::string s = WriteXmlNode(decl).value();
   EXPECT_THAT(s, testing::StartsWith("<?xml "));
   EXPECT_THAT(s, testing::HasSubstr("version=\"1.0\""));
   EXPECT_THAT(s, testing::HasSubstr("encoding=\"UTF-8\""));
   EXPECT_THAT(s, testing::EndsWith("?>"));
 }
 
-TEST_F(XMLNodeTests, SerializeToString_XMLDeclarationSkipsInvalidAttributeValues) {
+TEST_F(XMLNodeTests, WriteXmlNode_XMLDeclarationRefusesInvalidAttributeValues) {
   XMLDocument doc;
   XMLNode decl = XMLNode::CreateXMLDeclarationNode(doc);
   decl.setAttribute("version", "1.0");
   decl.setAttribute("invalid", std::string("bad\001value", 9));
 
-  const std::string s(std::string_view(decl.serializeToString()));
-
-  EXPECT_THAT(s, testing::HasSubstr("version=\"1.0\""));
-  EXPECT_THAT(s, testing::Not(testing::HasSubstr("invalid=")));
+  const auto written = WriteXmlNode(decl);
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().type, WriteErrorType::InvalidCharacter);
 }
 
-TEST_F(XMLNodeTests, SerializeToString_MixedContent) {
-  // Mixed content: text nodes only → inline, no block indentation.
+TEST_F(XMLNodeTests, WriteXmlNode_MixedContent) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "span");
   el.appendChild(XMLNode::CreateDataNode(doc, "Hello "));
   el.appendChild(XMLNode::CreateDataNode(doc, "world"));
-  EXPECT_EQ(el.serializeToString(), "<span>Hello world</span>");
+  EXPECT_EQ(WriteXmlNode(el).value(), "<span>Hello world</span>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_NamespacedElement) {
+TEST_F(XMLNodeTests, WriteXmlNode_NamespacedElement) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, XMLQualifiedNameRef("xlink", "href"));
-  EXPECT_EQ(el.serializeToString(), "<xlink:href/>");
+  EXPECT_EQ(WriteXmlNode(el).value(), "<xlink:href/>");
 }
 
-TEST_F(XMLNodeTests, SerializeToString_NamespacedAttribute) {
+TEST_F(XMLNodeTests, WriteXmlNode_NamespacedAttribute) {
   XMLDocument doc;
   XMLNode el = XMLNode::CreateElementNode(doc, "use");
   el.setAttribute(XMLQualifiedNameRef("xlink", "href"), "#icon");
-  const std::string s(std::string_view(el.serializeToString()));
-  EXPECT_THAT(s, testing::HasSubstr("xlink:href=\"#icon\""));
+  EXPECT_THAT(WriteXmlNode(el).value(), testing::HasSubstr("xlink:href=\"#icon\""));
 }
 
-// ---------------------------------------------------------------------------
-// Round-trip test
-// ---------------------------------------------------------------------------
-
-namespace {
-
-/// Find the first child of `parent` that is an Element node, skipping whitespace Data nodes that
-/// are injected by the serializer's block indentation.
-std::optional<XMLNode> FirstElementChild(const XMLNode& parent) {
-  for (std::optional<XMLNode> child = parent.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() == XMLNode::Type::Element) {
-      return child;
-    }
-  }
-  return std::nullopt;
-}
-
-/// Find the next sibling that is an Element node.
-std::optional<XMLNode> NextElementSibling(const XMLNode& node) {
-  for (std::optional<XMLNode> sib = node.nextSibling(); sib.has_value(); sib = sib->nextSibling()) {
-    if (sib->type() == XMLNode::Type::Element) {
-      return sib;
-    }
-  }
-  return std::nullopt;
-}
-
-}  // namespace
-
-TEST_F(XMLNodeTests, SerializeToString_RoundTrip) {
-  // Build a tree programmatically, serialize it, then re-parse and verify structure.
+TEST_F(XMLNodeTests, WriteXmlNode_RoundTrip) {
   XMLDocument doc;
   XMLNode root = XMLNode::CreateElementNode(doc, "svg");
   root.setAttribute("xmlns", "http://www.w3.org/2000/svg");
@@ -828,45 +834,38 @@ TEST_F(XMLNodeTests, SerializeToString_RoundTrip) {
   g.appendChild(text);
   root.appendChild(g);
 
-  const RcString serialized = root.serializeToString();
+  const auto serialized = WriteXmlNode(root);
+  ASSERT_TRUE(serialized.has_value());
 
-  // Re-parse the serialized string.
-  ParseResult<XMLDocument> maybeDoc = XMLParser::Parse(serialized);
+  ParseResult<XMLDocument> maybeDoc = XMLParser::Parse(serialized.value());
   ASSERT_THAT(maybeDoc, NoParseError());
 
   XMLDocument reparsed = std::move(maybeDoc.result());
   XMLNode reparsedRoot = reparsed.root();
 
-  // The document root should have one child (the <svg> element).
-  // Note: block indentation adds whitespace Data nodes around element children, so we
-  // use FirstElementChild / NextElementSibling to skip them.
   ASSERT_THAT(reparsedRoot.firstChild(), Ne(std::nullopt));
   XMLNode svgEl = *reparsedRoot.firstChild();
   EXPECT_THAT(svgEl.tagName(), Eq("svg"));
   EXPECT_THAT(svgEl.getAttribute("width"), Optional(Eq("100")));
 
-  // <svg> → first element child is <g>
-  std::optional<XMLNode> maybeGEl = FirstElementChild(svgEl);
+  std::optional<XMLNode> maybeGEl = svgEl.firstChild();
   ASSERT_THAT(maybeGEl, Ne(std::nullopt));
   XMLNode gEl = *maybeGEl;
   EXPECT_THAT(gEl.tagName(), Eq("g"));
   EXPECT_THAT(gEl.getAttribute("id"), Optional(Eq("layer1")));
 
-  // <g> → first element child is <rect>
-  std::optional<XMLNode> maybeRectEl = FirstElementChild(gEl);
+  std::optional<XMLNode> maybeRectEl = gEl.firstChild();
   ASSERT_THAT(maybeRectEl, Ne(std::nullopt));
   XMLNode rectEl = *maybeRectEl;
   EXPECT_THAT(rectEl.tagName(), Eq("rect"));
   EXPECT_THAT(rectEl.getAttribute("x"), Optional(Eq("10")));
   EXPECT_THAT(rectEl.getAttribute("y"), Optional(Eq("20")));
 
-  // <g> → second element child is <text>
-  std::optional<XMLNode> maybeTextEl = NextElementSibling(rectEl);
+  std::optional<XMLNode> maybeTextEl = rectEl.nextSibling();
   ASSERT_THAT(maybeTextEl, Ne(std::nullopt));
   XMLNode textEl = *maybeTextEl;
   EXPECT_THAT(textEl.tagName(), Eq("text"));
 
-  // <text> → first child is a Data node with unescaped value (no block indent - text-only children)
   ASSERT_THAT(textEl.firstChild(), Ne(std::nullopt));
   XMLNode dataNode = *textEl.firstChild();
   EXPECT_EQ(dataNode.type(), XMLNode::Type::Data);
@@ -954,30 +953,27 @@ TEST_F(XMLNodeTests, ParentElementIsEmptyForNonXmlTreeParent) {
   EXPECT_THAT(ParentTagName(adopted), Eq("(none)"));
 }
 
-TEST_F(XMLNodeTests, SerializeToStringOmitsNonXmlTreeEntities) {
+TEST_F(XMLNodeTests, WriteXmlNodeOmitsNonXmlTreeEntities) {
   XMLDocument doc;
   XMLNode svg = XMLNode::CreateElementNode(doc, "svg");
   doc.root().appendChild(svg);
   svg.appendChild(XMLNode::CreateElementNode(doc, "rect"));
   AppendNonXmlTreeChild(doc, svg, "generated");
 
-  EXPECT_THAT(std::string(std::string_view(svg.serializeToString(0, /*prettyPrint=*/false))),
-              Eq("<svg><rect/></svg>"));
+  EXPECT_THAT(WriteXmlNode(svg).value(), Eq("<svg><rect/></svg>"));
 }
 
-TEST_F(XMLNodeTests, SerializeToStringKeepsTextInlineWhenOnlyNonXmlTreeChildrenAreElements) {
+TEST_F(XMLNodeTests, WriteXmlNodeKeepsTextInlineAlongsideNonXmlTreeChildren) {
   XMLDocument doc;
   XMLNode text = XMLNode::CreateElementNode(doc, "text");
   doc.root().appendChild(text);
   text.appendChild(XMLNode::CreateDataNode(doc, "Hello"));
   AppendNonXmlTreeChild(doc, text, "generated");
 
-  // Block indentation applies only when a real XML element child exists, so the text stays inline.
-  EXPECT_THAT(std::string(std::string_view(text.serializeToString(0, /*prettyPrint=*/true))),
-              Eq("<text>Hello</text>"));
+  EXPECT_THAT(WriteXmlNode(text).value(), Eq("<text>Hello</text>"));
 }
 
-TEST_F(XMLNodeTests, SerializeToStringStillIndentsAlongsideNonXmlTreeChildren) {
+TEST_F(XMLNodeTests, WriteXmlNodeDoesNotIndentAlongsideNonXmlTreeChildren) {
   XMLDocument doc;
   XMLNode text = XMLNode::CreateElementNode(doc, "text");
   doc.root().appendChild(text);
@@ -985,8 +981,7 @@ TEST_F(XMLNodeTests, SerializeToStringStillIndentsAlongsideNonXmlTreeChildren) {
   AppendNonXmlTreeChild(doc, text, "generated");
   text.appendChild(XMLNode::CreateElementNode(doc, "tspan"));
 
-  EXPECT_THAT(std::string(std::string_view(text.serializeToString(0, /*prettyPrint=*/true))),
-              Eq("<text>\n  Hello\n  <tspan/>\n</text>"));
+  EXPECT_THAT(WriteXmlNode(text).value(), Eq("<text>Hello<tspan/></text>"));
 }
 
 TEST_F(XMLNodeTests, ValueLocationIgnoresNonXmlTreeEntities) {
@@ -1035,12 +1030,10 @@ TEST_F(XMLNodeTests, ReplaceDirectTextPlacesTextBetweenElements) {
                                             {.value = "3 < 4", .elementsBefore = 1},
                                             {.value = "5", .elementsBefore = 2}});
   EXPECT_THAT(added, testing::SizeIs(3));
-  EXPECT_THAT(text.serializeToString(0, /*prettyPrint=*/false),
-              Eq("<text>1 &lt; 2<a/><!--note-->3 &lt; 4<b/>5</text>"));
+  EXPECT_THAT(WriteXmlNode(text).value(), Eq("<text>1 &lt; 2<a/><!--note-->3 &lt; 4<b/>5</text>"));
 
   text.replaceDirectText({});
-  EXPECT_THAT(text.serializeToString(0, /*prettyPrint=*/false),
-              Eq("<text><a/><!--note--><b/></text>"));
+  EXPECT_THAT(WriteXmlNode(text).value(), Eq("<text><a/><!--note--><b/></text>"));
 }
 
 }  // namespace donner::xml

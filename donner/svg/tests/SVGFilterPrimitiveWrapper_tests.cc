@@ -223,17 +223,18 @@ TEST(SVGFilterPrimitiveWrapperTests, In2ReflectsTheIn2Attribute) {
   ExpectIn2Reflects<SVGFEDisplacementMapElement>();
 }
 
-/// The typed setters change the DOM without editing the source text, and later attribute edits of
-/// the same element, which do edit it, keep the typed values.
+/// The typed setters update the DOM and the source text, and later attribute edits keep them.
 TEST(SVGFilterPrimitiveWrapperTests, TypedValuesSurviveLaterAttributeEdits) {
   SVGDocument document = DocumentWith<SVGFECompositeElement>("in='a'");
   SVGFECompositeElement composite = ElementP<SVGFECompositeElement>(document);
-  const std::string source(document.source());
   composite.setIn1("b");
   composite.setIn2("c");
   composite.setCompositeOperator(CompositeOperator::Arithmetic);
   composite.setK1(0.5);
-  EXPECT_THAT(document.source(), Eq(source));
+  EXPECT_THAT(document.source(), testing::HasSubstr("in='b'"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("in2=\"c\""));
+  EXPECT_THAT(document.source(), testing::HasSubstr("operator=\"arithmetic\""));
+  EXPECT_THAT(document.source(), testing::HasSubstr("k1=\"0.5\""));
 
   composite.setAttribute("result", "out");
   EXPECT_THAT(document.source(), testing::HasSubstr("result=\"out\""));
@@ -899,6 +900,15 @@ std::size_t LongestValue(std::string_view name) {
   return (kSmallPayloadLimit - 128) / 64 - name.size();
 }
 
+/// The longest value of \p name that the parser and setter accept on `#p` in \ref Parse, where
+/// the root `xmlns` attribute and `#p`'s `id` attribute take part of \ref kSmallPayloadLimit.
+std::size_t LongestParsedValue(std::string_view name) {
+  constexpr std::size_t kRootBytes =
+      64 * std::string_view("xmlnshttp://www.w3.org/2000/svg").size() + 128;
+  constexpr std::size_t kIdBytes = 64 * std::string_view("idp").size() + 128;
+  return (kSmallPayloadLimit - kRootBytes - kIdBytes - 128) / 64 - name.size();
+}
+
 /// A list of ones with a text of \p size bytes.
 std::string OnesText(std::size_t size) {
   std::string text;
@@ -969,23 +979,39 @@ TEST_P(FilterListAttributeLimitTest, GetterRefusesAValueOverTheLimit) {
 }
 
 TEST_P(FilterListAttributeLimitTest, SetterRefusesWhatTheGetterWouldRefuse) {
-  const std::size_t longest = LongestValue(GetParam().name);
+  const std::size_t parsedLongest = LongestParsedValue(GetParam().name);
   SVGDocument document = Parse("5");
   const SVGElement element = *document.querySelector("#p");
 
   // Ones take two bytes with the separator, and the last number fills the rest.
-  std::vector<double> values(longest / 2, 1.0);
-  values.back() = longest % 2 == 0 ? 12.0 : 123.0;
+  std::vector<double> values(parsedLongest / 2, 1.0);
+  values.back() = parsedLongest % 2 == 0 ? 12.0 : 123.0;
   const auto textSize = [&] { return element.getAttribute(GetParam().name)->size(); };
   EXPECT_THAT(GetParam().set(element, values), Succeeds());
-  EXPECT_THAT(textSize(), Eq(longest));
+  EXPECT_THAT(textSize(), Eq(parsedLongest));
   EXPECT_THAT(GetParam().get(element), HoldsValue(Eq(values)));
 
   std::vector<double> tooLong = values;
   tooLong.back() = tooLong.back() * 10;
   EXPECT_THAT(GetParam().set(element, tooLong), IsDomError(DomErrorType::OperationError));
-  EXPECT_THAT(textSize(), Eq(longest));
+  EXPECT_THAT(textSize(), Eq(parsedLongest));
   EXPECT_THAT(GetParam().get(element), HoldsValue(Eq(values)));
+
+  // A detached element outside the source is bounded only by the single-attribute limit.
+  const std::size_t detachedLongest = LongestValue(GetParam().name);
+  std::vector<double> detachedValues(detachedLongest / 2, 1.0);
+  detachedValues.back() = detachedLongest % 2 == 0 ? 12.0 : 123.0;
+  std::vector<double> detachedTooLong = detachedValues;
+  detachedTooLong.back() = detachedTooLong.back() * 10;
+  Expected<SVGElement, DomError> detachedResult =
+      SVGElement::CreateElement(document, GetParam().tag);
+  ASSERT_TRUE(detachedResult.has_value());
+  const SVGElement detached = std::move(*detachedResult);
+  EXPECT_THAT(GetParam().set(detached, detachedValues), Succeeds());
+  EXPECT_THAT(detached.getAttribute(GetParam().name)->size(), Eq(detachedLongest));
+  EXPECT_THAT(GetParam().get(detached), HoldsValue(Eq(detachedValues)));
+  EXPECT_THAT(GetParam().set(detached, detachedTooLong), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(detached.getAttribute(GetParam().name)->size(), Eq(detachedLongest));
 }
 
 }  // namespace
