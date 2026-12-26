@@ -2,13 +2,12 @@
 /// @file
 /// \c donner::gpu::metal::MetalSurface - presentation to a Core Animation Metal layer.
 ///
-/// Objective-C++ rather than pure C++, so it is included by the Metal backend's implementation
-/// files and not by the `MetalDevice` header that C++ tests include.
+/// Includes metal-cpp, so it is included by the Metal backend's implementation files and not by the
+/// `MetalDevice` header that C++ tests include.
 
-#import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
-#import <QuartzCore/CATransaction.h>
-
+#include <Foundation/Foundation.hpp>
+#include <Metal/Metal.hpp>
+#include <QuartzCore/QuartzCore.hpp>
 #include <memory>
 #include <optional>
 
@@ -44,7 +43,7 @@ public:
    * @param device Metal device the layer must render with.
    * @param descriptor Label and platform object; the platform object must be a `CAMetalLayer`.
    */
-  static Result<std::unique_ptr<MetalSurface>> Create(id<MTLDevice> device,
+  static Result<std::unique_ptr<MetalSurface>> Create(MTL::Device* device,
                                                       const SurfaceDescriptor& descriptor);
 
   /// Destructor; hands back an outstanding drawable and releases this surface's retain on the
@@ -79,8 +78,8 @@ public:
    */
   Result<SurfaceStatus> acquire();
 
-  /// Texture of the frame currently held, or nil when none is.
-  id<MTLTexture> currentTexture() const;
+  /// Texture of the frame currently held, borrowed from it, or null when none is.
+  MTL::Texture* currentTexture() const;
 
   /**
    * Hands the held frame to the layer and releases it.
@@ -99,15 +98,15 @@ public:
 
 private:
   /// Constructs a surface bound to \p layer. @param device Metal device. @param layer Layer.
-  MetalSurface(id<MTLDevice> device, CAMetalLayer* layer);
+  MetalSurface(MTL::Device* device, CA::MetalLayer* layer);
 
   /// Whether the layer's own geometry has moved away from the configured drawable extent, which
   /// is what makes a configuration outdated.
   bool hasOutgrownItsConfiguration() const;
 
-  id<MTLDevice> device_ = nil;                         //!< Device the layer renders with.
-  CAMetalLayer* layer_ = nil;                          //!< Layer presented to; retained, not owned.
-  id<CAMetalDrawable> drawable_ = nil;                 //!< Frame currently held, or nil.
+  NS::SharedPtr<MTL::Device> device_;                  //!< Device the layer renders with.
+  NS::SharedPtr<CA::MetalLayer> layer_;                //!< Layer presented to; retained, not owned.
+  NS::SharedPtr<CA::MetalDrawable> drawable_;          //!< Frame currently held, or null.
   std::optional<SurfaceConfiguration> configuration_;  //!< Applied configuration, if any.
 };
 

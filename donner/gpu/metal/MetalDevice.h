@@ -164,8 +164,8 @@ private:
  * its busy buffer. A slow device that keeps completing work is never cut off, however long its
  * backlog, and a device that stops completing it is caught within the bound.
  *
- * The header is pure C++ (Objective-C state lives behind a pimpl) so it is includable from C++
- * tests; the implementation is Objective-C++.
+ * The header needs no Metal types (they live behind a pimpl), so any C++ file can include it; the
+ * implementation is C++ on Apple's metal-cpp.
  */
 class MetalDevice final : public Device {
 public:
@@ -535,7 +535,7 @@ private:
   /// Constructs an empty device; \ref Create attaches the Metal device.
   MetalDevice();
 
-  struct Impl;  //!< Objective-C++ state (Metal objects and slot tables); defined in the .mm.
+  struct Impl;  //!< Metal objects and slot tables; defined in the .cc.
   std::unique_ptr<Impl> impl_;
 };
 

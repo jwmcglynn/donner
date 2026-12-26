@@ -273,8 +273,9 @@ Teardown on a lost root depends on the backend:
 Each product links only the shader projection its devices consume; see
 [WGSL shader compilation](wgsl_compiler.md).
 
-- **Metal.** Limits come from the device (`MetalDevice::QuerySystemCapabilities()`). Presentation
-  uses a `CAMetalLayer` the host owns; a present waits for its frame's own work before it hands
+- **Metal.** The backend is C++ on Apple's [metal-cpp](https://developer.apple.com/metal/cpp/).
+  Limits come from the device (`MetalDevice::QuerySystemCapabilities()`). Presentation uses a
+  `CAMetalLayer` the host owns; a present waits for its frame's own work before it hands
   over the drawable, so the window never shows a frame the GPU is still drawing. At most 512
   command buffers are in flight per device (`MetalDevice::kMaxCommandBuffersInFlight`). Every call
   drains the Objective-C objects it autoreleased, so a worker thread needs no autorelease pool.
