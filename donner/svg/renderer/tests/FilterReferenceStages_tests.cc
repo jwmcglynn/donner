@@ -268,7 +268,8 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
       </g>
     )svg");
     ASSERT_FALSE(actual.empty());
-    ExpectBitmapsIdentical(actual, expected, "filter_region_and_subregion_em_rem");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "filter_region_and_subregion_em_rem",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 
   // Mask region resolves em/rem against the <mask> element and root font-size.
@@ -291,7 +292,8 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
       <rect x="0" y="0" width="64" height="64" fill="green" mask="url(#m)"/>
     )svg");
     ASSERT_FALSE(actual.empty());
-    ExpectBitmapsIdentical(actual, expected, "mask_region_em_rem");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "mask_region_em_rem",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 
   // Marker size and reference point resolve em/rem against the <marker> element and root.
@@ -315,7 +317,8 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
       <path d="M 30 30 L 50 30" stroke="none" marker-start="url(#mk)"/>
     )svg");
     ASSERT_FALSE(actual.empty());
-    ExpectBitmapsIdentical(actual, expected, "marker_em_rem");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "marker_em_rem",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 
   // Linear gradient coordinates resolve em/rem against the <linearGradient> element and root.
@@ -341,7 +344,8 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
       <rect x="0" y="0" width="64" height="64" fill="url(#lg)"/>
     )svg");
     ASSERT_FALSE(actual.empty());
-    ExpectBitmapsIdentical(actual, expected, "linear_gradient_em_rem");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "linear_gradient_em_rem",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
