@@ -18,7 +18,8 @@ namespace donner::svg::components {
 class TreeMutation {
 public:
   /**
-   * Set an XML node value under document write access and refresh affected selector caches.
+   * Set an XML node value under document write access and refresh affected selector caches. Setting
+   * the value that the node already has changes nothing and does not raise the document revision.
    * @param node XML node to modify.
    * @param value New node value.
    */

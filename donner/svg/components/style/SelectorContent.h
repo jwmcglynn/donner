@@ -95,6 +95,14 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
 bool TreeHoldsText(EntityHandle element);
 
 /**
+ * Whether \p element has no children, and nothing is recorded about text other than the text that
+ * the element stores. Setting that text again would then change nothing.
+ *
+ * @param element Element that can have text.
+ */
+bool HasOnlyStoredText(EntityHandle element);
+
+/**
  * Inspect CSS emptiness using authored children and text on the authoritative data entity.
  * @param registry Registry shared by the tree and data entities.
  * @param dataEntity Element containing authoritative text and projection metadata.
