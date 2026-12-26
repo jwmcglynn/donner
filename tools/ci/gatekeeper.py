@@ -196,8 +196,10 @@ def main_advanced(environ: Mapping[str, str], workflow: str) -> bool:
         return True
     subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", "main"], check=True)
     main_sha = _run(["git", "rev-parse", "origin/main"]).strip()
-    last_success = _run(["gh", "run", "list", f"--workflow={workflow}", "--status=success",
-                         "--limit=1", "--json", "headSha", "--jq", ".[0].headSha"]).strip()
+    # A pull request's or release branch's run says nothing about main.
+    last_success = _run(["gh", "run", "list", f"--workflow={workflow}", "--branch=main",
+                         "--status=success", "--limit=1", "--json", "headSha",
+                         "--jq", ".[0].headSha"]).strip()
     if last_success in ("", "null"):
         print(f"No previous successful {workflow} run found; running.")
         return True

@@ -747,18 +747,37 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                              path.name)
         self.assertNotIn("DONNER_BROWSER_QUARANTINE_REPORT", self.bazelrc)
 
+    def test_editor_wasm_runs_on_every_input_of_its_chromium_lane(self):
+        # For a pull request that is not trusted, this workflow has the only Chromium run of the
+        # editor's browser specs. A change to anything its served package, comparator or browser
+        # specs are built from must start it: the editor sources, the module extension that
+        # configures them, the notice renderer embedded in the package and the package that
+        # defines it, the native pixel comparator, the build setup, and the scripts the job itself
+        # runs (the Xcode selection and its pin file, the runner disk check).
+        header = self.editor_wasm.split("\njobs:", 1)[0]
+        body = header.split("\n  pull_request:\n", 1)[1].split("\n  schedule:", 1)[0]
+        paths = re.findall(r'^      - "([^"]+)"$', body, re.MULTILINE)
+        for path in (".bazelrc", ".bazelversion", "BUILD.bazel", "MODULE.bazel",
+                     "MODULE.bazel.lock", "build_defs/**", "config/**", "donner/**",
+                     "third_party/**", "tools/BUILD.bazel", "tools/ci/**",
+                     "tools/ci_check_runner_disk.sh", "tools/ci_disk_cache.py",
+                     "tools/ci_macos_xcode.txt", "tools/ci_select_macos_xcode.sh",
+                     "tools/http/**", "tools/render_notice.py", "tools/run-browser-ci.sh",
+                     "tools/svg_suite/**"):
+            self.assertIn(path, paths)
+
     def test_editor_wasm_runs_on_schedule_and_dispatch_with_main_advanced_gate(self):
         header = self.editor_wasm.split("\njobs:", 1)[0]
         self.assertNotIn("\n  push:", header)
-        self.assertNotIn("\n  pull_request:", header)
         self.assertIn('  schedule:\n    - cron: "18 7 * * *"', header)
         self.assertIn("  workflow_dispatch:", header)
         gatekeeper = self._job_body("gatekeeper", self.editor_wasm)
         self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
                       gatekeeper)
+        self.assertIn("if: github.event_name != 'pull_request'", gatekeeper)
         build = self._job_body("build", self.editor_wasm)
-        self.assertIn("needs: gatekeeper", build)
-        self.assertIn("if: needs.gatekeeper.outputs.should_run == 'true'", build)
+        self.assertIn("needs: [gatekeeper, trust]", build)
+        self.assertIn("needs.gatekeeper.outputs.should_run == 'true' ||", build)
 
     def test_headed_browser_tests_have_a_single_native_owner(self):
         hosted = self._job_body("macos")
@@ -2214,10 +2233,10 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertEqual(1, self.renderer_wasm_build.count(marker))
         return self.renderer_wasm_build.split(marker, 1)[1].split("\n)", 1)[0]
 
-    def test_numeric_size_enforcement_is_retained_for_nightly_and_manual_runs(self):
+    def test_numeric_size_enforcement_is_retained_for_every_run(self):
         step = self._step_body(self.editor_wasm, "Build and size-check Geode editor Wasm package")
         self.assertIn("PAYLOAD_BUDGET_MODE: enforce", step)
-        self.assertNotIn("  pull_request:", self.editor_wasm)
+        self.assertIn("  pull_request:", self.editor_wasm)
         self.assertNotIn("  push:", self.editor_wasm)
         self.assertIn("  schedule:\n    - cron: \"18 7 * * *\"", self.editor_wasm)
         self.assertIn("  workflow_dispatch:", self.editor_wasm)

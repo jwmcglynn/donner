@@ -377,11 +377,13 @@ Synthetic drag classification and readback bookkeeping run under Node. Gesture p
 
 The hosted Editor WASM workflow runs nightly (`schedule`) and on manual `workflow_dispatch` (gated
 by `tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml`), using the same browser
-projects and Wasm build transitions. One Bazel test invocation builds the source-stamped package and
-checks it, re-resolves the release target in lockfile error mode, compares the proved package with
-the browser-tested package, and stages the release artifacts with `PAYLOAD_BUDGET_MODE: enforce`.
-Trusted PRs run Wasm and browser checks inside `CI/linux-self-hosted` instead of triggering the
-hosted Editor WASM workflow.
+projects and Wasm build transitions. It also runs for Renovate, fork and any other pull requests
+that are not trusted, when they change one of its `paths`, because they have no mixed graph. One
+Bazel test invocation builds the source-stamped package and checks it, re-resolves the release
+target in lockfile error mode, compares the proved package with the browser-tested package, and
+stages the release artifacts with `PAYLOAD_BUDGET_MODE: enforce`. Trusted PRs run Wasm and browser
+checks inside `CI/linux-self-hosted` instead, so the hosted build job skips every trusted PR, even
+one with the mixed route disabled.
 
 Lint runs on GitHub-hosted Ubuntu. The depth-two PR checkout contains the tested merge and
 its two parents. Lint compares the tested tree with its base parent, so base-branch drift does
@@ -438,8 +440,9 @@ runner of every pull request job that also handles the writer case. Each covered
 `environment: {name: ..., deployment: false}` with an expression that names `buildbuddy-write` only
 for a `main` push, schedule or dispatch run or a trusted maintainer pull request, and names no
 environment otherwise. Renovate and untrusted runs never bind it and never receive the key.
-`deployment: false` uses the environment's secrets without creating deployment records. In `main.yml` the trust outputs come from the `gatekeeper` job; the Geode ASan pull-request
-workflow runs a small `trust` job first, because an environment is chosen before a job's steps run.
+`deployment: false` uses the environment's secrets without creating deployment records. In
+`main.yml` the trust outputs come from the `gatekeeper` job; the Editor WASM and Geode ASan
+workflows run a small `trust` job first, because an environment is chosen before a job's steps run.
 
 **The read-only key is treated as public.** `BUILDBUDDY_API_KEY_READONLY` is a repository secret,
 so GitHub delivers it to every same-repository run of a covered job, not only Renovate's, even
@@ -735,7 +738,7 @@ which leaves the macOS workers to native builds and to the tests themselves. The
 enter those packages move their build actions there (`build_defs/wasm_execution.bzl`); the browser
 that loads a package still runs on macOS. `//tools/ci:wasm_execution_tests` checks both. The
 **Editor WASM** workflow compiles the editor with the macOS Emscripten toolchain nightly (when
-`main` has advanced) and on manual `workflow_dispatch`.
+`main` has advanced), on manual `workflow_dispatch` and for pull requests that are not trusted.
 
 The Geode tests marked `linux_hardware_gpu = True` have a hardware variant alongside their
 ordinary variant. Each hardware variant selects the Vulkan driver environment, requires a

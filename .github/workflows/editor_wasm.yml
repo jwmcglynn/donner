@@ -6,19 +6,85 @@ env:
   ASPECT_TOOLS_TELEMETRY: "-all"
 
 # Runs the hosted Editor WASM build and candidate staging nightly, first checking whether
-# main has advanced since the last successful run so idle days do not consume CI.
+# main has advanced since the last successful run so idle days do not consume CI. Pull requests
+# that are not trusted run it too, because no other job runs the editor's browser and package size
+# tests for them. Trusted ones run those tests in the mixed-platform graph of main.yml, if enabled.
 on:
+  pull_request:
+    paths:
+      - "tools/ci/**"
+      - ".bazelignore"
+      - ".bazelrc"
+      - ".bazelversion"
+      - ".github/workflows/editor_wasm.yml"
+      - ".github/actions/cache-bazel-actions/**"
+      - "tools/ci_disk_cache.py"
+      - ".github/actions/buildbuddy-cache/**"
+      - ".github/actions/upload-artifact-with-retry/**"
+      - "BUILD.bazel"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - "build_defs/**"
+      - "config/**"
+      - "donner/**"
+      - "donner_icon.svg"
+      - "third_party/**"
+      - "tools/BUILD.bazel"
+      - "tools/ci_check_runner_disk.sh"
+      - "tools/ci_macos_xcode.txt"
+      - "tools/ci_select_macos_xcode.sh"
+      - "tools/format/BUILD.bazel"
+      - "tools/format/clang_format_check.bzl"
+      - "tools/http/**"
+      - "tools/native_delivery.py"
+      - "tools/release_cli.py"
+      - "tools/render_notice.py"
+      - "tools/run-browser-ci.sh"
+      - "tools/rust_boundary/BUILD.bazel"
+      - "tools/rust_boundary/dependency_audit.bzl"
+      - "tools/svg_suite/**"
   schedule:
     - cron: "18 7 * * *"
   workflow_dispatch:
 
+# A new commit on a pull request cancels the runs, queued or in progress, of its previous head.
+# Only opened, synchronize and reopened events share the per-PR group. Every other run (push,
+# schedule, dispatch, or a call from an edit) has a group of its own and is never cancelled.
+# tools/ci_concurrency_policy_tests.py owns this exact setting.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('ci-{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened') }}
+
 permissions:
-  actions: read
   contents: read
 
 jobs:
-  gatekeeper:
+  # Only the base revision decides which pull requests are trusted.
+  trust:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      trusted_pr: ${{ steps.pr_trust.outputs.trusted_pr }}
+      renovate_pr: ${{ steps.pr_trust.outputs.renovate_pr }}
+    steps:
+      - name: Checkout trust action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/heads/main
+          sparse-checkout: .github/actions/pr-trust
+
+      - id: pr_trust
+        name: Classify pull request trust
+        uses: ./.github/actions/pr-trust
+
+  gatekeeper:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
     outputs:
       should_run: ${{ steps.decide.outputs.should_run }}
     steps:
@@ -34,8 +100,9 @@ jobs:
         run: python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml
 
   build:
-    needs: gatekeeper
-    if: needs.gatekeeper.outputs.should_run == 'true'
+    needs: [gatekeeper, trust]
+    # Exactly one of the two jobs runs, and the build runs only on its explicit verdict.
+    if: ${{ !cancelled() && (needs.gatekeeper.outputs.should_run == 'true' || needs.trust.outputs.trusted_pr == 'false') }}
     runs-on: xcode-27
     env:
       # Free space, in GiB, required after the caches are restored.
@@ -74,12 +141,21 @@ jobs:
           namespace: editor-wasm
 
       # BuildBuddy remote cache (docs/building.md). Schedule and dispatch runs on main
-      # read and write; other runs configure no remote cache.
+      # read and write; Renovate pull requests only read; other runs configure no remote cache.
       - name: Configure BuildBuddy remote cache
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/buildbuddy-cache
         with:
           api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+          cache-partition: ${{ steps.xcode.outputs.cache_partition }}
+          download-outputs: toplevel
+
+      - name: Configure BuildBuddy read-only cache
+        if: needs.trust.outputs.renovate_pr == 'true'
+        uses: ./.github/actions/buildbuddy-cache
+        with:
+          read-only-api-key: ${{ secrets.BUILDBUDDY_API_KEY_READONLY }}
+          renovate-pr: ${{ needs.trust.outputs.renovate_pr }}
           cache-partition: ${{ steps.xcode.outputs.cache_partition }}
           download-outputs: toplevel
 
