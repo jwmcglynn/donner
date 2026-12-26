@@ -1865,7 +1865,8 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
 TEST_F(RenderingContextTest, StrokeHitIgnoresDashes) {
   for (const std::string_view shape :
        {R"(<path d="M 50 50 Z" stroke-dasharray="1 1" stroke-dashoffset="1.5"/>)",
-        R"(<path d="M 50 50 H 80" stroke-dasharray="1 50" stroke-dashoffset="2"/>)"}) {
+        R"(<path d="M 50 50 H 80" stroke-dasharray="1 50" stroke-dashoffset="2"/>)",
+        R"(<path d="M 10 50 L 20 50" stroke-dasharray="1 100" stroke-dashoffset="50"/>)"}) {
     SCOPED_TRACE(shape);
     auto document = ParseSVG(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"
@@ -1873,9 +1874,41 @@ TEST_F(RenderingContextTest, StrokeHitIgnoresDashes) {
                              std::string(shape) + "</svg>");
     RenderingContext ctx(document.registry());
     const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
-    EXPECT_THAT(ctx.findIntersecting(Vector2d(41, 41)), Eq(path));
-    EXPECT_THAT(ctx.findIntersecting(Vector2d(39, 50)), Eq(Entity(entt::null)));
+    const bool isShortLine = shape.find("M 10 50") != std::string_view::npos;
+    const Vector2d inside = isShortLine ? Vector2d(15, 50) : Vector2d(41, 41);
+    const Vector2d outside = isShortLine ? Vector2d(15, 65) : Vector2d(39, 50);
+    EXPECT_THAT(ctx.findIntersecting(inside), Eq(path));
+    EXPECT_THAT(ctx.findIntersecting(outside), Eq(Entity(entt::null)));
+    StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+    EXPECT_THAT(ctx.matchesRect(path, Box2d(inside, inside + Vector2d(1e-3, 1e-3)), Transform2d(),
+                                RectMatch::Intersects, budget),
+                testing::IsTrue());
   }
+}
+
+/// A positive-length degenerate segment whose valid empty outline has no ink does not fall back to
+/// segment bounds or exhaust the shared rectangle-query budget for subsequent elements.
+TEST_F(RenderingContextTest, ValidEmptyStrokeOutlineDoesNotFallbackOrSpendMaxBudget) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"
+         stroke-width="10" stroke-linecap="butt">
+      <path id="degenerate" d="M 10 50 L 10.00000000001 50"/>
+      <path id="diagonal" d="M 30 30 L 70 70"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity degenerate = document.querySelector("#degenerate")->unsafeEntityHandle().entity();
+  const Entity diagonal = document.querySelector("#diagonal")->unsafeEntityHandle().entity();
+
+  StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+  EXPECT_THAT(ctx.matchesRect(degenerate, Box2d({9, 49}, {11, 51}), Transform2d(),
+                              RectMatch::Intersects, budget),
+              testing::IsFalse());
+  EXPECT_THAT(budget.spent(), testing::IsFalse());
+  // Corner (30, 70) lies inside the diagonal's segment bbox, but outside its exact stroke outline.
+  EXPECT_THAT(ctx.matchesRect(diagonal, Box2d({29, 69}, {31, 71}), Transform2d(),
+                              RectMatch::Intersects, budget),
+              testing::IsFalse());
 }
 
 TEST_F(RenderingContextTest, PointerEventsHitUnpaintedStrokeUnlessPaintIsRequired) {

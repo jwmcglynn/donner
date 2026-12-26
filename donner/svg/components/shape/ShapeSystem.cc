@@ -230,32 +230,29 @@ const Path* PrepareStrokeSource(const Path& centerline, const Transform2d& world
   return source;
 }
 
-void RejectPositiveExtentEmptyOutline(const Path& source, CircleClipGeometryBudget* budget,
-                                      bool& failed) {
-  const Box2d bounds = source.bounds();
-  if (bounds.width() > 0.0 || bounds.height() > 0.0) {
-    RejectGeometry(budget, failed);
-  }
-}
-
 struct StrokeOutline {
   Path path;
   Transform2d worldFromOutline;
   bool usedCoarserOutline = false;  ///< See \ref Path::strokeToFill.
 };
 
+bool HasApplicableStrokeStyle(EntityHandle styleHandle, bool includeUnpainted) {
+  const auto* style = styleHandle.try_get<ComputedStyleComponent>();
+  return style && style->properties() &&
+         (includeUnpainted || style->properties()->stroke.get().value() != PaintServer::None());
+}
+
 std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const Path& centerline,
                                                const Transform2d& worldFromGeometry,
                                                CircleClipGeometryBudget* budget,
                                                bool geometryMustStayLocal, bool includeUnpainted,
                                                bool& failed) {
-  const auto* style = styleHandle.try_get<ComputedStyleComponent>();
-  if (!style || !style->properties() ||
-      (!includeUnpainted && style->properties()->stroke.get().value() == PaintServer::None())) {
+  if (!HasApplicableStrokeStyle(styleHandle, includeUnpainted)) {
     return std::nullopt;
   }
+  const auto& style = styleHandle.get<ComputedStyleComponent>();
   const NonScalingStrokeMode mode =
-      ResolveNonScalingStrokeMode(style->properties()->vectorEffect.getOr(VectorEffect::None),
+      ResolveNonScalingStrokeMode(style.properties()->vectorEffect.getOr(VectorEffect::None),
                                   worldFromGeometry, geometryMustStayLocal);
   const double authoredWidthScale = mode == NonScalingStrokeMode::ScaledLocal
                                         ? EffectiveStrokeWidth(1.0, mode, worldFromGeometry)
@@ -273,10 +270,13 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
     return std::nullopt;
   }
   bool usedCoarserOutline = false;
-  Path outline =
-      strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance, &usedCoarserOutline);
+  bool refused = false;
+  Path outline = strokeSource->strokeToFill(*strokeStyle, Path::kLocalFlattenTolerance,
+                                            &usedCoarserOutline, &refused);
   if (outline.empty()) {
-    RejectPositiveExtentEmptyOutline(*strokeSource, budget, failed);
+    if (refused) {
+      RejectGeometry(budget, failed);
+    }
     return std::nullopt;
   }
   if (!ReservePathGeometry(budget, outline)) {
@@ -1483,12 +1483,15 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
 
 Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
                                        const Transform2d& worldFromPath, bool includeUnpainted,
-                                       bool* usedCoarserOutline) {
+                                       bool* usedCoarserOutline, bool* outlineRefused) {
   bool failed = false;
   const auto outline = MakeStrokeOutline(handle, path, worldFromPath, nullptr,
                                          /*geometryMustStayLocal=*/false, includeUnpainted, failed);
   if (usedCoarserOutline != nullptr) {
     *usedCoarserOutline = outline && outline->usedCoarserOutline;
+  }
+  if (outlineRefused != nullptr) {
+    *outlineRefused = !outline && failed;
   }
   return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }

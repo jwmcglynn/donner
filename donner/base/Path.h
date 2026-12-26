@@ -558,14 +558,19 @@ public:
    * @param usedCoarserOutline If not null, set to whether the outline with the smaller tolerance
    * was refused for its size and the result is a second one without it. A caller that limits its
    * work has to count both.
+   * @param outlineRefused If not null, set to whether the returned path is empty because a point
+   * or dash work budget was exhausted or intermediate geometry overflowed, as opposed to
+   * legitimately producing no stroke area (empty path, non-positive or non-finite width or
+   * tolerance, zero-length stroke with no caps, or a path inside a dash gap).
    *
    * @return A new Path representing the filled outline of the stroke. Returns an empty Path when
    *   this path is empty, when the stroke width or \p flattenTolerance is not a positive finite
-   *   number, or when the outline cannot be represented: the aggregate point budget or the dash
-   *   work budget is exhausted, or a piece's coordinates or corner products do not fit a double.
+   *   number, when the stroke has no area, or when the outline cannot be represented: the aggregate
+   *   point budget or the dash work budget is exhausted, or a piece's coordinates or corner
+   *   products do not fit a double.
    */
   Path strokeToFill(const StrokeStyle& style, double flattenTolerance,
-                    bool* usedCoarserOutline = nullptr) const;
+                    bool* usedCoarserOutline = nullptr, bool* outlineRefused = nullptr) const;
 
   /// @}
 
@@ -685,9 +690,10 @@ private:
   bool hasCurveShorterThan(double length) const;
 
   /// Outline the stroke of the path flattened with \ref flattenInto, which gets \p curveHalfWidth
-  /// as its half width. Returns an empty path when a point budget is exhausted.
-  Path strokeFlattened(const StrokeStyle& style, double flattenTolerance,
-                       double curveHalfWidth) const;
+  /// as its half width. Sets \p refused when a point or dash work budget is exhausted or
+  /// intermediate geometry overflows.
+  Path strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
+                       bool& refused) const;
 
   std::vector<Vector2d> points_;
   std::vector<Command> commands_;

@@ -5255,4 +5255,47 @@ TEST(Path, StrokeToFillZeroLengthSubpathSquareCapFollowsPathDirectionality) {
   }
 }
 
+TEST(Path, StrokeToFillReportsWhetherEmptyOutlineWasRefused) {
+  {
+    // A positive-length path entirely inside a dash gap is validly empty, not budget-refused.
+    const Path line = PathBuilder().moveTo({10, 50}).lineTo({20, 50}).build();
+    StrokeStyle dashed;
+    dashed.width = 10.0;
+    dashed.dashArray = {1.0, 100.0};
+    dashed.dashOffset = 50.0;
+    bool usedCoarserOutline = true;
+    bool outlineRefused = true;
+    EXPECT_TRUE(
+        line.strokeToFill(dashed, kFlattenTolerance, &usedCoarserOutline, &outlineRefused).empty());
+    EXPECT_FALSE(usedCoarserOutline);
+    EXPECT_FALSE(outlineRefused);
+  }
+
+  {
+    // A degenerate sub-epsilon segment with butt caps produces no ink without being refused.
+    const Path tinyLine = PathBuilder().moveTo({10, 50}).lineTo({10.0 + 1e-11, 50}).build();
+    StrokeStyle butt;
+    butt.width = 10.0;
+    butt.cap = LineCap::Butt;
+    bool outlineRefused = true;
+    EXPECT_TRUE(tinyLine.strokeToFill(butt, kFlattenTolerance, nullptr, &outlineRefused).empty());
+    EXPECT_FALSE(outlineRefused);
+  }
+
+  {
+    // A path exceeding the aggregate stroke point budget reports refusal.
+    PathBuilder builder;
+    builder.moveTo({0, 0});
+    for (std::size_t i = 0; i < Path::kMaximumStrokeOutputPoints / 2; ++i) {
+      builder.lineTo({static_cast<double>(i % 2), static_cast<double>(i)});
+    }
+    StrokeStyle solid;
+    solid.width = 10.0;
+    bool outlineRefused = false;
+    EXPECT_TRUE(
+        builder.build().strokeToFill(solid, kFlattenTolerance, nullptr, &outlineRefused).empty());
+    EXPECT_TRUE(outlineRefused);
+  }
+}
+
 }  // namespace donner

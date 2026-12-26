@@ -2856,14 +2856,15 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
     return part;
   }
   bool usedCoarserOutline = false;
+  bool outlineRefused = false;
   Path outline = part.centerline.strokeToFill(
       stroke, StrokeHitFlattenTolerance(part.centerline.bounds(), stroke.width),
-      &usedCoarserOutline);
+      &usedCoarserOutline, &outlineRefused);
   if (!outline.empty()) {
     budget.spendOutline(outline.points().size(), usedCoarserOutline);
     part.outline = std::move(outline);
-  } else if (part.centerline.pathLength() <= 0.0) {
-    part.centerline = Path();  // A path without length paints only its caps, and this has none.
+  } else if (!outlineRefused) {
+    part.centerline = Path();  // Valid empty outline (e.g., zero-length stroke with no caps).
   } else {
     budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
   }
@@ -3501,16 +3502,16 @@ bool StrokeMatchesRect(EntityHandle child, const Path& path, const Transform2d& 
     budget.spend(path.commands().size());
     // The caller already accounts for the paint: `pointer-events: stroke` tests unpainted strokes.
     bool usedCoarserOutline = false;
-    const Path outline =
-        ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal,
-                                           /*includeUnpainted=*/true, &usedCoarserOutline);
+    bool outlineRefused = false;
+    const Path outline = ShapeSystem().strokeOutlineInWorld(child, path, documentFromLocal,
+                                                            /*includeUnpainted=*/true,
+                                                            &usedCoarserOutline, &outlineRefused);
     if (!outline.empty()) {
       budget.spendOutline(outline.points().size(), usedCoarserOutline);
       return FilledPathMatchesRect(outline, FillRule::NonZero, rectFromDocument, rect, match);
     }
-    const double length = path.pathLength();
-    if (!std::isfinite(length) || length <= 0.0) {
-      return false;  // A path without length paints only its caps, and this has none.
+    if (!outlineRefused) {
+      return false;  // Valid empty outline (e.g., zero-length stroke with no caps).
     }
     budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
   }
