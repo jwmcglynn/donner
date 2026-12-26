@@ -130,14 +130,16 @@ void CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
   }
   const RcString type = stylesheet->type;
   const RcString media = stylesheet->media;
-  // An element with another type keeps its text but refuses new text, so set the type last.
+  const bool disabled = stylesheet->disabled;
   style->setContents(copyText ? stylesheet->text : RcString());
   auto& targetStylesheet = components::GetOrCreateStylesheet(target);
   targetStylesheet.type = type;
+  targetStylesheet.disabled = disabled;
   if (!targetStylesheet.isCssType()) {
     const RcString retainedText = targetStylesheet.text;
     targetStylesheet = targetStylesheet.withoutContents();
     targetStylesheet.text = retainedText;
+    targetStylesheet.disabled = disabled;
   }
   std::ignore = targetStylesheet.setMedia(media);
 }

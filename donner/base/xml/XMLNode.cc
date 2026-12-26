@@ -1507,14 +1507,26 @@ void ReportInsertion(const XMLNode& inserted, const std::function<void()>& chang
 }  // namespace
 
 void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode) {
+  const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
+  if (!CanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle) ||
+      newNode.liveHandle().entity() == refHandle.entity()) {
+    return;
+  }
   ReportInsertion(newNode, [&] { insertBeforeWithoutReport(newNode, referenceNode); });
 }
 
 void XMLNode::appendChild(const XMLNode& child) {
+  if (!CanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle())) {
+    return;
+  }
   ReportInsertion(child, [&] { appendChildWithoutReport(child); });
 }
 
 void XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
+  if (!CanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle()) ||
+      newChild.liveHandle().entity() == oldChild.liveHandle().entity()) {
+    return;
+  }
   ReportInsertion(newChild, [&] { replaceChildWithoutReport(newChild, oldChild); });
 }
 

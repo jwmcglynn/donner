@@ -983,6 +983,7 @@ py_test(
         "--forbid-in=svg_to_png=11StyleSystem25invalidateStylesheetRules",
         "--forbid-in=svg_to_png=14WriteXmlEntity",
         "--forbid-in=svg_to_png=12WriteXmlNode",
+        "--forbid-in=svg_to_png=16WriteXmlDocument",
         "--forbid=8WriteSvg",
         "--forbid-in=svg_to_png=11SVGDocument25projectXMLSubtreeContents",
         "--forbid-in=svg_to_png=3xml8internal20GetNodeInsertionPlan",

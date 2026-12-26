@@ -1932,8 +1932,10 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
-    if (res.diagnostic.has_value()) {
-      return Unexpected(DomError{DomErrorType::OperationError, res.diagnostic->reason});
+    if (!res.applied || res.diagnostic.has_value()) {
+      return Unexpected(
+          DomError{DomErrorType::OperationError,
+                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
     }
     return {};
   }
@@ -1956,8 +1958,10 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
-    if (res.diagnostic.has_value()) {
-      return Unexpected(DomError{DomErrorType::OperationError, res.diagnostic->reason});
+    if (!res.applied || res.diagnostic.has_value()) {
+      return Unexpected(
+          DomError{DomErrorType::OperationError,
+                   res.diagnostic ? res.diagnostic->reason : RcString("Insertion was refused")});
     }
     return {};
   }
@@ -1982,13 +1986,25 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
   }
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    xml::ApplySourceEditResult insertResult = document.insertElement(*this, newChild, oldChild);
-    if (!insertResult.applied && insertResult.diagnostic.has_value()) {
-      return Unexpected(DomError{DomErrorType::OperationError, insertResult.diagnostic->reason});
+    if (oldChild == document.svgElement()) {
+      return Unexpected(
+          DomError{DomErrorType::HierarchyRequestError, RcString("Cannot replace document root")});
+    }
+    const bool newChildWasInSource = SVGDocument::IsInSource(newChild.handle_);
+    const xml::ApplySourceEditResult insertResult = document.insertElement(*this, newChild, oldChild);
+    if (!insertResult.applied || insertResult.diagnostic.has_value()) {
+      return Unexpected(DomError{DomErrorType::OperationError,
+                                 insertResult.diagnostic ? insertResult.diagnostic->reason
+                                                         : RcString("Replacement was refused")});
     }
     const xml::ApplySourceEditResult removeResult = document.removeElement(oldChild);
-    if (removeResult.diagnostic.has_value()) {
-      return Unexpected(DomError{DomErrorType::OperationError, removeResult.diagnostic->reason});
+    if (!removeResult.applied || removeResult.diagnostic.has_value()) {
+      if (!newChildWasInSource) {
+        (void)document.removeElement(newChild);
+      }
+      return Unexpected(DomError{DomErrorType::OperationError,
+                                 removeResult.diagnostic ? removeResult.diagnostic->reason
+                                                         : RcString("Replacement was refused")});
     }
     return {};
   }
@@ -2010,8 +2026,10 @@ Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore()) {
     const xml::ApplySourceEditResult res = document.removeElement(child);
-    if (res.diagnostic.has_value()) {
-      return Unexpected(DomError{DomErrorType::OperationError, res.diagnostic->reason});
+    if (!res.applied || res.diagnostic.has_value()) {
+      return Unexpected(
+          DomError{DomErrorType::OperationError,
+                   res.diagnostic ? res.diagnostic->reason : RcString("Removal was refused")});
     }
     return {};
   }

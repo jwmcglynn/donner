@@ -2834,14 +2834,14 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
         mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
       continue;
     }
-    if (mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
-      if (const std::optional<xml::XMLNode> element = NodeValueMutationElement(mutation)) {
-        reprojectedStylesheets.insert(element->entityHandle().entity());
-      }
-    }
     std::optional<ParseDiagnostic> projectionDiagnostic = applyXMLMutation(mutation, deltas);
     if (projectionDiagnostic.has_value() && !result.diagnostic.has_value()) {
       result.diagnostic = std::move(projectionDiagnostic);
+    } else if (!projectionDiagnostic.has_value() &&
+               mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
+      if (const std::optional<xml::XMLNode> element = NodeValueMutationElement(mutation)) {
+        reprojectedStylesheets.insert(element->entityHandle().entity());
+      }
     }
     if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
       projectedRoots.insert(mutation.node.entityHandle().entity());

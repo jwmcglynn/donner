@@ -1,9 +1,11 @@
 #include "donner/base/xml/XMLWriter.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
@@ -100,12 +102,26 @@ bool IsNameStartChar(std::uint32_t cp) {
   if (IsAsciiNameStart(cp)) {
     return true;
   }
-  return (cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0x2FF) ||
-         (cp >= 0x370 && cp <= 0x37D) || (cp >= 0x37F && cp <= 0x1FFF) ||
-         (cp >= 0x200C && cp <= 0x200D) || (cp >= 0x2070 && cp <= 0x218F) ||
-         (cp >= 0x2C00 && cp <= 0x2FEF) || (cp >= 0x3001 && cp <= 0xD7FF) ||
-         (cp >= 0xF900 && cp <= 0xFDCF) || (cp >= 0xFDF0 && cp <= 0xFFFD) ||
-         (cp >= 0x10000 && cp <= 0xEFFFF);
+  static constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 12> kRanges = {{
+      {0xC0, 0xD6},
+      {0xD8, 0xF6},
+      {0xF8, 0x2FF},
+      {0x370, 0x37D},
+      {0x37F, 0x1FFF},
+      {0x200C, 0x200D},
+      {0x2070, 0x218F},
+      {0x2C00, 0x2FEF},
+      {0x3001, 0xD7FF},
+      {0xF900, 0xFDCF},
+      {0xFDF0, 0xFFFD},
+      {0x10000, 0xEFFFF},
+  }};
+  for (const auto& [lo, hi] : kRanges) {
+    if (cp >= lo && cp <= hi) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool IsNameChar(std::uint32_t cp) {
@@ -240,10 +256,14 @@ std::optional<WriteError> WriteComment(std::string_view val, std::string& out) {
 std::optional<WriteError> WriteProcessingInstruction(const Registry& registry, Entity entity,
                                                      std::string_view val, std::string& out) {
   const XMLQualifiedName& target = registry.get<TreeComponent>(entity).tagName();
+  if (!target.namespacePrefix.empty()) {
+    return WriteError{WriteErrorType::InvalidProcessingInstruction,
+                      RcString("Processing instruction target must not contain ':'")};
+  }
   if (std::optional<WriteError> err = ValidateQualifiedName(target, "processing instruction")) {
     return err;
   }
-  if (IsReservedXmlPiTarget(target.name) && target.namespacePrefix.empty()) {
+  if (IsReservedXmlPiTarget(target.name)) {
     return WriteError{WriteErrorType::InvalidProcessingInstruction,
                       RcString("Processing instruction target 'xml' is reserved")};
   }
@@ -296,27 +316,44 @@ std::optional<WriteError> WriteNonElementNode(const Registry& registry, Entity e
   return std::nullopt;
 }
 
-std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
-                                               const XmlEntityWriteOptions& options, bool isRoot,
-                                               std::string& out);
+constexpr std::size_t kMaxXmlWriteDepth = 512;
 
-std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComponent& tree,
-                                        const XmlEntityWriteOptions& options, std::string& out,
-                                        bool& wroteAnyChild) {
+bool IsWritableChild(const Registry& registry, Entity child,
+                     const XmlEntityWriteOptions& options) {
+  const bool isXmlNode = registry.all_of<components::XMLNodeTypeComponent>(child);
+  const bool isExtraElement =
+      options.isElementEntity != nullptr && options.isElementEntity(registry, child);
+  if (!isXmlNode && !isExtraElement) {
+    return false;
+  }
+  return options.skipEntity == nullptr || !options.skipEntity(registry, child);
+}
+
+bool HasWritableChild(const Registry& registry, const TreeComponent& tree,
+                      const XmlEntityWriteOptions& options) {
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).nextSibling()) {
-    const bool isXmlNode = registry.all_of<components::XMLNodeTypeComponent>(child);
-    const bool isExtraElement =
-        options.isElementEntity != nullptr && options.isElementEntity(registry, child);
-    if (!isXmlNode && !isExtraElement) {
+    if (IsWritableChild(registry, child, options)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
+                                               const XmlEntityWriteOptions& options, bool isRoot,
+                                               std::size_t depth, std::string& out);
+
+std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComponent& tree,
+                                        const XmlEntityWriteOptions& options, std::size_t depth,
+                                        std::string& out) {
+  for (Entity child = tree.firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (!IsWritableChild(registry, child, options)) {
       continue;
     }
-    if (options.skipEntity != nullptr && options.skipEntity(registry, child)) {
-      continue;
-    }
-    wroteAnyChild = true;
     if (std::optional<WriteError> err =
-            WriteEntityRecursive(registry, child, options, false, out)) {
+            WriteEntityRecursive(registry, child, options, false, depth + 1, out)) {
       return err;
     }
   }
@@ -325,7 +362,7 @@ std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComp
 
 std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity entity,
                                              const XmlEntityWriteOptions& options, bool isRoot,
-                                             std::string& out) {
+                                             std::size_t depth, std::string& out) {
   const TreeComponent& tree = registry.get<TreeComponent>(entity);
   const XMLQualifiedName& tag = tree.tagName();
   if (std::optional<WriteError> err = ValidateQualifiedName(tag, "element")) {
@@ -343,18 +380,14 @@ std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity en
     return err;
   }
 
-  std::string childBuffer;
-  bool hasChild = false;
-  if (std::optional<WriteError> err =
-          WriteChildren(registry, tree, options, childBuffer, hasChild)) {
-    return err;
-  }
-  if (!hasChild) {
+  if (!HasWritableChild(registry, tree, options)) {
     out.append("/>");
     return std::nullopt;
   }
   out.push_back('>');
-  out.append(childBuffer);
+  if (std::optional<WriteError> err = WriteChildren(registry, tree, options, depth, out)) {
+    return err;
+  }
   out.append("</");
   AppendQualifiedName(out, tag);
   out.push_back('>');
@@ -363,14 +396,17 @@ std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity en
 
 std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
                                                const XmlEntityWriteOptions& options, bool isRoot,
-                                               std::string& out) {
+                                               std::size_t depth, std::string& out) {
+  if (depth > kMaxXmlWriteDepth) {
+    return WriteError{WriteErrorType::NestingLimitExceeded,
+                      RcString("XML nesting depth exceeds writer limit")};
+  }
   const XMLNodeType type = EntityNodeType(registry, entity);
   if (type == XMLNodeType::Document) {
-    bool ignored = false;
-    return WriteChildren(registry, registry.get<TreeComponent>(entity), options, out, ignored);
+    return WriteChildren(registry, registry.get<TreeComponent>(entity), options, depth, out);
   }
   if (type == XMLNodeType::Element) {
-    return WriteElementEntity(registry, entity, options, isRoot, out);
+    return WriteElementEntity(registry, entity, options, isRoot, depth, out);
   }
   return WriteNonElementNode(registry, entity, type, out);
 }
@@ -395,9 +431,13 @@ bool IsValidXmlNCName(std::string_view name) {
 }
 
 Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWriteOptions options) {
+  if (!root.registry() || !root.valid()) {
+    return Unexpected(
+        WriteError{WriteErrorType::InvalidName, RcString("Cannot serialize an invalid entity")});
+  }
   std::string out;
   if (std::optional<WriteError> err =
-          WriteEntityRecursive(*root.registry(), root.entity(), options, true, out)) {
+          WriteEntityRecursive(*root.registry(), root.entity(), options, true, 0, out)) {
     return Unexpected(std::move(*err));
   }
   return out;

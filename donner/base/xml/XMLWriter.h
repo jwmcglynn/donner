@@ -22,6 +22,7 @@ enum class WriteErrorType : std::uint8_t {
   InvalidComment,                ///< A comment contains `--` or ends with `-`.
   InvalidCData,                  ///< A CDATA section contains `]]>`.
   InvalidProcessingInstruction,  ///< A processing instruction contains `?>` or reserved target.
+  NestingLimitExceeded,          ///< The tree exceeds the writer's maximum nesting depth.
 };
 
 /// Returns the human-readable name for \p type.
@@ -32,6 +33,7 @@ inline std::string_view WriteErrorName(WriteErrorType type) {
     case WriteErrorType::InvalidComment: return "InvalidComment";
     case WriteErrorType::InvalidCData: return "InvalidCData";
     case WriteErrorType::InvalidProcessingInstruction: return "InvalidProcessingInstruction";
+    case WriteErrorType::NestingLimitExceeded: return "NestingLimitExceeded";
   }
   return "Unknown";
 }

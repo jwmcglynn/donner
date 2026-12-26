@@ -271,12 +271,16 @@ void FuzzRefusedDomEdits(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement t
   } else if (kind == 2) {
     SVGDocument other;
     SVGElement foreign = SVGRectElement::Create(other);
+    const std::uint64_t otherRevisionBefore = other.handle()->revision();
+    const std::vector<SVGElement> otherElementsBefore = CollectElements(other);
     const auto wrongDoc = target.appendChild(foreign);
     if (wrongDoc.has_value()) {
       std::abort();
     }
     AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
                                   "appendChild(foreign)");
+    AssertRefusedDomEditUnchanged(other, std::string(other.source()), otherRevisionBefore,
+                                  otherElementsBefore, "appendChild(foreign:other)");
   } else {
     SVGElement detached = SVGRectElement::Create(doc);
     const std::string detachedSourceBefore(doc.source());

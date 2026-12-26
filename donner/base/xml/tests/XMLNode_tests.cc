@@ -703,6 +703,11 @@ TEST_F(XMLNodeTests, WriteXmlNode_CommentAndInvalidComments) {
   const auto badTrailingDash = WriteXmlNode(trailingDash);
   ASSERT_FALSE(badTrailingDash.has_value());
   EXPECT_EQ(badTrailingDash.error().type, WriteErrorType::InvalidComment);
+
+  XMLNode singleDash = XMLNode::CreateCommentNode(doc, "-");
+  const auto badSingleDash = WriteXmlNode(singleDash);
+  ASSERT_FALSE(badSingleDash.has_value());
+  EXPECT_EQ(badSingleDash.error().type, WriteErrorType::InvalidComment);
 }
 
 TEST_F(XMLNodeTests, WriteXmlNode_CDataAndInvalidCData) {
@@ -740,6 +745,30 @@ TEST_F(XMLNodeTests, WriteXmlNode_ProcessingInstructionAndValidation) {
   const auto reservedRes = WriteXmlNode(reservedTarget);
   ASSERT_FALSE(reservedRes.has_value());
   EXPECT_EQ(reservedRes.error().type, WriteErrorType::InvalidProcessingInstruction);
+
+  XMLNode colonTarget =
+      XMLNode::CreateProcessingInstructionNode(doc, XMLQualifiedNameRef("ns", "pi"), "data");
+  const auto colonRes = WriteXmlNode(colonTarget);
+  ASSERT_FALSE(colonRes.has_value());
+  EXPECT_EQ(colonRes.error().type, WriteErrorType::InvalidProcessingInstruction);
+}
+
+TEST_F(XMLNodeTests, WriteXmlEntity_RefusesInvalidHandleAndExcessiveDepth) {
+  const auto invalidRes = WriteXmlEntity(EntityHandle());
+  ASSERT_FALSE(invalidRes.has_value());
+  EXPECT_EQ(invalidRes.error().type, WriteErrorType::InvalidName);
+
+  XMLDocument doc;
+  XMLNode root = XMLNode::CreateElementNode(doc, "a");
+  XMLNode current = root;
+  for (int i = 0; i < 520; ++i) {
+    XMLNode next = XMLNode::CreateElementNode(doc, "b");
+    current.appendChild(next);
+    current = next;
+  }
+  const auto deepRes = WriteXmlNode(root);
+  ASSERT_FALSE(deepRes.has_value());
+  EXPECT_EQ(deepRes.error().type, WriteErrorType::NestingLimitExceeded);
 }
 
 TEST_F(XMLNodeTests, WriteXmlNode_XMLDeclaration) {

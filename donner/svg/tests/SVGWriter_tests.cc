@@ -65,16 +65,16 @@ TEST(SVGWriterTests, RoundTripsDiverseSvgDocuments) {
 TEST(SVGWriterTests, AddsSvgXmlnsForBuiltDocumentsAndRoundTrips) {
   SVGDocument built;
   SVGGElement group = SVGGElement::Create(built);
-  (void)group.setAttribute("id", "layer");
+  ASSERT_TRUE(group.setAttribute("id", "layer").has_value());
   SVGRectElement rect = SVGRectElement::Create(built);
-  (void)rect.setAttribute("x", "2");
-  (void)rect.setAttribute("width", "10");
-  (void)rect.setAttribute("height", "8");
-  (void)group.appendChild(rect);
+  ASSERT_TRUE(rect.setAttribute("x", "2").has_value());
+  ASSERT_TRUE(rect.setAttribute("width", "10").has_value());
+  ASSERT_TRUE(rect.setAttribute("height", "8").has_value());
+  ASSERT_TRUE(group.appendChild(rect).has_value());
   SVGTextElement text = SVGTextElement::Create(built);
-  (void)text.setTextContent("hi & bye");
-  (void)group.appendChild(text);
-  (void)built.svgElement().appendChild(group);
+  ASSERT_TRUE(text.setTextContent("hi & bye").has_value());
+  ASSERT_TRUE(group.appendChild(text).has_value());
+  ASSERT_TRUE(built.svgElement().appendChild(group).has_value());
 
   const auto written = WriteSvg(built);
   ASSERT_TRUE(written.has_value()) << written.error();
@@ -122,6 +122,17 @@ TEST(SVGWriterTests, RefusesInvalidElementNames) {
   const auto written = WriteSvg(document);
   ASSERT_FALSE(written.has_value());
   EXPECT_EQ(written.error().type, xml::WriteErrorType::InvalidName);
+}
+
+TEST(SVGWriterTests, DoesNotDuplicateExistingXmlnsAndEscapesCarriageReturn) {
+  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a</text></svg>)");
+  ASSERT_TRUE(document.querySelector("text")->setTextContent("a\rb").has_value());
+  const auto written = WriteSvg(document);
+  ASSERT_TRUE(written.has_value()) << written.error();
+  const std::size_t first = written.value().find("xmlns=");
+  ASSERT_NE(first, std::string::npos);
+  EXPECT_EQ(written.value().find("xmlns=", first + 1), std::string::npos);
+  EXPECT_THAT(written.value(), HasSubstr("a&#13;b"));
 }
 
 }  // namespace
