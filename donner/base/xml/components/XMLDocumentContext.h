@@ -13,11 +13,14 @@
 
 namespace donner::xml {
 
-// Forward declarations
 class XMLDocument;
 class XMLNode;
 class XMLSourceStore;
 struct XMLSourceParseOptions;
+
+namespace internal {
+XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
+}  // namespace internal
 
 }  // namespace donner::xml
 
@@ -49,6 +52,8 @@ class XMLDocumentContext {
 private:
   friend class donner::xml::XMLDocument;
   friend class donner::xml::XMLNode;
+  friend donner::xml::XMLDocument donner::xml::internal::EnsureXMLDocumentFromRegistry(
+      std::shared_ptr<Registry> registry);
 
   /// Tag to allow internal construction, used by \ref XMLDocument.
   struct InternalCtorTag {};

@@ -3,9 +3,9 @@
 #include <string>
 #include <vector>
 
-#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -61,7 +61,7 @@ void ReplaceXmlTextChildren(EntityHandle element, const RcString& text) {
   if (text.empty()) {
     return;
   }
-  xml::XMLDocument xmlDoc = xml::XMLDocument::EnsureFromRegistry(
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
       element.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
   xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
   components::TreeMutation::AppendChild(element, data.entityHandle());
@@ -86,7 +86,14 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
         stylesheetComponent = stylesheetComponent.withoutContents();
         stylesheetComponent.text = text;
         if (auto* budget = element.registry()->ctx().find<Budget>()) {
-          (void)budget->reserve(element.entity(), 0, Budget::Category::Stylesheet);
+          const std::optional<std::size_t> retainedBytes =
+              text.empty() ? std::optional<std::size_t>(0)
+                           : Budget::estimateProjectedContentBytes(text.size(), 1);
+          if (retainedBytes.has_value()) {
+            (void)budget->reserve(element.entity(), *retainedBytes, Budget::Category::Stylesheet);
+          } else {
+            budget->recordRejection();
+          }
         }
         components::RenderingContext(*element.registry()).invalidateRenderTree();
       } else {

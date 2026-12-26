@@ -5,8 +5,8 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
-#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -312,7 +312,7 @@ void SVGTextContentElement::appendText(std::string_view text) {
   }
   textComponent.appendToLastChunk(text);
   if (!text.empty()) {
-    xml::XMLDocument xmlDoc = xml::XMLDocument::EnsureFromRegistry(
+    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
         selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
     xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
     components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());

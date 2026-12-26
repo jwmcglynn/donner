@@ -141,11 +141,8 @@ void SVGPatternElement::setPatternContentUnits(PatternContentUnits value) {
 
 void SVGPatternElement::setPatternTransform(Transform2d transform) {
   const RcString serialized = toSVGTransformString(transform);
-  if (serialized.empty()) {
-    removeAttribute("patternTransform");
-  } else {
-    (void)setAttribute("patternTransform", serialized);
-  }
+  (void)setAttribute("patternTransform",
+                     serialized.empty() ? RcString("matrix(1 0 0 1 0 0)") : serialized);
 }
 
 std::vector<TransformFunction> SVGPatternElement::patternTransformList() const {

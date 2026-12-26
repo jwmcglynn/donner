@@ -89,6 +89,7 @@ donner_cc_library(
         "XMLSourceStore.h",
         "XMLTokenType.h",
         "XMLTokenizer.h",
+        "internal/XMLDocumentRegistry.h",
     ],
     copts = _XML_EDIT_COPTS,
     implementation_deps = [

@@ -18,6 +18,7 @@
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
@@ -2851,7 +2852,7 @@ void ShiftUnprojectedStylesheetOffsets(Registry& registry,
 }  // namespace
 
 xml::XMLDocument SVGDocument::xmlDocument() const {
-  return xml::XMLDocument::EnsureFromRegistry(documentState_->sharedRegistry());
+  return xml::internal::EnsureXMLDocumentFromRegistry(documentState_->sharedRegistry());
 }
 
 void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit,

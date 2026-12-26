@@ -1,7 +1,7 @@
 #include "donner/svg/SVGStyleElement.h"
 
-#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -88,7 +88,7 @@ void AppendStyleDataNode(EntityHandle handle, std::string_view style) {
   if (style.empty()) {
     return;
   }
-  xml::XMLDocument xmlDoc = xml::XMLDocument::EnsureFromRegistry(
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
       handle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
   xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, style);
   components::TreeMutation::AppendChild(handle, data.entityHandle());

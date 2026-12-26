@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -20,6 +21,9 @@ namespace donner::xml {
 // Forward declaration, #include "donner/base/xml/XMLDocument.h"
 class XMLDocument;
 class XMLSourceStore;
+namespace internal {
+XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
+}  // namespace internal
 
 /// Resolved source metadata for one serialized XML attribute.
 struct XMLAttributeSourceLocation {
@@ -95,6 +99,7 @@ private:
 class XMLNode {
 protected:
   friend class XMLDocument;
+  friend XMLDocument internal::EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
 
   /**
    * Internal constructor to create an XMLNode from an \ref EntityHandle.

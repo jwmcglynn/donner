@@ -354,6 +354,30 @@ TEST(SVGTransformListTests, PatternTransform) {
   EXPECT_THAT(pattern.patternTransformList(), ElementsAre(TransformFunction::Scale({2, 2})));
 }
 
+TEST(SVGTransformListTests, IdentityPaintTransformOverridesTemplate) {
+  {
+    SVGDocument document = ParseDocument(R"svg(
+      <linearGradient id="base" gradientTransform="translate(10 20)"/>
+      <linearGradient id="g" href="#base" gradientTransform="scale(2)"/>
+    )svg");
+    SVGGradientElement gradient = Get<SVGGradientElement>(document, "#g");
+    gradient.setGradientTransform(Transform2d());
+    EXPECT_THAT(gradient.getAttribute("gradientTransform"), Optional(Eq("matrix(1 0 0 1 0 0)")));
+    EXPECT_THAT(gradient.gradientTransform(), TransformEq(Transform2d()));
+  }
+
+  {
+    SVGDocument document = ParseDocument(R"svg(
+      <pattern id="base" width="8" height="8" patternTransform="translate(10 20)"/>
+      <pattern id="p" href="#base" patternTransform="scale(2)"/>
+    )svg");
+    SVGPatternElement pattern = Get<SVGPatternElement>(document, "#p");
+    pattern.setPatternTransform(Transform2d());
+    EXPECT_THAT(pattern.getAttribute("patternTransform"), Optional(Eq("matrix(1 0 0 1 0 0)")));
+    EXPECT_THAT(pattern.patternTransform(), TransformEq(Transform2d()));
+  }
+}
+
 TEST(SVGTransformListTests, ClipPathTransform) {
   const auto content = [](std::string_view transform) {
     return "<clipPath id='t' transform='" + std::string(transform) +

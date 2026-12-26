@@ -21,6 +21,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
 
 namespace donner::xml {
@@ -3793,10 +3794,12 @@ XMLDocument XMLDocument::CreateFromRegistry(std::shared_ptr<Registry> registry) 
   return XMLDocument(std::move(registry));
 }
 
-XMLDocument XMLDocument::EnsureFromRegistry(std::shared_ptr<Registry> registry) {
+namespace internal {
+
+XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry) {
   UTILS_RELEASE_ASSERT_MSG(registry != nullptr, "Cannot create XMLDocument from null registry");
   if (registry->ctx().contains<XMLDocumentContext>()) {
-    return CreateFromRegistry(std::move(registry));
+    return XMLDocument::CreateFromRegistry(std::move(registry));
   }
   XMLDocument doc(std::move(registry));
   auto& ctx =
@@ -3807,6 +3810,8 @@ XMLDocument XMLDocument::EnsureFromRegistry(std::shared_ptr<Registry> registry) 
   }
   return doc;
 }
+
+}  // namespace internal
 
 XMLNode XMLDocument::root() const {
   return XMLNode(rootEntityHandle());

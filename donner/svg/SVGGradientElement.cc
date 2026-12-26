@@ -67,11 +67,8 @@ void SVGGradientElement::setGradientUnits(GradientUnits value) {
 
 void SVGGradientElement::setGradientTransform(const Transform2d& value) {
   const RcString serialized = toSVGTransformString(value);
-  if (serialized.empty()) {
-    removeAttribute("gradientTransform");
-  } else {
-    (void)setAttribute("gradientTransform", serialized);
-  }
+  (void)setAttribute("gradientTransform",
+                     serialized.empty() ? RcString("matrix(1 0 0 1 0 0)") : serialized);
 }
 
 std::vector<TransformFunction> SVGGradientElement::gradientTransformList() const {

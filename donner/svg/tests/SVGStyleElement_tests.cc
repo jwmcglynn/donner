@@ -332,5 +332,35 @@ TEST(SVGStyleElementTests, NonCssSetContentsEnforcesParsedPayloadBudget) {
   EXPECT_EQ(style.textContent(), RcString("initial"));
 }
 
+TEST(SVGStyleElementTests, NonCssSetTextContentRetainsBudgetAcrossElements) {
+  constexpr std::size_t kTextSize = 300;
+  const std::optional<std::size_t> projected =
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(kTextSize, 1);
+  ASSERT_TRUE(projected.has_value());
+  const std::optional<std::size_t> preflight =
+      components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(kTextSize,
+                                                                                *projected);
+  ASSERT_TRUE(preflight.has_value());
+
+  SVGDocument document;
+  auto& registry = document.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = *preflight});
+
+  SVGStyleElement first = SVGStyleElement::Create(document);
+  first.setType("text/plain");
+  ASSERT_THAT(first.setTextContent(std::string(kTextSize, 'a')), Succeeds());
+  const std::size_t afterFirst = budget.securityStats().stylesheetBytes;
+  EXPECT_EQ(afterFirst, *projected);
+
+  SVGStyleElement second = SVGStyleElement::Create(document);
+  second.setType("text/plain");
+  const auto result = second.setTextContent(std::string(kTextSize, 'b'));
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, afterFirst);
+  EXPECT_EQ(second.textContent(), RcString(""));
+}
+
 }  // namespace
 }  // namespace donner::svg
