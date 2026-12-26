@@ -768,6 +768,47 @@ TEST_F(RendererDriverTest, ResolvesSpanStrokeAndDecorationPaintFromTextStyle) {
   driver.draw(document);
 }
 
+TEST_F(RendererDriverTest, FirstLetterPseudoDecorationUsesPseudoPaintAndFont) {
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text { fill: black; font-size: 12px; }
+      text::first-letter { fill: red; font-size: 36px; text-decoration: underline; }
+    </style>
+    <text x="10" y="50">Abc</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  auto expectSolidColor = [](const components::ResolvedPaintServer& paint,
+                             const css::RGBA& expected) {
+    const auto* solid = std::get_if<PaintServer::Solid>(&paint);
+    ASSERT_THAT(solid, testing::NotNull());
+    EXPECT_THAT(solid->color.resolve(css::RGBA(0, 0, 0, 255), 1.0f), Eq(expected));
+  };
+
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+        const auto firstIt =
+            std::find_if(text.spans.begin(), text.spans.end(), [](const auto& span) {
+              return std::string_view(span.text).substr(span.start, span.end - span.start) == "A";
+            });
+        ASSERT_NE(firstIt, text.spans.end());
+        EXPECT_THAT(firstIt->textDecoration, Eq(TextDecoration::Underline));
+        ASSERT_THAT(firstIt->decorations, testing::NotNull());
+        ASSERT_THAT(firstIt->decorations->origins(), SizeIs(1));
+        const auto& origin = firstIt->decorations->origins()[0];
+        EXPECT_THAT(origin.lines, Eq(TextDecoration::Underline));
+        expectSolidColor(origin.fill, css::RGBA(255, 0, 0, 255));
+        ASSERT_TRUE(origin.font.has_value());
+        EXPECT_FLOAT_EQ(origin.font->usedSizePx, 36.0f);
+      });
+
+  driver.draw(document);
+}
+
 TEST_F(RendererDriverTest, EmitsImageDrawCallsWithClipAndTransform) {
   SVGDocument document = makeDocument(R"svg(
     <image x="1" y="1" width="4" height="2" href="dummy.png"

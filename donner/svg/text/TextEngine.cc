@@ -7447,6 +7447,12 @@ ResolvedTextFont TextEngine::resolveUsedFont(EntityHandle styleOwner, const Box2
   return resolveUsedInstance(styleOwner, viewBox, fontMetrics).font;
 }
 
+ResolvedTextFont TextEngine::resolveUsedFont(const PropertyRegistry& properties,
+                                             const Box2d& viewBox,
+                                             const FontMetrics& fontMetrics) const {
+  return resolveUsedInstance(properties, viewBox, fontMetrics).font;
+}
+
 ResolvedTextInstance TextEngine::resolveUsedInstance(EntityHandle styleOwner, const Box2d& viewBox,
                                                      const FontMetrics& fontMetrics) const {
   UTILS_RELEASE_ASSERT(styleOwner.registry() == &registry_);
@@ -7454,7 +7460,12 @@ ResolvedTextInstance TextEngine::resolveUsedInstance(EntityHandle styleOwner, co
   if (!style || !style->properties()) {
     return {};
   }
-  const auto& properties = *style->properties();
+  return resolveUsedInstance(*style->properties(), viewBox, fontMetrics);
+}
+
+ResolvedTextInstance TextEngine::resolveUsedInstance(const PropertyRegistry& properties,
+                                                     const Box2d& viewBox,
+                                                     const FontMetrics& fontMetrics) const {
   components::ComputedTextComponent::TextSpan span;
   const SmallVector<RcString, 1> families = properties.fontFamily.get().value();
   span.fontWeight = properties.fontWeight.get().value();

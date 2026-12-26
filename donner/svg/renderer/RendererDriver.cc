@@ -612,12 +612,16 @@ components::ResolvedPaintServer ResolveExternalSpanPaint(Registry& registry, boo
 
 /// Resolve decoration metrics only when the text engine is available for this draw.
 std::optional<ResolvedTextFont> ResolveDecorationFont(Registry& registry, Entity source,
+                                                      const PropertyRegistry* fontOverride,
                                                       const Box2d& viewBox,
                                                       const FontMetrics& fontMetrics) {
   const auto* engine = registry.ctx().find<TextEngine>();
-  return engine ? std::optional(
-                      engine->resolveUsedFont(EntityHandle(registry, source), viewBox, fontMetrics))
-                : std::nullopt;
+  if (!engine) {
+    return std::nullopt;
+  }
+  return fontOverride != nullptr
+             ? engine->resolveUsedFont(*fontOverride, viewBox, fontMetrics)
+             : engine->resolveUsedFont(EntityHandle(registry, source), viewBox, fontMetrics);
 }
 
 /// How a span's ancestors, up to its text root, decide which instance paints it and how much
@@ -739,28 +743,77 @@ std::optional<std::uint64_t> ResolveDecorationPatternSlot(
   return SpanPatternSlot(patternSlots, resolved, forStroke, SpanPatternSourceForPaint(localPaint));
 }
 
+FontMetrics ResolveDecorationMetrics(Registry& registry, Entity provider, const Box2d& viewBox,
+                                     const FontMetrics& baseFm,
+                                     const PropertyRegistry* paintAndFontOverride) {
+  FontMetrics decMetrics =
+      components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
+  if (paintAndFontOverride != nullptr) {
+    decMetrics.fontSize = paintAndFontOverride->fontSize.get().value().toPixels(
+        viewBox, baseFm, Lengthd::Extent::Mixed);
+  }
+  return decMetrics;
+}
+
+double ResolveDecorationStrokeWidth(Registry& registry, Entity provider, const Box2d& viewBox,
+                                    double strokeScale, const FontMetrics& decMetrics,
+                                    const Lengthd& strokeWidth,
+                                    const PropertyRegistry* paintAndFontOverride) {
+  if (paintAndFontOverride != nullptr) {
+    return strokeWidth.toPixels(viewBox, decMetrics, Lengthd::Extent::Mixed) * strokeScale;
+  }
+  return StrokeLengthResolver(EntityHandle(registry, provider), viewBox, strokeScale)(strokeWidth);
+}
+
+void ResolveDecorationThicknessLength(components::TextDecorationOrigin& origin,
+                                      const PropertyRegistry& props, const Box2d& viewBox,
+                                      const FontMetrics& decMetrics) {
+  if (origin.thickness.kind != TextDecorationThickness::Kind::Length) {
+    return;
+  }
+  const double usedSize =
+      origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
+  double value = 0.0;
+  if (origin.thickness.value.hasMathExpr()) {
+    const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
+        decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
+    value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
+  } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
+    value = origin.thickness.value.value * usedSize / 100.0;
+  } else {
+    value = origin.thickness.value.toPixels(viewBox, decMetrics);
+  }
+  origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
+}
+
 template <typename ResolvePaint>
 std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     Registry& registry, Entity provider, const PropertyRegistry& declaringProperties,
     const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
-    const ResolvePaint& resolveSpanPaint) {
+    const ResolvePaint& resolveSpanPaint, const PropertyRegistry* paintAndFontOverride = nullptr) {
   const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
   if (!providerStyle || !providerStyle->properties()) {
     return std::nullopt;
   }
   {
-    const auto& props = *providerStyle->properties();
+    const auto& props =
+        paintAndFontOverride != nullptr ? *paintAndFontOverride : *providerStyle->properties();
+    const bool externalFill = paintAndFontOverride == nullptr && providerStyle->externalFill;
+    const bool externalStroke = paintAndFontOverride == nullptr && providerStyle->externalStroke;
     const PaintServer fillPaint = props.fill.get().value();
     const PaintServer strokePaint = props.stroke.get().value();
+    const FontMetrics decMetrics =
+        ResolveDecorationMetrics(registry, provider, viewBox, baseFm, paintAndFontOverride);
     components::TextDecorationOrigin origin;
     origin.lines = declaringProperties.textDecoration.get().value();
-    origin.fill = resolveSpanPaint(fillPaint, providerStyle->externalFill, false);
-    origin.stroke = resolveSpanPaint(strokePaint, providerStyle->externalStroke, true);
+    origin.fill = resolveSpanPaint(fillPaint, externalFill, false);
+    origin.stroke = resolveSpanPaint(strokePaint, externalStroke, true);
     origin.fillOpacity = props.fillOpacity.get().value();
     origin.strokeOpacity = props.strokeOpacity.get().value();
-    origin.strokeWidth = StrokeLengthResolver(EntityHandle(registry, provider), viewBox,
-                                              strokeScale)(props.strokeWidth.get().value());
+    origin.strokeWidth =
+        ResolveDecorationStrokeWidth(registry, provider, viewBox, strokeScale, decMetrics,
+                                     props.strokeWidth.get().value(), paintAndFontOverride);
     origin.paintOrder = props.paintOrder.get().value();
     origin.style =
         declaringProperties.textDecorationStyle.get().value_or(TextDecorationStyle::Solid);
@@ -773,30 +826,13 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
                                          .resolve(css::RGBA(0, 0, 0, 0xFF), 1.0f);
       origin.fill = PaintServer::Solid(css::Color(color->resolve(currentColor, 1.0f)));
     }
-    origin.fillPatternSlot = ResolveDecorationPatternSlot(
-        patternSlots, origin.fill, fillPaint, providerStyle->externalFill, /*forStroke=*/false);
-    origin.strokePatternSlot =
-        ResolveDecorationPatternSlot(patternSlots, origin.stroke, strokePaint,
-                                     providerStyle->externalStroke, /*forStroke=*/true);
-    origin.font = ResolveDecorationFont(registry, provider, viewBox, baseFm);
+    origin.fillPatternSlot = ResolveDecorationPatternSlot(patternSlots, origin.fill, fillPaint,
+                                                          externalFill, /*forStroke=*/false);
+    origin.strokePatternSlot = ResolveDecorationPatternSlot(
+        patternSlots, origin.stroke, strokePaint, externalStroke, /*forStroke=*/true);
+    origin.font = ResolveDecorationFont(registry, provider, paintAndFontOverride, viewBox, baseFm);
     origin.thickness = declaringProperties.textDecorationThickness.get().value();
-    if (origin.thickness.kind == TextDecorationThickness::Kind::Length) {
-      const double usedSize =
-          origin.font ? origin.font->usedSizePx : props.fontSize.get().value().value;
-      FontMetrics decMetrics =
-          components::LayoutSystem::resolveFontMetrics(registry, provider, viewBox);
-      double value = 0.0;
-      if (origin.thickness.value.hasMathExpr()) {
-        const CssMathExprPtr bound = origin.thickness.value.mathExpr->bindDeclaringLengths(
-            decMetrics.fontSize, decMetrics.rootFontSize, usedSize);
-        value = bound->evaluate(viewBox, decMetrics, LengthExtent::Mixed);
-      } else if (origin.thickness.value.unit == Lengthd::Unit::Percent) {
-        value = origin.thickness.value.value * usedSize / 100.0;
-      } else {
-        value = origin.thickness.value.toPixels(viewBox, decMetrics);
-      }
-      origin.thickness.value = Lengthd(value, Lengthd::Unit::Px);
-    }
+    ResolveDecorationThicknessLength(origin, props, viewBox, decMetrics);
     return origin;
   }
 }
@@ -846,7 +882,7 @@ void AppendPseudoSpanDecoration(
   const Entity provider = DecorationProvider(registry, styleEntity, nearestTextStyleEntity);
   if (const auto origin =
           BuildDecorationOrigin(registry, provider, *span.pseudoStyle, viewBox, baseFm, strokeScale,
-                                patternSlots, resolveSpanPaint)) {
+                                patternSlots, resolveSpanPaint, span.pseudoStyle.get())) {
     origins[count++] = *origin;
   }
 }

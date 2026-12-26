@@ -4833,10 +4833,12 @@ TEST_F(StyleSystemTest, TextPseudoElementsResolveVarDeclarations) {
   ASSERT_THAT(pseudo, NotNull());
   ASSERT_THAT(pseudo->firstLetter, NotNull());
   ASSERT_THAT(pseudo->firstLine, NotNull());
-  EXPECT_EQ(pseudo->firstLetter->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
-  EXPECT_EQ(pseudo->firstLine->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLine->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
 }
 
 TEST_F(StyleSystemTest, TextPseudoElementsResolveRelativeFontSizeAgainstInheritedFont) {
@@ -4863,8 +4865,10 @@ TEST_F(StyleSystemTest, TextPseudoElementsResolveRelativeFontSizeAgainstInherite
   ASSERT_THAT(letterPseudo->firstLetter, NotNull());
   ASSERT_THAT(linePseudo, NotNull());
   ASSERT_THAT(linePseudo->firstLine, NotNull());
-  EXPECT_EQ(letterPseudo->firstLetter->fontSize.get(), Lengthd(24.0, Lengthd::Unit::Px));
-  EXPECT_EQ(linePseudo->firstLine->fontSize.get(), Lengthd(18.0, Lengthd::Unit::Px));
+  EXPECT_THAT(letterPseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(24.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(linePseudo->firstLine->fontSize.get(),
+              testing::Optional(Lengthd(18.0, Lengthd::Unit::Px)));
 }
 
 TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsThroughFirstLine) {
@@ -4885,12 +4889,42 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsThroughFirstLine) {
   ASSERT_THAT(pseudo, NotNull());
   ASSERT_THAT(pseudo->firstLine, NotNull());
   ASSERT_THAT(pseudo->firstLetter, NotNull());
-  EXPECT_EQ(pseudo->firstLine->fontSize.get(), Lengthd(18.0, Lengthd::Unit::Px));
-  EXPECT_EQ(pseudo->firstLetter->fontSize.get(), Lengthd(36.0, Lengthd::Unit::Px));
-  EXPECT_EQ(pseudo->firstLetter->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
-  EXPECT_EQ(pseudo->firstLetter->stroke.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(128, 0, 128, 255)))));
+  EXPECT_THAT(pseudo->firstLine->fontSize.get(),
+              testing::Optional(Lengthd(18.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+              testing::Optional(Lengthd(36.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLetter->stroke.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(128, 0, 128, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesRelativeStrokeWithoutFontDeclaration) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-size: 12px; }
+        text::first-line { font-size: 24px; }
+        text::first-letter { stroke: black; stroke-width: 0.1em; letter-spacing: 0.25em; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_FALSE(pseudo->firstLetter->fontSize.isSpecified());
+  EXPECT_THAT(pseudo->firstLetter->strokeWidth.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(2.4, 1e-6)))));
+  EXPECT_THAT(pseudo->firstLetter->letterSpacing.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, testing::DoubleNear(6.0, 1e-6)))));
 }
 
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {

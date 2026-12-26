@@ -6344,8 +6344,9 @@ TEST(TextEngineTest, FirstLinePseudoStyleTrimsToFirstWrappedLineWithInlineSize) 
   EXPECT_EQ(std::string_view(text.spans[0].text), "aaa ");
   EXPECT_EQ(std::string_view(text.spans[1].text), "bbb ccc");
   ASSERT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
-  EXPECT_EQ(text.spans[0].pseudoStyle->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
+  EXPECT_THAT(
+      text.spans[0].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
   EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
 
   TextLayoutParams params = MakeTextParams(20.0);
@@ -6428,10 +6429,10 @@ TEST(TextEngineTest, FirstLetterRelativeFontSizeUsesInheritedFontSizeInLayout) {
   engine.resolvePerSpanLayoutStyles(rootHandle, text);
 
   ASSERT_THAT(text.spans, SizeIs(2));
-  EXPECT_EQ(text.spans[0].fontSize, Lengthd(24.0, Lengthd::Unit::Px));
+  EXPECT_THAT(text.spans[0].fontSize, Eq(Lengthd(24.0, Lengthd::Unit::Px)));
   ASSERT_THAT(text.spans[0].fontMetrics, testing::NotNull());
   EXPECT_DOUBLE_EQ(text.spans[0].fontMetrics->fontSize, 24.0);
-  EXPECT_EQ(text.spans[1].fontSize, Lengthd(12.0, Lengthd::Unit::Px));
+  EXPECT_THAT(text.spans[1].fontSize, Eq(Lengthd(12.0, Lengthd::Unit::Px)));
 
   TextLayoutParams params = MakeTextParams(12.0);
   params.viewBox = Box2d::FromXYWH(0, 0, 1000, 1000);

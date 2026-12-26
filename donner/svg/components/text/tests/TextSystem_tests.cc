@@ -1930,20 +1930,23 @@ TEST_F(TextSystemTest, FirstLetterSplitsSpanAndAppliesAllowedPropertiesOnly) {
   EXPECT_THAT(computed.spans[2], TextSpanTextIs("XXX"));
 
   ASSERT_THAT(computed.spans[1].pseudoStyle, testing::NotNull());
-  EXPECT_EQ(computed.spans[1].pseudoStyle->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
-  EXPECT_EQ(computed.spans[1].pseudoStyle->fontWeight.get(), 700);
+  EXPECT_THAT(
+      computed.spans[1].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+  EXPECT_THAT(computed.spans[1].pseudoStyle->fontWeight.get(), testing::Optional(700));
   // Disallowed properties on ::first-letter must not override the base element's values.
-  EXPECT_EQ(computed.spans[1].pseudoStyle->display.get(), Display::Inline);
-  EXPECT_EQ(computed.spans[1].pseudoStyle->visibility.get(), Visibility::Visible);
-  EXPECT_EQ(computed.spans[1].pseudoStyle->textAnchor.get(), TextAnchor::Start);
+  EXPECT_THAT(computed.spans[1].pseudoStyle->display.get(), testing::Optional(Display::Inline));
+  EXPECT_THAT(computed.spans[1].pseudoStyle->visibility.get(),
+              testing::Optional(Visibility::Visible));
+  EXPECT_THAT(computed.spans[1].pseudoStyle->textAnchor.get(),
+              testing::Optional(TextAnchor::Start));
   EXPECT_THAT(computed.spans[2].pseudoStyle, testing::IsNull());
 
   // Position lists are sliced across the split.
   ASSERT_THAT(computed.spans[1].xList, SizeIs(1));
   ASSERT_THAT(computed.spans[2].xList, SizeIs(3));
-  EXPECT_EQ(computed.spans[1].xList[0], Lengthd(10, Lengthd::Unit::None));
-  EXPECT_EQ(computed.spans[2].xList[0], Lengthd(20, Lengthd::Unit::None));
+  EXPECT_THAT(computed.spans[1].xList[0], testing::Optional(Lengthd(10, Lengthd::Unit::None)));
+  EXPECT_THAT(computed.spans[2].xList[0], testing::Optional(Lengthd(20, Lengthd::Unit::None)));
 }
 
 TEST_F(TextSystemTest, FirstLetterIncludesPunctuationAndCombiningMarks) {
@@ -2010,18 +2013,21 @@ TEST_F(TextSystemTest, FirstLineSplitsAtPreservedNewlineAndRespectsTspanPreceden
   ASSERT_THAT(computed.spans, SizeIs(4));
   EXPECT_THAT(computed.spans[0], TextSpanTextIs("A"));
   ASSERT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
-  EXPECT_EQ(computed.spans[0].pseudoStyle->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
+  EXPECT_THAT(
+      computed.spans[0].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
 
   EXPECT_THAT(computed.spans[1], TextSpanTextIs("B"));
   ASSERT_THAT(computed.spans[1].pseudoStyle, testing::NotNull());
-  EXPECT_EQ(computed.spans[1].pseudoStyle->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_THAT(
+      computed.spans[1].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
 
   EXPECT_THAT(computed.spans[2], TextSpanTextIs("CD"));
   ASSERT_THAT(computed.spans[2].pseudoStyle, testing::NotNull());
-  EXPECT_EQ(computed.spans[2].pseudoStyle->fill.get(),
-            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+  EXPECT_THAT(
+      computed.spans[2].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
 
   EXPECT_THAT(computed.spans[3], TextSpanTextIs("\nEF"));
   EXPECT_THAT(computed.spans[3].pseudoStyle, testing::IsNull());

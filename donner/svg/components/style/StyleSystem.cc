@@ -4953,36 +4953,45 @@ void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, boo
 }
 
 /// Resolves relative font properties (`font-size`, `line-height`, `font-weight`, `font-stretch`)
-/// declared on a text pseudo-element against its originating element's computed font.
+/// and font-relative stroke/spacing/decoration lengths declared on a text pseudo-element against
+/// its inherited (originating element or `::first-line`) computed font.
 void ResolvePseudoRelativeFontProperties(const Registry& registry, Entity entity,
                                          const PropertyRegistry& base, PropertyRegistry& filtered) {
   const bool hadFontSize = filtered.fontSize.isSpecified();
   const bool hadLineHeight = filtered.lineHeight.isSpecified();
-  if (hadFontSize || hadLineHeight) {
-    const auto* document = registry.ctx().find<SVGDocumentContext>();
-    const RootFontEvalContext rootCtx =
-        BuildRootFontEvalContext(registry, document, entity, filtered);
-    const std::optional<FontMetrics> resolvedParentMetrics =
-        TryResolveFontMetricParentContext(registry, document, entity, entity, filtered, rootCtx);
-    const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
-    const double parentFontSizePx = base.fontSize.get().value().value;
-    const auto parentLineHeightPx =
-        ComputeEntityLineHeightPx(registry, entity, rootCtx.viewportBox, rootCtx.rootFontSizePx,
-                                  rootCtx.rootLineHeightPx, rootCtx.rootVertical);
-    if (!hadFontSize) {
-      filtered.fontSize.value = base.fontSize.get().value();
-    }
-    filtered.resolveFontSize(parentFontSizePx, rootCtx.rootFontSizePx, rootCtx.viewportBox,
-                             /*isRootElement=*/false, parentLineHeightPx, rootCtx.rootLineHeightPx,
-                             rootCtx.rootVertical, resolvedPtr);
-    if (!hadFontSize) {
-      filtered.fontSize.value.reset();
-    }
-    if (!hadLineHeight) {
-      filtered.lineHeight.value.reset();
-    }
-    filtered.textIndent.value.reset();
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  const RootFontEvalContext rootCtx =
+      BuildRootFontEvalContext(registry, document, entity, filtered);
+  const std::optional<FontMetrics> resolvedParentMetrics =
+      TryResolveFontMetricParentContext(registry, document, entity, entity, filtered, rootCtx);
+  const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
+  const double parentFontSizePx = base.fontSize.get().value().value;
+  const auto parentLineHeightPx =
+      ComputeEntityLineHeightPx(registry, entity, rootCtx.viewportBox, rootCtx.rootFontSizePx,
+                                rootCtx.rootLineHeightPx, rootCtx.rootVertical);
+  if (!hadFontSize) {
+    filtered.fontSize.state = PropertyState::Set;
+    filtered.fontSize.value = base.fontSize.get().value();
   }
+  filtered.resolveFontSize(parentFontSizePx, rootCtx.rootFontSizePx, rootCtx.viewportBox,
+                           /*isRootElement=*/false, parentLineHeightPx, rootCtx.rootLineHeightPx,
+                           rootCtx.rootVertical, resolvedPtr);
+  filtered.resolveTextDecorationThickness(rootCtx.rootFontSizePx);
+  if (HasFontMetricInheritedLengths(filtered)) {
+    FontMetrics effectiveMetrics =
+        resolvedPtr != nullptr ? *resolvedPtr : FontMetrics::DefaultsWithFontSize(parentFontSizePx);
+    effectiveMetrics.fontSize = filtered.fontSize.get().value().value;
+    effectiveMetrics.rootFontSize = rootCtx.rootFontSizePx;
+    ResolveFontMetricInheritedLengths(filtered, effectiveMetrics);
+  }
+  if (!hadFontSize) {
+    filtered.fontSize.state = PropertyState::NotSet;
+    filtered.fontSize.value.reset();
+  }
+  if (!hadLineHeight) {
+    filtered.lineHeight.value.reset();
+  }
+  filtered.textIndent.value.reset();
   if (filtered.fontWeight.isSpecified()) {
     filtered.resolveFontWeight(base.fontWeight.get().value());
   }
