@@ -872,12 +872,8 @@ donner_cc_test(
 donner_cc_test(
     name = "gif_invalidation_tests",
     srcs = ["GifInvalidation_tests.cc"],
-    local_defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
-        "//conditions:default": [],
-    }),
     opens_gpu_device = True,
-    # Branches on DONNER_GEODE_BACKEND_AVAILABLE in geode.
+    # Pulls Geode headers through deps in geode.
     variant_neutral = False,
     variants = [
         "tiny",
