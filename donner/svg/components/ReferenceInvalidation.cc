@@ -211,34 +211,109 @@ const std::unordered_map<Entity, std::vector<Entity>>& CurrentUseCopies(Registry
   return registry.ctx().insert_or_assign(UseCopyRelation{fullRebuilds, UseCopies(registry)}).copies;
 }
 
-/// For each `<clipPath>` and `<mask>`, the elements whose `clip-path` or `mask` property uses it.
-/// This includes a clip path or mask that clips or masks itself, the content of one, and elements
-/// in `<use>` copies.
-std::unordered_map<Entity, std::vector<Entity>> ClipAndMaskUsers(Registry& registry) {
+struct ClipAndMaskUsersResult {
   std::unordered_map<Entity, std::vector<Entity>> users;
-  const auto addUser = [&](const Reference& reference, Entity user) {
-    if (const std::optional<ResolvedReference> resolved = reference.resolve(registry)) {
-      users[resolved->handle.entity()].push_back(user);
+  bool budgetExceeded = false;
+};
+
+bool ResolveUniqueTargetRef(Registry& registry, const Reference& reference,
+                            std::unordered_set<RcString>& seenHrefs, std::size_t limit,
+                            std::size_t& work, std::size_t& resolutions,
+                            std::vector<Entity>& outTargets) {
+  if (!seenHrefs.insert(reference.href).second) {
+    return true;
+  }
+  if (work >= limit) {
+    return false;
+  }
+  ++work;
+  ++resolutions;
+  if (const std::optional<ResolvedReference> resolved = reference.resolve(registry)) {
+    const Entity target = resolved->handle.entity();
+    if (std::find(outTargets.begin(), outTargets.end(), target) == outTargets.end()) {
+      outTargets.push_back(target);
     }
-  };
-  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
-    if (!style.properties()) {
-      continue;
-    }
-    if (const ClipPath* clip = style.properties()->clipPath.getStoredValue()) {
-      if (const auto* reference = std::get_if<Reference>(&clip->value)) {
-        addUser(*reference, entity);
+  }
+  return true;
+}
+
+bool ResolveUniqueClipAndMaskTargets(Registry& registry, const PropertyRegistry& properties,
+                                     std::size_t limit, std::size_t& work, std::size_t& resolutions,
+                                     std::vector<Entity>& outTargets) {
+  std::unordered_set<RcString> seenHrefs;
+  if (const ClipPath* clip = properties.clipPath.getStoredValue()) {
+    if (const auto* reference = std::get_if<Reference>(&clip->value)) {
+      if (!ResolveUniqueTargetRef(registry, *reference, seenHrefs, limit, work, resolutions,
+                                  outTargets)) {
+        return false;
       }
     }
-    if (const auto* maskImages = style.properties()->maskImage.getStoredValue()) {
-      for (const MaskImageSource& source : *maskImages) {
-        if (const auto* reference = std::get_if<Reference>(&source.value)) {
-          addUser(*reference, entity);
+  }
+  if (const auto* maskImages = properties.maskImage.getStoredValue()) {
+    for (const MaskImageSource& source : *maskImages) {
+      if (const auto* reference = std::get_if<Reference>(&source.value)) {
+        if (!ResolveUniqueTargetRef(registry, *reference, seenHrefs, limit, work, resolutions,
+                                    outTargets)) {
+          return false;
         }
       }
     }
   }
-  return users;
+  return true;
+}
+
+void RecordClipAndMaskBudgetStats(ReferenceInvalidationBudget* budget, std::size_t resolutions,
+                                  std::size_t hostRecords, bool fallbackTriggered) {
+  if (budget != nullptr) {
+    budget->lastResolutions = resolutions;
+    budget->lastHostRecords = hostRecords;
+    budget->lastFallbackTriggered = fallbackTriggered;
+  }
+}
+
+/// For each `<clipPath>` and `<mask>`, the elements whose `clip-path` or `mask` property uses it.
+/// Deduplicates repeated references per computed style and enforces an aggregate work budget so a
+/// shared multi-layer `mask-image` rule cannot stall invalidation; on exhaustion returns
+/// `budgetExceeded = true` so the caller performs a fail-safe broad invalidation.
+ClipAndMaskUsersResult ClipAndMaskUsers(Registry& registry) {
+  auto* budget = registry.ctx().find<ReferenceInvalidationBudget>();
+  const std::size_t limit = budget != nullptr
+                                ? budget->maximumClipAndMaskWork
+                                : ReferenceInvalidationBudget::kDefaultMaximumClipAndMaskWork;
+  std::size_t work = 0;
+  std::size_t resolutions = 0;
+  std::size_t hostRecords = 0;
+
+  ClipAndMaskUsersResult result;
+  std::unordered_map<const PropertyRegistry*, std::vector<Entity>> styleTargetCache;
+  for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
+    const PropertyRegistry* props = style.properties();
+    if (props == nullptr ||
+        (props->clipPath.getStoredValue() == nullptr && !props->hasMaskLayers())) {
+      continue;
+    }
+    auto [it, inserted] = styleTargetCache.try_emplace(props);
+    if (inserted &&
+        !ResolveUniqueClipAndMaskTargets(registry, *props, limit, work, resolutions, it->second)) {
+      result.users.clear();
+      result.budgetExceeded = true;
+      RecordClipAndMaskBudgetStats(budget, resolutions, hostRecords, true);
+      return result;
+    }
+    for (const Entity target : it->second) {
+      if (work >= limit) {
+        result.users.clear();
+        result.budgetExceeded = true;
+        RecordClipAndMaskBudgetStats(budget, resolutions, hostRecords, true);
+        return result;
+      }
+      ++work;
+      ++hostRecords;
+      result.users[target].push_back(entity);
+    }
+  }
+  RecordClipAndMaskBudgetStats(budget, resolutions, hostRecords, false);
+  return result;
 }
 
 /**
@@ -348,7 +423,33 @@ private:
       if (!clipAndMaskUsers_.has_value()) {
         clipAndMaskUsers_ = ClipAndMaskUsers(registry_);
       }
-      appendAll(*clipAndMaskUsers_, entity, /*markHosts=*/true);
+      if (clipAndMaskUsers_->budgetExceeded) {
+        markAllClipAndMaskHosts();
+      } else {
+        appendAll(clipAndMaskUsers_->users, entity, /*markHosts=*/true);
+      }
+    }
+  }
+
+  /// Fail-safe fallback when clip/mask reverse-index construction exceeds its work budget: mark
+  /// every drawn clipped or masked element dirty and request a full render-tree rebuild so no
+  /// invalidation is missed.
+  void markAllClipAndMaskHosts() {
+    if (broadClipAndMaskFallbackDone_) {
+      return;
+    }
+    broadClipAndMaskFallbackDone_ = true;
+    for (const auto& [entity, instance, style] :
+         registry_.view<const RenderingInstanceComponent, const ComputedStyleComponent>().each()) {
+      (void)instance;
+      const PropertyRegistry* props = style.properties();
+      if (props != nullptr &&
+          (props->clipPath.getStoredValue() != nullptr || props->hasMaskLayers())) {
+        registry_.get_or_emplace<DirtyFlagsComponent>(entity).mark(kReferencedContentFlags);
+      }
+    }
+    if (auto* state = registry_.ctx().find<RenderTreeState>()) {
+      state->needsFullRebuild = true;
     }
   }
 
@@ -389,7 +490,9 @@ private:
   /// The `<use>` copies, looked up on first use.
   const std::unordered_map<Entity, std::vector<Entity>>* useCopies_ = nullptr;
   /// Built on first use.
-  std::optional<std::unordered_map<Entity, std::vector<Entity>>> clipAndMaskUsers_;
+  std::optional<ClipAndMaskUsersResult> clipAndMaskUsers_;
+  /// Ensures the fail-safe broad fallback runs at most once per invalidation pass.
+  bool broadClipAndMaskFallbackDone_ = false;
 };
 
 /// The `<filter>` that contains \p primitive, or null.
@@ -1017,8 +1120,17 @@ void MarkRetargetedPaintServerInheritors(Registry& registry,
 
 void MarkRetargetedStyleHolders(Registry& registry,
                                 const std::unordered_set<RcString>& changedIds) {
+  std::unordered_map<const PropertyRegistry*, bool> styleMatchesCache;
   for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
-    if (style.properties() && StyleReferencesChangedId(*style.properties(), changedIds)) {
+    const PropertyRegistry* props = style.properties();
+    if (props == nullptr) {
+      continue;
+    }
+    auto [it, inserted] = styleMatchesCache.emplace(props, false);
+    if (inserted) {
+      it->second = StyleReferencesChangedId(*props, changedIds);
+    }
+    if (it->second) {
       MarkRetargetedEntity(registry, entity);
     }
   }

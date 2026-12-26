@@ -2,12 +2,35 @@
 /// @file
 /// Invalidation of elements that draw another element through a reference.
 
+#include <cstddef>
 #include <unordered_set>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 
 namespace donner::svg::components {
+
+/**
+ * Optional per-document work budget and telemetry for clip/mask reference invalidation.
+ *
+ * When absent from `registry.ctx()`, \ref InvalidateReferenceDependents enforces
+ * \ref kDefaultMaximumClipAndMaskWork. Tests may emplace this struct on `registry.ctx()` to lower
+ * the limit or inspect deduplicated resolution/record counts and broad-fallback activation.
+ */
+struct ReferenceInvalidationBudget {
+  /// Default maximum combined reference resolutions and host-record appends per invalidation pass.
+  static constexpr std::size_t kDefaultMaximumClipAndMaskWork = 256 * 1024;
+
+  /// Maximum combined reference resolutions and host-record appends before broad fallback.
+  std::size_t maximumClipAndMaskWork = kDefaultMaximumClipAndMaskWork;
+  /// Number of `Reference::resolve()` calls performed during the last clip/mask scan.
+  std::size_t lastResolutions = 0;
+  /// Number of unique `(target, host)` records appended during the last clip/mask scan.
+  std::size_t lastHostRecords = 0;
+  /// True when the last clip/mask scan exceeded \ref maximumClipAndMaskWork and fell back to broad
+  /// invalidation.
+  bool lastFallbackTriggered = false;
+};
 
 /**
  * Mark the elements that draw a changed element through a reference, so the next frame redraws
