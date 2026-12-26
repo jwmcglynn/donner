@@ -16969,5 +16969,66 @@ TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBu
   }
 }
 
+TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeChargesFrameFilterBudget) {
+  // 1 valid `url(#m)` + 63 `none` layers with `add` must skip the 63 identity `none` layers and
+  // charge only 1 mask composite execution.
+  {
+    std::string images = "url(#m)";
+    for (int i = 1; i < 64; ++i) {
+      images += ", none";
+    }
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+          <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+        images + R"svg(; mask-composite: add"/></svg>)svg";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_EQ(stats.filterExecutions, 1u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Repeated `add`-mode mask composite layers across many elements must charge and exhaust the
+  // shared frame filter budget cleanly.
+  {
+    std::string images;
+    for (int i = 0; i < 20; ++i) {
+      if (i > 0) {
+        images += ", ";
+      }
+      images += "url(#m)";
+    }
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+    for (int i = 0; i < 64; ++i) {
+      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
+      svg += images;
+      svg += R"svg(; mask-composite: add"/>)svg";
+    }
+    svg += "</svg>";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_TRUE(stats.filterBudgetRejected);
+    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

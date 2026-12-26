@@ -11568,7 +11568,9 @@ void RendererGeode::pushMaskCompositeLayer(MaskCompositeMode mode) {
       RcString("RendererGeodeMaskCompositeLayer"), outerExtent, impl_->gpuTextureFormat(),
       gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
           gpu::TextureUsage::CopySrc};
-  frame.layerTexture = impl_->acquireTexture(frame.layerDesc);
+  frame.layerTexture = impl_->filterExecutionBudget->rejected()
+                           ? gpu::Texture{}
+                           : impl_->acquireTexture(frame.layerDesc);
   if (!frame.layerTexture.isValid()) {
     impl_->encoder->finish();
     frame.savedEncoder = std::move(impl_->encoder);
@@ -11616,9 +11618,22 @@ void RendererGeode::popMaskCompositeLayer() {
     return;
   }
   if (frame.mode == MaskCompositeMode::Add) {
+    const gpu::Extent2d extent = frame.layerDesc.size;
+    const std::uint64_t pixels =
+        static_cast<std::uint64_t>(extent.width) * static_cast<std::uint64_t>(extent.height);
+    const components::FilterGraph blitGraph = Impl::MakeMaskCompositeFilterGraph(frame.mode);
+    auto reservation = impl_->filterExecutionBudget->reserve(
+        blitGraph, pixels, components::FilterMemoryModel::GpuAllNodes, /*captureBytes=*/0,
+        /*retainedGpuBufferBytes=*/0, pixels, /*executions=*/1);
+    if (!reservation.has_value()) {
+      impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+      impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
     impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/false);
     impl_->encoder->blitFullTarget(frame.layerTexture, 1.0);
     impl_->releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+    impl_->filterExecutionBudget->release(*reservation);
     return;
   }
   impl_->compositeMaskLayerWithFilter(frame);

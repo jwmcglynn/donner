@@ -7291,6 +7291,11 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
     const bool isBottom = (idx + 1 == mask.layers.size());
     const MaskCompositeMode mode =
         isBottom ? MaskCompositeMode::Add : ToMaskCompositeMode(layer.composite);
+    // A `none` (alpha=0) layer is an identity no-op under `add` (source-over) and `exclude` (xor);
+    // skip opening a full-target composite pass for it.
+    if (layer.isNone && (mode == MaskCompositeMode::Add || mode == MaskCompositeMode::Exclude)) {
+      continue;
+    }
     renderer_.pushMaskCompositeLayer(mode);
     renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox, strokeBox, coverRect,
                                     surfaceFromEntity);
