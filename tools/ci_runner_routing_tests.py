@@ -281,6 +281,26 @@ class CiRunnerRoutingTest(unittest.TestCase):
         push = self._route(event_name="push", event={"sender": {"login": "jwmcglynn"}})
         self.assertEqual(("false", "false"), (push["trusted_pr"], push["renovate_pr"]))
 
+    def test_trust_verdicts_are_the_same_under_both_repository_names(self):
+        """The hosted Editor WASM build runs on exactly `false`; an empty verdict starts nothing."""
+        renovate, dependabot, outsider = "renovate[bot]", "dependabot[bot]", "someone"
+        cases = (("jwmcglynn", True, "true", "false"), (renovate, True, "false", "true"),
+                 (dependabot, True, "false", "false"), (outsider, True, "false", "false"),
+                 ("jwmcglynn", False, "false", "false"), (renovate, False, "false", "false"),
+                 (outsider, False, "false", "false"))
+        for name in ("donner", "donner-svg"):
+            ours = {"id": 161747980, "full_name": "jwmcglynn/" + name}
+            fork = {"id": 1, "full_name": "someone/" + name}
+            for author, same_repository, trusted, is_renovate in cases:
+                with self.subTest(name=name, author=author, same_repository=same_repository):
+                    outputs = self._route(actor=author, triggering_actor=author, event={
+                        "sender": {"login": author}, "pull_request": {
+                            "user": {"login": author},
+                            "head": {"repo": ours if same_repository else fork},
+                            "base": {"repo": ours, "ref": "main"}}})
+                    self.assertEqual((trusted, is_renovate),
+                                     (outputs["trusted_pr"], outputs["renovate_pr"]))
+
     def test_gatekeeper_exports_the_shared_trust_rule(self):
         gatekeeper = self._job_body("gatekeeper")
         self.assertIn("      - id: pr_trust\n        name: Classify pull request trust\n"
