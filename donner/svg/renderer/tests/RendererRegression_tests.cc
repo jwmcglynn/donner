@@ -15643,6 +15643,110 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed
   EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
 }
 
+TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBoxes) {
+  const auto render64 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // The translated rect sits at local x in [0, 32], while feOffset shifts its filtered output to
+  // local x in [-32, 0] (canvas x in [0, 32]), outside both the local strokeBox and viewBox.
+  // `mask-clip: no-clip` must still cover the filtered output on the rendered surface.
+  const RendererBitmap actual = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <filter id="shiftLeft" filterUnits="userSpaceOnUse" x="-32" y="0" width="64" height="32">
+          <feOffset dx="-32" dy="0"/>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="32" height="32" fill="green" transform="translate(32, 0)"
+            filter="url(#shiftLeft)"
+            style="mask-clip: no-clip; mask-image: linear-gradient(white, white)"/>
+    </svg>
+  )svg");
+  const RendererBitmap expected = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="0" y="0" width="32" height="32" fill="green"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "css_mask_noclip_filter_offset_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "css_mask_noclip_filter_offset",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssMaskSubpixelRepeatingGradientsAveragePremultipliedStops) {
+  const auto render64 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  const RendererBitmap halfAlphaRef = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green" opacity="0.5"/>
+    </svg>
+  )svg");
+
+  const RendererBitmap subpixelLinear = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: repeating-linear-gradient(to right, white 0px, transparent 0.1px)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(subpixelLinear, halfAlphaRef,
+                                       "css_mask_subpixel_repeating_linear",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap subpixelRadial = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: repeating-radial-gradient(circle, white 0px, transparent 0.1px)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(subpixelRadial, halfAlphaRef,
+                                       "css_mask_subpixel_repeating_radial",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssMaskDegenerateRepeatingEllipsePreservesStopDistanceWeights) {
+  const auto render64 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // Uneven stops: white [0%, 90%] (weight 0.9, avg 1.0) + white->transparent [90%, 100%]
+  // (weight 0.1, avg 0.5) => 0.95 uniform coverage (alpha ~242/255, not equal-spaced 0.75 = 191).
+  const RendererBitmap ref95 = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.95))"/>
+    </svg>
+  )svg");
+  EXPECT_NEAR(PixelAt(ref95, 32, 32)[3], 242, 1);
+
+  const RendererBitmap zeroHeight = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: repeating-radial-gradient(ellipse 32px 0px, white 0%, white 90%, transparent 100%)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(zeroHeight, ref95,
+                                       "css_mask_degenerate_repeating_ellipse_zero_height",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap zeroWidth = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: repeating-radial-gradient(ellipse 0px 32px, white 0%, white 90%, transparent 100%)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(zeroWidth, ref95,
+                                       "css_mask_degenerate_repeating_ellipse_zero_width",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
