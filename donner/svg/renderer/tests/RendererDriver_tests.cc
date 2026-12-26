@@ -3741,5 +3741,46 @@ TEST_F(RendererDriverTest, SharedMultiUrlMaskRuleSharesExtraOffscreenMaskBranche
   EXPECT_EQ(hostsWithExtras, 128);
 }
 
+TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetStopsRepeatedMaskAmplification) {
+  // 256 hosts x 64 repeated url(#m) layers x 63 shapes inside #m = 1,048,576 mask replays if
+  // unbounded. The per-frame mask replay budget must cap replay work and fail closed cleanly.
+  std::string maskShapes;
+  for (int i = 0; i < 63; ++i) {
+    maskShapes += R"svg(<rect width="4" height="4" fill="white"/>)svg";
+  }
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m)";
+  }
+  std::string body = "<defs><mask id=\"m\">" + maskShapes +
+                     "</mask></defs><style>rect.host { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="host" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  RendererCssMaskRasterWorkBudget budget;
+  ::testing::NiceMock<MockRendererInterface> mockRenderer;
+  ON_CALL(mockRenderer, cssMaskRasterWorkBudget()).WillByDefault(testing::Return(&budget));
+
+  int maskCompositeLayerPushes = 0;
+  ON_CALL(mockRenderer, pushMaskCompositeLayer(_)).WillByDefault([&](MaskCompositeMode) {
+    ++maskCompositeLayerPushes;
+  });
+
+  RendererDriver::SecurityStats stats;
+  RendererDriver boundedDriver(mockRenderer, /*verbose=*/false, &stats);
+  boundedDriver.draw(document);
+
+  EXPECT_TRUE(stats.cssMaskRasterRejected);
+  EXPECT_TRUE(budget.maskReplayExhausted);
+  // 64 * 64 = 4,096 potential mask composite pushes; 64K replay budget (~64 instances/layer)
+  // caps this around ~1,024 pushes instead of running all 4,096.
+  EXPECT_LT(maskCompositeLayerPushes, 1200);
+}
+
 }  // namespace
 }  // namespace donner::svg

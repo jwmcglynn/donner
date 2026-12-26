@@ -35,6 +35,9 @@ public:
   /// Maximum distinct path payloads indexed for deduplication during snapshot capture.
   static constexpr std::size_t kMaximumDeduplicatedPaths = 4096;
 
+  /// Maximum renderer commands retained in one captured snapshot.
+  static constexpr std::size_t kMaximumCommandCount = 512 * 1024;
+
   /// Move constructor.
   RenderSnapshot(RenderSnapshot&& other) noexcept;
 
@@ -72,6 +75,9 @@ public:
 
   /// True when copied font bytes or identity/payload storage exceeded the capture budget.
   [[nodiscard]] bool fontPayloadLimitExceeded() const;
+
+  /// True when the recorded command stream exceeded \ref kMaximumCommandCount and failed closed.
+  [[nodiscard]] bool commandLimitExceeded() const;
 
   /**
    * Replay the captured command stream into \p renderer.
@@ -114,6 +120,10 @@ public:
 
   /// Destructor.
   ~RenderSnapshotRecorder() override;
+
+  /// Override the maximum recorded command count for unit tests.
+  /// @param maximumCommandCount Maximum commands accepted before failing closed.
+  void setMaximumCommandCountForTesting(std::size_t maximumCommandCount);
 
   /**
    * The recorder is the backend a \ref RendererDriver records into; it never prepares or draws a

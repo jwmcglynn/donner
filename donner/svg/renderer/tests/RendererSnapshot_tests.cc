@@ -878,5 +878,22 @@ TEST(RendererSnapshotTests, DistinctPathsAtReusedAddressDoNotAlias) {
   EXPECT_EQ(replayedPathData[1], "M 0 0 L 20 0 L 20 20 Z");
 }
 
+TEST(RendererSnapshotTests, CommandLimitExceededFailsClosedAndClearsRecordedCommands) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCommandCountForTesting(4u);
+    for (int i = 0; i < 10; ++i) {
+      recorder.drawRect(Box2d::FromXYWH(0.0, 0.0, 4.0, 4.0), StrokeParams{});
+    }
+  }
+
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawRect(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
 }  // namespace
 }  // namespace donner::svg

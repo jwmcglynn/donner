@@ -757,6 +757,8 @@ struct RenderSnapshot::Impl {
   Registry resourceRegistry;
   SnapshotResourceMapper resourceMapper{resourceRegistry};
   std::vector<RenderCommand> commands;
+  std::size_t maximumCommandCount = RenderSnapshot::kMaximumCommandCount;
+  bool commandLimitExceeded = false;
 #ifdef DONNER_TEXT_ENABLED
   /// Number of each text root whose shared SVG glyph selection was recorded. The recorded
   /// selections are kept for the snapshot's life, so that no other root's selection can reuse an
@@ -798,7 +800,14 @@ bool RenderSnapshot::fontPayloadLimitExceeded() const {
   return impl_->resourceMapper.fontPayloadLimitExceeded();
 }
 
+bool RenderSnapshot::commandLimitExceeded() const {
+  return impl_->commandLimitExceeded;
+}
+
 void RenderSnapshot::replay(RendererInterface& renderer) const {
+  if (impl_->commandLimitExceeded) {
+    return;
+  }
   SnapshotReplayFontState replayFonts;
   std::size_t rejectedPatternDepth = 0;
   for (const RenderCommand& command : impl_->commands) {
@@ -990,51 +999,93 @@ int RenderSnapshotRecorder::height() const {
   return offscreenFactory_.height();
 }
 
+namespace {
+
+bool AppendSnapshotCommand(std::vector<RenderCommand>& commands, std::size_t maximumCommandCount,
+                           bool& commandLimitExceeded, RenderCommand&& command) {
+  if (commandLimitExceeded || commands.size() >= maximumCommandCount) {
+    if (!commandLimitExceeded) {
+      commandLimitExceeded = true;
+      commands.clear();
+      commands.shrink_to_fit();
+    }
+    return false;
+  }
+  commands.push_back(std::move(command));
+  return true;
+}
+
+}  // namespace
+
+void RenderSnapshotRecorder::setMaximumCommandCountForTesting(std::size_t maximumCommandCount) {
+  snapshot_.impl_->maximumCommandCount = maximumCommandCount;
+}
+
 void RenderSnapshotRecorder::beginFrame(const RenderViewport& viewport) {
-  snapshot_.impl_->commands.push_back(BeginFrameCommand{viewport});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, BeginFrameCommand{viewport});
 }
 
 void RenderSnapshotRecorder::endFrame() {
-  snapshot_.impl_->commands.push_back(EndFrameCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, EndFrameCommand{});
 }
 
 void RenderSnapshotRecorder::setTransform(const Transform2d& transform) {
-  snapshot_.impl_->commands.push_back(SetTransformCommand{transform});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, SetTransformCommand{transform});
 }
 
 void RenderSnapshotRecorder::pushTransform(const Transform2d& transform) {
-  snapshot_.impl_->commands.push_back(PushTransformCommand{transform});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PushTransformCommand{transform});
 }
 
 void RenderSnapshotRecorder::popTransform() {
-  snapshot_.impl_->commands.push_back(PopTransformCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopTransformCommand{});
 }
 
 void RenderSnapshotRecorder::pushClip(const ResolvedClip& clip) {
-  snapshot_.impl_->commands.push_back(
-      PushClipCommand{snapshot_.impl_->resourceMapper.mapClip(clip)});
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        PushClipCommand{snapshot_.impl_->resourceMapper.mapClip(clip)});
 }
 
 void RenderSnapshotRecorder::popClip() {
-  snapshot_.impl_->commands.push_back(PopClipCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopClipCommand{});
 }
 
 void RenderSnapshotRecorder::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
-  snapshot_.impl_->commands.push_back(PushIsolatedLayerCommand{opacity, blendMode});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        PushIsolatedLayerCommand{opacity, blendMode});
 }
 
 void RenderSnapshotRecorder::popIsolatedLayer() {
-  snapshot_.impl_->commands.push_back(PopIsolatedLayerCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopIsolatedLayerCommand{});
 }
 
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
                                              const std::optional<Box2d>& filterRegion) {
-  snapshot_.impl_->commands.push_back(PushFilterLayerCommand{
-      snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph), filterRegion});
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  AppendSnapshotCommand(
+      snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+      snapshot_.impl_->commandLimitExceeded,
+      PushFilterLayerCommand{snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph),
+                             filterRegion});
 }
 
 void RenderSnapshotRecorder::popFilterLayer() {
-  snapshot_.impl_->commands.push_back(PopFilterLayerCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopFilterLayerCommand{});
 }
 
 void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds) {
@@ -1047,77 +1098,103 @@ void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds, Ma
 
 void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds, MaskType maskType,
                                       ColorInterpolation colorInterpolation) {
-  snapshot_.impl_->commands.push_back(PushMaskCommand{maskBounds, maskType, colorInterpolation});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        PushMaskCommand{maskBounds, maskType, colorInterpolation});
 }
 
 void RenderSnapshotRecorder::transitionMaskToContent() {
-  snapshot_.impl_->commands.push_back(TransitionMaskToContentCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, TransitionMaskToContentCommand{});
 }
 
 void RenderSnapshotRecorder::popMask() {
-  snapshot_.impl_->commands.push_back(PopMaskCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopMaskCommand{});
 }
 
 void RenderSnapshotRecorder::pushMaskCompositeLayer(MaskCompositeMode mode) {
-  snapshot_.impl_->commands.push_back(PushMaskCompositeLayerCommand{mode});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PushMaskCompositeLayerCommand{mode});
 }
 
 void RenderSnapshotRecorder::popMaskCompositeLayer() {
-  snapshot_.impl_->commands.push_back(PopMaskCompositeLayerCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopMaskCompositeLayerCommand{});
 }
 
 bool RenderSnapshotRecorder::beginPatternTile(const Box2d& tileRect,
                                               const Transform2d& targetFromPattern) {
-  snapshot_.impl_->commands.push_back(
-      BeginPatternTileCommand{tileRect, targetFromPattern, std::nullopt});
-  return true;
+  return AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                               snapshot_.impl_->commandLimitExceeded,
+                               BeginPatternTileCommand{tileRect, targetFromPattern, std::nullopt});
 }
 
 bool RenderSnapshotRecorder::beginPatternWindow(const Box2d& windowRect,
                                                 const Transform2d& targetFromWindow,
                                                 const Vector2i& rasterSize) {
-  snapshot_.impl_->commands.push_back(
-      BeginPatternTileCommand{windowRect, targetFromWindow, rasterSize});
-  return true;
+  return AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                               snapshot_.impl_->commandLimitExceeded,
+                               BeginPatternTileCommand{windowRect, targetFromWindow, rasterSize});
 }
 
 void RenderSnapshotRecorder::endPatternTile(bool forStroke, std::optional<std::uint64_t> spanSlot) {
-  snapshot_.impl_->commands.push_back(EndPatternTileCommand{forStroke, spanSlot});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        EndPatternTileCommand{forStroke, spanSlot});
 }
 
 void RenderSnapshotRecorder::setPaint(const PaintParams& paint) {
-  snapshot_.impl_->commands.push_back(
-      SetPaintCommand{snapshot_.impl_->resourceMapper.mapPaintParams(paint)});
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        SetPaintCommand{snapshot_.impl_->resourceMapper.mapPaintParams(paint)});
 }
 
 void RenderSnapshotRecorder::drawPath(const PathShape& path, const StrokeParams& stroke) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
   // Share immutable snapshot-owned path payloads across repeated draws so instanced geometry does
   // not duplicate full path buffers per command while staying valid after the source registry is
   // gone. The source entity is dropped for the same reason.
-  snapshot_.impl_->commands.push_back(
-      DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
 }
 
 void RenderSnapshotRecorder::drawRect(const Box2d& rect, const StrokeParams& stroke) {
-  snapshot_.impl_->commands.push_back(DrawRectCommand{rect, stroke});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, DrawRectCommand{rect, stroke});
 }
 
 void RenderSnapshotRecorder::drawEllipse(const Box2d& bounds, const StrokeParams& stroke) {
-  snapshot_.impl_->commands.push_back(DrawEllipseCommand{bounds, stroke});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, DrawEllipseCommand{bounds, stroke});
 }
 
 void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImageParams& params) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
   ImageParams snapshotParams = params;
   // Same rule as `drawPath`: a replayed command must not carry a handle into the live document
   // registry, so backends replaying a snapshot convert the image per draw instead of caching it
   // on its source entity.
   snapshotParams.sourceEntity = EntityHandle();
-  snapshot_.impl_->commands.push_back(DrawImageCommand{image, std::move(snapshotParams)});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        DrawImageCommand{image, std::move(snapshotParams)});
 }
 
 void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                       const components::ComputedTextComponent& text,
                                       const TextParams& params) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
   DrawTextCommand command;
   command.fontDomain = snapshot_.impl_->resourceMapper.captureTextDomain(sourceRegistry);
   command.text = snapshot_.impl_->resourceMapper.mapComputedText(sourceRegistry, text,
@@ -1168,7 +1245,8 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
     command.svgGlyphRoot = root->second;
   }
 #endif
-  snapshot_.impl_->commands.push_back(std::move(command));
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, std::move(command));
 }
 
 RendererBitmap RenderSnapshotRecorder::takeSnapshot() const {

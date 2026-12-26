@@ -7386,6 +7386,40 @@ Box2d ComputeMaskCoverRect(const Box2d& viewBox, const Box2d& strokeBox,
   return coverRect.value_or(Box2d());
 }
 
+std::uint64_t MaskSubtreeInstanceCount(const Registry& registry,
+                                       const components::SubtreeInfo& subtree) {
+  const auto& first =
+      registry.get<components::RenderingInstanceComponent>(subtree.firstRenderedEntity);
+  const auto& last =
+      registry.get<components::RenderingInstanceComponent>(subtree.lastRenderedEntity);
+  return last.drawOrder >= first.drawOrder
+             ? static_cast<std::uint64_t>(last.drawOrder - first.drawOrder) + 1u
+             : 1u;
+}
+
+bool ReserveMaskLayerReplayBudget(const Registry& registry,
+                                  const components::ResolvedMaskLayer& layer,
+                                  RendererCssMaskRasterWorkBudget* workBudget,
+                                  RendererDriver::SecurityStats* securityStats) {
+  if (!layer.isMaskElement() || workBudget == nullptr) {
+    return true;
+  }
+  const std::uint64_t instances =
+      layer.subtreeInfo.has_value() ? MaskSubtreeInstanceCount(registry, *layer.subtreeInfo) : 1u;
+  if (workBudget->reserveMaskReplay(instances)) {
+    return true;
+  }
+  if (securityStats != nullptr) {
+    securityStats->cssMaskRasterRejected = true;
+  }
+  return false;
+}
+
+bool IsIdentityNoneMaskLayer(const components::ResolvedMaskLayer& layer, MaskCompositeMode mode) {
+  // A `none` (alpha=0) layer is an identity no-op under `add` (source-over) and `exclude` (xor).
+  return layer.isNone && (mode == MaskCompositeMode::Add || mode == MaskCompositeMode::Exclude);
+}
+
 int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ResolvedMask& mask, const Box2d& fillBox,
@@ -7400,20 +7434,35 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
 
   const auto layers = mask.layers();
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  for (std::size_t idx = layers.size(); idx-- > 0;) {
-    const auto& layer = layers[idx];
-    const bool isBottom = (idx + 1 == layers.size());
-    const MaskCompositeMode mode =
-        isBottom ? MaskCompositeMode::Add : ToMaskCompositeMode(layer.composite);
-    // A `none` (alpha=0) layer is an identity no-op under `add` (source-over) and `exclude` (xor);
-    // skip opening a full-target composite pass for it.
-    if (layer.isNone && (mode == MaskCompositeMode::Add || mode == MaskCompositeMode::Exclude)) {
-      continue;
+  const bool replayAllowed =
+      cssMaskRasterWorkBudget_ == nullptr || !cssMaskRasterWorkBudget_->maskReplayExhausted;
+  bool drewAnyLayer = false;
+  if (replayAllowed) {
+    for (std::size_t idx = layers.size(); idx-- > 0;) {
+      if (IsCancelRequested(activeCancelPoll_)) {
+        break;
+      }
+      const auto& layer = layers[idx];
+      const bool isBottom = (idx + 1 == layers.size());
+      const MaskCompositeMode mode =
+          isBottom ? MaskCompositeMode::Add : ToMaskCompositeMode(layer.composite);
+      if (IsIdentityNoneMaskLayer(layer, mode)) {
+        continue;
+      }
+      if (!ReserveMaskLayerReplayBudget(registry, layer, cssMaskRasterWorkBudget_,
+                                        securityStats_)) {
+        if (drewAnyLayer) {
+          renderer_.pushMaskCompositeLayer(MaskCompositeMode::Intersect);
+          renderer_.popMaskCompositeLayer();
+        }
+        break;
+      }
+      renderer_.pushMaskCompositeLayer(mode);
+      renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox, strokeBox,
+                                      coverRect, surfaceFromEntity);
+      renderer_.popMaskCompositeLayer();
+      drewAnyLayer = true;
     }
-    renderer_.pushMaskCompositeLayer(mode);
-    renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox, strokeBox, coverRect,
-                                    surfaceFromEntity);
-    renderer_.popMaskCompositeLayer();
   }
   renderer_.transitionMaskToContent();
   skipAheadMaskSubtrees(view, registry, instance, mask);

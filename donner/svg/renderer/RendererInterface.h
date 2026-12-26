@@ -380,14 +380,24 @@ struct RendererFilterPreparedImage {
 struct RendererCssMaskRasterWorkBudget {
   /// Default aggregate work ceiling per frame (`pixels * stopCount`).
   static constexpr std::uint64_t kMaxWorkUnitsPerFrame = 16ULL * 1024 * 1024;
+  /// Default aggregate replayed `<mask>` subtree instance ceiling per frame across multi-layer
+  /// mask stacks, bounding `hosts * layers * maskShapes` amplification (including snapshot
+  /// capture).
+  static constexpr std::uint64_t kMaxMaskReplayInstancesPerFrame = 64ULL * 1024;
 
   std::uint64_t remainingUnits = kMaxWorkUnitsPerFrame;  ///< Remaining work units in this frame.
   bool exhausted = false;                                ///< Latched true after a rejected reserve.
+  /// Remaining `<mask>` subtree instance replays permitted in this frame.
+  std::uint64_t remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
+  /// Latched true after a rejected mask-replay reservation.
+  bool maskReplayExhausted = false;
 
   /// Reset the budget for a new top-level frame.
   void reset() {
     remainingUnits = kMaxWorkUnitsPerFrame;
     exhausted = false;
+    remainingMaskReplayInstances = kMaxMaskReplayInstancesPerFrame;
+    maskReplayExhausted = false;
   }
 
   /// Reserve \p units of CPU mask rasterization work, returning false and latching exhaustion if
@@ -399,6 +409,18 @@ struct RendererCssMaskRasterWorkBudget {
       return false;
     }
     remainingUnits -= units;
+    return true;
+  }
+
+  /// Reserve \p instanceCount replayed `<mask>` subtree instances, returning false and latching
+  /// exhaustion if the frame replay budget would be exceeded.
+  bool reserveMaskReplay(std::uint64_t instanceCount) {
+    if (maskReplayExhausted || instanceCount > remainingMaskReplayInstances) {
+      maskReplayExhausted = true;
+      remainingMaskReplayInstances = 0;
+      return false;
+    }
+    remainingMaskReplayInstances -= instanceCount;
     return true;
   }
 };
