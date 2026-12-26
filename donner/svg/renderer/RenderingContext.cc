@@ -2603,10 +2603,18 @@ bool IsUnpresentedDefinition(const Registry& registry, Entity entity) {
   return false;
 }
 
+bool IsShadowBudgetRejected(const Registry& registry) {
+  const auto* budget = registry.ctx().find<ShadowTreeResourceBudget>();
+  return budget != nullptr && budget->rejected();
+}
+
 void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSink) {
   // Admit each external document once for this rebuild, however many uses reference it.
   registry.ctx().get<ResourceManagerContext>().beginExternalSVGAdmissionPass();
   for (auto view = registry.view<ShadowTreeComponent>(); auto entity : view) {
+    if (IsShadowBudgetRejected(registry)) {
+      return;
+    }
     auto [shadowTreeComponent] = view.get(entity);
     // A referencing host expands these local uses from their light tree when it is presented.
     if (IsDormantDefinitionUse(registry, entity, shadowTreeComponent)) {
@@ -3958,23 +3966,33 @@ void InstantiateStyledPaintTrees(Registry& registry, ParseWarningSink& warningSi
   }
 }
 
+void PopulateAndStyleOffscreenBranch(Registry& registry, Entity entity, ShadowBranchType branchType,
+                                     Entity targetEntity, const RcString& href,
+                                     ParseWarningSink& warningSink) {
+  auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
+  const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
+      EntityHandle(registry, entity), computedShadow, branchType, targetEntity, href, warningSink);
+  if (maybeInstanceIndex) {
+    // Apply styles to the tree.
+    const std::span<const Entity> shadowEntities =
+        computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
+    StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
+  }
+}
+
 void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSink) {
   for (auto view = registry.view<OffscreenShadowTreeComponent>(); auto entity : view) {
+    if (IsShadowBudgetRejected(registry)) {
+      return;
+    }
     auto [offscreenTree] = view.get(entity);
     for (auto [branchType, ref] : offscreenTree.branches()) {
+      if (IsShadowBudgetRejected(registry)) {
+        return;
+      }
       if (auto targetEntity = offscreenTree.branchTargetEntity(registry, branchType)) {
-        auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
-
-        const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
-            EntityHandle(registry, entity), computedShadow, branchType, targetEntity.value(),
-            ref.href, warningSink);
-
-        if (maybeInstanceIndex) {
-          // Apply styles to the tree.
-          const std::span<const Entity> shadowEntities =
-              computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
-          StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
-        }
+        PopulateAndStyleOffscreenBranch(registry, entity, branchType, targetEntity.value(),
+                                        ref.href, warningSink);
       } else {
         // We had a href but it failed to resolve.
         ParseDiagnostic err;
@@ -3985,16 +4003,12 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
       }
     }
     for (const Reference& extraRef : offscreenTree.extraMaskBranches()) {
+      if (IsShadowBudgetRejected(registry)) {
+        return;
+      }
       if (auto targetEntity = extraRef.resolve(registry)) {
-        auto& computedShadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
-        const std::optional<size_t> maybeInstanceIndex = createShadowTreeSystem().populateInstance(
-            EntityHandle(registry, entity), computedShadow, ShadowBranchType::OffscreenMask,
-            targetEntity->handle.entity(), extraRef.href, warningSink);
-        if (maybeInstanceIndex) {
-          const std::span<const Entity> shadowEntities =
-              computedShadow.offscreenShadowEntities(maybeInstanceIndex.value());
-          StyleSystem().computeStylesFor(registry, shadowEntities, warningSink);
-        }
+        PopulateAndStyleOffscreenBranch(registry, entity, ShadowBranchType::OffscreenMask,
+                                        targetEntity->handle.entity(), extraRef.href, warningSink);
       }
     }
   }

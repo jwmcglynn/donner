@@ -29,6 +29,7 @@
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
@@ -3604,6 +3605,44 @@ TEST_F(RendererDriverTest, SharedStylesheetMaskGradientsShareImmutablePayloadsAc
     ++maskedRects;
   }
   EXPECT_EQ(maskedRects, 128);
+}
+
+TEST_F(RendererDriverTest, MultiMaskUrlFanoutStopsImmediatelyAfterShadowBudgetRejection) {
+  // Build a 6-level <use> fan-out (~127 entities per mask) so InstantiateMainShadowTrees stays
+  // well within budget while PopulateOffscreenPaintTrees crosses the 16,384-entity limit midway
+  // through extraMaskBranches() and short-circuits immediately.
+  std::string body = "<defs>";
+  for (int level = 0; level < 6; ++level) {
+    body += "<g id=\"dag" + std::to_string(level) + "\"><use href=\"#dag" +
+            std::to_string(level + 1) + "\"/><use href=\"#dag" + std::to_string(level + 1) +
+            "\"/></g>";
+  }
+  body += R"svg(<rect id="dag6" width="4" height="4" fill="white"/>)svg";
+  std::string maskList;
+  for (int i = 0; i < 64; ++i) {
+    body += "<mask id=\"m" + std::to_string(i) + "\"><use href=\"#dag0\"/></mask>";
+    if (i > 0) {
+      maskList += ", ";
+    }
+    maskList += "url(#m" + std::to_string(i) + ")";
+  }
+  body += "</defs><style>rect.target { mask-image: " + maskList + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    body += R"svg(<rect class="target" width="8" height="8" fill="green"/>)svg";
+  }
+
+  SVGDocument document = makeDocument(body, Vector2i(16, 16));
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const auto* budget = document.registry().ctx().find<components::ShadowTreeResourceBudget>();
+  ASSERT_NE(budget, nullptr);
+  EXPECT_TRUE(budget->rejected());
+  EXPECT_GT(budget->generatedEntities(), 0u);
+  EXPECT_LE(budget->generatedEntities(),
+            components::ShadowTreeResourceBudget::kMaximumGeneratedEntities);
+  // Early exit on rejection prevents emitting one diagnostic per remaining mask URL/host.
+  EXPECT_LE(warnings.warnings().size(), 2u);
 }
 
 }  // namespace
