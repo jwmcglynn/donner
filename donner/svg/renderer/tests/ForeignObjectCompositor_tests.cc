@@ -205,6 +205,145 @@ TEST(ForeignObjectCompositorTests, UserSpaceOnUseMaskPlainRectMatchesFullRender)
                         PixelmatchIdentityParams());
 }
 
+TEST(ForeignObjectCompositorTests, BoundFramePromotesElementAndFastPathRedrawsOnlyItsLayer) {
+  std::optional<SVGDocument> document =
+      Parse("<rect x='1' y='10' width='4' height='4' fill='yellow'/>" + std::string(kElement) +
+            std::string(kDivider) + "<rect x='26' y='10' width='4' height='4' fill='white'/>");
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+  const Entity foEntity = EntityOf(*document, "fo");
+  const Entity dividerEntity = EntityOf(*document, "divider");
+
+  Renderer renderer;
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(dividerEntity);
+  compositor.renderFrame(kViewport);
+  compositor.renderFrame(kViewport);
+
+  const auto layersBefore =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+  const auto segmentsBefore = compositor.snapshotSegmentInspectorRows();
+  ASSERT_THAT(layersBefore.size(), Eq(2u));
+  const auto findLayerRow = [](const auto& rows, Entity entity) {
+    return std::find_if(rows.begin(), rows.end(),
+                        [entity](const auto& row) { return row.entity == entity; });
+  };
+  const auto foBeforeIt = findLayerRow(layersBefore, foEntity);
+  const auto dividerBeforeIt = findLayerRow(layersBefore, dividerEntity);
+  ASSERT_THAT(foBeforeIt, testing::Ne(layersBefore.end()));
+  ASSERT_THAT(dividerBeforeIt, testing::Ne(layersBefore.end()));
+  const auto countersBefore = compositor.fastPathCountersForTesting();
+
+  ASSERT_THAT(element.setRenderTarget(Frame(40, 200)), IsTrue());
+  compositor.renderFrame(kViewport);
+  const RendererBitmap composited = renderer.takeSnapshot();
+
+  const auto countersAfter = compositor.fastPathCountersForTesting();
+  EXPECT_THAT(countersAfter.fastPathFrames, Eq(countersBefore.fastPathFrames + 1u));
+  EXPECT_THAT(countersAfter.slowPathFramesWithDirty, Eq(countersBefore.slowPathFramesWithDirty));
+
+  const auto layersAfter =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+  const auto segmentsAfter = compositor.snapshotSegmentInspectorRows();
+  const auto foAfterIt = findLayerRow(layersAfter, foEntity);
+  const auto dividerAfterIt = findLayerRow(layersAfter, dividerEntity);
+  ASSERT_THAT(foAfterIt, testing::Ne(layersAfter.end()));
+  ASSERT_THAT(dividerAfterIt, testing::Ne(layersAfter.end()));
+  EXPECT_THAT(foAfterIt->rasterizeCount, Eq(foBeforeIt->rasterizeCount + 1u));
+  EXPECT_THAT(dividerAfterIt->rasterizeCount, Eq(dividerBeforeIt->rasterizeCount));
+  ASSERT_THAT(segmentsAfter.size(), Eq(segmentsBefore.size()));
+  for (std::size_t i = 0; i < segmentsAfter.size(); ++i) {
+    EXPECT_THAT(segmentsAfter[i].generation, Eq(segmentsBefore[i].generation))
+        << "segment " << i << " must not redraw for a promoted foreignObject frame";
+  }
+
+  RendererDriver reference(renderer);
+  reference.draw(*document);
+  CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                        "foreign_object_compositor_promoted_fast_path", PixelmatchIdentityParams());
+
+  element.clearRenderTarget();
+  compositor.renderFrame(kViewport);
+  const RendererBitmap cleared = renderer.takeSnapshot();
+  EXPECT_THAT(compositor.layerCount(), Eq(1u));
+  reference.draw(*document);
+  CompareBitmapToBitmap(cleared, renderer.takeSnapshot(),
+                        "foreign_object_compositor_cleared_demotes", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectCompositorTests, AutoPromoteAnimationsDisabledKeepsBoundFrameOnSlowPath) {
+  std::optional<SVGDocument> document = Parse(std::string(kElement) + std::string(kDivider));
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+
+  Renderer renderer;
+  CompositorController compositor(*document, renderer,
+                                  compositor::CompositorConfig{.autoPromoteAnimations = false});
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(EntityOf(*document, "divider"));
+  compositor.renderFrame(kViewport);
+  EXPECT_THAT(compositor.layerCount(), Eq(1u));
+  const auto countersBefore = compositor.fastPathCountersForTesting();
+
+  ASSERT_THAT(element.setRenderTarget(Frame(40, 200)), IsTrue());
+  compositor.renderFrame(kViewport);
+  const RendererBitmap composited = renderer.takeSnapshot();
+  const auto countersAfter = compositor.fastPathCountersForTesting();
+  EXPECT_THAT(countersAfter.slowPathFramesWithDirty,
+              Eq(countersBefore.slowPathFramesWithDirty + 1u));
+  EXPECT_THAT(countersAfter.fastPathFrames, Eq(countersBefore.fastPathFrames));
+
+  RendererDriver reference(renderer);
+  reference.draw(*document);
+  CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                        "foreign_object_compositor_no_auto_promote", PixelmatchIdentityParams());
+}
+
+TEST(ForeignObjectCompositorTests, BoundFrameUnderCompositingAncestorOrDrawnContentIsNotPromoted) {
+  {
+    std::optional<SVGDocument> document =
+        Parse("<g id='group' opacity='0.5'>" + std::string(kElement) + "</g>");
+    ASSERT_THAT(document.has_value(), IsTrue());
+    SVGForeignObjectElement element =
+        document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+    ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+
+    Renderer renderer;
+    CompositorController compositor(*document, renderer);
+    compositor.renderFrame(kViewport);
+    const auto layers =
+        compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+    ASSERT_THAT(layers.size(), Eq(1u));
+    EXPECT_THAT(layers[0].entity, Eq(EntityOf(*document, "group")));
+
+    ASSERT_THAT(element.setRenderTarget(Frame(40, 200)), IsTrue());
+    compositor.renderFrame(kViewport);
+    const RendererBitmap composited = renderer.takeSnapshot();
+    RendererDriver reference(renderer);
+    reference.draw(*document);
+    CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                          "foreign_object_compositor_group_ancestor", PixelmatchIdentityParams());
+  }
+  {
+    std::optional<SVGDocument> document = Parse(
+        "<defs><pattern id='p' patternUnits='userSpaceOnUse' width='8' height='8'>" +
+        std::string(kElement) +
+        "</pattern></defs><rect id='painted' x='18' y='2' width='12' height='12' fill='url(#p)'/>");
+    ASSERT_THAT(document.has_value(), IsTrue());
+    SVGForeignObjectElement element =
+        document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+    ASSERT_THAT(element.setRenderTarget(Frame(200, 40)), IsTrue());
+
+    Renderer renderer;
+    CompositorController compositor(*document, renderer);
+    compositor.renderFrame(kViewport);
+    EXPECT_THAT(compositor.layerCount(), Eq(0u));
+  }
+}
+
 TEST(ForeignObjectCompositorTests, MarkerContent) {
   ExpectNewFrameComposited(
       "<marker id='mk' markerUnits='userSpaceOnUse' markerWidth='8' "
@@ -507,6 +646,77 @@ TEST(ForeignObjectCompositorTests, HostTextureFramePerCompositeNeitherWaitsNorCa
   }
   EXPECT_THAT(calledUnderAccess, IsFalse());
   EXPECT_THAT(calledDuringComposite, IsFalse()) << "no callback runs inside a composite";
+}
+
+TEST(ForeignObjectCompositorTests, HostTextureBoundFrameUsesFastPathAndStaysGpuResident) {
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::optional<SVGDocument> document =
+      Parse("<rect x='1' y='10' width='4' height='4' fill='yellow'/>" + std::string(kElement) +
+            std::string(kDivider) + "<rect x='26' y='10' width='4' height='4' fill='white'/>");
+  ASSERT_THAT(document.has_value(), IsTrue());
+  SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
+  ASSERT_THAT(element.setRenderTarget(HostFrame(*device, {200, 40, 40, 255}).frame), IsTrue());
+  const Entity foEntity = EntityOf(*document, "fo");
+  const Entity dividerEntity = EntityOf(*document, "divider");
+
+  RendererGeode renderer(device);
+  CompositorController compositor(*document, renderer);
+  compositor.renderFrame(kViewport);
+  compositor.promoteEntity(dividerEntity);
+  compositor.renderFrame(kViewport);
+  compositor.renderFrame(kViewport);
+
+  const auto layersBefore =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+  const auto segmentsBefore = compositor.snapshotSegmentInspectorRows();
+  ASSERT_THAT(layersBefore.size(), Eq(2u));
+  const auto findLayerRow = [](const auto& rows, Entity entity) {
+    return std::find_if(rows.begin(), rows.end(),
+                        [entity](const auto& row) { return row.entity == entity; });
+  };
+  const auto foBeforeIt = findLayerRow(layersBefore, foEntity);
+  const auto dividerBeforeIt = findLayerRow(layersBefore, dividerEntity);
+  ASSERT_THAT(foBeforeIt, testing::Ne(layersBefore.end()));
+  ASSERT_THAT(dividerBeforeIt, testing::Ne(layersBefore.end()));
+  const auto countersBefore = compositor.fastPathCountersForTesting();
+
+  test::DeviceTextureUploadCounter uploads(*device);
+  (void)device->consumeReadbackStats();
+  (void)uploads.consumeTextureWriteBytes();
+  const geode::HostTextureFrame nextFrame = HostFrame(*device, {40, 200, 40, 255});
+  (void)uploads.consumeTextureWriteBytes();
+  ASSERT_THAT(element.setRenderTarget(nextFrame.frame), IsTrue());
+  compositor.renderFrame(kViewport);
+
+  EXPECT_THAT(device->consumeReadbackStats().count, Eq(0));
+  EXPECT_THAT(uploads.consumeTextureWriteBytes(), Eq(0u));
+  const auto countersAfter = compositor.fastPathCountersForTesting();
+  EXPECT_THAT(countersAfter.fastPathFrames, Eq(countersBefore.fastPathFrames + 1u));
+  EXPECT_THAT(countersAfter.slowPathFramesWithDirty, Eq(countersBefore.slowPathFramesWithDirty));
+
+  const auto layersAfter =
+      compositor.snapshotLayerInspectorRows(CompositorController::SnapshotThumbnails::Omit);
+  const auto segmentsAfter = compositor.snapshotSegmentInspectorRows();
+  const auto foAfterIt = findLayerRow(layersAfter, foEntity);
+  const auto dividerAfterIt = findLayerRow(layersAfter, dividerEntity);
+  ASSERT_THAT(foAfterIt, testing::Ne(layersAfter.end()));
+  ASSERT_THAT(dividerAfterIt, testing::Ne(layersAfter.end()));
+  EXPECT_THAT(foAfterIt->rasterizeCount, Eq(foBeforeIt->rasterizeCount + 1u));
+  EXPECT_THAT(dividerAfterIt->rasterizeCount, Eq(dividerBeforeIt->rasterizeCount));
+  ASSERT_THAT(segmentsAfter.size(), Eq(segmentsBefore.size()));
+  for (std::size_t i = 0; i < segmentsAfter.size(); ++i) {
+    EXPECT_THAT(segmentsAfter[i].generation, Eq(segmentsBefore[i].generation));
+  }
+
+  const RendererBitmap composited = renderer.takeSnapshot();
+  RendererDriver reference(renderer);
+  reference.draw(*document);
+  CompareBitmapToBitmap(composited, renderer.takeSnapshot(),
+                        "foreign_object_compositor_host_texture_fast_path",
+                        PixelmatchIdentityParams());
+  EXPECT_THAT(
+      document->registry().ctx().get<components::RenderTargetCounters>().skippedTextureDraws,
+      Eq(0u));
 }
 #endif
 
