@@ -1493,9 +1493,31 @@ TEST_F(SelectorTests, PseudoClassSelectorLinkAndLang) {
   EXPECT_TRUE(matches(":lang(fr, \"en-US\")", link));
   EXPECT_FALSE(matches(":lang(en)", resetLang));
   EXPECT_FALSE(matches(":lang(\"*\")", resetLang));
+  EXPECT_TRUE(matches(":lang(\"\")", resetLang));
+  EXPECT_TRUE(matches(":lang(fr, \"\")", resetLang));
+  EXPECT_FALSE(matches(":lang(\"\")", link));
   EXPECT_TRUE(matches(":lang(\"*-CH\")", swiss));
   EXPECT_FALSE(matches(":lang(en-US)", singleton));
   EXPECT_TRUE(matches(":lang(en)", singleton));
+
+  // `:lang("")` matches elements with no inherited language, but fails closed when traversal
+  // budget is exhausted before ancestor resolution completes.
+  FakeElement untaggedRoot("svg");
+  FakeElement untaggedGroup("g");
+  FakeElement untaggedChild("rect");
+  untaggedRoot.appendChild(untaggedGroup);
+  untaggedGroup.appendChild(untaggedChild);
+
+  EXPECT_TRUE(matches(":lang(\"\")", untaggedChild));
+  EXPECT_FALSE(matches(":lang(\"*\")", untaggedChild));
+
+  const auto emptyLangSelector = SelectorParser::Parse(":lang(\"\")");
+  ASSERT_THAT(emptyLangSelector, NoParseError());
+  SelectorTraversalBudget exhaustedBudget(1);
+  SelectorMatchOptions<FakeElement> budgetedOptions;
+  budgetedOptions.traversalBudget = &exhaustedBudget;
+  EXPECT_FALSE(emptyLangSelector.result().matches(untaggedChild, budgetedOptions).matched);
+  EXPECT_TRUE(exhaustedBudget.rejected());
 }
 
 TEST_F(SelectorTests, NestingSelectorMatchesScopeWithZeroSpecificity) {

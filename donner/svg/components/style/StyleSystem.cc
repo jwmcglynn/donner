@@ -880,10 +880,9 @@ struct ShadowedElementAdapter {
     }
     const auto* attributes =
         registry_.get().try_get<donner::components::AttributesComponent>(dataEntity_);
-    return attributes != nullptr &&
-           xml::components::FindXLinkAttributeName(registry_.get(), dataEntity_, *attributes,
-                                                   "href")
-               .has_value();
+    return attributes != nullptr && xml::components::FindXLinkAttributeName(
+                                        registry_.get(), dataEntity_, *attributes, "href")
+                                        .has_value();
   }
 
   bool isVisited() const {

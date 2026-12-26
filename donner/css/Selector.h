@@ -261,6 +261,11 @@ inline bool MatchesLanguageRange(std::string_view tag, std::string_view range) {
   return true;
 }
 
+/// Selectors Level 4 `:lang()` matcher: an empty range matches only untagged elements.
+inline bool MatchesSelectorLanguageRange(std::string_view tag, std::string_view range) {
+  return range.empty() ? tag.empty() : MatchesLanguageRange(tag, range);
+}
+
 template <ElementLike T>
 std::optional<RcString> ResolveElementLanguage(const T& element,
                                                SelectorTraversalBudget* traversalBudget) {
@@ -472,15 +477,16 @@ PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matchesLangFunction(
     return false;
   }
   const std::optional<RcString> resolved = ResolveElementLanguage(element, options.traversalBudget);
-  if (!resolved || resolved->empty()) {
+  if (options.traversalBudget != nullptr && options.traversalBudget->rejected()) {
     return false;
   }
+  const std::string_view resolvedTag = resolved ? std::string_view(*resolved) : std::string_view();
   for (const RcString& range : langRanges) {
     if (options.traversalBudget != nullptr &&
-        !options.traversalBudget->consumeTextBytes(resolved->size() + range.size())) {
+        !options.traversalBudget->consumeTextBytes(resolvedTag.size() + range.size())) {
       return false;
     }
-    if (MatchesLanguageRange(*resolved, range)) {
+    if (MatchesSelectorLanguageRange(resolvedTag, range)) {
       return true;
     }
   }
