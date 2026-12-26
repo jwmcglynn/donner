@@ -420,35 +420,72 @@ ParseResult<bool> ParseAnimationAttribute(EntityHandle handle, const XMLQualifie
   return recognized;
 }
 
+void MixHashBytes(uint64_t& hash, std::string_view value) {
+  for (unsigned char byte : value) {
+    hash ^= byte;
+    hash *= 1099511628211ULL;
+  }
+  hash ^= 255;
+  hash *= 1099511628211ULL;
+}
+
+std::optional<RcString> ResolveAttributeNamespaceUri(
+    const Registry& registry, Entity entity, const xml::components::XMLNamespaceContext* nsCtx,
+    const XMLQualifiedNameRef& name) {
+  if (name.namespacePrefix.empty() || nsCtx == nullptr) {
+    return std::nullopt;
+  }
+  return nsCtx->getNamespaceUri(registry, entity, name.namespacePrefix);
+}
+
+bool HashAnimationAttribute(const Registry& registry, Entity entity,
+                            const donner::components::AttributesComponent& attributes,
+                            const xml::components::XMLNamespaceContext* nsCtx,
+                            const XMLQualifiedNameRef& name, std::size_t& total, uint64_t& hash) {
+  const auto value = attributes.getAttribute(name);
+  const auto nsUri = ResolveAttributeNamespaceUri(registry, entity, nsCtx, name);
+  const std::size_t bytes = name.name.size() + name.namespacePrefix.size() +
+                            (value ? value->size() : 0) + (nsUri ? nsUri->size() : 0);
+  if (bytes > components::AnimationResourceBudget::kMaximumSourceBytes - total) {
+    return false;
+  }
+  total += bytes;
+  MixHashBytes(hash, name.namespacePrefix);
+  MixHashBytes(hash, name.name);
+  MixHashBytes(hash, nsUri ? "1" : "0");
+  MixHashBytes(hash, nsUri ? std::string_view(*nsUri) : std::string_view());
+  MixHashBytes(hash, value ? std::string_view(*value) : std::string_view());
+  return true;
+}
+
+void ReparseAnimationElement(EntityHandle handle,
+                             const donner::components::AttributesComponent& attributes,
+                             std::span<const XMLQualifiedNameRef> names) {
+  ResetAnimationComponent<components::AnimationTimingComponent>(handle);
+  ResetAnimationComponent<components::AnimateValueComponent>(handle);
+  ResetAnimationComponent<components::AnimateTransformComponent>(handle);
+  ResetAnimationComponent<components::AnimateMotionComponent>(handle);
+  ResetAnimationComponent<components::SetAnimationComponent>(handle);
+  for (const auto& name : names) {
+    if (const auto value = attributes.getAttribute(name)) {
+      (void)ParseAnimationAttribute(handle, name, std::string_view(*value));
+    }
+  }
+}
+
 bool RefreshAnimationAttributes(Registry& registry, std::span<const Entity> animations) {
   std::size_t total = 0;
+  const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>();
   for (Entity entity : animations) {
     const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
     if (!attributes) {
       continue;
     }
     uint64_t hash = 14695981039346656037ULL;
-    const auto mix = [&](std::string_view value) {
-      for (unsigned char byte : value) {
-        hash ^= byte;
-        hash *= 1099511628211ULL;
-      }
-      hash ^= 255;
-      hash *= 1099511628211ULL;
-    };
     const auto names = attributes->attributes();
     for (const auto& name : names) {
-      const auto value = attributes->getAttribute(name);
-      const std::size_t bytes =
-          name.name.size() + name.namespacePrefix.size() + (value ? value->size() : 0);
-      if (bytes > components::AnimationResourceBudget::kMaximumSourceBytes - total) {
+      if (!HashAnimationAttribute(registry, entity, *attributes, nsCtx, name, total, hash)) {
         return false;
-      }
-      total += bytes;
-      mix(name.namespacePrefix);
-      mix(name.name);
-      if (value) {
-        mix(std::string_view(*value));
       }
     }
     auto& revision = registry.get_or_emplace<AnimationAttributeRevision>(entity);
@@ -456,17 +493,7 @@ bool RefreshAnimationAttributes(Registry& registry, std::span<const Entity> anim
       continue;
     }
     revision = {hash, true};
-    EntityHandle handle(registry, entity);
-    ResetAnimationComponent<components::AnimationTimingComponent>(handle);
-    ResetAnimationComponent<components::AnimateValueComponent>(handle);
-    ResetAnimationComponent<components::AnimateTransformComponent>(handle);
-    ResetAnimationComponent<components::AnimateMotionComponent>(handle);
-    ResetAnimationComponent<components::SetAnimationComponent>(handle);
-    for (const auto& name : names) {
-      if (const auto value = attributes->getAttribute(name)) {
-        (void)ParseAnimationAttribute(handle, name, std::string_view(*value));
-      }
-    }
+    ReparseAnimationElement(EntityHandle(registry, entity), *attributes, names);
   }
   return true;
 }

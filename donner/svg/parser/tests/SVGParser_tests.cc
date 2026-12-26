@@ -20,6 +20,9 @@
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGFEImageElement.h"
+#include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTextPathElement.h"
@@ -27,6 +30,8 @@
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/renderer/RendererUtils.h"
 
@@ -1795,6 +1800,91 @@ TEST(SVGParser, XLinkHrefMatchesByNamespaceUri) {
       EXPECT_EQ(use.cast<SVGUseElement>().href(), RcString("#b"));
     }
   }
+}
+
+TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
+  ParseWarningSink warnings;
+  auto documentResult = SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">
+           <defs>
+             <rect id="target" width="4" height="4"/>
+             <linearGradient id="base"/>
+             <linearGradient id="grad" xl:href="#base"/>
+             <filter id="flt"><feImage id="fe" xl:href="fx.png"/></filter>
+           </defs>
+           <image id="img" xl:href="picture.png"/>
+           <image id="plain-img" href="plain.png" xl:href="xlink.png"/>
+           <use id="u" xl:href="#target"/>
+         </svg>)",
+      warnings);
+  ASSERT_THAT(documentResult, NoParseError());
+  SVGDocument document = std::move(documentResult).result();
+
+  const auto img = document.querySelector("#img")->cast<SVGImageElement>();
+  const auto plainImg = document.querySelector("#plain-img")->cast<SVGImageElement>();
+  const auto use = document.querySelector("#u")->cast<SVGUseElement>();
+  const auto grad = document.querySelector("#grad")->cast<SVGLinearGradientElement>();
+  const auto fe = document.querySelector("#fe")->cast<SVGFEImageElement>();
+  const auto feHandle = fe.entityHandle();
+
+  EXPECT_EQ(img.href(), RcString("picture.png"));
+  EXPECT_EQ(plainImg.href(), RcString("plain.png"));
+  EXPECT_EQ(use.href(), RcString("#target"));
+  EXPECT_THAT(grad.href(), testing::Optional(RcString("#base")));
+  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString("fx.png"));
+  ASSERT_TRUE(feHandle.all_of<components::ImageComponent>());
+  EXPECT_EQ(feHandle.get<components::ImageComponent>().href, RcString("fx.png"));
+
+  const auto replaceNamespaceDecl = [&](std::string_view current, std::string_view replacement) {
+    const std::size_t pos = document.source().find(current);
+    ASSERT_NE(pos, std::string_view::npos) << current;
+    const xml::ApplySourceEditResult edit = document.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + current.size())},
+        .replacement = std::string(replacement),
+        .sourceVersion = document.sourceVersion(),
+    });
+    ASSERT_EQ(edit.diagnostic, std::nullopt);
+  };
+
+  constexpr std::string_view kXLinkDecl = R"(xmlns:xl="http://www.w3.org/1999/xlink")";
+  constexpr std::string_view kOtherDecl = R"(xmlns:xl="urn:example:not-xlink")";
+
+  // Removing xmlns:xl clears every component-backed XLink href while keeping plain href.
+  replaceNamespaceDecl(kXLinkDecl, "");
+  EXPECT_EQ(img.href(), RcString());
+  EXPECT_EQ(plainImg.href(), RcString("plain.png"));
+  EXPECT_EQ(use.href(), RcString());
+  EXPECT_EQ(grad.href(), std::nullopt);
+  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString());
+  EXPECT_FALSE(feHandle.all_of<components::ImageComponent>());
+
+  // Rebinding xmlns:xl back to the XLink URI restores every component-backed href.
+  {
+    const std::size_t insertPos = document.source().find('>');
+    ASSERT_NE(insertPos, std::string_view::npos);
+    const xml::ApplySourceEditResult restore = document.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(insertPos), FileOffset::Offset(insertPos)},
+        .replacement = std::string(" ") + std::string(kXLinkDecl),
+        .sourceVersion = document.sourceVersion(),
+    });
+    ASSERT_EQ(restore.diagnostic, std::nullopt);
+  }
+  EXPECT_EQ(img.href(), RcString("picture.png"));
+  EXPECT_EQ(plainImg.href(), RcString("plain.png"));
+  EXPECT_EQ(use.href(), RcString("#target"));
+  EXPECT_THAT(grad.href(), testing::Optional(RcString("#base")));
+  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString("fx.png"));
+  ASSERT_TRUE(feHandle.all_of<components::ImageComponent>());
+  EXPECT_EQ(feHandle.get<components::ImageComponent>().href, RcString("fx.png"));
+
+  // Rebinding xmlns:xl to a non-XLink URI clears them again while keeping plain href.
+  replaceNamespaceDecl(kXLinkDecl, kOtherDecl);
+  EXPECT_EQ(img.href(), RcString());
+  EXPECT_EQ(plainImg.href(), RcString("plain.png"));
+  EXPECT_EQ(use.href(), RcString());
+  EXPECT_EQ(grad.href(), std::nullopt);
+  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString());
+  EXPECT_FALSE(feHandle.all_of<components::ImageComponent>());
 }
 
 TEST(SVGParser, WellFormednessErrorsEmitWarnings) {
