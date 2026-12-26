@@ -1184,6 +1184,47 @@ TEST(FontSelection, RepeatedColrV1GlyphStopsAtGeometryWorkBudget) {
   EXPECT_NEAR(twentyBounds.bottomRight.x, sixteenBounds.bottomRight.x, 1e-3);
 }
 
+TEST(FontSelection, RestrictedOnlyFamilyFallsBackToEmbeddedFont) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+      "<style>@font-face { font-family: DigitsOnly; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0030-0039; }</style>"
+      "<text id='label' x='10' y='45' font-family='DigitsOnly' font-size='30'>A</text>"
+      "</svg>";
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings, {});
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+      std::make_unique<VendoredFaceLoader>());
+  TrustDocumentFontFacesForTesting(document);
+
+  SVGTextElement label = document.querySelector("#label").value().cast<SVGTextElement>();
+  (void)label.getComputedTextLength();
+
+  auto& fontManager = document.registry().ctx().get<FontManager>();
+  auto& textEngine = document.registry().ctx().get<TextEngine>();
+  const FontHandle digitsFace = fontManager.findFont("DigitsOnly");
+  const FontHandle embeddedFace = fontManager.fallbackFont();
+  ASSERT_NE(digitsFace, FontHandle());
+  ASSERT_NE(embeddedFace, FontHandle());
+  ASSERT_NE(digitsFace, embeddedFace);
+  ASSERT_FALSE(fontManager.hasDefaultFamily());
+
+  const auto& computedText =
+      document.registry().get<components::ComputedTextComponent>(label.entityHandle().entity());
+  TextLayoutParams params;
+  params.fontFamilies = {RcString("DigitsOnly")};
+  params.fontSize = Lengthd(30.0, Lengthd::Unit::Px);
+  const auto runs = textEngine.layout(computedText, params);
+  ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[0].glyphs, testing::SizeIs(1u));
+  const FontHandle selected = runs[0].glyphs[0].font ? runs[0].glyphs[0].font : runs[0].font;
+  EXPECT_EQ(selected, embeddedFace);
+  EXPECT_NE(selected, digitsFace);
+}
+
 /// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.
 class FontRuleLoader final : public ResourceLoaderInterface {
 public:

@@ -6135,6 +6135,18 @@ private:
                      orientation, variant, false, {run_.fontVariationSettings, &variationWork_});
   }
 
+  /// The embedded fallback when \p run_.font's `unicode-range` excludes [start, end), else
+  /// \p run_.font itself.
+  FontHandle fallbackWhenUnmatched(size_t start, size_t end) const {
+    if (!coversUnicodeRange(run_.font, start, end)) {
+      const FontHandle embedded = fallback_.fontManager.fallbackFont();
+      if (embedded && embedded != run_.font) {
+        return embedded;
+      }
+    }
+    return run_.font;
+  }
+
   /// The face for a cluster whose primary glyphs include `.notdef` or whose `unicode-range`
   /// requires per-cluster composite matching. Repeated clusters reuse the first answer, bounding
   /// the coverage queries per span by its distinct missing clusters.
@@ -6143,16 +6155,11 @@ private:
     if (inserted) {
       // A backend may report `.notdef` for a joiner the face need not map. Resolving the
       // candidates first applies the element's minimum grant before the exhaustion check.
-      if (composite_) {
-        entry->second = candidates().empty() || fallback_.coverage.exhausted()
-                            ? run_.font
-                            : findFace(start, end);
-      } else {
-        entry->second =
-            covers(run_.font, start, end) || candidates().empty() || fallback_.coverage.exhausted()
-                ? run_.font
-                : findFace(start, end);
-      }
+      const bool needsSearch = composite_ || !covers(run_.font, start, end);
+      entry->second = !needsSearch ? run_.font
+                                   : (candidates().empty() || fallback_.coverage.exhausted()
+                                          ? fallbackWhenUnmatched(start, end)
+                                          : findFace(start, end));
     }
     return entry->second;
   }
@@ -6184,15 +6191,27 @@ private:
     return true;
   }
 
-  /// The first fallback face covering the cluster at [start, end), or the primary face when none
-  /// does, which leaves the cluster's glyphs `.notdef`.
+  /// The first fallback face covering the cluster at [start, end), or the embedded fallback when
+  /// the primary face's `unicode-range` excludes the cluster, else the primary face (leaving
+  /// `.notdef`).
   FontHandle findFace(size_t start, size_t end) const {
     for (const FontHandle face : candidates()) {
       if (covers(face, start, end)) {
         return face;
       }
     }
-    return run_.font;
+    return fallbackWhenUnmatched(start, end);
+  }
+
+  void addEmbeddedFallbackIfRestricted(FontManager& fontManager) const {
+    if (!composite_ && !fontManager.hasRestrictedUnicodeRange(run_.font)) {
+      return;
+    }
+    const FontHandle embedded = fontManager.fallbackFont();
+    if (embedded && embedded != run_.font &&
+        std::find(candidates_.begin(), candidates_.end(), embedded) == candidates_.end()) {
+      candidates_.push_back(embedded);
+    }
   }
 
   /// The distinct fallback faces in priority order, resolved once per span.
@@ -6225,6 +6244,7 @@ private:
     for (const RcString& family : fallback_.declaredFamilies.get()) {
       addFamily(family);
     }
+    addEmbeddedFallbackIfRestricted(fontManager);
     // The primary face's check plus one query per candidate.
     fallback_.coverage.ensureGrantAtLeast(candidates_.size() + 1);
     return candidates_;
