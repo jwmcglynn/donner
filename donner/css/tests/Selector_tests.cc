@@ -1546,4 +1546,20 @@ TEST_F(SelectorTests, NestingSelectorMatchesScopeWithZeroSpecificity) {
   EXPECT_FALSE(childOfScope.result().matches(child).matched);
 }
 
+TEST_F(SelectorTests, OfTypePseudoClassesRespectPrefixWithoutNamespaceUri) {
+  FakeElement root("root");
+  FakeElement foreignRect(XMLQualifiedNameRef("f", "rect"));
+  FakeElement plainRect("rect");
+  root.appendChild(foreignRect);
+  root.appendChild(plainRect);
+
+  EXPECT_TRUE(matches(":nth-of-type(1)", plainRect));
+  EXPECT_TRUE(matches(":nth-last-of-type(1)", plainRect));
+  EXPECT_TRUE(matches(":first-of-type", plainRect));
+  EXPECT_TRUE(matches(":last-of-type", plainRect));
+  EXPECT_TRUE(matches(":only-of-type", plainRect));
+  EXPECT_TRUE(matches(":nth-of-type(1)", foreignRect));
+  EXPECT_TRUE(matches(":only-of-type", foreignRect));
+}
+
 }  // namespace donner::css::parser

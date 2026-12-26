@@ -14,6 +14,7 @@
 #include "donner/css/Specificity.h"
 #include "donner/css/details/AnbValue.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/css/selectors/TypeSelector.h"
 
 namespace donner::css {
 
@@ -270,7 +271,19 @@ private:
   }
 
   template <ElementLike T>
-  static bool isFirstOfType(const T& element, const xml::XMLQualifiedNameRef& type,
+  static TypeSelector makeElementTypeFilter(const T& element) {
+    const xml::XMLQualifiedNameRef tag = element.tagName();
+    TypeSelector filter(
+        xml::XMLQualifiedName(RcString(tag.namespacePrefix), RcString(tag.name)),
+        tag.namespacePrefix.empty() ? TypeNamespaceMatch::None : TypeNamespaceMatch::Prefixed);
+    if constexpr (HasElementNamespaceUri<T>) {
+      filter.namespaceUri = element.namespaceUri().value_or(RcString(""));
+    }
+    return filter;
+  }
+
+  template <ElementLike T>
+  static bool isFirstOfType(const T& element, const TypeSelector& matchingType,
                             SelectorTraversalBudget* traversalBudget) {
     const SelectorTraversalNavigation<T> navigation(traversalBudget);
     for (std::optional<T> child = navigation.previousSibling(element); child;
@@ -278,7 +291,7 @@ private:
       if (traversalBudget != nullptr && !traversalBudget->consume()) {
         return false;
       }
-      if (child.value().tagName() == type) {
+      if (matchingType.matches(*child)) {
         return false;
       }
     }
@@ -287,7 +300,7 @@ private:
   }
 
   template <ElementLike T>
-  static bool isLastOfType(const T& element, const xml::XMLQualifiedNameRef& type,
+  static bool isLastOfType(const T& element, const TypeSelector& matchingType,
                            SelectorTraversalBudget* traversalBudget) {
     const SelectorTraversalNavigation<T> navigation(traversalBudget);
     for (std::optional<T> child = navigation.nextSibling(element); child;
@@ -295,7 +308,7 @@ private:
       if (traversalBudget != nullptr && !traversalBudget->consume()) {
         return false;
       }
-      if (child.value().tagName() == type) {
+      if (matchingType.matches(*child)) {
         return false;
       }
     }

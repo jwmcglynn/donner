@@ -5404,4 +5404,87 @@ TEST_F(StyleSystemTest, DefaultNamespaceAppliesToImplicitUniversalSelectors) {
   EXPECT_EQ(foreignSym->getComputedStyle().overflow.get(), Overflow::Visible);
 }
 
+TEST_F(StyleSystemTest, OfTypePseudoClassesMatchByNamespaceUri) {
+  // Foreign sibling with the same local name does not share type with unprefixed SVG rect.
+  auto foreignDoc = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:f="urn:example:foreign">
+      <style>
+        #r:nth-of-type(1) { fill: green; }
+        #r:nth-last-of-type(1) { stroke: blue; }
+        #r:first-of-type { opacity: 0.5; }
+        #r:last-of-type { stroke-width: 2px; }
+        #r:only-of-type { stroke-width: 3px; }
+      </style>
+      <f:rect/>
+      <rect id="r" width="10" height="10"/>
+    </svg>
+  )");
+
+  const auto r = foreignDoc.querySelector("#r");
+  ASSERT_THAT(r, testing::Optional(testing::_));
+  EXPECT_EQ(r->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_EQ(r->getComputedStyle().stroke.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+  EXPECT_THAT(r->getComputedStyle().opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
+  EXPECT_EQ(r->getComputedStyle().strokeWidth.get(), Lengthd(3, Lengthd::Unit::Px));
+
+  // Prefixed sibling in the same SVG namespace shares type with unprefixed SVG rect.
+  auto sameNsDoc = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg">
+      <style>
+        #s1:nth-of-type(1) { fill: green; }
+        #s1:first-of-type { stroke: blue; }
+        #s1:last-of-type { opacity: 0.2; }
+        #s1:only-of-type { stroke-width: 4px; }
+        #r2:nth-of-type(2) { fill: rgb(0, 0, 255); }
+        #r2:nth-last-of-type(1) { stroke: green; }
+        #r2:first-of-type { opacity: 0.3; }
+        #r2:last-of-type { stroke-width: 2px; }
+        #r2:only-of-type { stroke-width: 5px; }
+      </style>
+      <s:rect id="s1" width="10" height="10"/>
+      <rect id="r2" width="10" height="10"/>
+    </svg>
+  )");
+
+  const auto s1 = sameNsDoc.querySelector("#s1");
+  const auto r2 = sameNsDoc.querySelector("#r2");
+  ASSERT_THAT(s1, testing::Optional(testing::_));
+  ASSERT_THAT(r2, testing::Optional(testing::_));
+  EXPECT_EQ(s1->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_EQ(s1->getComputedStyle().stroke.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+  EXPECT_THAT(s1->getComputedStyle().opacity.get(), testing::Optional(testing::DoubleEq(1.0)));
+  EXPECT_EQ(s1->getComputedStyle().strokeWidth.get(), Lengthd(1, Lengthd::Unit::None));
+
+  EXPECT_EQ(r2->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+  EXPECT_EQ(r2->getComputedStyle().stroke.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_THAT(r2->getComputedStyle().opacity.get(), testing::Optional(testing::DoubleEq(1.0)));
+  EXPECT_EQ(r2->getComputedStyle().strokeWidth.get(), Lengthd(2, Lengthd::Unit::Px));
+
+  // Explicit empty default namespace (xmlns="") does not fall back to the SVG namespace.
+  auto emptyNsDoc = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        @namespace url(http://www.w3.org/2000/svg);
+        rect { opacity: 0.25; }
+      </style>
+      <rect id="svg-rect" width="10" height="10"/>
+      <rect id="empty-ns-rect" xmlns="" width="10" height="10"/>
+    </svg>
+  )");
+  const auto svgRect = emptyNsDoc.querySelector("#svg-rect");
+  const auto emptyNsRect = emptyNsDoc.querySelector("#empty-ns-rect");
+  ASSERT_THAT(svgRect, testing::Optional(testing::_));
+  ASSERT_THAT(emptyNsRect, testing::Optional(testing::_));
+  EXPECT_THAT(svgRect->getComputedStyle().opacity.get(),
+              testing::Optional(testing::DoubleEq(0.25)));
+  EXPECT_THAT(emptyNsRect->getComputedStyle().opacity.get(),
+              testing::Optional(testing::DoubleEq(1.0)));
+}
+
 }  // namespace donner::svg::components

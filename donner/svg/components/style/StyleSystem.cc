@@ -840,12 +840,19 @@ struct ShadowedElementAdapter {
   }
 
   std::optional<RcString> namespaceUri() const {
-    const auto* nsCtx = registry_.get().ctx().find<xml::components::XMLNamespaceContext>();
-    if (!nsCtx) {
-      return std::nullopt;
-    }
     const xml::XMLQualifiedName name = tagName();
-    return nsCtx->getNamespaceUri(registry_.get(), dataEntity_, name.namespacePrefix);
+    if (const auto* nsCtx = registry_.get().ctx().find<xml::components::XMLNamespaceContext>()) {
+      if (auto uri = nsCtx->getNamespaceUri(registry_.get(), dataEntity_, name.namespacePrefix)) {
+        return uri;
+      }
+    }
+    if (name.namespacePrefix.empty()) {
+      if (const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
+          type != nullptr && type->inSvgNamespace()) {
+        return RcString(xml::components::kSvgNamespaceUri);
+      }
+    }
+    return std::nullopt;
   }
 
   std::optional<RcString> attributeNamespaceUri(const xml::XMLQualifiedNameRef& name) const {

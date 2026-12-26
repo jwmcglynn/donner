@@ -77,11 +77,19 @@ public:
   const xml::XMLQualifiedName& tagName() const { return tree(entity_).tagName(); }
 
   std::optional<RcString> namespaceUri() const {
-    const auto* nsCtx = registry_->ctx().find<xml::components::XMLNamespaceContext>();
-    if (!nsCtx) {
-      return std::nullopt;
+    const xml::XMLQualifiedName& name = tagName();
+    if (const auto* nsCtx = registry_->ctx().find<xml::components::XMLNamespaceContext>()) {
+      if (auto uri = nsCtx->getNamespaceUri(*registry_, entity_, name.namespacePrefix)) {
+        return uri;
+      }
     }
-    return nsCtx->getNamespaceUri(*registry_, entity_, tagName().namespacePrefix);
+    if (name.namespacePrefix.empty()) {
+      if (const auto* type = registry_->try_get<components::ElementTypeComponent>(entity_);
+          type != nullptr && type->inSvgNamespace()) {
+        return RcString(xml::components::kSvgNamespaceUri);
+      }
+    }
+    return std::nullopt;
   }
 
   std::optional<RcString> attributeNamespaceUri(const xml::XMLQualifiedNameRef& name) const {
