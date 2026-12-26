@@ -446,7 +446,6 @@ TEST(EditorShellTest, TerminalSampleThumbnailFailuresSettleTheVisibleCard) {
   }
 }
 
-#ifdef DONNER_EDITOR_WGPU
 TEST(EditorShellTest, SampleThumbnailRecoveryRegistersOneCardPerFrame) {
   gui::EditorWindow window = MakeHiddenWindow();
   ASSERT_THAT(window.valid(), testing::IsTrue());
@@ -560,7 +559,6 @@ TEST(EditorShellTest, SampleThumbnailRegistrationRecoversAcrossUiRendererGenerat
   EXPECT_THAT(retained.texture, testing::Eq(replaced.texture));
   EXPECT_THAT(replacementRegistry->liveCount(), testing::Eq(registrations));
 }
-#endif
 
 TEST(EditorShellTest, CancelledSampleThumbnailRemainsEligibleForRetry) {
   gui::EditorWindow window = MakeHiddenWindow();
@@ -2008,7 +2006,6 @@ TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
 
   RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
   click(corner);
-  ExpectPresentationSlot(window);
   RenderToolPaletteFrame(window, shell, origin, region, corner, false, "selection-flyout.png");
   auto first = CurrentPopupFirstButtonCenter();
   ASSERT_THAT(first, testing::Ne(std::nullopt));

@@ -4,7 +4,6 @@
 #include <array>
 #include <cassert>
 #include <cmath>
-#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -64,7 +63,6 @@
 #include "donner/svg/graph/Reference.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/resources/FontManager.h"
-#include "donner/svg/text/TextEngine.h"
 #endif
 #include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
@@ -90,6 +88,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg::components {
 
@@ -134,7 +133,14 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
 }
 
+/// Whether a sized element has a zero size, or a `viewBox` with one, which disables its rendering.
 bool IsSizedElementEmpty(const Registry& registry, Entity treeEntity, EntityHandle dataHandle) {
+  // A pattern can take its viewBox from a template, so the resolved value decides when it is drawn.
+  if (const auto* type = dataHandle.try_get<ElementTypeComponent>();
+      (!type || type->type() != ElementType::Pattern) &&
+      ViewBoxDisablesRendering(PresentedViewBox(*dataHandle.registry(), dataHandle.entity()))) {
+    return true;
+  }
   if (const auto* shadowSizedElement =
           registry.try_get<ComputedShadowSizedElementComponent>(treeEntity)) {
     return shadowSizedElement->bounds.isEmpty();
@@ -420,6 +426,42 @@ public:
     return worldFromEntityTransform;
   }
 
+  /// Returns true if \p treeEntity is the instance of a pattern or marker whose content another
+  /// element uses. A `<feImage>` that names one draws the element itself, so \ref offscreenRoot_ is
+  /// not set then.
+  bool isReferencedPatternOrMarker(Entity treeEntity) const {
+    return offscreenRoot_ != entt::null &&
+           ReferencedPatternOrMarkerRoot(registry_, treeEntity) == offscreenRoot_;
+  }
+
+  /// Returns true if `display: none` keeps \p treeEntity and its content from being rendered. It
+  /// does not for the content of a referenced pattern or marker.
+  bool isHiddenByDisplay(Entity treeEntity, const PropertyRegistry& properties) const {
+    return properties.display.get().value() == Display::None &&
+           !isReferencedPatternOrMarker(treeEntity);
+  }
+
+  /// Returns true if \p treeEntity is the instance of a resource element whose content another
+  /// element uses. SVG 2 gives conditional processing attributes no effect on these.
+  bool isReferencedResource(Entity treeEntity) const {
+    if (treeEntity != offscreenRoot_) {
+      return isReferencedPatternOrMarker(treeEntity);
+    }
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(treeEntity);
+    const auto* type =
+        registry_.try_get<ElementTypeComponent>(shadow ? shadow->lightEntity : treeEntity);
+    return (type && type->type() == ElementType::Mask) || isReferencedPatternOrMarker(treeEntity);
+  }
+
+  /// Returns true if the `systemLanguage` and `requiredExtensions` tests of the element that
+  /// \p treeEntity is, or is an instance of, pass.
+  bool passesConditionalProcessing(Entity treeEntity) const {
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(treeEntity);
+    const auto* conditional = registry_.try_get<ConditionalProcessingComponent>(
+        shadow ? shadow->lightEntity : treeEntity);
+    return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
+  }
+
   /// Instantiate one tree entity and retain only the state needed while its
   /// children are traversed. Keeping this large operation out of the recursive
   /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
@@ -448,11 +490,9 @@ public:
     }
 
     // Conditional-processing attributes (requiredExtensions, systemLanguage) disable rendering of
-    // the element and its entire subtree when they evaluate to false. Non-rendered elements
-    // referenced by IRI (gradients, <clipPath>, <defs> content) are resolved elsewhere and are
-    // intentionally not affected, matching resvg.
-    if (const auto* conditional = dataHandle.try_get<ConditionalProcessingComponent>();
-        conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext())) {
+    // the element and its entire subtree when they evaluate to false. Never-rendered elements that
+    // are referenced (gradients, patterns, markers, masks, clip paths) are not affected.
+    if (!passesConditionalProcessing(treeEntity) && !isReferencedResource(treeEntity)) {
       return std::nullopt;
     }
 
@@ -478,7 +518,7 @@ public:
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const auto& properties = *styleComponent.properties();
 
-    if (properties.display.get().value() == Display::None) {
+    if (isHiddenByDisplay(treeEntity, properties)) {
       return std::nullopt;
     }
 
@@ -1529,6 +1569,9 @@ public:
   }
 
   void appendClipChildGeometryAndUse(EntityHandle child, ClipPathCollection& collection) {
+    if (!passesConditionalProcessing(child.entity())) {
+      return;
+    }
     appendClipPathFromEntity(child, true, collection);
     const auto* type = child.try_get<ElementTypeComponent>();
     if (!type || type->type() != ElementType::Use) {
@@ -1541,7 +1584,7 @@ public:
     const auto* shadow = child.try_get<ComputedShadowTreeComponent>();
     if (shadow && shadow->mainBranch) {
       const Entity shadowRoot = shadow->mainBranch->shadowRoot();
-      if (shadowRoot != entt::null) {
+      if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
         appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
       }
     }
@@ -1736,29 +1779,25 @@ public:
     Entity firstEntity = computedShadowTree->offscreenShadowRoot(maybeShadowIndex.value());
 
     // If this subtree was already traversed (e.g., multiple shadow entities sharing the same
-    // light entity's offscreen branch), reuse the cached SubtreeInfo to avoid re-traversal
-    // and assertion failures from duplicate RenderingInstanceComponent emplacement. Mask
-    // recursion is detected at a higher level by activeMaskElements_ in resolveMask().
-    if (registry_.try_get<RenderingInstanceComponent>(firstEntity)) {
-      if (const auto it = offscreenSubtreeLastEntity_.find(firstEntity);
-          it != offscreenSubtreeLastEntity_.end()) {
-        return SubtreeInfo{firstEntity, it->second, 0};
-      }
-
-      const auto& rootInst = registry_.get<RenderingInstanceComponent>(firstEntity);
-      if (rootInst.subtreeInfo) {
-        return SubtreeInfo{firstEntity, rootInst.subtreeInfo->lastRenderedEntity, 0};
-      }
-      return SubtreeInfo{firstEntity, firstEntity, 0};
+    // light entity's offscreen branch, or an earlier render of the tree), reuse it to avoid
+    // re-traversal and assertion failures from duplicate RenderingInstanceComponent emplacement.
+    // Mask recursion is detected at a higher level by activeMaskElements_ in resolveMask().
+    if (const auto* root = registry_.try_get<RenderingInstanceComponent>(firstEntity)) {
+      const Entity lastEntity = root->subtreeLastEntity;
+      return SubtreeInfo{firstEntity, lastEntity != entt::null ? lastEntity : firstEntity, 0};
     }
 
+    const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
+    const Entity savedLastRenderedEntity = lastRenderedEntity_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     onIsolatedSpine_ = savedOnIsolatedSpine;
+    offscreenRoot_ = savedOffscreenRoot;
+    // Only the element that uses this content draws it, so it never ends the tree of that element.
+    lastRenderedEntity_ = savedLastRenderedEntity;
 
     if (lastEntity != entt::null) {
-      offscreenSubtreeLastEntity_[firstEntity] = lastEntity;
       return SubtreeInfo{firstEntity, lastEntity, 0};
     } else {
       // This could happen if the subtree has no nodes.
@@ -1976,6 +2015,9 @@ public:
         return false;
       }
     }
+    if (IsSizedElementEmpty(registry_, entity, dataHandle)) {
+      return false;
+    }
     const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
     return !style || !style->properties() ||
            style->properties()->display.get().value() != Display::None;
@@ -2151,7 +2193,7 @@ public:
       return std::nullopt;
     }
     LayoutSystem layout;
-    const Box2d viewport = layout.getViewBox(dataHandle);
+    const Box2d viewport = layout.getViewBoxAround(markerHandle);
     const Box2d referenceViewport =
         layout.overridesViewBox(markerHandle) ? layout.getViewBox(markerHandle) : viewport;
     const auto& marker = markerHandle.get<MarkerComponent>();
@@ -2248,7 +2290,10 @@ private:
   /// Root \ref xml_text entity for the one effect-carrying span about to be instantiated. Cleared
   /// by \ref prepareTraversalNode as soon as that span consumes it.
   Entity currentTextSpanRoot_ = entt::null;
-  Entity lastRenderedEntity_ = entt::null;  //!< The last entity rendered.
+  /// The last entity rendered in the tree being traversed, not counting its offscreen content.
+  Entity lastRenderedEntity_ = entt::null;
+  /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
+  Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
   /// values.
   ContextPaintServers contextPaintServers_;
@@ -2324,12 +2369,6 @@ private:
   /// active while all markers on one host shape are resolved, so a reciprocal marker does not
   /// expand the same cycle again from the opposite endpoint.
   std::set<std::pair<Entity, Entity>> cyclicMarkerReferences_;
-
-  /// The last rendered entity of each offscreen subtree instantiated by \ref
-  /// instantiateOffscreenSubtree, keyed by the subtree's root entity. Used to rebuild a correct
-  /// \ref SubtreeInfo when a later reference shares an already-instantiated subtree (the root's
-  /// own \ref RenderingInstanceComponent::subtreeInfo only exists when the root pushes layers).
-  std::map<Entity, Entity> offscreenSubtreeLastEntity_;
 };
 
 /**
@@ -3951,7 +3990,7 @@ bool ComputeFrameStyles(Registry& registry, ParseWarningSink& warningSink,
   }
 
   // Advance SMIL before computing clone styles, layout, and geometry.
-  ApplyAnimationPresentation(registry);
+  ApplyAnimationPresentation(registry, AnimationPass::BeforeResources);
   PaintSystem().createShadowTrees(registry, warningSink);
   InstantiateMainShadowTrees(registry, warningSink);
   styleSystem.computeAllStyles(registry, warningSink, Restyle::ComputeMissing, scheduler);
@@ -3980,11 +4019,18 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     if (fallback) {
       fallback->used = false;
     }
-    std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
+    // Font metrics do not change what a reference refers to, so the shadow trees from the first
+    // pass stay. Layout sizes the instances after this. Animations start from the values without
+    // them, as in the first pass.
+    RestoreAnimationPresentation(registry);
+    registry.ctx().get<AnimationStyleContext>().enabled = false;
+    StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
+                                   scheduler);
+    ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   } else if (installedNewProvider && fallback && fallback->used) {
     fallback->used = false;
     RestoreAnimationPresentation(registry);
-    ApplyAnimationPresentation(registry);
+    ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   }
 }
 
@@ -4028,8 +4074,12 @@ RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesF
 bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler,
                                                  const std::function<bool()>& shouldCancel) {
+  // Synchronize document @font-face rules so removed or edited stylesheets are reflected before
+  // loading font resources.
+  StyleSystem::synchronizeDocumentFontFaces(registry_);
   // After styles are computed, we can load fonts and other embedded resources.
-  registry_.ctx().get<components::ResourceManagerContext>().loadResources(warningSink);
+  registry_.ctx().get<components::ResourceManagerContext>().loadResources(
+      warningSink, TextEngine::fontSourceCheck(registry_));
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
   }
@@ -4041,11 +4091,23 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
   {
     auto& resourceManager = registry_.ctx().get<components::ResourceManagerContext>();
     auto& fontManager = registry_.ctx().emplace<FontManager>(registry_);
+    bool fontFacesChanged = false;
     if (const auto& order = resourceManager.layeredFontFaceOrder()) {
-      fontManager.synchronizeLayeredResourceFaces(resourceManager.fontFaces(), *order);
+      fontFacesChanged =
+          fontManager.synchronizeLayeredResourceFaces(resourceManager.fontFaces(), *order);
     } else {
       for (const auto& face : resourceManager.fontFaces()) {
         fontManager.addFontFace(face);
+      }
+    }
+    if (fontFacesChanged) {
+      const auto roots = registry_.view<const components::ComputedTextComponent>();
+      const std::vector<Entity> invalidated(roots.begin(), roots.end());
+      for (const Entity root : invalidated) {
+        const Entity owner = components::InvalidateTextLayout(EntityHandle(registry_, root));
+        if (owner != entt::null) {
+          registry_.remove<components::ComputedTextComponent>(owner);
+        }
       }
     }
     auto& textEngine = registry_.ctx().emplace<TextEngine>(fontManager, registry_);

@@ -37,6 +37,8 @@ filegroup(
 
 donner_cc_test(
     name = "nested_svg_font_resources_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["NestedSvgFontResources_tests.cc"],
     tags = ["manual"],
     target_compatible_with = select({
@@ -269,8 +271,9 @@ donner_cc_library(
         "RendererTestBackend.h",
     ],
     # `DONNER_GEODE_BACKEND_AVAILABLE` (geode build only) makes the dispatcher link + register the
-    # geode backend and report it as the primary backend via `ActiveRendererBackend()`.
-    defines = select({
+    # geode backend and report it as the primary backend via `ActiveRendererBackend()`. Kept
+    # private via `local_defines` so backend-neutral test consumers compile once across variants.
+    local_defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
         "//conditions:default": [],
     }),
@@ -341,6 +344,10 @@ donner_cc_library(
     hdrs = [
         "ImageComparisonTestFixture.h",
     ],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
     visibility = [
         "//donner/editor/tests:__pkg__",
         "//donner/svg:__subpackages__",
@@ -790,6 +797,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Branches on DONNER_GEODE_BACKEND_AVAILABLE and pulls Geode resource budget headers in geode.
+    variant_neutral = False,
     variants = [
         "tiny",
         "geode",
@@ -821,6 +830,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Branches on DONNER_GEODE_BACKEND_AVAILABLE and pulls Geode headers in geode.
+    variant_neutral = False,
     variants = [
         "tiny",
         "geode",
@@ -864,6 +875,8 @@ donner_cc_test(
     name = "gif_invalidation_tests",
     srcs = ["GifInvalidation_tests.cc"],
     opens_gpu_device = True,
+    # Pulls Geode headers through deps in geode.
+    variant_neutral = False,
     variants = [
         "tiny",
         "geode",
@@ -1389,9 +1402,11 @@ donner_cc_test(
         "//donner/svg/components/text:components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:rendering_context",
         "//donner/svg/resources:font_manager",
         "//donner/svg/resources:font_metadata",
         "//donner/svg/resources:resource_loader_interface",
+        "//donner/svg/text:sfnt_table_test_utils",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_layout_params",
         "@com_google_gtest//:gtest_main",
@@ -1408,6 +1423,8 @@ donner_cc_test(
         "//donner/svg/renderer:text_full_enabled": ["DONNER_TEXT_FULL"],
         "//conditions:default": [],
     }),
+    # Compiles with DONNER_TEXT_FULL and pulls font_catalog headers only in the full text tier.
+    variant_neutral = False,
     variants = ["text_full"],
     deps = [
         ":mock_renderer_interface",
@@ -1490,6 +1507,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "bitmap_glyph_geometry_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["BitmapGlyphGeometry_tests.cc"],
     data = ["//donner/svg/text:bitmap_glyph_test_font"],
     tags = ["manual"],
@@ -1649,6 +1668,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "vertical_text_path_precision_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["VerticalTextPathPrecision_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1694,6 +1715,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "text_bidi_convergence_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["TextBidiConvergence_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1737,6 +1760,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "mixed_vertical_text_convergence_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["MixedVerticalTextConvergence_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1901,6 +1926,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "geode_text_budget_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = [
         "GeodeTextBudget_tests.cc",
         "MockTextBackend.h",
@@ -2078,6 +2105,8 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "renderer_geode_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     # The full suite exceeds the default 60-second small-test limit with Vulkan
     # synchronization validation. Match the transitioned wrapper's bounded limit.
     size = "large",
@@ -2131,6 +2160,8 @@ donner_cc_test(
 # Host textures lent to foreignObject frames: drawing, accounting and lease retirement on Geode.
 donner_cc_library(
     name = "host_texture_test_utils",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     testonly = 1,
     hdrs = ["HostTextureTestUtils.h"],
     target_compatible_with = select({
@@ -2148,6 +2179,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "foreign_object_host_texture_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["ForeignObjectHostTexture_tests.cc"],
     target_compatible_with = select({
         "//donner/svg/renderer/geode:geode_enabled": [],
@@ -2202,6 +2235,8 @@ donner_multi_transitioned_test(
 # phone-sized canvas. Manual perf lane: run with `--config=geode`.
 donner_cc_test(
     name = "geode_filter_surfaces_wallclock",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["GeodeFilterSurfacesWallclock_tests.cc"],
     tags = [
         "manual",
@@ -2226,6 +2261,8 @@ donner_cc_test(
 # model on the PR gate; the manual wall-clock half waits for GPU completion without pixel readback.
 donner_perf_cc_test(
     name = "geode_large_blur_perf_tests",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     size = "small",
     correctness_srcs = ["GeodeLargeBlurCorrectness_tests.cc"],
     opens_gpu_device = True,
@@ -2273,6 +2310,8 @@ objc_library(
 
 donner_cc_test(
     name = "renderer_geode_surface_target_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -2319,6 +2358,8 @@ objc_library(
 
 donner_cc_test(
     name = "geode_surface_renderer_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -2349,10 +2390,7 @@ donner_cc_library(
         "//third_party/bootstrap-icons:bootstrap-icons.svg",
         "//third_party/resvg-test-suite:svgs",
     ],
-    # Its headers come through //donner/svg, whose compile follows the text-tier variant of the
-    # test that links it, so one variant-neutral compile cannot serve them all.
     visibility = ["//donner/editor/tests:__pkg__"],
-    variant_neutral = False,
     deps = [
         "//donner/base",
         "//donner/base:runfiles",
@@ -2367,9 +2405,6 @@ donner_cc_library(
     srcs = ["ComputedStyleSnapshot.cc"],
     hdrs = ["ComputedStyleSnapshot.h"],
     visibility = ["//donner/svg/tests:__pkg__"],
-    # Its headers come through //donner/svg, whose compile follows the text-tier variant of the
-    # test that links it, so one variant-neutral compile cannot serve them all.
-    variant_neutral = False,
     deps = [
         "//donner/base",
         "//donner/svg",
@@ -2556,8 +2591,6 @@ donner_cc_library(
     ],
     # The translation unit registers GoogleTest cases through static initializers.
     alwayslink = True,
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
 )
 
 [donner_cc_test(
@@ -2771,6 +2804,8 @@ donner_multi_transitioned_test(
 # selects it explicitly.
 donner_cc_test(
     name = "resvg_test_suite_wgpu_reference_linux_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     size = "large",
     srcs = [
         "resvg_test_suite.cc",
@@ -3071,8 +3106,6 @@ donner_cc_library(
         "//tools/svg_suite:image_compare",
         "@picosha2",
     ],
-    # Sees the text-only placed text geometry headers through its deps only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_binary(
@@ -3126,7 +3159,13 @@ donner_cc_test(
 donner_cc_test(
     name = "shared_geode_test_device_tests",
     srcs = ["SharedGeodeTestDevice_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
+        "//conditions:default": [],
+    }),
     opens_gpu_device = True,
+    # Compiles with DONNER_GEODE_BACKEND_AVAILABLE and pulls Geode device headers in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = [
         ":renderer_test_backend",
@@ -3306,8 +3345,6 @@ donner_cc_library(
         "//donner/svg/text:text_backend",
         "//donner/svg/text:text_engine",
     ],
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
 )
 
 donner_cc_test(
@@ -3447,8 +3484,6 @@ donner_cc_library(
         "//donner/svg/resources:resource_loader_interface",
         "@com_google_gtest//:gtest",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_library(
@@ -3464,8 +3499,6 @@ donner_cc_library(
         "//donner/svg/resources:resource_loader_interface",
         "@com_google_gtest//:gtest",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 # Retained render-tree updates: every frame of a DOM edit sequence must match the full rebuild of
@@ -3504,6 +3537,71 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "font_relative_font_size_use_tests",
+    srcs = ["FontRelativeFontSizeUse_tests.cc"],
+    data = ["//third_party/public-sans:public-sans_resource_files"],
+    local_defines = ["DONNER_TEST_HAS_FONT"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# The same tests without a font to load, so that `ex` and `ch` use their fallbacks.
+donner_cc_test(
+    name = "font_relative_font_size_use_no_font_tests",
+    srcs = ["FontRelativeFontSizeUse_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "secure_animated_image_tests",
+    srcs = ["SecureAnimatedImage_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/resources:resource_loader_interface",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -3594,9 +3692,10 @@ donner_perf_cc_test(
 # it with `--config=geode` for the GPU backend).
 donner_perf_cc_test(
     name = "external_use_sprite_tests",
-    # Twelve shards keep the long warning replay, sprite redraw and sheet edit cases apart, which
-    # fill the 60 s of a shard under ASan when several of them share it.
-    correctness_shard_count = 12,
+    # gtest deals the cases out to the shards in order, so a new case moves the ones after it. Two of
+    # the long warning replay, sprite redraw and sheet edit cases in one shard nearly fill its 60 s
+    # under ASan. With this count they stay apart; check it again when cases are added.
+    correctness_shard_count = 14,
     correctness_srcs = ["ExternalUseSpriteCorrectness_tests.cc"],
     correctness_variants = ["geode"],
     wallclock_srcs = ["ExternalUseSpriteWallclock_tests.cc"],

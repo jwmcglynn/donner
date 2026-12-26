@@ -46,7 +46,7 @@ class DocsSiteTest(unittest.TestCase):
         self.assertEqual(site.verify_site(output), marker)
         self.assertEqual((output / "search/data.js").read_bytes(), (output / "0.8.0/search/data.js").read_bytes())
         self.assertNotEqual((output / "main/search/data.js").read_bytes(), (output / "0.8.0/search/data.js").read_bytes())
-        self.assertIn('/donner/0.8.0/api/type.html', (output / "api/type.html").read_text())
+        self.assertIn('/donner-svg/0.8.0/api/type.html', (output / "api/type.html").read_text())
         self.assertEqual(site.Page((output / "main/index.html").read_text()).versions, ["main"])
         self.assertEqual(site.Page((output / "0.8.0/index.html").read_text()).versions, ["0.8.0"])
         self.assertIn('Documentation version', (output / "api/type.html").read_text())
@@ -67,6 +67,22 @@ class DocsSiteTest(unittest.TestCase):
         changed = site.version_links(text, "main", ["0.8.0", "main"], "/donner/")
         self.assertIn('href="/donner/main/reports/coverage/index.html"', changed)
         self.assertIn('href="/donner/0.8.0/index.html"', changed)
+
+    def test_links_from_before_the_rename_move_to_the_current_address(self):
+        namespace = 'xmlns:d="https://jwmcglynn.github.io/donner/ns/diagram/1"'
+        for old in ("https://jwmcglynn.github.io/donner/", "/donner/",
+                    "https://jwmcglynn.github.io/donner-svg/", "/donner-svg/"):
+            text = f'<svg {namespace}></svg><a href="{old}reports/coverage/index.html">Coverage</a>'
+            with self.subTest(old=old):
+                changed = site.version_links(text, "0.8.0", ["0.8.0", "main"], "/donner-svg/")
+                self.assertIn('href="/donner-svg/0.8.0/reports/coverage/index.html"', changed)
+                self.assertIn(namespace, changed)
+                named = f'<a href="{old}main/index.html">Development</a>'
+                self.assertEqual(
+                    site.version_links(named, "0.8.0", ["0.8.0", "main"], "/donner-svg/"),
+                    '<a href="/donner-svg/main/index.html">Development</a>')
+        other = '<a href="https://jwmcglynn.github.io/donner-editor/">Editor</a>'
+        self.assertEqual(site.version_links(other, "main", ["main"], "/donner-svg/"), other)
 
     def test_hostile_filename_cannot_inject_markup_into_root_canonical_link(self):
         name = 'bad"><script>alert(1)</script>.html'

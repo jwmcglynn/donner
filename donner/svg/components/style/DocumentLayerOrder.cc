@@ -406,7 +406,8 @@ std::unique_ptr<DocumentLayerOrder> DocumentLayerOrder::Build(const Registry& re
   const auto view = registry.view<const StylesheetComponent>();
   const auto usesLayers = [&](Entity entity) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    return !sheet.isUserAgentStylesheet && sheet.isActive() && HasSvgNamespace(registry, entity) &&
+    return !sheet.isUserAgentStylesheet && sheet.isActive() &&
+           (sheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity)) &&
            HasAuthorLayers(sheet);
   };
   const bool hasAnyLayers = std::ranges::any_of(view, usesLayers);

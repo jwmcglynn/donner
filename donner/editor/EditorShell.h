@@ -82,11 +82,9 @@ namespace donner::editor::gui {
 class EditorWindow;
 }
 
-#ifdef DONNER_EDITOR_WGPU
 namespace donner::svg {
 class RendererGeode;
 }
-#endif
 
 #ifndef __EMSCRIPTEN__
 namespace donner::editor::repro {
@@ -113,7 +111,6 @@ struct IsolationTrail {
   std::string subject;
 };
 
-class DocumentPresentationCompositor;
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
 class NativeMenuMac;
 #endif
@@ -126,9 +123,7 @@ struct ToolbarPaintSlotState;
 enum class FillStrokeWidgetRegion;
 }  // namespace internal
 
-#ifdef DONNER_EDITOR_WGPU
 class FramebufferCheckerboardRenderer;
-#endif
 
 /// Initial document and host-capability settings for the editor shell.
 struct EditorShellOptions {
@@ -1575,7 +1570,7 @@ private:
 #endif
   RenderCoordinator renderCoordinator_;
   RotateCursorSet rotateCursorSet_;
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
   bool nativeCursorInitializationPending_ = false;
   bool nativeCursorFirstPresentationObserved_ = false;
 #endif
@@ -1753,13 +1748,9 @@ private:
   std::unique_ptr<DocumentPresenter> documentPresenter_;
   std::optional<gui::EditorWindow::PresentedDocumentFrameIdentity>
       foregroundPresentationObligation_;
-#ifdef DONNER_EDITOR_WGPU
   std::unique_ptr<FramebufferCheckerboardRenderer> directCheckerboardRenderer_;
   std::unique_ptr<svg::RendererGeode> directDocumentRenderer_;
   std::unique_ptr<svg::RendererGeode> directOverlayRenderer_;
-#else
-  std::unique_ptr<DocumentPresentationCompositor> documentPresentationCompositor_;
-#endif
 
   std::string lastWindowTitle_;
   bool viewportInitialized_ = false;

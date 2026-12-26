@@ -104,7 +104,8 @@ public:
    *
    * The `size` parameter represents the destination rectangle for the element's content, while the
    * optional `viewBox` parameter defines the source coordinate system. If no viewBox is provided,
-   * the transformation is a simple translation to the top-left of `size`.
+   * or it has a zero width or height, the transformation is a simple translation to the top-left of
+   * `size`.
    *
    * @see https://www.w3.org/TR/SVG2/coords.html#ComputingAViewportsTransform.
    *

@@ -226,14 +226,11 @@ class PublishTest(unittest.TestCase):
 
 class AttestationTest(unittest.TestCase):
     def test_every_part_of_the_attested_identity_is_required(self):
-        with mock.patch.object(publication.subprocess, "run") as run:
+        with mock.patch.object(publication.repository_identity, "verify_attestation") as verify:
             publication.attest(Path("file"), "bcr_preflight.yml", COMMIT, "refs/heads/release/v0.8.1")
-        self.assertEqual(run.call_args.args[0], [
-            "gh", "attestation", "verify", "file", "--repo", "jwmcglynn/donner",
-            "--signer-workflow", "jwmcglynn/donner/.github/workflows/bcr_preflight.yml",
-            "--source-digest", COMMIT, "--source-ref", "refs/heads/release/v0.8.1",
-            "--deny-self-hosted-runners"])
-        self.assertTrue(run.call_args.kwargs["check"])
+        verify.assert_called_once_with(
+            Path("file"), workflow=".github/workflows/bcr_preflight.yml", commit=COMMIT,
+            ref="refs/heads/release/v0.8.1")
 
 
 class SignedPackageTest(unittest.TestCase):
@@ -265,7 +262,7 @@ class SignedPackageTest(unittest.TestCase):
         run = {"id": 66, "run_attempt": 1, "path": ".github/workflows/sign_macos_release.yml",
                "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
                "head_branch": "main", "head_sha": "e" * 40,
-               "repository": {"full_name": signing.REPOSITORY}, **(run or {})}
+               "repository": {"id": signing.repository_identity.ID}, **(run or {})}
         artifact = {"id": 99, "name": "signed-editor-66-1", "expired": False,
                     "digest": "sha256:" + sha256(stored.read_bytes()),
                     "workflow_run": {"id": 66, "head_sha": "e" * 40}}

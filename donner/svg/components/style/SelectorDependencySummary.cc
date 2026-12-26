@@ -31,13 +31,18 @@ constexpr std::uint8_t IncludeSelfOnReturnPath(std::uint8_t relations) {
 /// Pseudo-classes whose match depends on an element's position among its siblings or on its
 /// children.
 bool IsStructuralPseudoClass(const RcString& ident) {
-  static constexpr std::array<std::string_view, 11> kStructural = {
+  static constexpr std::array<std::string_view, 12> kStructural = {
       "nth-child",    "nth-last-child", "nth-of-type", "nth-last-of-type",
       "first-child",  "last-child",     "only-child",  "first-of-type",
-      "last-of-type", "only-of-type",   "empty",
+      "last-of-type", "only-of-type",   "empty",       "focus-within",
   };
   return std::any_of(kStructural.begin(), kStructural.end(),
                      [&ident](std::string_view name) { return ident.equalsLowercase(name); });
+}
+
+bool IsLinkPseudoClass(const RcString& ident) {
+  return ident.equalsLowercase("link") || ident.equalsLowercase("visited") ||
+         ident.equalsLowercase("any-link");
 }
 
 /// Relations a name gains from sitting in a compound left of \p combinator.
@@ -143,6 +148,11 @@ private:
     const RcString& ident = pseudoClass.ident;
     summary_.usesStructuralPseudoClass_ |= IsStructuralPseudoClass(ident);
     summary_.dependsOnTextContent_ |= ident.equalsLowercase("empty");
+    if (ident.equalsLowercase("lang")) {
+      addAttribute("lang", static_cast<std::uint8_t>(relations | Bits::Descendants));
+    } else if (IsLinkPseudoClass(ident)) {
+      addAttribute("href", relations);
+    }
     if (!pseudoClass.selector) {
       return;
     }

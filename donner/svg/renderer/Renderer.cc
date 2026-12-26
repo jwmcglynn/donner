@@ -49,6 +49,33 @@ namespace donner::svg {
 
 namespace {
 
+/// Holds \ref DocumentWriteAccess guards and releases them in strict LIFO order.
+/// `std::vector` element destruction order is library-defined (forward on libstdc++), which
+/// violates `~DocumentWriteAccess`'s innermost-lock assertion when multiple documents are locked.
+class ScopedDocumentWriteAccessList {
+public:
+  explicit ScopedDocumentWriteAccessList(std::size_t capacity) { guards_.reserve(capacity); }
+
+  ScopedDocumentWriteAccessList(const ScopedDocumentWriteAccessList&) = delete;
+  ScopedDocumentWriteAccessList& operator=(const ScopedDocumentWriteAccessList&) = delete;
+  ScopedDocumentWriteAccessList(ScopedDocumentWriteAccessList&&) = delete;
+  ScopedDocumentWriteAccessList& operator=(ScopedDocumentWriteAccessList&&) = delete;
+
+  ~ScopedDocumentWriteAccessList() {
+    while (!guards_.empty()) {
+      guards_.pop_back();
+    }
+  }
+
+  void pushBack(DocumentWriteAccess&& guard) {
+    UTILS_RELEASE_ASSERT(guards_.size() < guards_.capacity());
+    guards_.push_back(std::move(guard));
+  }
+
+private:
+  std::vector<DocumentWriteAccess> guards_;
+};
+
 class ScopedFrameResourceScope {
 public:
   explicit ScopedFrameResourceScope(RendererInterface& renderer) : renderer_(renderer) {
@@ -1041,10 +1068,9 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
                               }),
                   lockOrder.end());
 
-  std::vector<DocumentWriteAccess> accessGuards;
-  accessGuards.reserve(lockOrder.size());
+  ScopedDocumentWriteAccessList accessGuards(lockOrder.size());
   for (SVGDocument* document : lockOrder) {
-    accessGuards.emplace_back(document->writeAccess());
+    accessGuards.pushBack(document->writeAccess());
   }
 
   renderer.beginFrame(viewport);
@@ -1188,6 +1214,11 @@ void Renderer::popMask() {
 
 bool Renderer::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
   return impl_->beginPatternTile(tileRect, targetFromPattern);
+}
+
+bool Renderer::beginPatternWindow(const Box2d& windowRect, const Transform2d& targetFromWindow,
+                                  const Vector2i& rasterSize) {
+  return impl_->beginPatternWindow(windowRect, targetFromWindow, rasterSize);
 }
 
 void Renderer::endPatternTile(bool forStroke, std::optional<std::uint64_t> spanSlot) {

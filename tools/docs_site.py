@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from tools import bcr_source
 from tools import pages_artifact
+from tools import repository_identity
 
 SCHEMA = 1
 MAX_FILE = 16 * 1024 * 1024
@@ -180,15 +181,17 @@ def _navigation(versions: list[str], current: str, base: str, identity: dict,
 
 
 def version_links(text: str, current: str, versions: list[str], base: str) -> str:
-    prefixes = ("https://jwmcglynn.github.io" + base, base)
+    # A retained release can hold absolute links from before a rename of the repository.
+    bases = {base, *repository_identity.SITE_BASES}
+    origins = (repository_identity.PAGES_ORIGIN, "")
+    prefixes = [origin + path for path in bases for origin in origins]
     def replace(match):
         value = match[2]
         for prefix in prefixes:
             if value.startswith(prefix):
                 remainder = value[len(prefix):]
-                if remainder.split("/", 1)[0] in versions:
-                    return match[0]
-                return match[1] + base + current + "/" + remainder + match[3]
+                named = remainder.split("/", 1)[0] in versions
+                return match[1] + base + ("" if named else current + "/") + remainder + match[3]
         return match[0]
     return re.sub(r'((?:href|src)=["\'])(.*?)(["\'])', replace, text)
 
@@ -296,7 +299,8 @@ def pack(root: Path, destination: Path) -> str:
 
 
 def compose(sources: dict[str, tuple[Path, dict]], stable: str, output: Path,
-            base: str = "/donner/") -> dict:
+            base: str | None = None) -> dict:
+    base = repository_identity.site_base() if base is None else base
     require(VERSION.fullmatch(stable) and stable in sources and "main" in sources,
             "composition needs a stable release and main")
     require(2 <= len(sources) <= MAX_VERSIONS and all(k == "main" or VERSION.fullmatch(k)

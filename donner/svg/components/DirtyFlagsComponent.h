@@ -207,6 +207,8 @@ struct RenderTreeState {
     /// Prepares that found only \ref DirtyFlagsComponent::ContentFrame changes and kept the
     /// render tree as it was.
     uint64_t contentFrameOnlyPrepares = 0;
+    /// Elements visited to find out whether an external symbol keeps its layout in another size.
+    uint64_t sizeIndependenceVisits = 0;
   };
 
   /// Preparation counters for this document.

@@ -14,6 +14,10 @@
 namespace donner::svg::components {
 namespace {
 
+FontSourceVerdict AcceptAnyFont(const css::FontFaceSource& /*source*/) {
+  return FontSourceVerdict::Font;
+}
+
 class CountingResourceLoader : public ResourceLoaderInterface {
 public:
   enum class Mode { NotFound, Oversized, CachedLargerThanRemaining, Svg };
@@ -120,7 +124,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   }
 
   ParseWarningSink warnings;
-  resourceManager.loadResources(warnings);
+  resourceManager.loadResources(warnings, AcceptAnyFont);
   if (cachedLargerThanRemaining) {
     // The first image fetch leaves its positive result in the shared cache but consumes most of
     // the aggregate byte budget. A cross-kind lookup must reject that cached vector before copying

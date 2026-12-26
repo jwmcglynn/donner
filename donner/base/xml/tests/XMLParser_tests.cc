@@ -4000,4 +4000,29 @@ TEST(XMLParserAttribute, GetAttributeValueLocationFindsTheValue) {
               Eq(std::nullopt));
 }
 
+TEST(XMLParserAttribute, ParsePseudoAttributesValidatesAndBounds) {
+  const auto parsed = XMLParser::ParsePseudoAttributes(
+      R"(  type="text/css" href='a&amp;b&#x2e;css' media="screen"  )");
+  ASSERT_TRUE(parsed.has_value());
+  ASSERT_EQ(parsed->size(), 3u);
+  EXPECT_EQ((*parsed)[0].name, "type");
+  EXPECT_EQ((*parsed)[0].value, "text/css");
+  EXPECT_EQ((*parsed)[1].name, "href");
+  EXPECT_EQ((*parsed)[1].value, "a&b.css");
+  EXPECT_EQ((*parsed)[2].name, "media");
+  EXPECT_EQ((*parsed)[2].value, "screen");
+
+  // Reject duplicate names, missing whitespace separator, `<`, namespace prefix, unknown/custom
+  // entities, and malformed syntax.
+  for (const std::string_view invalid :
+       {R"(href="a.css" href="b.css")", R"(type="text/css"href="a.css")", R"(href="a<b.css")",
+        R"(h:href="a.css")", R"(href="&custom;")", R"(href="unterminated)", R"(href=unquoted)"}) {
+    EXPECT_EQ(XMLParser::ParsePseudoAttributes(invalid), std::nullopt) << invalid;
+  }
+
+  // Enforce the pseudo-attribute count cap.
+  EXPECT_EQ(XMLParser::ParsePseudoAttributes(R"(a="1" b="2" c="3")", /*maxAttributes=*/2),
+            std::nullopt);
+}
+
 }  // namespace donner::xml

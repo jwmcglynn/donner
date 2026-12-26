@@ -132,6 +132,7 @@ py_test(
         "generate_build_report.py",
         "generate_build_report_tests.py",
     ],
+    deps = [":repository_identity"],
 )
 
 py_test(
@@ -611,8 +612,33 @@ py_test(
 )
 
 py_library(
+    name = "repository_identity",
+    srcs = ["repository_identity.py"],
+)
+
+py_test(
+    name = "repository_identity_tests",
+    size = "small",
+    srcs = ["repository_identity_tests.py"],
+    data = [
+        "//:.bcr/metadata.template.json",
+        "//:.bcr/presubmit.yml",
+        "//:.bcr/source.template.json",
+        "//:.github/actions/pr-trust/classify.sh",
+        "//:github_action_definitions",
+        "bcr_preflight.py",
+    ],
+    deps = [
+        ":bcr_source",
+        ":repository_identity",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_library(
     name = "bcr_source",
     srcs = ["bcr_source.py"],
+    deps = [":repository_identity"],
 )
 
 # The BCR Preflight workflow's step commands: registry admission, the consumer closure audit,
@@ -806,6 +832,7 @@ py_library(
         ":bcr_source",
         ":release_artifact_publisher",
         ":release_candidate",
+        ":repository_identity",
     ],
 )
 
@@ -925,8 +952,10 @@ py_library(
     name = "release_macos_signing",
     srcs = ["release_macos_signing.py"],
     deps = [
+        ":release_branches",
         ":release_candidate",
         ":release_macos_editor",
+        ":repository_identity",
     ],
 )
 
@@ -939,6 +968,7 @@ py_library(
         ":release_candidate",
         ":release_macos_editor",
         ":release_macos_signing",
+        ":repository_identity",
     ],
 )
 
@@ -1073,7 +1103,10 @@ py_test(
 py_library(
     name = "pages_artifact",
     srcs = ["pages_artifact.py"],
-    deps = [":release_cli"],
+    deps = [
+        ":release_cli",
+        ":repository_identity",
+    ],
 )
 
 py_test(
@@ -1084,13 +1117,20 @@ py_test(
 )
 
 py_library(
+    name = "release_branches",
+    srcs = ["release_branches.py"],
+)
+
+py_library(
     name = "release_candidate",
     srcs = ["release_candidate.py"],
     deps = [
         ":bcr_source",
         ":pages_artifact",
+        ":release_branches",
         ":release_cli",
         ":release_macos_editor",
+        ":repository_identity",
     ],
 )
 
@@ -1404,6 +1444,7 @@ py_library(
     deps = [
         ":bcr_source",
         ":pages_artifact",
+        ":repository_identity",
     ],
 )
 
@@ -1419,6 +1460,7 @@ py_library(
     srcs = ["docs_store.py"],
     deps = [
         ":docs_site",
+        ":repository_identity",
         "//tools/ci:github_rate_limit",
     ],
 )
@@ -1438,7 +1480,9 @@ py_library(
         ":docs_site",
         ":docs_store",
         ":pages_artifact",
+        ":release_branches",
         ":release_candidate",
+        ":repository_identity",
         "//tools/ci:github_rate_limit",
     ],
 )
@@ -1458,7 +1502,10 @@ py_binary(
     name = "docs_selector_fixture",
     srcs = ["docs_fixture.py"],
     main = "docs_fixture.py",
-    deps = [":docs_site"],
+    deps = [
+        ":docs_site",
+        ":repository_identity",
+    ],
 )
 
 genrule(

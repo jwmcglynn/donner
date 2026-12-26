@@ -49,7 +49,7 @@ structure	attr:requiredExtensions@a, animate, animateMotion, animateTransform, c
 structure	attr:style@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	conformant	-	-	yes
 structure	attr:systemLanguage@a, animate, animateMotion, animateTransform, circle, clipPath, ellipse, foreignObject, g, image, line, mask, path, polygon, polyline, rect, set, svg, switch, text, textPath, tspan, use	conformant	-	-	yes
 structure	attr:tabindex@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	-	-	no
-structure	attr:viewBox@marker, pattern, svg, symbol, view#1	partial	low	S	yes
+structure	attr:viewBox@marker, pattern, svg, symbol, view#1	conformant	-	-	yes
 structure	attr:viewBox@marker, pattern, svg, symbol, view#2	partial	low	S	yes
 structure	attr:viewBox@marker, pattern, svg, symbol, view#3	conformant	-	-	yes
 structure	attr:xlink:href@a, image, linearGradient, pattern, radialGradient, script, textPath, use#1	conformant	-	-	yes
@@ -71,7 +71,7 @@ structure	val:preserveAspectRatio/meet	conformant	-	-	yes
 structure	val:preserveAspectRatio/slice	conformant	-	-	yes
 structure	val:viewBox/four-numbers-comma-or-whitespace	conformant	-	-	yes
 structure	val:viewBox/negative-size	conformant	-	-	yes
-structure	val:viewBox/zero-size	partial	low	S	yes
+structure	val:viewBox/zero-size	conformant	-	-	yes
 structure	val:refX/<length>	partial	low	S	yes
 structure	val:refX/left	partial	low	S	yes
 structure	val:refX/center	partial	low	S	yes
@@ -147,7 +147,7 @@ structure	feat:svg2/switch-container-child-subtree	conformant	-	-	yes
 structure	feat:svg2/switch-does-not-affect-style-script	conformant-untested	low	S	no
 structure	feat:svg2/conditional-outside-switch	conformant	-	-	yes
 structure	feat:svg2/conditional-does-not-block-references	conformant	-	-	yes
-structure	feat:svg2/conditional-in-never-rendered-container	partial	low	S	no
+structure	feat:svg2/conditional-in-never-rendered-container	conformant	-	-	yes
 structure	feat:svg2/conditional-animation-elements	missing	low	S	no
 structure	feat:svg2/conditional-systemlanguage-prefix-direction	spec-ambiguity	low	-	yes
 structure	feat:svg2/requiredfeatures-removed	legacy	low	S	yes
@@ -684,7 +684,7 @@ paint_servers_markers_images	feat:svg2/pattern-contentUnits-ignored-with-viewBox
 paint_servers_markers_images	feat:svg2/pattern-overflow-hidden	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/pattern-overflow-visible	spec-ambiguity	low	L	yes
 paint_servers_markers_images	feat:svg2/pattern-nested	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/pattern-zero-size-tile	conformant	-	-	yes
+paint_servers_markers_images	feat:svg2/pattern-zero-size-tile	partial	low	S	yes
 paint_servers_markers_images	feat:svg2/pattern-negative-size	conformant-untested	low	S	yes
 paint_servers_markers_images	feat:svg2/pattern-objectBoundingBox-zero-bbox	conformant-untested	low	S	no
 paint_servers_markers_images	feat:svg2/pattern-href-size-and-units	conformant	-	-	yes
@@ -697,7 +697,7 @@ paint_servers_markers_images	feat:svg2/pattern-display-none-child	conformant	-	-
 paint_servers_markers_images	feat:svg2/pattern-events-not-processed	not-applicable	-	-	no
 paint_servers_markers_images	feat:svg2/pserver-fallback-invalid-reference	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/pserver-never-rendered	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/pserver-referencable-when-display-none	partial	low	S	no
+paint_servers_markers_images	feat:svg2/pserver-referencable-when-display-none	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-viewport-size	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-clip	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-overflow-visible	conformant-untested	low	S	no
@@ -720,8 +720,8 @@ paint_servers_markers_images	feat:svg2/marker-vertex-selection	conformant	-	-	ye
 paint_servers_markers_images	feat:svg2/marker-no-inheritance-from-referencing-element	conformant-untested	low	S	no
 paint_servers_markers_images	feat:svg2/marker-context-paint	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-rendering-order	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/marker-display-none-on-marker	partial	low	S	no
-paint_servers_markers_images	feat:svg2/marker-display-none-on-ancestor	conformant-untested	low	S	no
+paint_servers_markers_images	feat:svg2/marker-display-none-on-marker	conformant	-	-	yes
+paint_servers_markers_images	feat:svg2/marker-display-none-on-ancestor	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-never-rendered-directly	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-with-use	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-invalid-reference	conformant-untested	low	S	no
@@ -1651,7 +1651,7 @@ interactivity_accessibility	feat:svg2/interact-focus-non-rendered	missing	low	S	
 interactivity_accessibility	feat:svg2/interact-focus-legacy-focusable-attribute	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-focus-activation-click	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-scroll-into-view	not-applicable	-	-	no
-interactivity_accessibility	feat:svg2/interact-focus-pseudo-class	missing	medium	M	no
+interactivity_accessibility	feat:svg2/interact-focus-pseudo-class	conformant	-	-	no
 interactivity_accessibility	feat:svg2/interact-events-supported-types	partial	low	L	yes
 interactivity_accessibility	feat:svg2/interact-events-load	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-events-error	missing	low	S	no
@@ -1660,7 +1660,7 @@ interactivity_accessibility	feat:svg2/interact-events-animation-events	partial	l
 interactivity_accessibility	feat:svg2/interact-events-bubbling	conformant-untested	-	-	yes
 interactivity_accessibility	feat:svg2/interact-event-processing-order	partial	low	M	no
 interactivity_accessibility	feat:svg2/interact-event-title-tooltip	partial	low	S	yes
-interactivity_accessibility	feat:svg2/interact-event-dynamic-pseudo-classes	missing	medium	M	no
+interactivity_accessibility	feat:svg2/interact-event-dynamic-pseudo-classes	conformant	-	-	no
 interactivity_accessibility	feat:svg2/interact-event-attributes-all-elements	not-applicable	-	-	yes
 interactivity_accessibility	feat:svg2/interact-event-attributes-not-animatable	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-script-never-rendered	conformant-untested	-	-	yes
@@ -2087,7 +2087,7 @@ text_font_properties	feat:css-fonts-4/font-face-src-local()	partial	low	M	yes
 text_font_properties	feat:css-fonts-4/font-face-font-style	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-weight	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-width	partial	low	S	yes
-text_font_properties	feat:css-fonts-4/font-face-unicode-range	missing	medium	L	no
+text_font_properties	feat:css-fonts-4/font-face-unicode-range	partial	medium	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-feature-settings	missing	low	S	no
 text_font_properties	feat:css-fonts-4/font-face-font-variation-settings	missing	low	S	no
 text_font_properties	feat:css-fonts-4/font-face-font-named-instance	missing	low	S	no
@@ -2122,7 +2122,7 @@ text_font_properties	feat:css-fonts-4/matching-last-declared-wins	conformant	low
 text_font_properties	feat:css-fonts-4/matching-installed-fonts	partial	medium	S	yes
 text_font_properties	feat:css-fonts-4/cluster-matching	partial	medium	M	yes
 text_font_properties	feat:css-fonts-4/cluster-matching-variation-selectors	missing	low	M	no
-text_font_properties	feat:css-fonts-4/first-available-font	partial	low	S	yes
+text_font_properties	feat:css-fonts-4/first-available-font	conformant	low	-	yes
 text_font_properties	feat:css-fonts-4/last-resort-fallback	conformant	medium	-	yes
 text_font_properties	feat:css-fonts-4/synthetic-bold	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/synthetic-oblique	partial	low	S	yes
@@ -2139,10 +2139,10 @@ text_font_properties	feat:font-format/variable-fonts	partial	medium	M	yes
 text_font_properties	feat:font-format/woff1	partial	low	S	yes
 text_font_properties	feat:font-format/woff2	partial	medium	S	yes
 text_font_properties	feat:font-format/collections	missing	low	M	no
-text_font_properties	feat:font-format/colr-v0	missing	medium	L	no
-text_font_properties	feat:font-format/colr-v1	missing	medium	XL	no
+text_font_properties	feat:font-format/colr-v0	conformant	medium	-	yes
+text_font_properties	feat:font-format/colr-v1	partial	medium	L	yes
 text_font_properties	feat:font-format/svg-table	partial	low	M	yes
-text_font_properties	feat:font-format/cbdt	partial	medium	M	yes
+text_font_properties	feat:font-format/cbdt	partial	medium	S	yes
 text_font_properties	feat:font-format/sbix	partial	low	S	no
 text_font_properties	feat:font-format/kern-gpos-gsub	partial	medium	L	yes
 text_font_properties	feat:font-format/vertical-metrics	partial	low	M	yes
@@ -2650,7 +2650,7 @@ styling_properties	feat:svg2/render-display-none-not-rendered	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-other-values-render-normally	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-not-inherited	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-none-no-effect-on-never-rendered	conformant	-	-	yes
-styling_properties	feat:svg2/render-display-none-on-mask-pattern-marker	divergent	low	S	no
+styling_properties	feat:svg2/render-display-none-on-mask-pattern-marker	partial	low	S	yes
 styling_properties	feat:svg2/render-display-none-still-referenceable	conformant-untested	-	-	no
 styling_properties	feat:svg2/render-display-none-child-of-effect	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-symbol-special-rule	conformant	-	-	yes
@@ -2749,21 +2749,21 @@ styling_properties	feat:svg2/styling-ua-style-display-none	conformant	-	-	yes
 styling_properties	feat:svg2/styling-ua-opentype-text-foreignobject-none	partial	low	M	yes
 styling_properties	feat:svg2/styling-ua-opentype-root-context	partial	medium	M	yes
 styling_properties	feat:svg2/styling-ua-extra-symbol-display-none	not-applicable	-	-	yes
-styling_properties	feat:svg2/styling-css-xml-stylesheet-pi	missing	medium	M	yes
+styling_properties	feat:svg2/styling-css-xml-stylesheet-pi	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-at-media	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-at-import	partial	low	S	yes
 styling_properties	feat:svg2/styling-css-at-charset	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-at-font-face	conformant-untested	-	-	yes
-styling_properties	feat:svg2/styling-css-pseudo-class-link	missing	medium	S	yes
-styling_properties	feat:svg2/styling-css-pseudo-class-visited	missing	low	S	yes
-styling_properties	feat:svg2/styling-css-pseudo-class-hover	missing	low	S	yes
-styling_properties	feat:svg2/styling-css-pseudo-class-active	missing	low	S	yes
-styling_properties	feat:svg2/styling-css-pseudo-class-focus	missing	low	S	yes
-styling_properties	feat:svg2/styling-css-pseudo-class-lang	missing	low	M	yes
+styling_properties	feat:svg2/styling-css-pseudo-class-link	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-class-visited	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-class-hover	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-class-active	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-class-focus	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-class-lang	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-first-child	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-element-first-letter	missing	low	L	yes
 styling_properties	feat:svg2/styling-css-pseudo-element-first-line	missing	low	L	yes
-styling_properties	feat:svg2/styling-css-mechanisms-required	partial	medium	M	no
+styling_properties	feat:svg2/styling-css-mechanisms-required	partial	low	S	no
 styling_properties	feat:svg2/styling-style-element-content	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-type	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-media	conformant	-	-	yes
@@ -2771,7 +2771,7 @@ styling_properties	feat:svg2/styling-style-element-title	missing	low	S	no
 styling_properties	feat:svg2/styling-style-element-position-independent	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-multiple-sheet-order	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-html-semantics-updates	conformant	-	-	yes
-styling_properties	feat:svg2/styling-link-element-stylesheet	missing	medium	M	no
+styling_properties	feat:svg2/styling-link-element-stylesheet	conformant	-	-	no
 styling_properties	feat:svg2/styling-html-style-element-in-svg	missing	low	S	yes
 styling_properties	feat:svg2/styling-style-sheets-in-html-documents	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-class-attribute	conformant	-	-	yes
@@ -2926,8 +2926,8 @@ css_syntax_values	feat:css-values-4/unit-in	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-pt	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-pc	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-px	conformant	-	-	yes
-css_syntax_values	feat:css-values-4/unit-em	partial	medium	M	yes
-css_syntax_values	feat:css-values-4/unit-rem	partial	medium	M	yes
+css_syntax_values	feat:css-values-4/unit-em	conformant	-	-	yes
+css_syntax_values	feat:css-values-4/unit-rem	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unit-ex	partial	low	S	yes
 css_syntax_values	feat:css-values-4/unit-ch	partial	low	S	yes
 css_syntax_values	feat:css-values-4/unit-rex	partial	low	S	yes
@@ -3220,20 +3220,20 @@ selectors_cascade	feat:selectors-4/not	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/where	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/has	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/dir	missing	low	M	yes
-selectors_cascade	feat:selectors-4/lang	missing	medium	M	yes
-selectors_cascade	feat:selectors-4/lang-ranges	missing	low	S	yes
-selectors_cascade	feat:selectors-4/any-link	missing	low	S	yes
-selectors_cascade	feat:selectors-4/link	missing	medium	S	yes
-selectors_cascade	feat:selectors-4/visited	missing	low	S	yes
+selectors_cascade	feat:selectors-4/lang	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/lang-ranges	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/any-link	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/link	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/visited	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/target	missing	low	M	yes
 selectors_cascade	feat:selectors-4/target-within	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/local-link	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/scope	divergent	low	S	yes
-selectors_cascade	feat:selectors-4/hover	missing	medium	S	yes
-selectors_cascade	feat:selectors-4/active	missing	low	S	yes
-selectors_cascade	feat:selectors-4/focus	missing	low	S	yes
-selectors_cascade	feat:selectors-4/focus-visible	missing	low	S	yes
-selectors_cascade	feat:selectors-4/focus-within	missing	low	S	yes
+selectors_cascade	feat:selectors-4/hover	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/active	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/focus	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/focus-visible	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/focus-within	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/playing	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/paused	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/seeking	not-applicable	-	-	no
@@ -3305,7 +3305,7 @@ selectors_cascade	feat:selectors-4/specificity-nth-child-of-selector	conformant	
 selectors_cascade	feat:selectors-4/specificity-selector-list-most-specific-match	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/specificity-comparison-and-clamping	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/specificity-repeated-simple-selectors	conformant-untested	-	-	no
-selectors_cascade	feat:selectors-3/conformance-floor	partial	medium	M	yes
+selectors_cascade	feat:selectors-3/conformance-floor	partial	low	M	yes
 selectors_cascade	feat:css-cascade-4/at-import-url-and-string	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/at-import-placement	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/at-import-in-place-ordering	conformant	-	-	yes
@@ -3744,7 +3744,7 @@ transforms_coordinates	feat:svg2/coords-viewbox-grammar	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-separators	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-wrong-count	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-negative-size	conformant	-	-	yes
-transforms_coordinates	feat:svg2/coords-viewbox-zero-size	partial	low	S	yes
+transforms_coordinates	feat:svg2/coords-viewbox-zero-size	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-surrounding-whitespace	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-own-geometry-unaffected	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-applicable-elements	conformant	-	-	yes
@@ -3916,7 +3916,7 @@ transforms_coordinates	val:transform-origin/two-value-form	partial	low	S	yes
 transforms_coordinates	val:transform-origin/three-value-form	divergent	low	S	no
 transforms_coordinates	feat:css-transforms-1/transform-origin-svg-initial	conformant	-	-	yes
 transforms_coordinates	feat:css-transforms-1/view-box-reference-box-origin	conformant	-	-	yes
-transforms_coordinates	feat:css-transforms-1/reference-box-of-sized-elements	conformant	-	-	yes
+transforms_coordinates	feat:css-transforms-1/reference-box-of-sized-elements	partial	low	M	yes
 transforms_coordinates	feat:css-transforms-1/transform-origin-font-relative-lengths	conformant-untested	low	S	no
 transforms_coordinates	feat:css-transforms-1/transform-origin-on-paint-servers-and-clippath	conformant	-	-	yes
 transforms_coordinates	feat:css-transforms-1/transform-origin-presentation-attribute	conformant	-	-	yes
@@ -4083,11 +4083,11 @@ xml_data_formats	feat:xml-names/foreign-elements	conformant	-	-	yes
 xml_data_formats	feat:xml-names/xlink-namespace-matching	divergent	medium	S	yes
 xml_data_formats	feat:xml-names/namespace-name-comparison	conformant	-	-	yes
 xml_data_formats	feat:xml-stylesheet/pi-recognition	conformant	-	-	yes
-xml_data_formats	feat:xml-stylesheet/pseudo-attribute-parsing	missing	medium	S	no
-xml_data_formats	feat:xml-stylesheet/pa-href	missing	medium	M	no
-xml_data_formats	feat:xml-stylesheet/pa-type	missing	medium	S	no
+xml_data_formats	feat:xml-stylesheet/pseudo-attribute-parsing	conformant	-	-	no
+xml_data_formats	feat:xml-stylesheet/pa-href	conformant	-	-	no
+xml_data_formats	feat:xml-stylesheet/pa-type	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-title	missing	low	S	no
-xml_data_formats	feat:xml-stylesheet/pa-media	missing	low	S	no
+xml_data_formats	feat:xml-stylesheet/pa-media	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-charset	missing	low	S	no
 xml_data_formats	feat:xml-stylesheet/pa-alternate	missing	low	S	no
 xml_data_formats	feat:xml-stylesheet/processing-order	missing	low	M	no

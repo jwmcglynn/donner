@@ -19,7 +19,10 @@
 #include <ostream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -38,12 +41,14 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/resources/FontMetadata.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextLayoutParams.h"
+#include "donner/svg/text/tests/SfntTableTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -620,6 +625,664 @@ TEST(FontSelection, FontFacesFollowDisabledStylesheets) {
   EXPECT_THAT(selected(), FaceFrom("NotoSerif-Regular.ttf"));
   mono->cast<SVGStyleElement>().setDisabled(false);
   EXPECT_THAT(selected(), FaceFrom("NotoMono-Regular.ttf"));
+}
+
+/// An `@font-face` rule for the family "Same" that uses the vendored font \p file.
+std::string SameFamilyRule(std::string_view file) {
+  return "@font-face { font-family: Same; src: url('" + std::string(file) + "'); }";
+}
+
+std::string StyleElement(std::string_view contents) {
+  return "<style>" + std::string(contents) + "</style>";
+}
+
+/// A document whose text uses the family "Same".
+class SameFamilyDocument {
+public:
+  explicit SameFamilyDocument(std::string_view styles) : document_(parse(styles)) {
+    document_.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+  }
+
+  SVGDocument& document() UTILS_LIFETIME_BOUND { return document_; }
+
+  /// Insert a stylesheet with \p contents before the first one.
+  void insertFirst(std::string_view contents) {
+    SVGStyleElement style = SVGStyleElement::Create(document_);
+    SVGElement root = document_.svgElement();
+    root.insertBefore(style, root.firstChild());
+    style.setContents(contents);
+  }
+
+  /// The font that the text uses.
+  SelectedFace selected() {
+    TrustDocumentFontFacesForTesting(document_);
+    const SVGElement label = document_.querySelector("#label").value();
+    EXPECT_THAT(label.cast<SVGTextElement>().getComputedTextLength(), testing::Gt(0.0));
+    auto& ctx = document_.registry().ctx();
+    const auto used = ctx.get<TextEngine>().resolveUsedFont(
+        label.entityHandle(), Box2d(Vector2d::Zero(), Vector2d(200, 80)), FontMetrics());
+    return DescribeFace(ctx.get<FontManager>(), used.font);
+  }
+
+private:
+  static SVGDocument parse(std::string_view styles) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>" + std::string(styles) +
+            "<text id='label' x='10' y='45' font-family='Same' font-size='30'>ii</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    return std::move(parsed.result());
+  }
+
+  SVGDocument document_;
+};
+
+constexpr std::string_view kSerifFile = "NotoSerif-Regular.ttf";
+constexpr std::string_view kMonoFile = "NotoMono-Regular.ttf";
+constexpr std::string_view kSansFile = "NotoSans-Regular.ttf";
+
+TEST(FontSelection, LastFontFaceWinsInOneStylesheet) {
+  const std::string serif = SameFamilyRule(kSerifFile);
+  const std::string mono = SameFamilyRule(kMonoFile);
+  EXPECT_THAT(SameFamilyDocument(StyleElement(serif + mono)).selected(), FaceFrom(kMonoFile));
+  EXPECT_THAT(SameFamilyDocument(StyleElement(mono + serif)).selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, RepeatedFontFaceWinsAtItsLastPosition) {
+  const std::string serif = SameFamilyRule(kSerifFile);
+  const std::string mono = SameFamilyRule(kMonoFile);
+  EXPECT_THAT(SameFamilyDocument(StyleElement(serif + mono + serif)).selected(),
+              FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, LastFontFaceWinsAcrossStylesheets) {
+  const std::string serif = StyleElement(SameFamilyRule(kSerifFile));
+  const std::string mono = StyleElement(SameFamilyRule(kMonoFile));
+  const std::string sans = StyleElement(SameFamilyRule(kSansFile));
+  EXPECT_THAT(SameFamilyDocument(serif + mono).selected(), FaceFrom(kMonoFile));
+  EXPECT_THAT(SameFamilyDocument(mono + serif).selected(), FaceFrom(kSerifFile));
+  EXPECT_THAT(SameFamilyDocument(serif + mono + sans).selected(), FaceFrom(kSansFile));
+  EXPECT_THAT(SameFamilyDocument(sans + serif + mono).selected(), FaceFrom(kMonoFile));
+  EXPECT_THAT(SameFamilyDocument(mono + sans + serif).selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, StylesheetInsertedFirstDoesNotWin) {
+  SameFamilyDocument document(StyleElement(SameFamilyRule(kSerifFile)));
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+  document.insertFirst(SameFamilyRule(kMonoFile));
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, RemovedFontFacesAreNotUsed) {
+  SameFamilyDocument document(StyleElement(SameFamilyRule(kSerifFile)) + "<style id='last'>" +
+                              SameFamilyRule(kMonoFile) + "</style>");
+  EXPECT_THAT(document.selected(), FaceFrom(kMonoFile));
+  document.document().querySelector("#last").value().remove();
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, NewContentsReplaceTheFontFace) {
+  SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kSerifFile) + "</style>");
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+  auto style = document.document().querySelector("#only").value().cast<SVGStyleElement>();
+  style.setContents(SameFamilyRule(kMonoFile));
+  EXPECT_THAT(document.selected(), FaceFrom(kMonoFile));
+  style.setContents(SameFamilyRule(kSerifFile));
+  EXPECT_THAT(document.selected(), FaceFrom(kSerifFile));
+}
+
+TEST(FontSelection, RemovingOnlyFontFaceInvalidatesRenderedAndMeasuredText) {
+  SameFamilyDocument plain("");
+  const double fallbackLength = plain.document()
+                                    .querySelector("#label")
+                                    .value()
+                                    .cast<SVGTextElement>()
+                                    .getComputedTextLength();
+  const SelectedFace fallbackFace = plain.selected();
+
+  SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
+  TrustDocumentFontFacesForTesting(document.document());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(document.document().registry())
+      .instantiateRenderTree(false, warnings);
+  const auto label = document.document().querySelector("#label").value().cast<SVGTextElement>();
+  const double monoLength = label.getComputedTextLength();
+  ASSERT_THAT(document.selected(), FaceFrom(kMonoFile));
+  ASSERT_THAT(monoLength, testing::Not(testing::DoubleNear(fallbackLength, 1e-3)));
+
+  // Remove the <style> element, then draw BEFORE measuring text length.
+  document.document().querySelector("#only").value().remove();
+  components::RenderingContext(document.document().registry())
+      .instantiateRenderTree(false, warnings);
+  EXPECT_THAT(label.getComputedTextLength(), testing::DoubleNear(fallbackLength, 1e-3));
+  EXPECT_THAT(document.selected().familyName, testing::Eq(fallbackFace.familyName));
+}
+
+TEST(FontSelection, ClearingOrRenamingFontFaceRuleInvalidatesRenderedText) {
+  SameFamilyDocument plain("");
+  const double fallbackLength = plain.document()
+                                    .querySelector("#label")
+                                    .value()
+                                    .cast<SVGTextElement>()
+                                    .getComputedTextLength();
+
+  // Case 1: clear the rule via setContents("").
+  {
+    SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
+    TrustDocumentFontFacesForTesting(document.document());
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    ASSERT_THAT(document.selected(), FaceFrom(kMonoFile));
+
+    auto style = document.document().querySelector("#only").value().cast<SVGStyleElement>();
+    style.setContents("");
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    EXPECT_THAT(document.document()
+                    .querySelector("#label")
+                    .value()
+                    .cast<SVGTextElement>()
+                    .getComputedTextLength(),
+                testing::DoubleNear(fallbackLength, 1e-3));
+  }
+
+  // Case 2: rename font-family in the rule via setContents().
+  {
+    SameFamilyDocument document("<style id='only'>" + SameFamilyRule(kMonoFile) + "</style>");
+    TrustDocumentFontFacesForTesting(document.document());
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    ASSERT_THAT(document.selected(), FaceFrom(kMonoFile));
+
+    auto style = document.document().querySelector("#only").value().cast<SVGStyleElement>();
+    style.setContents("@font-face { font-family: Other; src: url('" + std::string(kMonoFile) +
+                      "'); }");
+    components::RenderingContext(document.document().registry())
+        .instantiateRenderTree(false, warnings);
+    EXPECT_THAT(document.document()
+                    .querySelector("#label")
+                    .value()
+                    .cast<SVGTextElement>()
+                    .getComputedTextLength(),
+                testing::DoubleNear(fallbackLength, 1e-3));
+  }
+}
+
+TEST(FontSelection, UnicodeRangeFormsCompositeFontAndRestrictsCodepoints) {
+  const auto measureWith = [](std::string_view styles, std::string_view text) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>" + std::string(styles) +
+            "<text id='label' x='10' y='45' font-family='Comp, FallbackFam' font-size='30'>" +
+            std::string(text) + "</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument document = std::move(parsed.result());
+    document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+    TrustDocumentFontFacesForTesting(document);
+    return document.querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  };
+
+  const std::string monoAll = "<style>@font-face { font-family: Comp; src: url('" +
+                              std::string(kMonoFile) + "'); }</style>";
+  const std::string serifAll = "<style>@font-face { font-family: Comp; src: url('" +
+                               std::string(kSerifFile) + "'); }</style>";
+  const double monoI = measureWith(monoAll, "i");
+  const double serifI = measureWith(serifAll, "i");
+  const double monoW = measureWith(monoAll, "W");
+  const double serifW = measureWith(serifAll, "W");
+  ASSERT_THAT(monoI, testing::Not(testing::DoubleNear(serifI, 1e-3)));
+
+  // Composite font: uppercase 'W' (U+0057) uses Mono, lowercase 'i' (U+0069) uses Serif.
+  const std::string compositeStyles =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0041-005A; font-display: swap; }"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kSerifFile) +
+      "'); unicode-range: U+0061-007A; font-display: fallback; }"
+      "</style>";
+  EXPECT_THAT(measureWith(compositeStyles, "W"), testing::DoubleNear(monoW, 1e-3));
+  EXPECT_THAT(measureWith(compositeStyles, "i"), testing::DoubleNear(serifI, 1e-3));
+  EXPECT_THAT(measureWith(compositeStyles, "Wi"), testing::DoubleNear(monoW + serifI, 1.0));
+
+  // Overlapping unicode-range: later declaration wins for the overlapped code point ('i').
+  const std::string overlappingStyles =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kSerifFile) +
+      "'); unicode-range: U+0000-00FF; }"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0069; }"
+      "</style>";
+  EXPECT_THAT(measureWith(overlappingStyles, "i"), testing::DoubleNear(monoI, 1e-3));
+  EXPECT_THAT(measureWith(overlappingStyles, "W"), testing::DoubleNear(serifW, 1e-3));
+
+  // Restricted unicode-range excluding 'i' falls through to the next family in font-family.
+  const std::string fallbackStyles =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0030-0039; }"
+      "@font-face { font-family: FallbackFam; src: url('" +
+      std::string(kSerifFile) +
+      "'); }"
+      "</style>";
+  EXPECT_THAT(measureWith(fallbackStyles, "i"), testing::DoubleNear(serifI, 1e-3));
+
+  // Earlier single-face restricted family covering uppercase 'W' (excluding U+0020) must still
+  // win over a later unrestricted fallback chosen by the space-based primary-font lookup.
+  const std::string restrictedBeforeFallback =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0041-005A; }"
+      "@font-face { font-family: FallbackFam; src: url('" +
+      std::string(kSerifFile) +
+      "'); }"
+      "</style>";
+  EXPECT_THAT(measureWith(restrictedBeforeFallback, "W"), testing::DoubleNear(monoW, 1e-3));
+  EXPECT_THAT(measureWith(restrictedBeforeFallback, "i"), testing::DoubleNear(serifI, 1e-3));
+  EXPECT_THAT(measureWith(restrictedBeforeFallback, "Wi"),
+              testing::DoubleNear(monoW + serifI, 1.0));
+}
+
+TEST(FontSelection, UnicodeRangeSplitsPrimaryLigatureBeforeShaping) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+      "<style>"
+      "@font-face { font-family: FOnly; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0066; }"
+      "@font-face { font-family: SerifFallback; src: url('" +
+      std::string(kSerifFile) +
+      "'); }"
+      "</style>"
+      "<text id='label' x='10' y='45' font-family='FOnly, SerifFallback' font-size='30'>fi</text>"
+      "</svg>";
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings, {});
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+      std::make_unique<VendoredFaceLoader>());
+  TrustDocumentFontFacesForTesting(document);
+
+  SVGTextElement label = document.querySelector("#label").value().cast<SVGTextElement>();
+  const double length = label.getComputedTextLength();
+
+  const auto measureSingle = [](std::string_view file, std::string_view text) {
+    ParseWarningSink singleWarnings = ParseWarningSink::Disabled();
+    auto singleParsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+        "<style>@font-face { font-family: Single; src: url('" +
+            std::string(file) +
+            "'); }</style>"
+            "<text id='label' x='10' y='45' font-family='Single' font-size='30'>" +
+            std::string(text) + "</text></svg>",
+        singleWarnings, {});
+    EXPECT_THAT(singleParsed.hasError(), testing::IsFalse());
+    SVGDocument singleDoc = std::move(singleParsed.result());
+    singleDoc.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+    TrustDocumentFontFacesForTesting(singleDoc);
+    return singleDoc.querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  };
+
+  // Even when the unrestricted fallback font ligates "fi" into one cluster, 'f' (U+0066) must
+  // resolve to FOnly (Mono) and 'i' (U+0069) to SerifFallback (Serif).
+  const double monoF = measureSingle(kMonoFile, "f");
+  const double serifI = measureSingle(kSerifFile, "i");
+  EXPECT_THAT(length, testing::DoubleNear(monoF + serifI, 1.0));
+
+  auto& textEngine = document.registry().ctx().get<TextEngine>();
+  const auto& computedText =
+      document.registry().get<components::ComputedTextComponent>(label.entityHandle().entity());
+  TextLayoutParams params;
+  params.fontFamilies = {RcString("FOnly"), RcString("SerifFallback")};
+  params.fontSize = Lengthd(30.0, Lengthd::Unit::Px);
+  const auto runs = textEngine.layout(computedText, params);
+  ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[0].glyphs, testing::SizeIs(2u));
+  EXPECT_NE(runs[0].glyphs[0].font ? runs[0].glyphs[0].font : runs[0].font,
+            runs[0].glyphs[1].font ? runs[0].glyphs[1].font : runs[0].font);
+}
+
+TEST(FontSelection, ColrV1TranslatedLayerIncludedInInkBounds) {
+  auto appendBe24 = [](std::vector<std::uint8_t>& out, std::uint32_t value) {
+    out.push_back(static_cast<std::uint8_t>((value >> 16u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+  };
+  auto buildColrV1Font = [&](std::uint16_t glyphId, std::int16_t dx) {
+    Registry tmp;
+    FontManager fm(tmp);
+    const auto fallbackBytes = fm.fontData(fm.fallbackFont());
+    std::vector<std::uint8_t> fontBytes(fallbackBytes.begin(), fallbackBytes.end());
+
+    std::vector<std::uint8_t> cpal;
+    tests::AppendBe16(cpal, 0u);
+    tests::AppendBe16(cpal, 1u);
+    tests::AppendBe16(cpal, 1u);
+    tests::AppendBe16(cpal, 1u);
+    tests::AppendBe32(cpal, 14u);
+    tests::AppendBe16(cpal, 0u);
+    cpal.push_back(0x00u);
+    cpal.push_back(0x00u);
+    cpal.push_back(0xFFu);
+    cpal.push_back(0xFFu);
+
+    std::vector<std::uint8_t> colr;
+    tests::AppendBe16(colr, 1u);
+    tests::AppendBe16(colr, 0u);
+    tests::AppendBe32(colr, 0u);
+    tests::AppendBe32(colr, 0u);
+    tests::AppendBe16(colr, 0u);
+    tests::AppendBe32(colr, 34u);  // baseGlyphListOffset
+    tests::AppendBe32(colr, 0u);   // layerListOffset
+    tests::AppendBe32(colr, 0u);   // clipListOffset
+    tests::AppendBe32(colr, 0u);   // varIdxMapOffset
+    tests::AppendBe32(colr, 0u);   // itemVariationStoreOffset
+    tests::AppendBe32(colr, 1u);
+    tests::AppendBe16(colr, glyphId);
+    tests::AppendBe32(colr, 10u);
+    // PaintTranslate (dx, 0) -> PaintGlyph(glyphId) -> PaintSolid(0, 1.0)
+    colr.push_back(14u);
+    appendBe24(colr, 8u);
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(dx));
+    tests::AppendBe16(colr, 0u);
+    colr.push_back(10u);
+    appendBe24(colr, 6u);
+    tests::AppendBe16(colr, glyphId);
+    colr.push_back(2u);
+    tests::AppendBe16(colr, 0u);
+    tests::AppendBe16(colr, 0x4000u);
+
+    fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+    return tests::WithSfntTable(fontBytes, "COLR", colr);
+  };
+
+  auto findFallbackGlyphA = []() -> std::uint16_t {
+    Registry tmp;
+    FontManager fm(tmp);
+    TextEngine te(fm, tmp);
+    TextLayoutParams p;
+    p.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    components::ComputedTextComponent dummy;
+    dummy.spans.push_back(
+        {.text = RcString("A"), .start = 0, .end = 1, .sourceEntity = entt::null});
+    const auto runs = te.layout(dummy, p);
+    return (!runs.empty() && !runs[0].glyphs.empty())
+               ? static_cast<std::uint16_t>(runs[0].glyphs[0].glyphIndex)
+               : std::uint16_t{0};
+  };
+  const std::uint16_t glyphA = findFallbackGlyphA();
+  ASSERT_GT(glyphA, 0u);
+
+  auto measureBounds = [&](bool withColr) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+        "<text id='label' x='10' y='45' font-family='ColrTest' font-size='40'>A</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument doc = std::move(parsed.result());
+    auto& fm = doc.registry().ctx().emplace<FontManager>(doc.registry());
+    const auto baseBytes = fm.fontData(fm.fallbackFont());
+    std::vector<std::uint8_t> bytes =
+        withColr ? buildColrV1Font(glyphA, 1000)
+                 : std::vector<std::uint8_t>(baseBytes.begin(), baseBytes.end());
+    css::FontFace face;
+    face.familyName = RcString("ColrTest");
+    face.sources.push_back(css::FontFaceSource{
+        .kind = css::FontFaceSource::Kind::Data,
+        .payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes)),
+        .trusted = true,
+    });
+    fm.addFontFace(face);
+    doc.registry().ctx().emplace<TextEngine>(fm, doc.registry());
+    SVGTextElement label = doc.querySelector("#label").value().cast<SVGTextElement>();
+    return label.inkBoundingBox();
+  };
+
+  const Box2d plainBounds = measureBounds(false);
+  const Box2d colrBounds = measureBounds(true);
+  // PublicSans uses 2000 unitsPerEm, so translating by 1000 design units at 40px shifts ink by
+  // exactly 20px (within float rounding of the glyph scale).
+  EXPECT_NEAR(colrBounds.topLeft.x, plainBounds.topLeft.x + 20.0, 1e-3);
+  EXPECT_NEAR(colrBounds.bottomRight.x, plainBounds.bottomRight.x + 20.0, 1e-3);
+}
+
+TEST(FontSelection, RepeatedColrV1GlyphStopsAtGeometryWorkBudget) {
+  auto appendBe24 = [](std::vector<std::uint8_t>& out, std::uint32_t value) {
+    out.push_back(static_cast<std::uint8_t>((value >> 16u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+  };
+  auto findFallbackGlyphA = []() -> std::uint16_t {
+    Registry tmp;
+    FontManager fm(tmp);
+    TextEngine te(fm, tmp);
+    TextLayoutParams p;
+    p.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    components::ComputedTextComponent dummy;
+    dummy.spans.push_back(
+        {.text = RcString("A"), .start = 0, .end = 1, .sourceEntity = entt::null});
+    const auto runs = te.layout(dummy, p);
+    return (!runs.empty() && !runs[0].glyphs.empty())
+               ? static_cast<std::uint16_t>(runs[0].glyphs[0].glyphIndex)
+               : std::uint16_t{0};
+  };
+  const std::uint16_t glyphA = findFallbackGlyphA();
+  ASSERT_GT(glyphA, 0u);
+
+  // Build a COLR v1 font where glyph 'A' has 255 layers: layers 0..253 at dx=0, layer 254 at
+  // dx=2000 (40px at 40px/2000upem). 20 repeated 'A's require 5100 layer decodes > 4096 cap, so
+  // the final occurrences stop before decoding layer 254.
+  constexpr std::uint32_t kLayers = 255u;
+  constexpr std::uint32_t kLayerListOff = 44u;
+  const std::uint32_t kPayloadStart = kLayerListOff + 4u + kLayers * 4u;
+  std::vector<std::uint8_t> cpal;
+  tests::AppendBe16(cpal, 0u);
+  tests::AppendBe16(cpal, 1u);
+  tests::AppendBe16(cpal, 1u);
+  tests::AppendBe16(cpal, 1u);
+  tests::AppendBe32(cpal, 14u);
+  tests::AppendBe16(cpal, 0u);
+  cpal.push_back(0x00u);
+  cpal.push_back(0x00u);
+  cpal.push_back(0xFFu);
+  cpal.push_back(0xFFu);
+
+  std::vector<std::uint8_t> payload;
+  const std::uint32_t plainPaintRel =
+      kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(10u);
+  appendBe24(payload, 6u);
+  tests::AppendBe16(payload, glyphA);
+  payload.push_back(2u);
+  tests::AppendBe16(payload, 0u);
+  tests::AppendBe16(payload, 0x4000u);
+
+  const std::uint32_t shiftedPaintRel =
+      kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(14u);
+  appendBe24(payload, 8u);
+  tests::AppendBe16(payload, 2000u);
+  tests::AppendBe16(payload, 0u);
+  payload.push_back(10u);
+  appendBe24(payload, 6u);
+  tests::AppendBe16(payload, glyphA);
+  payload.push_back(2u);
+  tests::AppendBe16(payload, 0u);
+  tests::AppendBe16(payload, 0x4000u);
+
+  const std::uint32_t rootPaintAbs = kPayloadStart + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(1u);
+  payload.push_back(static_cast<std::uint8_t>(kLayers));
+  tests::AppendBe32(payload, 0u);
+
+  std::vector<std::uint8_t> colr;
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe32(colr, 34u);
+  tests::AppendBe32(colr, kLayerListOff);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, glyphA);
+  tests::AppendBe32(colr, rootPaintAbs - 34u);
+  tests::AppendBe32(colr, kLayers);
+  for (std::uint32_t i = 0; i + 1u < kLayers; ++i) {
+    tests::AppendBe32(colr, plainPaintRel);
+  }
+  tests::AppendBe32(colr, shiftedPaintRel);
+  colr.insert(colr.end(), payload.begin(), payload.end());
+
+  auto measureRepeated = [&](std::string_view text) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1000' height='80'>"
+        "<text id='label' x='10' y='45' font-family='ColrMany' font-size='40'>" +
+            std::string(text) + "</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument doc = std::move(parsed.result());
+    auto& fm = doc.registry().ctx().emplace<FontManager>(doc.registry());
+    const auto baseBytes = fm.fontData(fm.fallbackFont());
+    std::vector<std::uint8_t> bytes(baseBytes.begin(), baseBytes.end());
+    bytes = tests::WithSfntTable(bytes, "CPAL", cpal);
+    bytes = tests::WithSfntTable(bytes, "COLR", colr);
+    css::FontFace face;
+    face.familyName = RcString("ColrMany");
+    face.sources.push_back(css::FontFaceSource{
+        .kind = css::FontFaceSource::Kind::Data,
+        .payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes)),
+        .trusted = true,
+    });
+    fm.addFontFace(face);
+    doc.registry().ctx().emplace<TextEngine>(fm, doc.registry());
+    return doc.querySelector("#label").value().cast<SVGTextElement>().inkBoundingBox();
+  };
+
+  // With 16 'A's (4080 <= 4096 decodes), the 16th glyph still decodes its dx=2000 layer (40px
+  // right). With 20 'A's (5100 > 4096), the budget stops before the 17th-20th glyphs reach layer
+  // 254, so bottomRight.x does not grow past the 16th glyph's shifted edge.
+  const Box2d sixteenBounds = measureRepeated("AAAAAAAAAAAAAAAA");
+  const Box2d twentyBounds = measureRepeated("AAAAAAAAAAAAAAAAAAAA");
+  EXPECT_NEAR(twentyBounds.bottomRight.x, sixteenBounds.bottomRight.x, 1e-3);
+}
+
+TEST(FontSelection, RestrictedOnlyFamilyFallsBackToEmbeddedFont) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+      "<style>@font-face { font-family: DigitsOnly; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0030-0039; }</style>"
+      "<text id='label' x='10' y='45' font-family='DigitsOnly' font-size='30'>A</text>"
+      "</svg>";
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings, {});
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+      std::make_unique<VendoredFaceLoader>());
+  TrustDocumentFontFacesForTesting(document);
+
+  SVGTextElement label = document.querySelector("#label").value().cast<SVGTextElement>();
+  (void)label.getComputedTextLength();
+
+  auto& fontManager = document.registry().ctx().get<FontManager>();
+  auto& textEngine = document.registry().ctx().get<TextEngine>();
+  const FontHandle digitsFace = fontManager.findFont("DigitsOnly");
+  const FontHandle embeddedFace = fontManager.fallbackFont();
+  ASSERT_NE(digitsFace, FontHandle());
+  ASSERT_NE(embeddedFace, FontHandle());
+  ASSERT_NE(digitsFace, embeddedFace);
+  ASSERT_FALSE(fontManager.hasDefaultFamily());
+
+  const auto& computedText =
+      document.registry().get<components::ComputedTextComponent>(label.entityHandle().entity());
+  TextLayoutParams params;
+  params.fontFamilies = {RcString("DigitsOnly")};
+  params.fontSize = Lengthd(30.0, Lengthd::Unit::Px);
+  const auto runs = textEngine.layout(computedText, params);
+  ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[0].glyphs, testing::SizeIs(1u));
+  const FontHandle selected = runs[0].glyphs[0].font ? runs[0].glyphs[0].font : runs[0].font;
+  EXPECT_EQ(selected, embeddedFace);
+  EXPECT_NE(selected, digitsFace);
+}
+
+/// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.
+class FontRuleLoader final : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<std::uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    if (!url.ends_with(".css")) {
+      return ResourceLoaderError::NotFound;
+    }
+    url.remove_suffix(std::string_view(".css").size());
+    const std::string rule = SameFamilyRule(url);
+    return std::vector<std::uint8_t>(rule.begin(), rule.end());
+  }
+};
+
+/// The sources of the font faces of a new document with \p styles, from the weakest to the
+/// strongest.
+std::vector<std::string> FontFaceSources(std::string_view styles) {
+  SameFamilyDocument document(styles);
+  Registry& registry = document.document().registry();
+  auto& resources = registry.ctx().get<components::ResourceManagerContext>();
+  resources.setResourceLoader(std::make_unique<FontRuleLoader>());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(registry).instantiateRenderTree(false, warnings);
+  std::vector<std::string> sources;
+  const auto add = [&](const css::FontFace& face) {
+    sources.emplace_back(std::get<RcString>(face.sources.at(0).payload));
+  };
+  if (const auto& order = resources.layeredFontFaceOrder()) {
+    for (const std::size_t index : *order) {
+      add(resources.fontFaces()[index]);
+    }
+  } else {
+    std::ranges::for_each(resources.fontFaces(), add);
+  }
+  return sources;
+}
+
+TEST(FontSelection, ImportedFontFacesComeBeforeTheOnesOfTheirStylesheet) {
+  const std::string importSerif = "@import url('" + std::string(kSerifFile) + ".css');";
+  const std::string mono = SameFamilyRule(kMonoFile);
+  const std::string sans = SameFamilyRule(kSansFile);
+  EXPECT_THAT(FontFaceSources(StyleElement(importSerif + mono)),
+              ElementsAre(kSerifFile, kMonoFile));
+  EXPECT_THAT(FontFaceSources(StyleElement(sans) + StyleElement(importSerif + mono)),
+              ElementsAre(kSansFile, kSerifFile, kMonoFile));
+  EXPECT_THAT(FontFaceSources(StyleElement(importSerif + mono) + StyleElement(sans)),
+              ElementsAre(kSerifFile, kMonoFile, kSansFile));
+}
+
+TEST(FontSelection, FirstDrawWithAFontFaceNeedsNoFontRefresh) {
+  SameFamilyDocument document(StyleElement(SameFamilyRule(kSerifFile)));
+  TrustDocumentFontFacesForTesting(document.document());
+  Registry& registry = document.document().registry();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  components::RenderingContext(registry).instantiateRenderTree(false, warnings);
+  ASSERT_THAT(registry.ctx().contains<TextEngine>(), testing::IsTrue());
+  EXPECT_THAT(registry.ctx().get<TextEngine>().needsFontResourceRefresh(), testing::IsFalse());
+  EXPECT_THAT(document.document().refreshFontResources(), testing::IsFalse());
 }
 
 TEST(FontSelection, LayeredFontFacesUseCurrentDocumentPrecedence) {

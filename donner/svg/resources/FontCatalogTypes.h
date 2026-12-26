@@ -28,6 +28,23 @@ enum class FontSource {
   System,   //!< Discovered from the host OS (CoreText on macOS; none on other platforms).
 };
 
+/// Whether the bytes of a `src` entry of an `@font-face` rule can be used as a font.
+enum class FontSourceVerdict {
+  Font,      ///< The bytes load as a font.
+  NotAFont,  ///< The bytes do not load as a font in this build.
+  Unknown,   ///< A font limit is used up, so the bytes could not be checked.
+};
+
+/// Ostream output operator for \ref FontSourceVerdict.
+inline std::ostream& operator<<(std::ostream& os, FontSourceVerdict verdict) {
+  switch (verdict) {
+    case FontSourceVerdict::Font: return os << "Font";
+    case FontSourceVerdict::NotAFont: return os << "NotAFont";
+    case FontSourceVerdict::Unknown: return os << "Unknown";
+  }
+  return os << "FontSourceVerdict(" << static_cast<int>(verdict) << ")";
+}
+
 /**
  * Coarse style bucket for a font family, used to give the picker variety and (later) to inform
  * generic-family fallback. Best-effort: `Unknown` is used when a provider cannot classify a

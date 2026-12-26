@@ -16,10 +16,24 @@ For the current v0.8 source tree, put this in your `MODULE.bazel`:
 ```py
 module(name = "my_svg_app")
 
-bazel_dep(name = "donner", version = "0.8.0")
+bazel_dep(name = "donner-svg", version = "0.8.0", repo_name = "donner")
 # On macOS, register the Apple toolchain before rules_cc selects a host toolchain.
 bazel_dep(name = "apple_support", version = "2.10.1")
 bazel_dep(name = "rules_cc", version = "0.2.26")
+```
+
+The Bazel module is named `donner-svg`; `repo_name = "donner"` lets your labels start with `@donner`,
+as they do in this documentation. The release 0.8.0 itself still names its module `donner`, and it is
+not in the registry. It does not load in Bazel 9. To build against that release, use Bazel 8 and the
+old module name, and override the module with the tag:
+
+```py
+bazel_dep(name = "donner", version = "0.8.0")
+git_override(
+    module_name = "donner",
+    remote = "https://github.com/jwmcglynn/donner-svg.git",
+    tag = "v0.8.0",
+)
 ```
 
 Use standard `rules_cc` targets in `BUILD.bazel`:
@@ -45,12 +59,12 @@ Build against an adjacent checkout with a module override (replace the path with
 checkout):
 
 ```sh
-bazel build --override_module=donner=/path/to/donner //:my_app
+bazel build --override_module=donner-svg=/path/to/donner //:my_app
 ```
 
 Once a BCR version is published, set the dependency to the version listed in the registry and
 run `bazel build //:my_app` without the override. Donner is built and tested against the Bazel
-version pinned in its `.bazelversion` (currently 8.8.1).
+version pinned in its `.bazelversion`.
 
 ## Adding to Your CMake Project {#GettingStartedCMake}
 
@@ -264,24 +278,29 @@ ships a `donner_notice_file` rule that aggregates every required license into a 
 
 Pick the variant that matches your build configuration:
 
-| Variant                          | Bazel target                                     |
-| -------------------------------- | ------------------------------------------------ |
-| Default (tiny-skia)              | `@donner//third_party/licenses:notice_default`   |
-| tiny-skia + `--config=text-full` | `@donner//third_party/licenses:notice_text_full` |
+| Variant                          | Bazel target                                                     |
+| -------------------------------- | ---------------------------------------------------------------- |
+| Default (tiny-skia)              | `@donner//third_party/licenses:notice_default`                   |
+| tiny-skia + `--config=text-full` | `//third_party/licenses:notice_text_full` (Donner checkout only) |
+
+`notice_text_full` depends on `woff2`, `harfbuzz`, and `brotli`, which are declared with
+`dev_dependency = True` in Donner's `MODULE.bazel` and are unavailable when Donner is consumed as
+a dependency of another Bazel module. Use `notice_default` in dependent projects, or build
+`//third_party/licenses:notice_text_full` inside a Donner checkout.
 
 ### Previewing the aggregated notice
 
 To see the exact text your users will receive, build the variant target and print its output.
 When Donner is a dependency of your project the files land under
-`bazel-bin/external/donner+/third_party/licenses/`:
+`bazel-bin/external/donner-svg+/third_party/licenses/`:
 
 ```sh
 # Default (tiny-skia) variant:
 bazel build @donner//third_party/licenses:notice_default
-cat bazel-bin/external/donner+/third_party/licenses/notice_default.txt
+cat bazel-bin/external/donner-svg+/third_party/licenses/notice_default.txt
 ```
 
-Inside the Donner repository itself, drop the `external/donner+` prefix:
+Inside the Donner repository itself, drop the `external/donner-svg+` prefix:
 
 ```sh
 bazel build //third_party/licenses:notice_default
@@ -299,8 +318,8 @@ Each variant produces two files next to each other:
 The `donner_notice_file` rule exposes its text file (`notice_default.txt` for
 `notice_default`) under `output_group = "notice"`; the `.json` manifest is not needed at runtime.
 Select the text with a `filegroup` and pass it through Donner's `//tools:embed_resources` helper to
-produce a linkable C++ symbol. With `donner_cc_binary` loaded from `@donner//build_defs:rules.bzl`,
-the recipe is:
+produce a linkable C++ symbol. With `donner_cc_binary` loaded from `@donner//build_defs:rules.bzl`
+(and `cc_library` from `@rules_cc//cc:defs.bzl`), the recipe is:
 
 <!-- example: examples/BUILD.bazel [embed_notice] -->
 
@@ -345,8 +364,13 @@ donner_cc_binary(
 )
 ```
 
+With a standard host toolchain (outside Donner's `--config=latest_llvm` Linux toolchain), plain
+`cc_binary` from `@rules_cc//cc:defs.bzl` works in place of `donner_cc_binary`.
+
 `includes = ["."]` lets sources include the generated header as `embedded/notice_embedded.h` from
-any package. Donner builds this recipe as `//examples:third_party_notice`.
+any package. Omit `includes = ["."]` when placing these targets in your repository's root
+`BUILD.bazel`, because Bazel rejects `includes = ["."]` at the workspace root. Donner builds this
+recipe as `//examples:third_party_notice`.
 
 The generated `.cpp` filename is the input filename with non-alphanumeric characters replaced by
 underscores, so `notice_default.txt` becomes `notice_default_txt.cpp`.

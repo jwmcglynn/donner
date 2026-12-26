@@ -659,6 +659,15 @@ class GenerateBuildReportTests(unittest.TestCase):
         self.assertIn("### Failed image comparisons", section.content)
         self.assertIn("`//donner/css:css_tests`", section.content)
 
+    def test_the_docs_site_follows_the_repository_name(self):
+        for name in ("donner", "donner-svg"):
+            with self.subTest(name=name), \
+                 mock.patch.dict("os.environ", GITHUB_REPOSITORY="jwmcglynn/" + name):
+                fresh = importlib.util.module_from_spec(MODULE_SPEC)
+                with mock.patch.dict(sys.modules, {MODULE_SPEC.name: fresh}):
+                    MODULE_SPEC.loader.exec_module(fresh)
+                self.assertEqual(fresh.DOCS_SITE_BASE_URL, "https://jwmcglynn.github.io/" + name)
+
     def test_documentation_section_links_to_doxygen(self):
         links = generate_build_report._resolve_link_targets(
             generate_build_report.LINK_MODE_DOCS

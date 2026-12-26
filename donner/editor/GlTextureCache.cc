@@ -7,22 +7,18 @@
 #include <utility>
 
 #include "donner/editor/CapturedPresentation.h"
-#include "donner/editor/TracyWrapper.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/RuntimeBitmapUpload.h"
+#include "donner/editor/TracyWrapper.h"
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistration.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
 
 namespace donner::editor {
 
 namespace {
 
-#ifdef DONNER_EDITOR_WGPU
 constexpr std::size_t kRetiredSnapshotFrameLimit = 3;
-#endif
 
 Vector2i PayloadDimensionsForTile(const RenderResult::CompositedTile& tile) {
   if (!tile.bitmap.empty()) {
@@ -50,12 +46,10 @@ double MillisecondsSince(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
-#ifdef DONNER_EDITOR_WGPU
 bool SameLifetimeOwner(const std::weak_ptr<const void>& first,
                        const std::weak_ptr<const void>& second) {
   return !first.owner_before(second) && !second.owner_before(first);
 }
-#endif
 
 // Cheap content fingerprint for a thumbnail bitmap, used to decide whether a
 // per-row thumbnail texture must be re-uploaded. FNV-1a over the valid pixel
@@ -90,14 +84,7 @@ std::uint64_t ThumbnailBitmapFingerprint(const svg::RendererBitmap& bitmap) {
 }  // namespace
 
 GlTextureCache::GlTextureCache(std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice)
-#ifdef DONNER_EDITOR_WGPU
-    : geodeDevice_(std::move(geodeDevice))
-#endif
-{
-#ifndef DONNER_EDITOR_WGPU
-  (void)geodeDevice;
-#endif
-}
+    : geodeDevice_(std::move(geodeDevice)) {}
 
 CompositedTileTextureIdentity TextureIdentityForCompositedTile(
     const RenderResult::CompositedTile& tile) {
@@ -189,7 +176,6 @@ FrameCostBreakdown::CompositedUpload CostForCompositedPreviewUpload(
 }
 
 GlTextureCache::~GlTextureCache() {
-#ifdef DONNER_EDITOR_WGPU
   for (const auto& [_, entry] : tileTextures_) {
     releaseCachedEntry(entry);
   }
@@ -207,27 +193,10 @@ GlTextureCache::~GlTextureCache() {
       releaseImGuiTexture(retired.texture);
     }
   }
-#else
-  for (auto& [_, entry] : tileTextures_) {
-    releaseCachedEntry(entry);
-  }
-  for (auto& [_, entry] : overviewTileTextures_) {
-    releaseCachedEntry(entry);
-  }
-  for (auto& [_, entry] : thumbnailTextures_) {
-    releaseCachedEntry(entry);
-  }
-#endif
 }
 
 void GlTextureCache::releaseCachedEntry(const CachedTextureEntry& entry) {
-#ifdef DONNER_EDITOR_WGPU
   releaseImGuiTexture(entry.texture);
-#else
-  if (entry.texture != 0 && entry.glTextureLifetime == nullptr) {
-    glDeleteTextures(1, &entry.texture);
-  }
-#endif
 }
 
 void GlTextureCache::initialize() {}
@@ -247,10 +216,6 @@ GlTextureCache::TileView GlTextureCache::makeTileView(const RenderResult::Compos
       .bitmapDimsDoc = tile.bitmapDimsDoc,
       .dragTranslationDoc = tile.dragTranslationDoc,
       .textureSnapshot = entry.textureSnapshot,
-#ifndef DONNER_EDITOR_WGPU
-      .glTextureLifetime = entry.glTextureLifetime,
-      .alphaType = entry.alphaType,
-#endif
       .uvBottomRight = entry.uvBottomRight,
       .documentFromCachedDocument = tile.documentFromCachedDocument,
       .metadataOnly = !TileHasPayload(tile),
@@ -264,7 +229,6 @@ std::optional<GlTextureCache::CachedTextureEntry> GlTextureCache::uploadTilePayl
   CachedTextureEntry entry;
   entry.identity = TextureIdentityForCompositedTile(tile);
   entry.uploadedGeneration = tile.generation;
-#ifdef DONNER_EDITOR_WGPU
   Vector2i allocationDimensions;
   if (tile.textureSnapshot != nullptr) {
     entry.textureSnapshot = tile.textureSnapshot;
@@ -290,36 +254,12 @@ std::optional<GlTextureCache::CachedTextureEntry> GlTextureCache::uploadTilePayl
   entry.allocatedWidth = allocationDimensions.x;
   entry.allocatedHeight = allocationDimensions.y;
   entry.uvBottomRight = TextureUvBottomRightForPayload(dimensions, allocationDimensions);
-#else
-  if (tile.bitmap.empty()) {
-    return std::nullopt;
-  }
-  glGenTextures(1, &entry.texture);
-  if (entry.texture == 0) {
-    return std::nullopt;
-  }
-  entry.glTextureLifetime =
-      std::shared_ptr<const GLuint>(new GLuint(entry.texture), [](const GLuint* texture) {
-        glDeleteTextures(1, texture);
-        delete texture;
-      });
-  InitializeTexture(entry.texture);
-  entry.alphaType = tile.bitmap.alphaType;
-  UploadBitmap(entry.texture, tile.bitmap, &entry.width, &entry.height, &entry.allocatedWidth,
-               &entry.allocatedHeight, &entry.uvBottomRight);
-#endif
   return entry;
 }
 
 void GlTextureCache::discardPreparedTiles(PreparedTileSet& prepared) {
   for (const auto& entry : prepared.newEntries) {
-#ifdef DONNER_EDITOR_WGPU
     releaseImGuiTexture(entry.texture);
-#else
-    if (entry.texture != 0 && entry.glTextureLifetime == nullptr) {
-      glDeleteTextures(1, &entry.texture);
-    }
-#endif
   }
   prepared.newEntries.clear();
 }
@@ -344,7 +284,6 @@ std::optional<GlTextureCache::CachedTextureEntry> GlTextureCache::prepareTileEnt
     return *reusable;
   }
   std::optional<RenderResult::CompositedTile> retainedPayload;
-#ifdef DONNER_EDITOR_WGPU
   if (reusable != nullptr && reusable->textureSnapshot != nullptr) {
     if (!HasUiTextureRegistry()) {
       return *reusable;
@@ -355,7 +294,6 @@ std::optional<GlTextureCache::CachedTextureEntry> GlTextureCache::prepareTileEnt
     retainedPayload->rasterCanvasSize = tile.rasterCanvasSize;
     retainedPayload->textureSnapshot = reusable->textureSnapshot;
   }
-#endif
   auto uploaded = uploadTilePayload(retainedPayload.has_value() ? *retainedPayload : tile);
   if (!uploaded.has_value()) {
     metadataOnlyMissCount_ += !TileHasPayload(tile);
@@ -401,33 +339,23 @@ bool GlTextureCache::referencedOutside(NativeTextureHandle texture,
 
 void GlTextureCache::commitTileSet(PreparedTileSet prepared, TextureEntries& entries,
                                    std::vector<TileView>& views) {
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch retired;
-#endif
   for (const auto& [id, old] : entries) {
     const auto replacement = prepared.entries.find(id);
     if ((replacement != prepared.entries.end() && replacement->second.texture == old.texture) ||
         referencedOutside(old.texture, entries)) {
       continue;
     }
-#ifdef DONNER_EDITOR_WGPU
     retired.push_back(RetiredSnapshot{
         .uiTextureLifetime = old.uiTextureLifetime,
         .texture = old.texture,
         .snapshot = old.textureSnapshot,
         .allocationDimensions = Vector2i(old.allocatedWidth, old.allocatedHeight),
     });
-#else
-    if (old.texture != 0 && old.glTextureLifetime == nullptr) {
-      glDeleteTextures(1, &old.texture);
-    }
-#endif
   }
   entries = std::move(prepared.entries);
   views = std::move(prepared.views);
-#ifdef DONNER_EDITOR_WGPU
   retireSnapshots(std::move(retired));
-#endif
 }
 
 void GlTextureCache::recordActiveCoverage(
@@ -591,7 +519,6 @@ void GlTextureCache::publishResources(std::shared_ptr<const CapturedPresentation
 }
 
 void GlTextureCache::advancePresentationFrame() {
-#ifdef DONNER_EDITOR_WGPU
   if (!pendingRetiredSnapshots_.empty()) {
     retiredSnapshotFrames_.push_back(std::move(pendingRetiredSnapshots_));
     pendingRetiredSnapshots_.clear();
@@ -605,12 +532,10 @@ void GlTextureCache::advancePresentationFrame() {
     }
     retiredSnapshotFrames_.pop_front();
   }
-#endif
 }
 
 void GlTextureCache::resetComposited() {
   presentationResources_.reset();
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch retiredSnapshots;
   retiredSnapshots.reserve(tileTextures_.size() + overviewTileTextures_.size());
   const auto retireEntry = [&](CachedTextureEntry& entry) {
@@ -630,18 +555,6 @@ void GlTextureCache::resetComposited() {
     retireEntry(entry);
   }
   retireSnapshots(std::move(retiredSnapshots));
-#else
-  for (auto& [_, entry] : tileTextures_) {
-    if (entry.texture != 0 && entry.glTextureLifetime == nullptr) {
-      glDeleteTextures(1, &entry.texture);
-    }
-  }
-  for (auto& [_, entry] : overviewTileTextures_) {
-    if (entry.texture != 0 && entry.glTextureLifetime == nullptr) {
-      glDeleteTextures(1, &entry.texture);
-    }
-  }
-#endif
   tileTextures_.clear();
   overviewTileTextures_.clear();
   tiles_.clear();
@@ -680,7 +593,6 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
     };
   }
 
-#ifdef DONNER_EDITOR_WGPU
   std::shared_ptr<svg::RendererGeodeTextureSnapshot> uploadedSnapshot = uploadBitmapToWgpu(bitmap);
   if (uploadedSnapshot == nullptr) {
     // The refused upload never touched the published allocation, so the preview the caller is
@@ -719,14 +631,6 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
   entry.allocatedWidth = allocationDimensions.x;
   entry.allocatedHeight = allocationDimensions.y;
   entry.uvBottomRight = TextureUvBottomRightForPayload(bitmap.dimensions, allocationDimensions);
-#else
-  if (entry.texture == 0) {
-    glGenTextures(1, &entry.texture);
-    InitializeTexture(entry.texture);
-  }
-  UploadBitmap(entry.texture, bitmap, &entry.width, &entry.height, &entry.allocatedWidth,
-               &entry.allocatedHeight, &entry.uvBottomRight);
-#endif
   entry.identity = CompositedTileTextureIdentity{};
   entry.uploadedGeneration = fingerprint;
   entry.alphaMask = false;
@@ -737,7 +641,6 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
   };
 }
 
-#ifdef DONNER_EDITOR_WGPU
 bool GlTextureCache::thumbnailUiGenerationMatches(const CachedTextureEntry& entry) const {
   return entry.uiDeviceId == CurrentUiTextureDeviceId() &&
          SameLifetimeOwner(entry.uiRendererLifetime, CurrentUiTextureRegistrationLifetime());
@@ -836,12 +739,10 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::installThumbnailTextureSnap
       .contentAccepted = true,
   };
 }
-#endif
 
 bool GlTextureCache::thumbnailTextureSnapshotNeedsRegistration(
     std::uint64_t key, const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
     bool alphaMask) const {
-#ifdef DONNER_EDITOR_WGPU
   if (textureSnapshot == nullptr) {
     return false;
   }
@@ -858,18 +759,11 @@ bool GlTextureCache::thumbnailTextureSnapshotNeedsRegistration(
   }
   const bool pendingCurrent = pendingThumbnailMatches(*pending, textureSnapshot, alphaMask);
   return !pendingCurrent || !pending->failed;
-#else
-  (void)key;
-  (void)textureSnapshot;
-  (void)alphaMask;
-  return false;
-#endif
 }
 
 GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnapshot(
     std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
     bool alphaMask) {
-#ifdef DONNER_EDITOR_WGPU
   CachedTextureEntry& entry = thumbnailTextures_[key];
   if (installedThumbnailMatches(entry, textureSnapshot, alphaMask)) {
     return ThumbnailTextureView{
@@ -925,12 +819,6 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnaps
   }
   return installThumbnailTextureSnapshot(entry, std::move(textureSnapshot), alphaMask, textureId,
                                          std::move(lifetime));
-#else
-  (void)key;
-  (void)textureSnapshot;
-  (void)alphaMask;
-  return {};
-#endif
 }
 
 void GlTextureCache::retainThumbnailsOnly(const std::vector<std::uint64_t>& liveKeys) {
@@ -942,16 +830,9 @@ void GlTextureCache::retainThumbnailsOnly(const std::vector<std::uint64_t>& live
   for (const std::uint64_t key : liveKeys) {
     liveKeySet.insert(key);
   }
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch retiredSnapshots;
-#endif
   for (auto it = thumbnailTextures_.begin(); it != thumbnailTextures_.end();) {
     if (!liveKeySet.contains(it->first)) {
-#ifndef DONNER_EDITOR_WGPU
-      if (it->second.texture != 0) {
-        glDeleteTextures(1, &it->second.texture);
-      }
-#else
       if (it->second.texture != 0) {
         retiredSnapshots.push_back(RetiredSnapshot{
             .uiTextureLifetime = it->second.uiTextureLifetime,
@@ -960,15 +841,12 @@ void GlTextureCache::retainThumbnailsOnly(const std::vector<std::uint64_t>& live
             .allocationDimensions = Vector2i(it->second.allocatedWidth, it->second.allocatedHeight),
         });
       }
-#endif
       it = thumbnailTextures_.eraseUnsorted(it);
     } else {
       ++it;
     }
   }
-#ifdef DONNER_EDITOR_WGPU
   retireSnapshots(std::move(retiredSnapshots));
-#endif
 }
 
 PresentationResourceStats GlTextureCache::presentationResourceStats() const {
@@ -1010,7 +888,6 @@ PresentationResourceStats GlTextureCache::presentationResourceStats() const {
     }
   }
 
-#ifdef DONNER_EDITOR_WGPU
   const auto retiredBytes = [&](const RetiredSnapshot& retired) {
     if (retired.allocationDimensions.x > 0 && retired.allocationDimensions.y > 0) {
       return allocationBytes(retired.allocationDimensions);
@@ -1042,7 +919,6 @@ PresentationResourceStats GlTextureCache::presentationResourceStats() const {
     stats.wgpuLifetimeTextureCreates = geodeDevice_->lifetimeTextureCreates();
     stats.wgpuLifetimeBufferCreates = geodeDevice_->lifetimeBufferCreates();
   }
-#endif
 
   stats.totalTrackedBytes = stats.documentCompositeBytes + stats.activeTileBytes +
                             stats.overviewTileBytes + stats.pendingRetiredBytes +
@@ -1064,14 +940,9 @@ PresentationCoverageDiagnostics GlTextureCache::coverageDiagnostics() const {
 }
 
 ImTextureID GlTextureCache::ToImTextureId(NativeTextureHandle texture) {
-#ifdef DONNER_EDITOR_WGPU
   return texture;
-#else
-  return static_cast<ImTextureID>(texture);
-#endif
 }
 
-#ifdef DONNER_EDITOR_WGPU
 void GlTextureCache::releaseImGuiTexture(NativeTextureHandle texture) {
   registeredBackings_.erase(texture);
 }
@@ -1132,96 +1003,5 @@ void GlTextureCache::retireSnapshots(RetiredSnapshotBatch snapshots) {
                                   std::make_move_iterator(snapshots.begin()),
                                   std::make_move_iterator(snapshots.end()));
 }
-#endif
-
-#ifndef DONNER_EDITOR_WGPU
-void GlTextureCache::UploadBitmap(GLuint texture, const svg::RendererBitmap& bitmap, int* outWidth,
-                                  int* outHeight, int* outAllocatedWidth, int* outAllocatedHeight,
-                                  Vector2d* outUvBottomRight) {
-  if (bitmap.empty()) {
-    *outWidth = 0;
-    *outHeight = 0;
-    *outAllocatedWidth = 0;
-    *outAllocatedHeight = 0;
-    *outUvBottomRight = Vector2d(1.0, 1.0);
-    return;
-  }
-
-  const Vector2i allocationDimensions = PowerOfTwoTextureDimensionsForPayload(bitmap.dimensions);
-  glBindTexture(GL_TEXTURE_2D, texture);
-  bool initializedAllocation = false;
-  if (*outAllocatedWidth != allocationDimensions.x ||
-      *outAllocatedHeight != allocationDimensions.y) {
-    const std::size_t allocationRowBytes = static_cast<std::size_t>(allocationDimensions.x) * 4u;
-    std::vector<uint8_t> initializedPixels(allocationRowBytes *
-                                           static_cast<std::size_t>(allocationDimensions.y));
-    for (int y = 0; y < allocationDimensions.y; ++y) {
-      const int sourceY = std::min(y, bitmap.dimensions.y - 1);
-      const uint8_t* sourceRow =
-          bitmap.pixels.data() + static_cast<std::size_t>(sourceY) * bitmap.rowBytes;
-      uint8_t* destinationRow =
-          initializedPixels.data() + static_cast<std::size_t>(y) * allocationRowBytes;
-      std::memcpy(destinationRow, sourceRow, static_cast<std::size_t>(bitmap.dimensions.x) * 4u);
-
-      const uint8_t* edgePixel = sourceRow + static_cast<std::size_t>(bitmap.dimensions.x - 1) * 4u;
-      for (int x = bitmap.dimensions.x; x < allocationDimensions.x; ++x) {
-        std::memcpy(destinationRow + static_cast<std::size_t>(x) * 4u, edgePixel, 4u);
-      }
-    }
-
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, allocationDimensions.x, allocationDimensions.y, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, initializedPixels.data());
-    *outAllocatedWidth = allocationDimensions.x;
-    *outAllocatedHeight = allocationDimensions.y;
-    initializedAllocation = true;
-  }
-
-  if (!initializedAllocation) {
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(bitmap.rowBytes / 4u));
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, bitmap.dimensions.x, bitmap.dimensions.y, GL_RGBA,
-                    GL_UNSIGNED_BYTE, bitmap.pixels.data());
-    if (allocationDimensions.y > bitmap.dimensions.y) {
-      const uint8_t* bottomRow =
-          bitmap.pixels.data() +
-          static_cast<std::size_t>(bitmap.dimensions.y - 1) * bitmap.rowBytes;
-      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, bitmap.dimensions.y, bitmap.dimensions.x, 1, GL_RGBA,
-                      GL_UNSIGNED_BYTE, bottomRow);
-    }
-    if (allocationDimensions.x > bitmap.dimensions.x) {
-      std::vector<uint8_t> edgeColumn(static_cast<std::size_t>(bitmap.dimensions.y) * 4u, 0u);
-      for (int y = 0; y < bitmap.dimensions.y; ++y) {
-        const uint8_t* src = bitmap.pixels.data() + static_cast<std::size_t>(y) * bitmap.rowBytes +
-                             static_cast<std::size_t>(bitmap.dimensions.x - 1) * 4u;
-        std::memcpy(edgeColumn.data() + static_cast<std::size_t>(y) * 4u, src, 4u);
-      }
-      glPixelStorei(GL_UNPACK_ROW_LENGTH, 1);
-      glTexSubImage2D(GL_TEXTURE_2D, 0, bitmap.dimensions.x, 0, 1, bitmap.dimensions.y, GL_RGBA,
-                      GL_UNSIGNED_BYTE, edgeColumn.data());
-
-      if (allocationDimensions.y > bitmap.dimensions.y) {
-        const uint8_t* bottomRight =
-            bitmap.pixels.data() +
-            static_cast<std::size_t>(bitmap.dimensions.y - 1) * bitmap.rowBytes +
-            static_cast<std::size_t>(bitmap.dimensions.x - 1) * 4u;
-        glTexSubImage2D(GL_TEXTURE_2D, 0, bitmap.dimensions.x, bitmap.dimensions.y, 1, 1, GL_RGBA,
-                        GL_UNSIGNED_BYTE, bottomRight);
-      }
-    }
-  }
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-  *outWidth = bitmap.dimensions.x;
-  *outHeight = bitmap.dimensions.y;
-  *outUvBottomRight = TextureUvBottomRightForPayload(bitmap.dimensions, allocationDimensions);
-}
-
-void GlTextureCache::InitializeTexture(GLuint texture) {
-  glBindTexture(GL_TEXTURE_2D, texture);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-}
-#endif
 
 }  // namespace donner::editor

@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import tempfile
 import unittest
@@ -28,6 +29,42 @@ class DocsPublishTest(unittest.TestCase):
             "GITHUB_SHA": "b" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"})
         execution.start()
         self.addCleanup(execution.stop)
+
+    def test_the_site_address_follows_the_repository_name(self):
+        for name in ("donner", "donner-svg"):
+            with self.subTest(name=name), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/" + name):
+                fresh = runpy.run_path(publish.__file__)
+                self.assertEqual(fresh["SITE_URL"], "https://jwmcglynn.github.io/" + name + "/")
+
+    def test_another_repository_with_our_name_is_refused_everywhere(self):
+        other = {"id": 1, "full_name": "jwmcglynn/donner-svg"}
+        ours = {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}
+        manual = {"id": 123, "run_attempt": 1, "path": publish.WORKFLOW,
+                  "event": "workflow_dispatch", "head_branch": "main", "head_sha": "a" * 40,
+                  "status": "completed", "conclusion": "success", "repository": other}
+        automatic = {**manual, "event": "workflow_run"}
+        source = {"source_commit": "a" * 40, "run_id": 123, "attempt": 1}
+        record = {"run_id": 123, "attempt": 1, "workflow_commit": "a" * 40}
+
+        def refused(run, reason, call):
+            with mock.patch.object(publish, "github_json", return_value=run), \
+                 self.assertRaisesRegex(ValueError, reason):
+                call()
+
+        refused(manual, "not a successful trusted-main manual attempt",
+                lambda: publish.fetch_composition("123/1", "b" * 64, self.root))
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
+            refused(automatic, "not a completed trusted automatic run",
+                    lambda: publish._pending_origins(record))
+        with mock.patch.object(publish.pages_artifact, "verify_source_run"):
+            refused({**automatic, "repository": ours, "head_repository": other},
+                    "retained automatic source repository differs",
+                    lambda: publish._verify_retained_auto_source(source))
+        for repository, trusted in ((ours, True), (other, False)):
+            self.assertIs(publish._trusted_auto_run_attempt(
+                {**automatic, "repository": repository}, 123, 1, "a" * 40,
+                require_in_progress=False), trusted)
 
     def test_attestation_failures_keep_bounded_redacted_diagnostics(self):
         tokens = {"GH_TOKEN": "example-gh-secret", "GITHUB_TOKEN": "example-github-secret",
@@ -58,6 +95,15 @@ class DocsPublishTest(unittest.TestCase):
                 self.assertLess(len(message), 5000)
                 for token in tokens.values():
                     self.assertNotIn(token, message)
+
+    def test_different_failures_for_the_two_names_are_both_reported(self):
+        errors = [publish.subprocess.CalledProcessError(7, ["gh"], stderr=reason + b"x" * 6000)
+                  for reason in (b"first reason ", b"second reason ")]
+        with mock.patch.object(publish.subprocess, "run", side_effect=errors), \
+             self.assertRaisesRegex(ValueError, "first reason .*second reason ") as caught:
+            publish.attestation(self.root / "subject", publish.WORKFLOW,
+                                "b" * 40, self.root / "both.json")
+        self.assertLess(len(str(caught.exception)), 5000)
 
     def test_attestation_diagnostic_redacts_overlapping_tokens_longest_first(self):
         tokens = {"GH_TOKEN": "example-token", "GITHUB_TOKEN": "example-token-extended",
@@ -91,10 +137,13 @@ class DocsPublishTest(unittest.TestCase):
                 publish.workflow_request("publish")
 
     def test_context_requires_exact_repository_manual_main(self):
-        good = {"GITHUB_REPOSITORY": "jwmcglynn/donner", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch"}
-        with mock.patch.dict(os.environ, good):
-            publish.workflow_context()
-        for key, value in (("GITHUB_REF", "refs/heads/feature"), ("GITHUB_EVENT_NAME", "push"), ("GITHUB_REPOSITORY", "fork/donner")):
+        good = {"GITHUB_REPOSITORY_ID": "161747980", "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch"}
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            with mock.patch.dict(os.environ, {**good, "GITHUB_REPOSITORY": name}):
+                publish.workflow_context()
+        for key, value in (("GITHUB_REF", "refs/heads/feature"), ("GITHUB_EVENT_NAME", "push"),
+                           ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REPOSITORY_ID", "")):
             with mock.patch.dict(os.environ, {**good, key: value}), self.assertRaisesRegex(ValueError, "trusted-main"):
                 publish.workflow_context()
 
@@ -222,13 +271,40 @@ class DocsPublishTest(unittest.TestCase):
         download.assert_not_called()
 
     def test_manual_composition_cannot_be_a_push_pr_or_failed_run(self):
-        good = {"id": 123, "run_attempt": 1, "repository": {"full_name": "jwmcglynn/donner"},
+        good = {"id": 123, "run_attempt": 1, "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
                 "path": publish.WORKFLOW, "event": "workflow_dispatch", "head_branch": "main",
                 "head_sha": "a" * 40, "status": "completed", "conclusion": "success"}
         for change in ({"event": "push"}, {"event": "pull_request"}, {"head_branch": "feature"}, {"conclusion": "failure"}):
             with mock.patch.object(publish, "github_json", return_value={**good, **change}), \
                  self.assertRaisesRegex(ValueError, "successful trusted-main"):
                 publish.fetch_composition("123/1", "b" * 64, self.root)
+
+    def test_manual_composition_is_accepted_under_either_name_of_the_repository(self):
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            work = self.root / name.replace("/", "-")
+            payload = work / "payload"
+            payload.mkdir(parents=True)
+            (payload / "part").write_bytes(b"site")
+            record = {"run_id": 123, "attempt": 1, "workflow_commit": "a" * 40,
+                      "payload_files": publish.site.inventory(payload, publish.store.CHUNK)}
+            (payload / "composition.json").write_text(json.dumps(record))
+            run = {"id": 123, "run_attempt": 1, "repository": {"id": 161747980, "full_name": name},
+                   "path": publish.WORKFLOW, "event": "workflow_dispatch", "head_branch": "main",
+                   "head_sha": "a" * 40, "status": "completed", "conclusion": "success"}
+            artifacts = {"artifacts": [{"id": 7, "name": "docs-site-payload-1", "expired": False,
+                                        "digest": "sha256:" + "c" * 64}]}
+            expected = publish.bcr_source.digest(payload / "composition.json")
+            with self.subTest(name=name), \
+                 mock.patch.object(publish, "github_json", side_effect=[run, artifacts]), \
+                 mock.patch.object(publish.candidate, "_download_checked"), \
+                 mock.patch.object(publish, "_extract_payload"), \
+                 mock.patch.object(publish, "attestation") as attestation, \
+                 mock.patch.object(publish, "_fetch_pages") as pages:
+                self.assertEqual(publish.fetch_composition("123/1", expected, work), record)
+                attestation.assert_called_once_with(
+                    payload / "composition.json", publish.WORKFLOW, "a" * 40,
+                    work / "composition-attestation.json")
+                pages.assert_called_once_with(record, work)
 
     def test_unrelated_branch_advance_blocks_automatic_restoration(self):
         self.api.tip.return_value = "f" * 40
@@ -533,19 +609,93 @@ class DocsPublishTest(unittest.TestCase):
             publish._previous(api, "a" * 40, "c" * 64, self.root)
 
     def test_retained_release_proof_authenticates_the_release_candidate_workflow(self):
-        record = {"source": {"version": "0.8.0", "commit": "a" * 40},
-                  "artifacts": {"docs": {"run_id": 123, "attempt": 1,
-                                          "files": {"artifact.tar": "b" * 64}}}}
-        api = mock.Mock()
-        api.file.return_value = b'{}'
-        entry = {"identity": publish.release_identity(record, "0.8.0"), "archive": {"sha256": "b" * 64}}
-        responses = [{"tag_name": "v0.8.0", "draft": False, "prerelease": False},
-                     {"object": {"type": "commit", "sha": "a" * 40}}]
-        with mock.patch.object(publish.candidate, "load_record", return_value=record), \
-             mock.patch.object(publish, "_offline_attestation") as verify, \
-             mock.patch.object(publish, "github_json", side_effect=responses):
-            publish._verify_retained_release(api, "c" * 40, "0.8.0", entry, self.root)
-        self.assertEqual(verify.call_args.kwargs["workflow"], ".github/workflows/release_candidate.yml")
+        for version, ref in (("0.8.0", "refs/heads/main"), ("0.8.1", "refs/heads/release/v0.8.1"),
+                             ("0.8.2", "refs/heads/main")):
+            record = {"source": {"version": version, "commit": "a" * 40},
+                      "artifacts": {"docs": {"run_id": 123, "attempt": 1,
+                                              "files": {"artifact.tar": "b" * 64}}}}
+            api = mock.Mock()
+            api.file.return_value = site.canonical([{"attestation": {"bundle": {}}}])
+            entry = {"identity": publish.release_identity(record, version),
+                     "archive": {"sha256": "b" * 64}}
+            responses = [{"tag_name": "v" + version, "draft": False, "prerelease": False},
+                         {"object": {"type": "commit", "sha": "a" * 40}}]
+            with self.subTest(version=version), \
+                 mock.patch.object(publish.candidate, "load_record", return_value=record), \
+                 mock.patch.object(publish.repository_identity, "verify_attestation") as verify, \
+                 mock.patch.object(publish, "github_json", side_effect=responses):
+                publish._verify_retained_release(api, "c" * 40, version, entry, self.root)
+            self.assertEqual(verify.call_args.kwargs["workflow"],
+                             ".github/workflows/release_candidate.yml")
+            self.assertEqual(verify.call_args.kwargs["ref"], ref)
+
+    def release_source(self, name, *, version="0.8.1", record_commit="a" * 40, tag="a" * 40,
+                       draft=False, prerelease=False, refused=None):
+        """Run release_source on a record whose own checks passed; return its attested ref."""
+        work = self.root / name
+        work.mkdir()
+        (work / "candidate.json").write_bytes(b"{}")
+        ref = publish.release_branches.source_ref(version)
+        record = {"source": {"version": version, "commit": record_commit},
+                  "artifacts": {"docs": {"run_id": 102, "attempt": 1}}}
+        answers = {f"{publish.store.REPO}/releases/tags/v{version}": {
+                       "tag_name": "v" + version, "draft": draft, "prerelease": prerelease},
+                   f"{publish.store.REPO}/git/ref/tags/v{version}": {
+                       "object": {"type": "commit", "sha": tag}}}
+
+        def fetch(record, role, root, archive, output, *, branch):
+            self.assertEqual((role, "refs/heads/" + branch), ("docs", ref))
+            output.mkdir()
+            (output / "artifact.tar").write_bytes(b"docs")
+
+        def verify(path, *, workflow, commit, ref, execute):
+            self.assertEqual((workflow, commit),
+                             (".github/workflows/release_candidate.yml", record_commit))
+            if refused == ref:
+                raise ValueError("no matching attestation")
+            return b"[]"
+
+        with mock.patch.object(publish.candidate, "docs_record", return_value={
+                 "record_path": str(work / "candidate.json"), "record_commit": record_commit,
+                 "record_ref": ref}), \
+             mock.patch.object(publish.candidate, "load_record", return_value=record), \
+             mock.patch.object(publish.candidate, "docs_selection"), \
+             mock.patch.object(publish.candidate, "fetch_role", side_effect=fetch), \
+             mock.patch.object(publish.repository_identity, "verify_attestation",
+                               side_effect=verify) as attested, \
+             mock.patch.object(publish, "github_json", side_effect=answers.__getitem__), \
+             mock.patch.object(publish, "source_file",
+                               return_value=f'module(name="donner-svg", version="{version}")'):
+            _, identity = publish.release_source("400/1", "e" * 64, work)
+        self.assertEqual(identity["source_commit"], record_commit)
+        return attested.call_args.kwargs["ref"]
+
+    def test_a_release_branch_serves_only_the_commit_that_its_tag_names(self):
+        self.assertEqual(self.release_source("main", version="0.8.2"), "refs/heads/main")
+        branch = self.release_source("branch")
+        self.assertEqual(branch, "refs/heads/release/v0.8.1")
+        # A later push to the branch can bring its own successful docs build and record, but not
+        # the published tag, the published release or an attestation for another commit.
+        for name, changes, refusal in (
+                ("later-push", {"record_commit": "d" * 40}, "tag differs from candidate source"),
+                ("moved-tag", {"tag": "d" * 40}, "tag differs from candidate source"),
+                ("draft", {"draft": True}, "published stable release"),
+                ("prerelease", {"prerelease": True}, "published stable release"),
+                ("unattested", {"refused": branch}, "no matching attestation")):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, refusal):
+                self.release_source(name, **changes)
+
+    def test_development_docs_never_come_from_a_release_branch(self):
+        run = {"id": 123, "run_attempt": 1, "head_sha": "a" * 40, "head_branch": "release/v0.8.1",
+               "repository": {"id": 161747980}, "head_repository": {"id": 161747980},
+               "event": "push", "status": "completed", "conclusion": "success",
+               "path": ".github/workflows/build_docs.yaml"}
+        source = {"source_commit": "a" * 40, "run_id": 123, "attempt": 1}
+        with mock.patch.object(publish, "github_json", return_value=run):
+            for call in (lambda: publish.main_source("123/1", self.root),
+                         lambda: publish._verify_retained_auto_source(source)):
+                with self.assertRaisesRegex(ValueError, "successful main docs build"):
+                    call()
 
     def recovery_fixture(self):
         from tools import docs_fixture
@@ -796,17 +946,17 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(opener.open.call_args.args[0].full_url, "https://example.test/path?audience=pages")
         self.assertEqual(opener.open.call_args.kwargs, {"timeout": 30})
 
-    def automatic_environment(self):
+    def automatic_environment(self, name="jwmcglynn/donner-svg"):
         event = self.root / "event.json"
         event.write_bytes(site.canonical({"workflow_run": {"id": 123, "run_attempt": 1}}))
-        return {"GITHUB_REPOSITORY": "jwmcglynn/donner", "GITHUB_REF": "refs/heads/main",
+        return {"GITHUB_REPOSITORY": name, "GITHUB_REPOSITORY_ID": "161747980", "GITHUB_REF": "refs/heads/main",
                 "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_SHA": "b" * 40,
-                "GITHUB_WORKFLOW_REF": "jwmcglynn/donner/.github/workflows/deploy_docs.yaml@refs/heads/main",
+                "GITHUB_WORKFLOW_REF": name + "/.github/workflows/deploy_docs.yaml@refs/heads/main",
                 "GITHUB_RUN_ID": "456", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_PATH": str(event)}
 
     def test_automatic_source_is_verified_through_github_not_webhook_claims(self):
-        run = {"id": 123, "run_attempt": 1, "repository": {"full_name": "jwmcglynn/donner"},
-               "head_repository": {"full_name": "jwmcglynn/donner"}, "path": publish.WORKFLOW,
+        run = {"id": 123, "run_attempt": 1, "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
+               "head_repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}, "path": publish.WORKFLOW,
                "event": "push", "head_branch": "main", "head_sha": "c" * 40,
                "status": "completed", "conclusion": "success"}
         with mock.patch.dict(os.environ, self.automatic_environment()), \
@@ -815,18 +965,23 @@ class DocsPublishTest(unittest.TestCase):
             self.assertTrue(fetch.call_args.args[0].endswith("/123/attempts/1"))
         for change in ({"event": "pull_request"}, {"event": "workflow_run"},
                        {"head_branch": "feature"}, {"conclusion": "failure"},
-                       {"head_repository": {"full_name": "fork/donner"}}, {"run_attempt": 2}):
+                       {"head_repository": {"id": 1, "full_name": "jwmcglynn/donner-svg"}},
+                       {"head_repository": None}, {"repository": {"id": 1}}, {"run_attempt": 2}):
             with self.subTest(change=change), mock.patch.dict(os.environ, self.automatic_environment()), \
                  mock.patch.object(publish, "github_json", return_value={**run, **change}), \
                  self.assertRaises(ValueError):
                 publish._automatic_trigger()
 
     def test_automatic_context_cannot_select_an_environment_from_another_workflow(self):
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            with mock.patch.dict(os.environ, self.automatic_environment(name)):
+                self.assertEqual(publish.store.deployment_environment(), "github-pages-main")
         good = self.automatic_environment()
-        with mock.patch.dict(os.environ, good):
-            self.assertEqual(publish.store.deployment_environment(), "github-pages-main")
         for key, value in (("GITHUB_WORKFLOW_REF", "fork/donner/evil.yml@refs/heads/main"),
-                           ("GITHUB_REF", "refs/pull/1/merge"), ("GITHUB_REPOSITORY", "fork/donner")):
+                           ("GITHUB_REF", "refs/pull/1/merge"),
+                           # The workflow ref then names another repository name than the context.
+                           ("GITHUB_REPOSITORY", "jwmcglynn/donner"),
+                           ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REPOSITORY_ID", "")):
             with self.subTest(key=key), mock.patch.dict(os.environ, {**good, key: value}), self.assertRaises(ValueError):
                 publish.store.deployment_environment()
 
@@ -1313,6 +1468,243 @@ class DocsPublishTest(unittest.TestCase):
             publish._verify_live("a" * 64, marker)
 
 
+    def composed_for(self, base, name="composed"):
+        """A folder with a site manifest for the address `base`."""
+        folder = self.root / name
+        (folder / "_docs").mkdir(parents=True)
+        (folder / "_docs/versions.json").write_bytes(site.canonical({"base": base}))
+        return folder
+
+    def test_only_an_empty_new_address_replaces_the_live_prior(self):
+        empty = {}
+        rows = (("/donner/", empty, True), ("/donner/", {"index.html": b"other site"}, False),
+                ("/donner/", {"docs-site.json": b"{}"}, False),
+                ("/donner-svg/", empty, False), ("/elsewhere/", empty, False))
+        for number, (base, served, expected) in enumerate(rows):
+            def read(url, limit, *, deadline, allow_not_found, check_prefix):
+                self.assertTrue(allow_not_found)
+                return served.get(url.removeprefix("https://jwmcglynn.github.io/donner-svg/"))
+            prior = self.composed_for(base, f"prior-{number}")
+            with self.subTest(base=base, served=served), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+                 mock.patch.object(publish, "SITE_URL",
+                                   "https://jwmcglynn.github.io/donner-svg/"), \
+                 mock.patch.object(publish, "_read_site_url", side_effect=read):
+                self.assertIs(publish._awaits_first_publication(prior), expected)
+
+    def test_the_empty_address_is_no_reason_before_the_rename_or_after_an_error(self):
+        prior = self.composed_for("/donner/")
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner"), \
+             mock.patch.object(publish, "_read_site_url", return_value=None):
+            self.assertFalse(publish._awaits_first_publication(prior))
+            self.assertFalse(publish._awaits_first_publication(self.root / "missing"))
+        unavailable = publish.urllib.error.HTTPError("", 503, "Service Unavailable", {}, None)
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish, "_site_pause"), \
+             mock.patch.object(publish, "_https_response", side_effect=unavailable), \
+             self.assertRaises(publish.urllib.error.HTTPError):
+            publish._awaits_first_publication(prior)
+
+    def renamed_preflights(self, name):
+        """Run both preflights against a prior composed for the old address; return their plans."""
+        current, selected, record, manifest = self.automatic_selection()
+        record.update(archive_sha256="e" * 64, manifest_sha256="9" * 64,
+                      previous_composition=current["current"])
+        selected["previous_composition"] = current["current"]
+
+        def fetch(expected, output):
+            (output / "payload").mkdir()
+            (output / "payload/selection.json").write_bytes(site.canonical(selected))
+            (output / "site").mkdir()
+            (output / "site/docs-site.json").write_bytes(
+                site.canonical({"manifest_sha256": "9" * 64}))
+            return record
+
+        def previous(api, snapshot, prior, output):
+            (output / "previous-pages").mkdir()
+            (output / "previous-pages/artifact.tar").write_bytes(b"prior")
+            path = output / "prior-proof/site/_docs"
+            path.mkdir(parents=True)
+            (path / "versions.json").write_bytes(site.canonical({**manifest, "base": "/donner/"}))
+            return {}, self.prior
+
+        automatic, manual = self.root / (name + "-automatic"), self.root / (name + "-manual")
+        manual.mkdir()
+        self.api.tip.return_value = "b" * 40
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_live_identity", return_value=False):
+            publish.preflight_auto("c" * 64, automatic, self.api)
+            publish._preflight_record(record, current["current"], manual, self.api)
+        return current, [automatic, manual]
+
+    def test_the_first_publication_after_a_rename_passes_every_step(self):
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg",
+                             VERIFIED_CANDIDATE_ARTIFACT_ID="11"), \
+             mock.patch.object(publish, "_read_site_url", return_value=None) as read:
+            current, folders = self.renamed_preflights("empty")
+            for work in folders:
+                self.assertNotIn("candidate_live", publish._read_preflight_plan(work))
+
+                def promote():
+                    with mock.patch.object(publish.store, "index", return_value=current), \
+                         mock.patch.object(publish, "_live_identity", return_value=False), \
+                         mock.patch.object(publish, "_verified_previous"), \
+                         mock.patch.object(publish, "_verified_candidate"), \
+                         mock.patch.object(publish.site, "verify_site"), \
+                         mock.patch.object(publish.bcr_source, "digest", return_value="e" * 64), \
+                         mock.patch.object(publish, "_retain_and_deploy") as deploy:
+                        try:
+                            publish.promote(work, 9, self.api)
+                        finally:
+                            self.assertEqual(deploy.called, read.return_value is None)
+
+                promote()
+                read.return_value = b"something else"
+                with self.assertRaisesRegex(ValueError, "live site changed after preflight"):
+                    promote()
+                read.return_value = None
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish, "_read_site_url", return_value=b"something else"), \
+             self.assertRaisesRegex(ValueError, "current durable composition is not the live site"):
+            self.renamed_preflights("occupied")
+
+    def test_rollback_still_needs_the_live_prior_after_a_rename(self):
+        prior = self.composed_for("/donner/", "rollback/prior-proof/site").parents[1]
+        plan = {"rollback": True, "snapshot": "a" * 40, "current": {}, "record":
+                {"archive_sha256": "e" * 64}, "prior": "f" * 64, "prior_identity": self.prior}
+        publish._write_preflight_plan(prior, plan)
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish, "_read_site_url", return_value=None), \
+             mock.patch.object(publish.store, "index", return_value={}), \
+             mock.patch.object(publish, "_verified_previous"), \
+             mock.patch.object(publish, "_verified_candidate"), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "deploy") as deploy, \
+             self.assertRaisesRegex(ValueError, "live site changed after preflight"):
+            publish.rollback(prior, 11, 9, self.api)
+        deploy.assert_not_called()
+
+    def test_rollback_preflight_still_needs_the_live_prior_after_a_rename(self):
+        current = {"current": "f" * 64}
+
+        def restore(api, snapshot, target, output):
+            (output / "pages").mkdir(parents=True)
+            (output / "pages/artifact.tar").write_bytes(b"site")
+            base = "/donner/" if target == "f" * 64 else "/donner-svg/"
+            self.composed_for(base, output.relative_to(self.root) / "site")
+            return {}, {}
+
+        missing = publish.urllib.error.HTTPError("", 404, "Not Found", {}, None)
+        prior = {"manifest_sha256": "a" * 64, "files": {}}
+        with mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+             mock.patch.object(publish.site, "verify_site", return_value=prior), \
+             mock.patch.object(publish, "_https_response", side_effect=missing):
+            work = self.root / "rollback-preflight"
+            with self.assertRaisesRegex(ValueError, "live site differs from prior"):
+                publish.rollback_preflight("b" * 64, "c" * 40, "f" * 64, work, self.api)
+            # The same state is the one that a publication accepts.
+            self.assertTrue(publish._awaits_first_publication(work / "prior-proof/site"))
+        self.assertFalse((work / "preflight.json").exists())
+
+    def test_an_abandoned_publication_is_cleared_while_the_new_address_is_empty(self):
+        for served in (None, b"something else"):
+            work = self.root / ("cleared" if served is None else "occupied")
+            self.composed_for("/donner/", work.name + "/prior/site")
+            current = {"current": "f" * 64, "pending": "a" * 64}
+            with self.subTest(served=served), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/donner-svg"), \
+                 mock.patch.object(publish, "_read_site_url", return_value=served), \
+                 mock.patch.object(publish, "_pending_attempt_blocks", return_value=[]), \
+                 mock.patch.object(publish.site, "verify_site", return_value={}), \
+                 mock.patch.object(publish, "_verify_live",
+                                   side_effect=ValueError("live composition differs")), \
+                 mock.patch.object(publish.store, "index", return_value=current), \
+                 mock.patch.object(publish, "_activate", return_value="b" * 40) as activate:
+                def clear():
+                    return publish._reconcile_abandoned_pending(
+                        self.api, "a" * 40, current, "a" * 64, {}, self.record, [], work)
+                if served is None:
+                    self.assertEqual(clear(), ("b" * 40, {"current": "f" * 64}))
+                else:
+                    with self.assertRaisesRegex(ValueError, "live composition differs"):
+                        clear()
+                    activate.assert_not_called()
+
+    def test_publication_needs_a_site_composed_for_the_current_address(self):
+        record = {"artifact_id": 7, "artifact_digest": "sha256:" + "1" * 64, "run_id": 123,
+                  "workflow_commit": "b" * 40, "archive_sha256": "2" * 64,
+                  "manifest_sha256": "3" * 64}
+        meta = {"name": "github-pages", "expired": False, "digest": record["artifact_digest"],
+                "workflow_run": {"id": 123, "head_sha": "b" * 40}}
+        for number, (base, name) in enumerate((
+                ("/donner-svg/", "donner-svg"), ("/donner/", "donner"),
+                ("/donner/", "donner-svg"), ("/donner-svg/", "donner"))):
+            work = self.root / f"fetched-{number}"
+
+            def unpack(archive, output):
+                self.composed_for(base, work.name + "/site")
+
+            with self.subTest(base=base, name=name), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/" + name), \
+                 mock.patch.object(publish, "github_json", return_value=meta), \
+                 mock.patch.object(publish.candidate, "_download_checked"), \
+                 mock.patch.object(publish.candidate, "_extract_verified"), \
+                 mock.patch.object(publish, "attestation"), \
+                 mock.patch.object(publish.site, "unpack", side_effect=unpack), \
+                 mock.patch.object(publish.site, "verify_site"):
+                if base == "/" + name + "/":
+                    publish._fetch_pages(record, work)
+                else:
+                    with self.assertRaisesRegex(ValueError, "composed for another address"):
+                        publish._fetch_pages(record, work)
+
+    def test_rollback_needs_a_target_composed_for_the_current_address(self):
+        current = {"current": "f" * 64}
+        for number, (target_base, prior_base, name) in enumerate((
+                ("/donner-svg/", "/donner-svg/", "donner-svg"),
+                ("/donner-svg/", "/donner/", "donner-svg"),
+                ("/donner/", "/donner-svg/", "donner-svg"),
+                ("/donner/", "/donner/", "donner-svg"),
+                ("/donner/", "/donner/", "donner"),
+                ("/donner-svg/", "/donner/", "donner"))):
+            work = self.root / f"rollback-{number}"
+
+            def restore(api, snapshot, composition, output):
+                (output / "pages").mkdir(parents=True)
+                (output / "pages/artifact.tar").write_bytes(composition.encode())
+                self.composed_for(target_base if composition == "b" * 64 else prior_base,
+                                  output.relative_to(self.root) / "site")
+                return {"archive_sha256": composition}, {}
+
+            with self.subTest(target=target_base, prior=prior_base, name=name), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/" + name), \
+                 mock.patch.object(publish.store, "index", return_value=current), \
+                 mock.patch.object(publish.store, "commit") as commit, \
+                 mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+                 mock.patch.object(publish.site, "verify_site", return_value={}), \
+                 mock.patch.object(publish, "_live_identity", return_value=True), \
+                 mock.patch.object(publish, "deploy") as deploy:
+                def admit():
+                    publish.rollback_preflight("b" * 64, "c" * 40, "f" * 64, work, self.api)
+                if target_base == "/" + name + "/":
+                    admit()
+                    self.assertEqual(publish._read_preflight_plan(work)["record"],
+                                     {"archive_sha256": "b" * 64})
+                    self.assertEqual((work / "pages/artifact.tar").read_bytes(), b"b" * 64)
+                else:
+                    with self.assertRaisesRegex(ValueError, "compose it again and publish"):
+                        admit()
+                    # The workflow uploads and deploys only what lies beside the plan.
+                    self.assertEqual([path.name for path in work.iterdir()], ["target"])
+                deploy.assert_not_called()
+                commit.assert_not_called()
+
     def pending_fixture(self):
         work, record, selected, durable, approved, api, current = self.recovery_fixture()
         candidate = record["archive_sha256"]
@@ -1324,7 +1716,7 @@ class DocsPublishTest(unittest.TestCase):
         manifest = {"versions": {"0.8.0": {"identity": source}, "main": {"identity": source}}}
         origin = {"id": 456, "run_attempt": 1, "path": publish.WORKFLOW, "event": "workflow_run",
                   "head_branch": "main", "head_sha": record["workflow_commit"], "status": "completed",
-                  "conclusion": "success", "repository": {"full_name": "jwmcglynn/donner"}}
+                  "conclusion": "success", "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}}
         marker = site.verify_site(work / "site")
         def restore(api, snapshot, target, output):
             path = output / "site/_docs"
@@ -2251,9 +2643,9 @@ class DocsPublishTest(unittest.TestCase):
         current = {"current": "f" * 64, "pending": "a" * 64}
         with mock.patch.object(publish.store, "index", return_value=current), \
              mock.patch.object(publish, "_live_identity") as live:
-            with self.assertRaisesRegex(ValueError, "unfinished automatic publication"):
+            with self.assertRaisesRegex(ValueError, "unfinished publication"):
                 publish._preflight_record({"base_snapshot_commit": "c" * 40}, "f" * 64, self.root, self.api)
-            with self.assertRaisesRegex(ValueError, "unfinished automatic publication"):
+            with self.assertRaisesRegex(ValueError, "unfinished publication"):
                 publish.rollback_preflight("b" * 64, "c" * 40, "f" * 64, self.root / "rollback", self.api)
         live.assert_not_called()
 
@@ -2274,8 +2666,8 @@ class DocsPublishTest(unittest.TestCase):
     def test_retained_source_verification_does_not_depend_on_the_new_trigger(self):
         source = {"source_commit": "a" * 40, "run_id": 123, "attempt": 1}
         run = {"id": 123, "run_attempt": 1, "head_sha": "a" * 40,
-               "repository": {"full_name": "jwmcglynn/donner"},
-               "head_repository": {"full_name": "jwmcglynn/donner"},
+               "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
+               "head_repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
                "event": "push", "head_branch": "main", "status": "completed", "conclusion": "success",
                "path": ".github/workflows/build_docs.yaml"}
         with mock.patch.object(publish, "github_json", side_effect=[run, {"object": {"sha": "a" * 40}}]), \
@@ -2615,7 +3007,7 @@ class DocsPublishTest(unittest.TestCase):
             "event": "workflow_run",
             "head_branch": "main",
             "head_sha": commit,
-            "repository": {"full_name": "jwmcglynn/donner"},
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
             "status": "in_progress",
         }
         run_attempt_1 = {**run_attempt_2, "run_attempt": 1, "status": "completed"}
@@ -2718,7 +3110,7 @@ class DocsPublishTest(unittest.TestCase):
             "event": "workflow_run",
             "head_branch": "main",
             "head_sha": commit,
-            "repository": {"full_name": "jwmcglynn/donner"},
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
             "status": "in_progress",
         }
 
@@ -2783,6 +3175,525 @@ class DocsPublishTest(unittest.TestCase):
              mock.patch.object(publish, "github_json", side_effect=[run_attempt_2, zero_attempt_artifacts]), \
              self.assertRaisesRegex(ValueError, "missing or ambiguous"):
             publish._fetch_auto_composition("a" * 64, self.root / "zero-attempt-rerun")
+
+
+    def _manual_release_transaction(self):
+        import copy
+        work, record, plan, _, restore = self.transaction()
+        rel_080 = {
+            "version": "0.8.0", "source_commit": "1" * 40,
+            "run_id": 100, "attempt": 1, "archive_sha256": "2" * 64,
+        }
+        rel_081 = {
+            "version": "0.8.1", "source_commit": "3" * 40,
+            "run_id": 101, "attempt": 1, "archive_sha256": "4" * 64,
+        }
+        main_prior = {
+            "version": "0.8.0", "source_commit": "5" * 40,
+            "run_id": 102, "attempt": 1, "archive_sha256": "6" * 64,
+        }
+        main_next = {
+            "version": "0.8.1", "source_commit": "7" * 40,
+            "run_id": 103, "attempt": 1, "archive_sha256": "8" * 64,
+        }
+        prior_releases = {"0.8.0": {"identity": rel_080, "archive": {"sha256": "2" * 64}}}
+        next_releases = {
+            **prior_releases,
+            "0.8.1": {"identity": rel_081, "archive": {"sha256": "4" * 64}},
+        }
+        selected = {
+            "base_snapshot_commit": "a" * 40,
+            "previous_composition": plan["prior"],
+            "releases": next_releases,
+            "source_inputs": {"0.8.0": rel_080, "0.8.1": rel_081, "main": main_next},
+            "bootstrap": None,
+        }
+        (work / "payload/selection.json").write_bytes(site.canonical(selected))
+        record.update(
+            run_id=456, attempt=1, previous_composition=plan["prior"], bootstrap=None,
+            payload_files={k: v for k, v in site.inventory(work / "payload").items()
+                           if k != "composition.json"},
+        )
+        (work / "payload/composition.json").write_bytes(site.canonical(record))
+        plan["current"] = {
+            "schema": 1, "releases": copy.deepcopy(prior_releases),
+            "current": plan["prior"], "previous": None,
+        }
+        prior_manifest = {
+            "versions": {"0.8.0": {"identity": rel_080}, "main": {"identity": main_prior}},
+            "stable": "0.8.0",
+        }
+        candidate_manifest = {
+            "versions": {
+                "0.8.0": {"identity": rel_080},
+                "0.8.1": {"identity": rel_081},
+                "main": {"identity": main_next},
+            },
+            "stable": "0.8.1",
+        }
+        origin = {
+            "id": 456, "run_attempt": 1, "path": publish.WORKFLOW, "event": "workflow_dispatch",
+            "head_branch": "main", "head_sha": record["workflow_commit"],
+            "status": "completed", "conclusion": "success",
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
+        }
+        marker = site.verify_site(work / "site")
+        prior_record = {**record, "archive_sha256": plan["prior"], "manifest_sha256": "9" * 64}
+
+        def restore_pair(api, snapshot, target, output):
+            (output / "pages").mkdir(parents=True, exist_ok=True)
+            (output / "pages/artifact.tar").write_bytes(b"pages")
+            path = output / "site/_docs"
+            path.mkdir(parents=True, exist_ok=True)
+            if target == record["archive_sha256"]:
+                (path / "versions.json").write_bytes(site.canonical(candidate_manifest))
+                return record, selected
+            (path / "versions.json").write_bytes(site.canonical(prior_manifest))
+            return prior_record, {**selected, "releases": prior_releases}
+
+        return (work, record, plan, selected, origin, marker, restore, restore_pair,
+                prior_manifest, candidate_manifest)
+
+    def test_manual_sha_timeout_recovers_on_next_run_without_losing_releases(self):
+        import copy
+        (work, record, plan, selected, origin, marker, restore, restore_pair,
+         _, candidate_manifest) = self._manual_release_transaction()
+        saved = []
+
+        def save(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            return ("e" if len(saved) == 1 else "f") * 40
+
+        def sha_timeout(artifact_id, execution_commit, api, wait=None, receipt=None,
+                        before_post=None):
+            before_post()
+            receipt.write_bytes(site.canonical({
+                "deployment_id": execution_commit,
+                "artifact_id": artifact_id,
+                "execution_commit": execution_commit,
+                "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            }))
+            raise ValueError("Pages deployment timeout")
+
+        with mock.patch.object(publish.store, "commit", side_effect=save), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "deploy", side_effect=sha_timeout), \
+             self.assertRaisesRegex(ValueError, "inspect result.json"):
+            publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[0]["current"], plan["prior"])
+        self.assertEqual(saved[0]["releases"], plan["current"]["releases"])
+        result = site.read_json(work / "result.json")
+        self.assertEqual(result["status"], "recovery-required")
+        self.assertEqual(result["pending_snapshot_commit"], "e" * 40)
+
+        # Once the site becomes healthy, reconciliation activates it with the new release roster.
+        def verify_site_pair(site_dir, expected_manifest):
+            return marker if expected_manifest == record["manifest_sha256"] else {"manifest_sha256": expected_manifest}
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release") as verify_release, \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live") as verify_live, \
+             mock.patch.object(publish.store, "index", return_value=saved[0]), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40) as activate, \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, saved[0], work / "next")
+
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["previous"], plan["prior"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertIn("0.8.1", activated["releases"])
+        self.assertNotIn("pending", activated)
+        self.assertEqual(verify_release.call_count, 2)
+        verify_live.assert_called_once_with(record["manifest_sha256"], marker)
+        activate.assert_called_once()
+        self.assertEqual(activate.call_args.args[3], activated)
+        deploy.assert_not_called()
+        self.assertEqual(site.read_json(work / "recovery.json"), {
+            "status": "activated",
+            "candidate": record["archive_sha256"],
+            "prior": plan["prior"],
+            "snapshot_commit": "f" * 40,
+        })
+
+        # After activation, subsequent manual, automatic, and rollback preflights all proceed.
+        def previous_ok(api, snap, prior, output):
+            (output / "previous-pages").mkdir(parents=True, exist_ok=True)
+            (output / "previous-pages/artifact.tar").write_bytes(b"prior")
+            path = output / "prior-proof/site/_docs"
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "versions.json").write_bytes(site.canonical(candidate_manifest))
+            return marker, {"kind": "composition", "marker": marker}
+
+        next_manual = {
+            **record, "base_snapshot_commit": "f" * 40,
+            "previous_composition": activated["current"],
+        }
+        (work / "next-manual").mkdir()
+        with mock.patch.object(publish.store, "index", return_value=activated), \
+             mock.patch.object(publish, "_previous", side_effect=previous_ok), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish._preflight_record(
+                next_manual, activated["current"], work / "next-manual", self.api)
+            self.assertEqual(
+                publish._read_preflight_plan(work / "next-manual")["current"]["releases"],
+                selected["releases"])
+
+        with mock.patch.object(publish.store, "index", return_value=activated), \
+             mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "_require_current_address"), \
+             mock.patch.object(publish, "_previous", side_effect=previous_ok), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish.rollback_preflight(
+                plan["prior"], "f" * 40, activated["current"], work / "next-rollback", self.api)
+            self.assertEqual(
+                publish._read_preflight_plan(work / "next-rollback")["current"]["releases"],
+                selected["releases"])
+
+        auto_record = {
+            **record, "archive_sha256": "d" * 64, "base_snapshot_commit": "f" * 40,
+            "previous_composition": activated["current"],
+        }
+        auto_selected = {
+            **selected, "base_snapshot_commit": "f" * 40,
+            "previous_composition": activated["current"],
+            "source_inputs": {**selected["source_inputs"], "main": {
+                "version": "0.8.1", "source_commit": "c" * 40,
+                "run_id": 200, "attempt": 1, "archive_sha256": "d" * 64,
+            }},
+        }
+
+        def fetch_auto(expected, output):
+            (output / "payload").mkdir(parents=True, exist_ok=True)
+            (output / "payload/selection.json").write_bytes(site.canonical(auto_selected))
+            return auto_record
+
+        self.api.tip.return_value = "f" * 40
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch_auto), \
+             mock.patch.object(publish.store, "index", return_value=activated), \
+             mock.patch.object(publish, "_previous", side_effect=previous_ok), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish.preflight_auto("c" * 64, work / "next-auto", self.api)
+            self.assertEqual(
+                publish._read_preflight_plan(work / "next-auto")["current"]["releases"],
+                selected["releases"])
+
+    def test_healthy_manual_publication_with_failed_activation_recovers_with_releases(self):
+        import copy
+        (work, record, plan, selected, origin, marker, restore, restore_pair,
+         _, _) = self._manual_release_transaction()
+        saved = []
+
+        def commit_then_fail(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            if len(saved) == 1:
+                return "e" * 40
+            raise ValueError("HTTP 500")
+
+        with mock.patch.object(publish.store, "commit", side_effect=commit_then_fail), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(publish, "deploy", return_value="91"), \
+             mock.patch.object(publish, "_wait_for_live"), \
+             self.assertRaisesRegex(ValueError, "inspect result.json"):
+            publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[0]["releases"], plan["current"]["releases"])
+        result = site.read_json(work / "result.json")
+        self.assertEqual(result["status"], "recovery-required")
+        self.assertIn("snapshot activation unconfirmed", result["error"])
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live"), \
+             mock.patch.object(publish.store, "index", return_value=saved[0]), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40), \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, saved[0], work / "next")
+
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertNotIn("pending", activated)
+        deploy.assert_not_called()
+
+    def test_manual_pending_unmatched_live_site_and_invalid_state_are_refused(self):
+        (work, record, plan, selected, origin, marker, _, restore_pair,
+         prior_manifest, _) = self._manual_release_transaction()
+        pending_state = {**plan["current"], "pending": record["archive_sha256"]}
+
+        # Unmatched live site is refused without activating or calling Pages.
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live", side_effect=ValueError("live composition differs")), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaises(publish.PendingRecoveryBlocked):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "unmatched")
+        activate.assert_not_called()
+        self.api.call.assert_not_called()
+        recovery = site.read_json(work / "recovery.json")
+        self.assertEqual(recovery["status"], "recovery-required")
+        self.assertEqual(recovery["reason"], "pending-manual-live-mismatch")
+
+        # Failed workflow_dispatch origin is refused.
+        failed_origin = {**origin, "conclusion": "failure"}
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=failed_origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "successful trusted-main manual attempt"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "failed-origin")
+        activate.assert_not_called()
+
+        # Dropping an existing release is refused.
+        dropped_selected = {
+            **selected,
+            "releases": {"0.8.1": selected["releases"]["0.8.1"]},
+            "source_inputs": {
+                "0.8.1": selected["source_inputs"]["0.8.1"],
+                "main": selected["source_inputs"]["main"],
+            },
+        }
+
+        def restore_dropped(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            return (rec, dropped_selected) if target == record["archive_sha256"] else (rec, sel)
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_dropped), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "existing release"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "dropped-release")
+        activate.assert_not_called()
+
+        # Candidate manifest differing from signed selection is refused.
+        def restore_mismatched_manifest(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(prior_manifest))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_mismatched_manifest), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "pending manual manifest differs"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bad-manifest")
+        activate.assert_not_called()
+
+        # Bootstrap manual pending record is refused.
+        def restore_bootstrap(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                return {**rec, "bootstrap": self.approval()}, sel
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_bootstrap), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "cannot bootstrap"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bootstrap-pending")
+        activate.assert_not_called()
+
+        # Stale previous_composition is refused.
+        def restore_stale_previous(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                return ({**rec, "previous_composition": "0" * 64},
+                        {**sel, "previous_composition": "0" * 64})
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_stale_previous), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "assembly provenance differs"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "stale-previous")
+        activate.assert_not_called()
+
+        # Malformed releases shape raises ValueError cleanly before indexing.
+        def restore_malformed_releases(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                return rec, {**sel, "releases": "not-a-dict"}
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_malformed_releases), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "invalid releases"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bad-releases-type")
+        activate.assert_not_called()
+
+        # Prior manifest release identity differing from snapshot index releases is refused.
+        def restore_drifted_prior_manifest(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target != record["archive_sha256"]:
+                drifted = {
+                    "versions": {
+                        "0.8.0": {"identity": {"version": "0.8.0", "source_commit": "0" * 40}},
+                        "main": prior_manifest["versions"]["main"],
+                    }
+                }
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(drifted))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_drifted_prior_manifest), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "prior manifest differs from snapshot index"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "drifted-prior")
+        activate.assert_not_called()
+
+    def test_terminal_manual_recovery_clears_pending_without_redeploying(self):
+        import copy
+        original_root = self.root
+        for outcome in ("unchanged", "restored"):
+            with self.subTest(outcome=outcome):
+                self.root = original_root / outcome
+                self.root.mkdir()
+                (work, record, plan, _, _, _, restore, _, _, _) = self._manual_release_transaction()
+                saved = []
+
+                def save(api, expected, folder, state):
+                    saved.append(copy.deepcopy(state))
+                    return "e" * 40
+
+                with mock.patch.object(publish.store, "commit", side_effect=save), \
+                     mock.patch.object(publish.store, "restore", side_effect=restore), \
+                     mock.patch.object(publish, "deploy", side_effect=ValueError("failed")) as deploy, \
+                     mock.patch.object(publish, "_recover", return_value={"status": outcome}), \
+                     self.assertRaisesRegex(ValueError, "promotion did not publish"):
+                    publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+                self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+                self.assertEqual(saved[0]["releases"], plan["current"]["releases"])
+                self.assertEqual(saved[1], plan["current"])
+                self.assertEqual(site.read_json(work / "result.json")["status"], outcome)
+                self.assertEqual(deploy.call_count, 1)
+        self.root = original_root
+
+    def test_manual_pending_after_rollback_preserves_retained_release_roster(self):
+        (work, record, plan, selected, origin, marker, _, restore_pair,
+         prior_manifest, _) = self._manual_release_transaction()
+        # Simulate state after rollback() to an older composition: snapshot index retains 0.8.1,
+        # while the live prior manifest only contains 0.8.0.
+        rolled_back_state = {
+            **plan["current"],
+            "releases": selected["releases"],
+            "pending": record["archive_sha256"],
+        }
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release") as verify_release, \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live"), \
+             mock.patch.object(publish.store, "index", return_value=rolled_back_state), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40) as activate, \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "after-rollback")
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertNotIn("pending", activated)
+        self.assertEqual(verify_release.call_count, 2)
+        activate.assert_called_once()
+        deploy.assert_not_called()
+
+        # Dropping a retained-only release (present in current["releases"] after rollback, absent
+        # from the rolled-back prior manifest) must still be refused.
+        retained_dropped_selected = {
+            **selected,
+            "releases": {"0.8.0": selected["releases"]["0.8.0"]},
+            "source_inputs": {
+                "0.8.0": selected["source_inputs"]["0.8.0"],
+                "main": selected["source_inputs"]["main"],
+            },
+        }
+
+        def restore_dropped_retained(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            return (rec, retained_dropped_selected) if target == record["archive_sha256"] else (rec, sel)
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_dropped_retained), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "removed an existing snapshot release"):
+            publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "drop-retained")
+        activate.assert_not_called()
+
+        # A prior manifest release missing from or differing from current["releases"] is refused.
+        def restore_extra_prior(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target != record["archive_sha256"]:
+                extra = {
+                    **prior_manifest,
+                    "versions": {
+                        **prior_manifest["versions"],
+                        "0.8.2": {"identity": {"version": "0.8.2"}},
+                    },
+                }
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(extra))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_extra_prior), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "prior manifest differs from snapshot index"):
+            publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "extra-prior")
+        activate.assert_not_called()
+
+    def test_manual_sha_timeout_activates_immediately_when_candidate_already_live(self):
+        import copy
+        (work, record, plan, selected, _, marker, restore, _, _, _) = self._manual_release_transaction()
+        saved = []
+
+        def save(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            return ("e" if len(saved) == 1 else "f") * 40
+
+        def sha_timeout(artifact_id, execution_commit, api, wait=None, receipt=None,
+                        before_post=None):
+            before_post()
+            receipt.write_bytes(site.canonical({
+                "deployment_id": execution_commit,
+                "artifact_id": artifact_id,
+                "execution_commit": execution_commit,
+                "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            }))
+            raise ValueError("Pages deployment timeout")
+
+        candidate_identity = {"kind": "composition", "marker": marker}
+        with mock.patch.object(publish.store, "commit", side_effect=save), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(
+                 publish, "_live_identity",
+                 side_effect=lambda identity: identity == candidate_identity,
+             ) as live, \
+             mock.patch.object(publish, "deploy", side_effect=sha_timeout):
+            result = publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[1]["current"], record["archive_sha256"])
+        self.assertEqual(saved[1]["releases"], selected["releases"])
+        self.assertNotIn("pending", saved[1])
+        live.assert_called_once_with(candidate_identity)
+        self.api.call.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -370,6 +370,10 @@ std::optional<ImVec2> CurrentPopupFirstButtonCenter() {
 void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& paneOrigin,
                             const ImVec2& contentRegion, const ImVec2& mouse, bool mouseDown,
                             const char* capture) {
+  if (capture) {
+    // INVARIANT: Wait before queuing input so event polling cannot interleave with the test click.
+    ExpectPresentationSlot(window);
+  }
   ImGuiIO& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(640.0f, 480.0f);
   if (!io.Fonts->IsBuilt()) {

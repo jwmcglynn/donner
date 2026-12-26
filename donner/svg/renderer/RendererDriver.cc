@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -80,6 +81,7 @@
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -1248,6 +1250,84 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
   }
 }
 
+/// The part of \p box inside \p bounds, with zero size when they do not meet.
+Box2d ClampedIntersection(const Box2d& box, const Box2d& bounds) {
+  const Vector2d topLeft(std::max(box.topLeft.x, bounds.topLeft.x),
+                         std::max(box.topLeft.y, bounds.topLeft.y));
+  return Box2d(topLeft,
+               Vector2d(std::max(topLeft.x, std::min(box.bottomRight.x, bounds.bottomRight.x)),
+                        std::max(topLeft.y, std::min(box.bottomRight.y, bounds.bottomRight.y))));
+}
+
+/// Furthest reach of the strokes of the text that \p instance draws and of its spans, in the units
+/// of the text. A span can have a wider stroke than its text element, and a copy made by `<use>`
+/// has its own styles.
+double TextStrokeReach(Registry& registry, const components::RenderingInstanceComponent& instance,
+                       NonScalingStrokeMode strokeMode) {
+  double reach = 0.0;
+  const EntityHandle text = instance.styleHandle(registry);
+  donner::components::ForAllChildrenRecursive(text, [&](EntityHandle element) {
+    const auto* style = element.try_get<components::ComputedStyleComponent>();
+    if (style == nullptr || !style->properties()) {
+      return;
+    }
+    const PropertyRegistry& properties = *style->properties();
+    const double width = components::LayoutSystem::resolveStrokeWidth(
+        text, element, properties.strokeWidth.get().value());
+    reach = std::max(
+        reach, StrokeCullHalfExtent(
+                   EffectiveStrokeWidth(width, strokeMode, instance.worldFromEntityTransform),
+                   properties.strokeLinecap.get().value(), properties.strokeLinejoin.get().value(),
+                   properties.strokeMiterlimit.get().value()));
+  });
+  return reach;
+}
+
+/// Surface bounds of the fill and stroke of a shape or text, or nullopt when its stroke has no
+/// finite reach. Markers are painted on their own and do not count.
+std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
+                                         const components::RenderingInstanceComponent& instance,
+                                         const components::ComputedStyleComponent& style,
+                                         NonScalingStrokeMode strokeMode,
+                                         const Transform2d& surfaceFromCanvas) {
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  if (const auto* path = components::ShapeSystem::geometryHandle(styleHandle)
+                             .try_get<components::ComputedPathComponent>()) {
+    const double strokeWidth =
+        style.properties() ? ResolvedStrokeWidth(registry, instance, *style.properties()) : 0.0;
+    return StrokedDeviceBox(path->localBounds(), style, instance.resolvedStroke, strokeWidth,
+                            strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
+  }
+
+  const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
+  // Glyphs can reach outside the object bounding box.
+  const double reach =
+      std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
+  if (!std::isfinite(reach)) {
+    return std::nullopt;
+  }
+  return (instance.worldFromEntityTransform * surfaceFromCanvas)
+      .transformBox(box.inflatedBy(reach));
+}
+
+/// Extend \p bounds by the regions that \p stages can fill with the element's paint.
+void AddFilterRegions(std::span<const components::FilterGraph> stages,
+                      const Transform2d& surfaceFromEntity, Box2d& bounds) {
+  for (const components::FilterGraph& stage : stages) {
+    if (stage.filterRegion) {
+      bounds.addBox(surfaceFromEntity.transformBox(*stage.filterRegion));
+    }
+  }
+}
+
+/// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
+/// not bound.
+int FilteredPatternRasterLimit(const Vector2d& surfaceSize) {
+  constexpr double kMinimum = 64.0;
+  return static_cast<int>(std::clamp(2.0 * std::max(surfaceSize.x, surfaceSize.y), kMinimum,
+                                     static_cast<double>(kMaxPatternTileRasterDimension)));
+}
+
 /// Owned tile bounds and transforms for one pattern placement.
 struct PatternPlacement {
   Box2d tileBounds;                           ///< Tile bounds at the pattern origin.
@@ -1255,11 +1335,27 @@ struct PatternPlacement {
   Transform2d targetFromPattern;              ///< Placement of the tile in the consuming entity.
 };
 
+/// Transform used while painting the content of a pattern whose tile is \p tileBounds.
+Transform2d PatternContentFromPatternTile(const components::ComputedPatternComponent& pattern,
+                                          const Box2d& tileBounds, const Box2d& pathBounds) {
+  if (pattern.viewBox) {
+    return pattern.preserveAspectRatio.elementContentFromViewBoxTransform(tileBounds.toOrigin(),
+                                                                          pattern.viewBox);
+  }
+  return pattern.patternContentUnits == PatternContentUnits::ObjectBoundingBox
+             ? Transform2d::Scale(pathBounds.size())
+             : Transform2d();
+}
+
 /// Resolve pattern placement without changing renderer state or retaining component borrows.
 std::optional<PatternPlacement> ResolvePatternPlacement(
     Registry& registry, const components::RenderingInstanceComponent& instance,
     const components::PaintResolvedReference& ref, EntityHandle target,
     const components::ComputedPatternComponent& pattern, Box2d rect) {
+  if (components::ViewBoxDisablesRendering(pattern.viewBox)) {
+    return std::nullopt;
+  }
+
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
   // For paints inherited via `context-fill` / `context-stroke`, objectBoundingBox units resolve
   // against the context element's bounding box instead of the consuming shape's.
@@ -1269,8 +1365,6 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
           : RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
 
   const bool objectBoundingBox = pattern.patternUnits == PatternUnits::ObjectBoundingBox;
-  const bool patternContentObjectBoundingBox =
-      pattern.patternContentUnits == PatternContentUnits::ObjectBoundingBox;
 
   if (objectBoundingBox) {
     if (NearZero(pathBounds.width()) || NearZero(pathBounds.height())) {
@@ -1282,13 +1376,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     rect.bottomRight = rectSize * pathBounds.size() + rect.topLeft;
   }
 
-  Transform2d patternContentFromPatternTile;
-  if (pattern.viewBox) {
-    patternContentFromPatternTile = pattern.preserveAspectRatio.elementContentFromViewBoxTransform(
-        rect.toOrigin(), pattern.viewBox);
-  } else if (patternContentObjectBoundingBox) {
-    patternContentFromPatternTile = Transform2d::Scale(pathBounds.size());
-  }
+  const Transform2d patternContentFromPatternTile =
+      PatternContentFromPatternTile(pattern, rect, pathBounds);
 
   // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
@@ -1740,18 +1829,94 @@ void SeekToEntity(RenderingInstanceView& view, Entity entity) {
   }
 }
 
-/// Snapshot main-pass render instances in draw order, leaving out offscreen feImage shadow
-/// instances (see \ref collectOffscreenFeImageShadowEntities). Filter preparation can reorder
-/// rendering instance storage, so traversals iterate this snapshot rather than a live view.
+/// Finds shared mask, marker and pattern content that was instantiated before a range of instances,
+/// visiting each content once.
+class EarlierDrawnContent {
+public:
+  /// Finds content before @p firstDrawOrder.
+  EarlierDrawnContent(Registry& registry, int firstDrawOrder)
+      : registry_(registry), firstDrawOrder_(firstDrawOrder) {}
+
+  /// Queue the earlier content that @p entity draws, unless it was queued before.
+  void queueContentOf(Entity entity) {
+    const auto& instance = registry_.get<components::RenderingInstanceComponent>(entity);
+    instance.forEachDrawnContent([this](const components::SubtreeInfo& content) {
+      const auto* first =
+          registry_.try_get<components::RenderingInstanceComponent>(content.firstRenderedEntity);
+      const auto* last =
+          registry_.try_get<components::RenderingInstanceComponent>(content.lastRenderedEntity);
+      if (first != nullptr && last != nullptr && first->drawOrder < firstDrawOrder_ &&
+          queued_.insert(content.firstRenderedEntity).second) {
+        pending_.emplace_back(first->drawOrder, last->drawOrder);
+      }
+    });
+  }
+
+  /// The queued content and the content that it draws in turn, in draw order and without
+  /// @p excluded, which is sorted.
+  std::vector<Entity> collect(std::span<const Entity> excluded) {
+    if (pending_.empty()) {
+      return {};
+    }
+    const auto drawOrder = [this](Entity entity) {
+      return registry_.get<components::RenderingInstanceComponent>(entity).drawOrder;
+    };
+    const std::vector<Entity> before = instancesBefore(excluded);
+    std::vector<bool> drawn(before.size());
+    while (!pending_.empty()) {
+      const auto [first, last] = pending_.back();
+      pending_.pop_back();
+      const auto begin = std::ranges::lower_bound(before, first, {}, drawOrder);
+      const auto end = std::ranges::upper_bound(before, last, {}, drawOrder);
+      for (auto it = begin; it < end; ++it) {
+        const auto index = static_cast<std::size_t>(it - before.begin());
+        if (!drawn[index]) {
+          drawn[index] = true;
+          queueContentOf(*it);
+        }
+      }
+    }
+
+    std::vector<Entity> result;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+      if (drawn[i]) {
+        result.push_back(before[i]);
+      }
+    }
+    return result;
+  }
+
+private:
+  std::vector<Entity> instancesBefore(std::span<const Entity> excluded) const {
+    std::vector<Entity> result;
+    for (RenderingInstanceView view(registry_);
+         !view.done() && view.get().drawOrder < firstDrawOrder_; view.advance()) {
+      if (!std::binary_search(excluded.begin(), excluded.end(), view.currentEntity())) {
+        result.push_back(view.currentEntity());
+      }
+    }
+    return result;
+  }
+
+  Registry& registry_;
+  int firstDrawOrder_;
+  std::vector<std::pair<int, int>> pending_;  ///< Draw order ranges that are still to be visited.
+  std::unordered_set<Entity> queued_;         ///< First entities of the content queued so far.
+};
+
+/// Snapshot render instances in draw order, leaving out those in @p excluded, which is sorted.
+/// Filter preparation can reorder rendering instance storage, so traversals iterate this snapshot
+/// rather than a live view.
 ///
-/// With @p range, the snapshot starts at `range->first` (empty when it is not found) and ends at
+/// With @p range, the snapshot goes from `range->first` (empty when it is not found) through
 /// `range->second` inclusive, or at the last instance when that is never reached. It then keeps
 /// the mask, marker and pattern content drawn for the instances in the range: that content is
 /// instantiated after the instance that draws it, so it can follow `range->second`, and a range
-/// draw reaches it only through the instance. Without @p range, the snapshot holds every instance.
-std::vector<Entity> CollectMainEntities(
-    Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
-  const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
+/// draw reaches it only through the instance. Content that an instance before the range shares with
+/// it comes first, before `range->first`. Without @p range, the snapshot holds every instance.
+std::vector<Entity> CollectRenderingSlice(Registry& registry,
+                                          std::optional<std::pair<Entity, Entity>> range,
+                                          std::span<const Entity> excluded) {
   std::vector<Entity> entities;
   RenderingInstanceView view(registry);
   if (range) {
@@ -1772,12 +1937,27 @@ std::vector<Entity> CollectMainEntities(
       contentLastDrawOrder =
           std::max(contentLastDrawOrder, DrawnContentLastDrawOrder(registry, instance));
     }
-    if (!std::binary_search(feImageShadowEntities.begin(), feImageShadowEntities.end(), entity)) {
+    if (!std::binary_search(excluded.begin(), excluded.end(), entity)) {
       entities.push_back(entity);
     }
     view.advance();
   }
+  if (range && !entities.empty()) {
+    const int firstDrawOrder =
+        registry.get<components::RenderingInstanceComponent>(entities.front()).drawOrder;
+    EarlierDrawnContent content(registry, firstDrawOrder);
+    std::ranges::for_each(entities, [&](Entity entity) { content.queueContentOf(entity); });
+    const std::vector<Entity> earlier = content.collect(excluded);
+    entities.insert(entities.begin(), earlier.begin(), earlier.end());
+  }
   return entities;
+}
+
+/// \ref CollectRenderingSlice of the main pass, which leaves out offscreen feImage shadow instances
+/// (see \ref collectOffscreenFeImageShadowEntities).
+std::vector<Entity> CollectMainEntities(
+    Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
+  return CollectRenderingSlice(registry, range, collectOffscreenFeImageShadowEntities(registry));
 }
 
 /// Draw order of the last rendered instance in @p instance's subtree, itself when it has none.
@@ -1996,7 +2176,7 @@ void SamplePreparedImageDimensions(const components::FilterGraph& graph,
 /// default subregion's extent.
 double resolveFeImageSubregionLength(const std::optional<Lengthd>& length, Lengthd::Extent extent,
                                      const Box2d& defaultSubregion, const Box2d& referenceBox,
-                                     bool isObjectBoundingBox) {
+                                     bool isObjectBoundingBox, const FontMetrics& fontMetrics) {
   const bool isX = extent == Lengthd::Extent::X;
   if (!length.has_value()) {
     return isX ? defaultSubregion.width() : defaultSubregion.height();
@@ -2009,7 +2189,7 @@ double resolveFeImageSubregionLength(const std::optional<Lengthd>& length, Lengt
   if (length->unit == Lengthd::Unit::Percent) {
     return refSize * length->value / 100.0;
   }
-  return length->toPixels(referenceBox, FontMetrics(), extent);
+  return length->toPixels(referenceBox, fontMetrics, extent);
 }
 
 /// Resolve an feImage primitive subregion's size in user space.
@@ -2022,10 +2202,10 @@ std::optional<Vector2d> resolveFeImageSubregionSize(const components::FilterGrap
   const Box2d referenceBox = isOBB ? *filterGraph.elementBoundingBox
                                    : filterGraph.primitiveViewport.value_or(defaultSubregion);
 
-  const double widthUser = resolveFeImageSubregionLength(node.width, Lengthd::Extent::X,
-                                                         defaultSubregion, referenceBox, isOBB);
-  const double heightUser = resolveFeImageSubregionLength(node.height, Lengthd::Extent::Y,
-                                                          defaultSubregion, referenceBox, isOBB);
+  const double widthUser = resolveFeImageSubregionLength(
+      node.width, Lengthd::Extent::X, defaultSubregion, referenceBox, isOBB, node.fontMetrics);
+  const double heightUser = resolveFeImageSubregionLength(
+      node.height, Lengthd::Extent::Y, defaultSubregion, referenceBox, isOBB, node.fontMetrics);
   if (!std::isfinite(widthUser) || !std::isfinite(heightUser) || widthUser <= 0.0 ||
       heightUser <= 0.0) {
     return std::nullopt;
@@ -2710,6 +2890,10 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
           ? *objectBounds
           : RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
 
+  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  const FontMetrics filterMetrics = components::LayoutSystem::resolveFontMetrics(
+      *reference->handle.registry(), reference->handle.entity(), viewBox);
+
   if (computed->filterUnits == FilterUnits::ObjectBoundingBox) {
     // In objectBoundingBox mode, x/y/width/height are fractions/percentages of the bbox.
     // Unitless values are fractions (e.g., 0.1 = 10% of bbox dimension).
@@ -2719,7 +2903,7 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
         return len.value * bboxDim;
       }
       // Percent and other units: toPixels resolves relative to shapeBounds.
-      return len.toPixels(shapeBounds, FontMetrics(),
+      return len.toPixels(shapeBounds, filterMetrics,
                           bboxDim == shapeBounds.width() ? Lengthd::Extent::X : Lengthd::Extent::Y);
     };
     const double xPx = resolveOBB(computed->x, shapeBounds.width()) + shapeBounds.topLeft.x;
@@ -2729,11 +2913,10 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
     return Box2d::FromXYWH(xPx, yPx, wPx, hPx);
   }
 
-  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  const double xPx = computed->x.toPixels(viewBox, FontMetrics(), Lengthd::Extent::X);
-  const double yPx = computed->y.toPixels(viewBox, FontMetrics(), Lengthd::Extent::Y);
-  const double wPx = computed->width.toPixels(viewBox, FontMetrics(), Lengthd::Extent::X);
-  const double hPx = computed->height.toPixels(viewBox, FontMetrics(), Lengthd::Extent::Y);
+  const double xPx = computed->x.toPixels(viewBox, filterMetrics, Lengthd::Extent::X);
+  const double yPx = computed->y.toPixels(viewBox, filterMetrics, Lengthd::Extent::Y);
+  const double wPx = computed->width.toPixels(viewBox, filterMetrics, Lengthd::Extent::X);
+  const double hPx = computed->height.toPixels(viewBox, filterMetrics, Lengthd::Extent::Y);
   return Box2d::FromXYWH(xPx, yPx, wPx, hPx);
 }
 
@@ -2831,6 +3014,14 @@ std::optional<std::vector<components::FilterGraph>> resolveFilterStages(
     }
     if (graph->nodes.size() > components::kMaximumFilterGraphNodes - nodeCount) {
       return std::nullopt;
+    }
+    for (components::FilterNode& node : graph->nodes) {
+      if (node.primitiveEntity != entt::null && registry.valid(node.primitiveEntity)) {
+        node.fontMetrics =
+            components::LayoutSystem::resolveFontMetrics(registry, node.primitiveEntity, viewBox);
+      } else {
+        node.fontMetrics = fontMetrics;
+      }
     }
     nodeCount += graph->nodes.size();
     graph->filterRegion = computeFilterRegion(registry, stage, instance, objectBounds);
@@ -3832,6 +4023,12 @@ bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers)
                      [](const DeferredPop& marker) { return marker.filterLayerCount != 0; });
 }
 
+bool RendererDriver::cullsSurfaceBox(const Box2d& surfaceBox) const {
+  const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale_);
+  return ShouldCullDeviceBox(rasterFromSurface.transformBox(surfaceBox),
+                             rasterFromSurface.transformBox(cullingSurfaceBounds()));
+}
+
 bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
@@ -3844,7 +4041,7 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
       registry, instance, components::ShapeSystem::geometryHandle(instance.styleHandle(registry)),
       style, ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
       surfaceFromCanvasTransform_);
-  return bounds.has_value() && ShouldCullDeviceBox(*bounds, cullingSurfaceBounds());
+  return bounds.has_value() && cullsSurfaceBox(*bounds);
 }
 
 namespace {
@@ -4424,7 +4621,8 @@ std::optional<Box2d> FinalizeRangeBounds(std::optional<Box2d> accumulated,
   return Box2d(topLeft, bottomRight);
 }
 
-std::optional<Box2d> MaskRegionBounds(EntityHandle target, const components::MaskComponent& mask,
+std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
+                                      const components::MaskComponent& mask,
                                       const Box2d& shapeLocalBounds);
 
 bool HasPositiveBoxExtent(const Box2d& box) {
@@ -4712,7 +4910,7 @@ private:
       return {};
     }
     const std::optional<Box2d> localMaskRegion =
-        MaskRegionBounds(instance.dataHandle(registry_), *maskComponent, shapeLocalBounds);
+        MaskRegionBounds(instance.mask->reference.handle, *maskComponent, shapeLocalBounds);
     const std::optional<Box2d> surfaceMaskRegion =
         localMaskRegion ? TransformPositiveBox(surfaceFromEntity, *localMaskRegion) : std::nullopt;
     return {.bounds = IntersectRangeBoxes(surfaceMaskRegion, maskContent.bounds), .unknown = false};
@@ -5588,7 +5786,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
                 ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
                 surfaceFromCanvasTransform_);
             deviceBounds.has_value()) {
-          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceBounds());
+          cullDraw = cullsSurfaceBox(*deviceBounds);
         }
       }
     }
@@ -5748,7 +5946,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
                 ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
                 surfaceFromCanvasTransform_);
             deviceBounds.has_value()) {
-          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceBounds());
+          cullDraw = cullsSurfaceBox(*deviceBounds);
         }
       }
     }
@@ -5894,12 +6092,19 @@ void RendererDriver::applyDrawTimeContextRemaps(
 
 namespace {
 
-/// Resolve a mask region using the target's bounds and the authored mask units.
-std::optional<Box2d> MaskRegionBounds(EntityHandle target, const components::MaskComponent& mask,
+/// Resolve a mask region using the mask's definition viewport (for `userSpaceOnUse`) or the
+/// masked element's bounds (for `objectBoundingBox`).
+std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
+                                      const components::MaskComponent& mask,
                                       const Box2d& shapeLocalBounds) {
   const bool objectBoundingBox = mask.maskUnits == MaskUnits::ObjectBoundingBox;
-  const Box2d maskUnitsBounds =
-      objectBoundingBox ? shapeLocalBounds : components::LayoutSystem().getViewBox(target);
+  const Box2d maskUnitsBounds = objectBoundingBox
+                                    ? shapeLocalBounds
+                                    : components::LayoutSystem().getViewBoxAround(maskHandle);
+  const FontMetrics maskFontMetrics =
+      maskHandle.valid() ? components::LayoutSystem::resolveFontMetrics(
+                               *maskHandle.registry(), maskHandle.entity(), maskUnitsBounds)
+                         : FontMetrics();
 
   const Lengthd x = mask.x.value_or(Lengthd(-10.0, Lengthd::Unit::Percent));
   const Lengthd y = mask.y.value_or(Lengthd(-10.0, Lengthd::Unit::Percent));
@@ -5916,7 +6121,7 @@ std::optional<Box2d> MaskRegionBounds(EntityHandle target, const components::Mas
         extent == Lengthd::Extent::X ? maskUnitsBounds.width() : maskUnitsBounds.height();
     double pixels = objectBoundingBox && length.unit == Lengthd::Unit::None
                         ? length.value * extentPixels
-                        : length.toPixels(maskUnitsBounds, FontMetrics(), extent);
+                        : length.toPixels(maskUnitsBounds, maskFontMetrics, extent);
     if (objectBoundingBox && isPosition) {
       pixels +=
           extent == Lengthd::Extent::X ? maskUnitsBounds.topLeft.x : maskUnitsBounds.topLeft.y;
@@ -6240,7 +6445,7 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
   if (shapeBounds.isEmpty()) {
     return false;
   }
-  const auto region = MaskRegionBounds(instance.dataHandle(registry), *maskStyle, shapeBounds);
+  const auto region = MaskRegionBounds(mask.reference.handle, *maskStyle, shapeBounds);
   const Transform2d surfaceFromHost =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   const auto target =
@@ -6323,7 +6528,7 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
     }
 
     const std::optional<Box2d> maskBounds =
-        MaskRegionBounds(instance.dataHandle(registry), *mc, shapeLocalBounds);
+        MaskRegionBounds(m->reference.handle, *mc, shapeLocalBounds);
     const auto [maskType, colorInterpolation] = MaskPaintOptions(m->reference.handle);
 
     if (verbose_) {
@@ -6356,13 +6561,28 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
 void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Registry& registry,
                                                Entity pattern,
                                                const components::SubtreeInfo& subtree,
-                                               bool subtreeAhead) {
+                                               bool subtreeAhead,
+                                               const PatternTileSurface& surface) {
   struct ActivePatternScope {
     std::vector<ActivePatternTile>& tiles;
     ~ActivePatternScope() { tiles.pop_back(); }
   };
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
+
+  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
+  // owner frame's damage rectangle describes the content visible inside the tile.
+  const Transform2d savedSurfaceFromCanvas =
+      std::exchange(surfaceFromCanvasTransform_, surface.surfaceFromCanvas);
+  const Vector2d savedRasterFromSurfaceScale =
+      std::exchange(rasterFromSurfaceScale_, surface.rasterFromSurfaceScale);
+  const std::optional<Vector2i> savedDrawSurfaceSize =
+      std::exchange(drawSurfaceSize_, std::nullopt);
+  const std::optional<Box2d> savedCullingBounds =
+      std::exchange(cullingBounds_, surface.visibleBounds);
+  const std::optional<Box2d> savedFullSurfaceBounds =
+      std::exchange(fullSurfaceBounds_, surface.visibleBounds);
+
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   if (subtreeAhead) {
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
@@ -6374,6 +6594,12 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
     view.restore(savedPosition);
   }
+
+  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+  rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
+  drawSurfaceSize_ = savedDrawSurfaceSize;
+  cullingBounds_ = savedCullingBounds;
+  fullSurfaceBounds_ = savedFullSurfaceBounds;
 }
 
 bool RendererDriver::isActivePatternTile(const Registry& registry, Entity pattern) const {
@@ -6381,6 +6607,108 @@ bool RendererDriver::isActivePatternTile(const Registry& registry, Entity patter
                      [&](const ActivePatternTile& tile) {
                        return tile.registry == &registry && tile.pattern == pattern;
                      });
+}
+
+RendererDriver::PaintBounds RendererDriver::paintBounds(
+    Registry& registry, const components::RenderingInstanceComponent& instance) const {
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  const auto& style = styleHandle.get<components::ComputedStyleComponent>();
+  const Box2d surface = fullSurfaceBounds();
+  Box2d full =
+      FillAndStrokeBounds(registry, instance, style, ShapeNonScalingStrokeMode(instance, style),
+                          surfaceFromCanvasTransform_)
+          .value_or(surface);
+
+  const auto* filterStages = preparedFilterStagesFor(styleHandle.entity());
+  const bool hasOwnFilter = filterStages != nullptr && !filterStages->empty();
+  if (!hasOwnFilter && pushedFilterLayers_ == 0 && !insideEnclosingFilterLayer_) {
+    const bool isShape = components::ShapeSystem::geometryHandle(styleHandle)
+                             .all_of<components::ComputedPathComponent>();
+    return PaintBounds{isShape ? ClampedIntersection(full, surface) : surface, false};
+  }
+
+  if (hasOwnFilter) {
+    AddFilterRegions(*filterStages, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+                     full);
+  }
+  return PaintBounds{full, true};
+}
+
+bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& registry,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const PlacedPatternTile& tile,
+                                       const Transform2d& rasterFromTile) {
+  const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale_);
+  const PaintBounds bounds = paintBounds(registry, instance);
+  const Vector2d surfaceSize = rasterFromSurface.transformBox(fullSurfaceBounds()).size();
+  const std::optional<PatternTileWindow> window = ComputePatternTileWindow(PatternTileWindowParams{
+      .tileRect = tile.bounds,
+      .deviceFromPattern = rasterFromTile,
+      .paintedBounds = rasterFromSurface.transformBox(bounds.box),
+      .maxRasterSize = bounds.filtered ? FilteredPatternRasterLimit(surfaceSize)
+                                       : kMaxPatternTileRasterDimension,
+  });
+  if (!window) {
+    return false;
+  }
+
+  const Vector2d origin = window->rect.topLeft;
+  const Box2d windowRect = window->rect.toOrigin();
+  if (!renderer_.beginPatternWindow(windowRect,
+                                    Transform2d::Translate(origin) * tile.targetFromPattern,
+                                    window->rasterSize)) {
+    return false;
+  }
+
+  bool subtreeAhead = tile.subtreeAhead;
+  for (const Vector2d& tileOrigin : window->tileOrigins) {
+    const Box2d tileRect = tile.bounds + (tileOrigin - origin);
+    const bool needsClip = window->tileOrigins.size() > 1;
+    if (needsClip) {
+      ResolvedClip clip;
+      clip.clipRect = tileRect;
+      renderer_.setTransform(Transform2d());
+      renderer_.pushClip(clip);
+    }
+    renderPatternTileContents(
+        view, registry, tile.pattern, tile.subtree, subtreeAhead,
+        PatternTileSurface{
+            .visibleBounds = ClampedIntersection(tileRect, windowRect),
+            .surfaceFromCanvas = tile.tileFromContent * Transform2d::Translate(tileRect.topLeft),
+            .rasterFromSurfaceScale =
+                Vector2d(window->rasterSize.x, window->rasterSize.y) / windowRect.size(),
+        });
+    subtreeAhead = false;
+    if (needsClip) {
+      renderer_.popClip();
+    }
+  }
+  return true;
+}
+
+bool RendererDriver::drawPatternTile(RenderingInstanceView& view, Registry& registry,
+                                     const components::RenderingInstanceComponent& instance,
+                                     const PlacedPatternTile& tile) {
+  const Transform2d rasterFromTile = tile.targetFromPattern * instance.worldFromEntityTransform *
+                                     surfaceFromCanvasTransform_ *
+                                     Transform2d::Scale(rasterFromSurfaceScale_);
+  if (PatternTileNeedsWindow(tile.bounds, rasterFromTile)) {
+    return drawPatternWindow(view, registry, instance, tile, rasterFromTile);
+  }
+  if (!renderer_.beginPatternTile(tile.bounds, tile.targetFromPattern)) {
+    return false;
+  }
+
+  const std::optional<PatternTileRasterMetrics> metrics =
+      ComputePatternTileRasterMetrics(tile.bounds, rasterFromTile);
+  renderPatternTileContents(
+      view, registry, tile.pattern, tile.subtree, tile.subtreeAhead,
+      PatternTileSurface{
+          .visibleBounds = tile.bounds,
+          .surfaceFromCanvas = tile.tileFromContent,
+          .rasterFromSurfaceScale = metrics ? metrics->rasterFromPatternScale : Vector2d(1.0, 1.0),
+      });
+  return true;
 }
 
 void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& registry,
@@ -6444,23 +6772,18 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
       ResolvePatternPlacement(registry, instance, ref, target, *computedPattern, rect);
 
   if (!placement ||
-      !renderer_.beginPatternTile(placement->tileBounds, placement->targetFromPattern)) {
+      !drawPatternTile(view, registry, instance,
+                       PlacedPatternTile{
+                           .pattern = target.entity(),
+                           .subtree = *ref.subtreeInfo,
+                           .subtreeAhead = subtreeAhead,
+                           .bounds = placement->tileBounds,
+                           .tileFromContent = placement->patternContentFromPatternTile,
+                           .targetFromPattern = placement->targetFromPattern,
+                       })) {
     skipSubtree();
     return;
   }
-
-  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
-  // owner frame's damage rectangle describes the content visible inside the tile.
-  const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
-  const std::optional<Vector2i> savedDrawSurfaceSize =
-      std::exchange(drawSurfaceSize_, std::nullopt);
-  const std::optional<Box2d> savedCullingBounds = std::exchange(cullingBounds_, std::nullopt);
-  surfaceFromCanvasTransform_ = placement->patternContentFromPatternTile;
-  renderPatternTileContents(view, registry, target.entity(), *ref.subtreeInfo, subtreeAhead);
-
-  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
-  drawSurfaceSize_ = savedDrawSurfaceSize;
-  cullingBounds_ = savedCullingBounds;
 
   renderer_.endPatternTile(forStroke, spanSlot);
 }
@@ -6737,21 +7060,23 @@ void RendererDriver::drawMarkers(RenderingInstanceView& view, Registry& registry
 namespace {
 
 Vector2d MarkerDimensions(const components::ResolvedMarker& marker,
-                          const components::MarkerComponent& component, const Box2d& viewport) {
+                          const components::MarkerComponent& component, const Box2d& viewport,
+                          const FontMetrics& fontMetrics) {
   if (marker.animatedLengths) {
     return {marker.animatedLengths->width, marker.animatedLengths->height};
   }
-  return {component.markerWidth.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
-          component.markerHeight.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y)};
+  return {component.markerWidth.toPixels(viewport, fontMetrics, Lengthd::Extent::X),
+          component.markerHeight.toPixels(viewport, fontMetrics, Lengthd::Extent::Y)};
 }
 
 Vector2d MarkerReferencePoint(const components::ResolvedMarker& marker,
-                              const components::MarkerComponent& component, const Box2d& viewport) {
+                              const components::MarkerComponent& component, const Box2d& viewport,
+                              const FontMetrics& fontMetrics) {
   if (marker.animatedLengths) {
     return {marker.animatedLengths->refX, marker.animatedLengths->refY};
   }
-  return {component.refX.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
-          component.refY.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y)};
+  return {component.refX.toPixels(viewport, fontMetrics, Lengthd::Extent::X),
+          component.refY.toPixels(viewport, fontMetrics, Lengthd::Extent::Y)};
 }
 
 /// Returns the marker's viewBox, or std::nullopt when it has none.
@@ -6761,12 +7086,6 @@ std::optional<Box2d> MarkerViewBox(components::LayoutSystem& layoutSystem,
     return std::nullopt;
   }
   return layoutSystem.getViewBox(markerHandle);
-}
-
-/// Returns true when \p viewBox has a zero width or height, which disables rendering of the
-/// element (SVG 2 section 8.6).
-bool ViewBoxDisablesRendering(const std::optional<Box2d>& viewBox) {
-  return viewBox.has_value() && viewBox->isEmpty();
 }
 
 }  // namespace
@@ -6787,9 +7106,12 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   }
 
   components::LayoutSystem layoutSystem;
-  // Marker percentages use the referencing shape's viewport, including nested SVG instances.
-  const Box2d markerPercentViewport = layoutSystem.getViewBox(instance.dataHandle(registry));
-  const Vector2d dimensions = MarkerDimensions(marker, *markerComponent, markerPercentViewport);
+  // Marker percentages resolve against the viewport around the marker definition.
+  const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
+  const FontMetrics markerFontMetrics = components::LayoutSystem::resolveFontMetrics(
+      *markerHandle.registry(), markerHandle.entity(), markerPercentViewport);
+  const Vector2d dimensions =
+      MarkerDimensions(marker, *markerComponent, markerPercentViewport, markerFontMetrics);
 
   if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {
     return;
@@ -6798,7 +7120,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   const Box2d markerSize = Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y);
 
   const std::optional<Box2d> markerViewBox = MarkerViewBox(layoutSystem, markerHandle);
-  if (ViewBoxDisablesRendering(markerViewBox)) {
+  if (components::ViewBoxDisablesRendering(markerViewBox)) {
     return;
   }
 
@@ -6809,7 +7131,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   // the behavior the resvg reference expects (e.g. painting/marker/percent-values).
   const Box2d refPercentViewport = markerViewBox.value_or(markerPercentViewport);
   const Vector2d referencePoint =
-      MarkerReferencePoint(marker, *markerComponent, refPercentViewport);
+      MarkerReferencePoint(marker, *markerComponent, refPercentViewport, markerFontMetrics);
   const PreserveAspectRatio preserveAspectRatio =
       components::PresentedPreserveAspectRatio(*markerHandle.registry(), markerHandle.entity());
 
@@ -7160,7 +7482,8 @@ public:
     // leaving an instance drops them. Only those caches and the use-established viewport are
     // occurrence state; skipping the drop requires a key covering the root and that viewport.
     resetInstanceLayout();
-    child.ctx().emplace<components::ExternalUseInstanceContext>(root);
+    const Box2d hostViewport = Box2d::WithSize(components::LayoutSystem().getViewBox(use).size());
+    child.ctx().emplace<components::ExternalUseInstanceContext>(root, hostViewport);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     (void)components::LayoutSystem().createShadowSizedElementComponent(
         child, root, use, root, components::ShadowBranchType::Main, disabledSink);
@@ -7968,28 +8291,22 @@ void ClearUnpreparedFeImageFragments(components::FilterGraph& filterGraph) {
   }
 }
 
-std::vector<Entity> CollectRenderingSlice(Registry& registry, Entity firstEntity,
-                                          Entity lastEntity) {
-  std::vector<Entity> subEntities;
-  RenderingInstanceView scanView(registry);
-  while (!scanView.done() && scanView.currentEntity() != firstEntity) {
-    scanView.advance();
+// A visible `<feImage>` target can be drawn directly only when it was laid out in the same
+// viewport as the filtered element; otherwise it needs an offscreen shadow copy at the host's
+// place so percentages resolve against the filtered element's viewport.
+bool CanReuseVisibleFeImageTarget(Registry& registry, Entity hostEntity, Entity targetEntity) {
+  if (!registry.all_of<components::RenderingInstanceComponent>(targetEntity)) {
+    return false;
   }
-  bool reachedLast = false;
-  while (!scanView.done() && !reachedLast) {
-    reachedLast = (scanView.currentEntity() == lastEntity);
-    subEntities.push_back(scanView.currentEntity());
-    scanView.advance();
-  }
-  return subEntities;
+  components::LayoutSystem layout;
+  return layout.getViewBoxAround(EntityHandle(registry, targetEntity)) ==
+         layout.getViewBoxAround(EntityHandle(registry, hostEntity));
 }
-
 // A cached raster replaces drawing, not the construction of the fragment's style and
 // instance tree. A full rebuild can discard the offscreen branch without changing the
 // document revision. Let the ordinary preparation path rebuild it on the next draw.
-std::optional<std::uint64_t> PreparedFragmentRoot(const Registry& registry, Entity host,
-                                                  Entity target) {
-  if (registry.all_of<components::RenderingInstanceComponent>(target)) {
+std::optional<std::uint64_t> PreparedFragmentRoot(Registry& registry, Entity host, Entity target) {
+  if (CanReuseVisibleFeImageTarget(registry, host, target)) {
     return entt::to_integral(target);
   }
   if (const auto* shadow = registry.try_get<components::ComputedShadowTreeComponent>(host)) {
@@ -8007,10 +8324,10 @@ std::optional<std::uint64_t> PreparedFragmentRoot(const Registry& registry, Enti
 std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
     const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
-  if (const auto* targetInstance =
-          registry.try_get<components::RenderingInstanceComponent>(targetEntity)) {
-    const Entity lastEntity = targetInstance->subtreeInfo
-                                  ? targetInstance->subtreeInfo->lastRenderedEntity
+  if (CanReuseVisibleFeImageTarget(registry, hostEntity, targetEntity)) {
+    const auto& targetInstance = registry.get<components::RenderingInstanceComponent>(targetEntity);
+    const Entity lastEntity = targetInstance.subtreeLastEntity != entt::null
+                                  ? targetInstance.subtreeLastEntity
                                   : targetEntity;
     return std::make_pair(targetEntity, lastEntity);
   }
@@ -8137,7 +8454,7 @@ void RendererDriver::renderFeImageFragmentNode(
   subDriver.drawSurfaceSize_ = window.rasterSize;
 
   const std::vector<Entity> subEntities =
-      CollectRenderingSlice(registry, sliceRange->first, sliceRange->second);
+      CollectRenderingSlice(registry, sliceRange, /*excluded=*/{});
   subDriver.prepareFilterGraphs(registry, subEntities);
   {
     RenderingInstanceView subView(registry, subEntities);

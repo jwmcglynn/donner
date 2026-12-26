@@ -122,6 +122,11 @@ struct StylesheetComponent {
   /// constant for Donner (it can be overridden, but the base style cannot be changed by the user).
   bool isUserAgentStylesheet = false;
 
+  /// True if this stylesheet was linked from a document-level `<?xml-stylesheet?>` processing
+  /// instruction or an XHTML-namespace `<link rel="stylesheet">` element rather than an SVG
+  /// `<style>` element.
+  bool isDocumentLinkedStylesheet = false;
+
   /// True if the document's user turned this stylesheet off with \ref SVGStyleElement::setDisabled.
   /// Belongs to the current \ref text: a stylesheet with other text starts enabled.
   bool disabled = false;
@@ -158,10 +163,6 @@ struct StylesheetComponent {
   /// Font faces of \ref importedStylesheets followed by \ref stylesheet, populated only when
   /// imports contributed any; see \ref cascadeFontFaces().
   std::vector<css::FontFace> combinedFontFaces;
-
-  /// Incremented whenever \ref cascadeFontFaces may have changed, so font registration notices
-  /// new contents even if their storage address and size are reused.
-  std::uint64_t fontFaceRevision = 0;
 
   /// Resource-manager generation for which \ref importedStylesheets was resolved, or nullopt when
   /// the imports of the current \ref stylesheet have not been resolved yet.
@@ -222,10 +223,6 @@ struct StylesheetComponent {
    * @return True if the rules that apply may have changed.
    */
   bool applyMediaEnvironment(const css::MediaEnvironment& environment);
-
-  /// Returns true if \ref applyMediaEnvironment or \ref setMedia ever changed the rules that apply.
-  /// Font faces registered before then can be stale or out of order.
-  bool mediaHasChanged() const { return mediaHasChanged_; }
 
   /// Returns a stylesheet with the attributes and environment of this one but no contents, into
   /// which replacement contents can be parsed.
@@ -304,8 +301,7 @@ private:
   void resetImports();
 
   css::MediaEnvironment mediaEnvironment_;
-  bool mediaMatches_ = true;      ///< Whether \ref media matches \ref mediaEnvironment_.
-  bool mediaHasChanged_ = false;  ///< See \ref mediaHasChanged.
+  bool mediaMatches_ = true;  ///< Whether \ref media matches \ref mediaEnvironment_.
 
   std::uint64_t contentRevision_ = 0;
 };

@@ -26,6 +26,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/TextEngine.h"
 #endif
@@ -1031,7 +1032,7 @@ private:
 
   bool shouldSkipForBounds(EntityHandle child, EntityHandle light) {
     const bool isRoot = child.entity() == root_.entity();
-    if (IsNonrenderedForBounds(child, light, isRoot) || IsDisplayNone(child, warningSink_)) {
+    if (IsNonrenderedForBounds(child, light, isRoot) || isHiddenByDisplay(child)) {
       return true;
     }
     if (isRoot) {
@@ -1175,6 +1176,13 @@ private:
     }
     return behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
            !IsShadowOnlyInstanceRoot(child, light);
+  }
+
+  /// Whether `display: none` removes \p child from the bounds. It does not empty the content of a
+  /// referenced pattern or marker.
+  bool isHiddenByDisplay(EntityHandle child) {
+    return IsDisplayNone(child, warningSink_) &&
+           ReferencedPatternOrMarkerRoot(*child.registry(), child.entity()) == entt::null;
   }
 
   void accumulateSizedElement(EntityHandle child, const Transform2d& targetFromChild) {
@@ -1452,10 +1460,6 @@ std::optional<Box2d> ShapeSystem::getShapeBounds(EntityHandle handle,
 
 bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& spaceFromEntity,
                                        const BoundsGeometryCollector& collector) {
-  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (IsDisplayNone(handle, disabledSink)) {
-    return true;
-  }
   const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
   if (!absoluteTransform.valid) {
     return true;
@@ -1670,9 +1674,7 @@ std::optional<Box2d> ShapeSystem::getTransformedShapeBounds(EntityHandle handle,
                                                             const Transform2d& targetFromWorld,
                                                             bool includeStroke,
                                                             CircleClipGeometryBudget* budget) {
-  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (IsDisplayNone(handle, disabledSink) ||
-      !LayoutSystem().getAbsoluteTransformComponent(handle).valid) {
+  if (!LayoutSystem().getAbsoluteTransformComponent(handle).valid) {
     return std::nullopt;
   }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());

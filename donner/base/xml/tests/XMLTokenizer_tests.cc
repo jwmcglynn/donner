@@ -229,6 +229,8 @@ TEST(XMLTokenizer, ProcessingInstruction) {
 }
 
 TEST(XMLTokenizer, UnterminatedSpecialMarkupUsesErrorRecovery) {
+  EXPECT_THAT(TokenizeWithText("<!-- unterminated"),
+              ElementsAre(Tok(T::ErrorRecovery, "<!-- unterminated")));
   EXPECT_THAT(TokenizeWithText("<![CDATA[unterminated"),
               ElementsAre(Tok(T::ErrorRecovery, "<![CDATA[unterminated")));
   EXPECT_THAT(TokenizeWithText("<!DOCTYPE svg [ <!ENTITY a \"b\"> "),
@@ -236,6 +238,10 @@ TEST(XMLTokenizer, UnterminatedSpecialMarkupUsesErrorRecovery) {
   EXPECT_THAT(TokenizeWithText(R"(<?xml version="1.0")"),
               ElementsAre(Tok(T::ErrorRecovery, R"(<?xml version="1.0")")));
   EXPECT_THAT(TokenizeWithText("<?pi no end"), ElementsAre(Tok(T::ErrorRecovery, "<?pi no end")));
+  EXPECT_EQ(Reconstruct("<!-- unterminated"), "<!-- unterminated");
+  EXPECT_EQ(Reconstruct("<![CDATA[unterminated"), "<![CDATA[unterminated");
+  EXPECT_EQ(Reconstruct(R"(<?xml version="1.0")"), R"(<?xml version="1.0")");
+  EXPECT_EQ(Reconstruct("<?pi no end"), "<?pi no end");
 }
 
 // =============================================================================
@@ -293,6 +299,7 @@ TEST(XMLTokenizer, UnterminatedComment) {
   const auto tokens = TokenizeWithText("<!-- no end");
   ASSERT_EQ(tokens.size(), 1u);
   EXPECT_EQ(tokens[0].type, T::ErrorRecovery);
+  EXPECT_EQ(tokens[0].text, "<!-- no end");
 }
 
 TEST(XMLTokenizer, UnterminatedAttributeValue) {

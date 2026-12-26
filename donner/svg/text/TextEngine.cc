@@ -54,6 +54,7 @@
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
 #endif
 #include "donner/svg/text/TextBackendSimple.h"
@@ -242,6 +243,17 @@ bool fontSupportsCodepoint(const TextBackend& backend, FontHandle font, float fo
  */
 FontHandle FindFirstAvailableFont(FontManager& fontManager, std::span<const RcString> families,
                                   int weight = 400, int style = 0, int stretch = 5) {
+  // Per CSS Fonts 4 #first-available-font, prefer the first available face whose unicode-range
+  // includes U+0020 (space).
+  for (const RcString& family : families) {
+    if (!fontManager.hasFamily(family)) {
+      continue;
+    }
+    if (const FontHandle candidate =
+            fontManager.findFontForCodepoint(family, 0x20, weight, style, stretch)) {
+      return candidate;
+    }
+  }
   for (const RcString& family : families) {
     if (!fontManager.hasFamily(family)) {
       continue;
@@ -4146,6 +4158,10 @@ struct TextGeometryWork {
   // storage and the number of distinct bitmap checks across every span of one text root.
   std::size_t bitmapBytesLeft = components::GeometryPreparationResourceBudget::kMaximumBytes;
   std::size_t bitmapChecksLeft = 4096;
+  // Cap COLR layer outline decoding across every span of one text root.
+  std::size_t colrLayerDecodesLeft = 4096;
+  std::size_t colrWorkLeft = 1u << 20;
+  bool colrBudgetExhausted = false;
 };
 
 /// An sbix strike and a scalable outline can occupy different parts of the same glyph cell.
@@ -4423,7 +4439,7 @@ std::vector<Entity> StaleFontMetricShapes(Registry& registry, const FontResoluti
 }  // namespace
 
 TextEngine::TextEngine(FontManager& fontManager, Registry& registry)
-    : fontManager_(fontManager), registry_(registry) {
+    : TextEngine(fontManager, registry, nullptr) {
 #ifdef DONNER_TEXT_FULL
   backend_ = std::make_unique<TextBackendFull>(fontManager_, registry_);
 #else
@@ -4433,7 +4449,10 @@ TextEngine::TextEngine(FontManager& fontManager, Registry& registry)
 
 TextEngine::TextEngine(FontManager& fontManager, Registry& registry,
                        std::unique_ptr<TextBackend> backend)
-    : fontManager_(fontManager), registry_(registry), backend_(std::move(backend)) {}
+    : fontManager_(fontManager),
+      registry_(registry),
+      backend_(std::move(backend)),
+      observedFontResourceRevision_(fontManager.fontResourceRevision()) {}
 
 TextEngine::~TextEngine() {
   *alive_ = false;
@@ -4523,6 +4542,31 @@ std::vector<Entity> TextEngine::refreshFontResources() {
   return changedRoots;
 }
 
+std::function<FontSourceVerdict(const css::FontFaceSource&)> TextEngine::fontSourceCheck(
+    Registry& registry) {
+  return [&registry](const css::FontFaceSource& source) {
+    auto& fontManager = registry.ctx().contains<FontManager>()
+                            ? registry.ctx().get<FontManager>()
+                            : registry.ctx().emplace<FontManager>(registry);
+    return fontManager.checkSource(source);
+  };
+}
+
+namespace {
+
+void InvalidateComputedTextRoots(Registry& registry) {
+  const auto roots = registry.view<const components::ComputedTextComponent>();
+  const std::vector<Entity> invalidated(roots.begin(), roots.end());
+  for (const Entity root : invalidated) {
+    const Entity owner = components::InvalidateTextLayout(EntityHandle(registry, root));
+    if (owner != entt::null) {
+      registry.remove<components::ComputedTextComponent>(owner);
+    }
+  }
+}
+
+}  // namespace
+
 void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>();
   if (!resourceManager) {
@@ -4530,7 +4574,7 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
-  if (!resourceManager->loadResourcesForFontQuery(disabledSink)) {
+  if (!resourceManager->loadResourcesForFontQuery(disabledSink, fontSourceCheck(registry))) {
     return;
   }
 
@@ -4542,7 +4586,9 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
                      : registry.ctx().emplace<TextEngine>(fontManager, registry);
   installFontMetricsProvider(registry, engine);
   if (const auto& order = resourceManager->layeredFontFaceOrder()) {
-    fontManager.synchronizeLayeredResourceFaces(resourceManager->fontFaces(), *order);
+    if (fontManager.synchronizeLayeredResourceFaces(resourceManager->fontFaces(), *order)) {
+      InvalidateComputedTextRoots(registry);
+    }
   } else {
     for (const auto& face : resourceManager->fontFaces()) {
       fontManager.addFontFace(face);
@@ -4570,7 +4616,7 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
   }
 
   components::StyleSystem::synchronizeDocumentFontFaces(registry_);
-  resourceManager->loadResources(outWarnings);
+  resourceManager->loadResources(outWarnings, fontSourceCheck(registry_));
 
   auto& fontManager = registry_.ctx().contains<FontManager>()
                           ? registry_.ctx().get<FontManager>()
@@ -6106,7 +6152,33 @@ public:
         fallback_(fallback),
         bidi_(bidi),
         sourceSpan_(sourceSpan),
-        languageTags_(languageTags) {}
+        languageTags_(languageTags),
+        composite_(fallback.fontManager.hasCompositeFamily(fallback.families) ||
+                   hasEarlierRestrictedFamily(fallback, run.font)) {}
+
+  /// Whether an earlier family in \c fallback.families has a restricted `unicode-range` face that
+  /// \c FindFirstAvailableFont skipped in favor of a later unrestricted space-covering face.
+  static bool hasEarlierRestrictedFamily(const ClusterFallback& fallback, FontHandle primaryFont) {
+    if (fallback.families.size() <= 1) {
+      return false;
+    }
+    FontManager& fontManager = fallback.fontManager;
+    for (const RcString& family : fallback.families) {
+      if (!fontManager.hasFamily(family)) {
+        continue;
+      }
+      for (const FontHandle face :
+           fontManager.findFonts(family, fallback.weight, fallback.style, fallback.stretch)) {
+        if (face == primaryFont) {
+          return false;
+        }
+        if (fontManager.hasRestrictedUnicodeRange(face)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   /// Shapes \p chunk, recording each glyph's fallback face in \p faces, which stays empty when the
   /// primary face draws every glyph.
@@ -6154,7 +6226,9 @@ public:
     }
     TextBackend::ShapedRun primary = shapeWith(run_.font, chunk, context, orientation);
     PrimaryClusters clusters = primaryClusters(primary, chunk);
-    if (!clusters.anyNotdef) {
+    const bool needsUnicodeRangeSplit =
+        fallback_.fontManager.hasRestrictedUnicodeRange(run_.font) || composite_;
+    if (!clusters.anyNotdef && !needsUnicodeRangeSplit) {
       return primary;
     }
     std::vector<Item> items = itemize(chunk, clusters);
@@ -6204,20 +6278,38 @@ private:
     return result;
   }
 
-  /// Splits \p chunk into runs of clusters that share a face, in logical order.
+  size_t nextClusterEnd(size_t start, const ChunkRange& chunk, const PrimaryClusters& clusters,
+                        bool splitOnUnicodeRange) const {
+    size_t end = ClusterEnd(text_, start, chunk.byteEnd);
+    if (splitOnUnicodeRange) {
+      return end;
+    }
+    while (end < chunk.byteEnd && !clusters.clusterStart[end - chunk.byteStart]) {
+      end = ClusterEnd(text_, end, chunk.byteEnd);
+    }
+    return end;
+  }
+
+  FontHandle resolveClusterFace(size_t start, size_t end, const ChunkRange& chunk,
+                                const PrimaryClusters& clusters, bool restrictedPrimary) const {
+    const auto first =
+        clusters.notdef.begin() + static_cast<std::ptrdiff_t>(start - chunk.byteStart);
+    const auto last = clusters.notdef.begin() + static_cast<std::ptrdiff_t>(end - chunk.byteStart);
+    const bool needsFallback = composite_ || std::find(first, last, true) != last ||
+                               (restrictedPrimary && !coversUnicodeRange(run_.font, start, end));
+    return needsFallback ? clusterFace(start, end) : run_.font;
+  }
+
+  /// Splits \p chunk into runs of clusters that share a face, in logical order. When composite
+  /// `unicode-range` matching is active, step by grapheme cluster so a primary font's ligature
+  /// cannot swallow a code point belonging to an earlier restricted family.
   std::vector<Item> itemize(const ChunkRange& chunk, const PrimaryClusters& clusters) const {
+    const bool restrictedPrimary = fallback_.fontManager.hasRestrictedUnicodeRange(run_.font);
+    const bool splitOnUnicodeRange = composite_ || restrictedPrimary;
     std::vector<Item> items;
     for (size_t start = chunk.byteStart; start < chunk.byteEnd;) {
-      size_t end = ClusterEnd(text_, start, chunk.byteEnd);
-      while (end < chunk.byteEnd && !clusters.clusterStart[end - chunk.byteStart]) {
-        end = ClusterEnd(text_, end, chunk.byteEnd);
-      }
-      const auto first =
-          clusters.notdef.begin() + static_cast<std::ptrdiff_t>(start - chunk.byteStart);
-      const auto last =
-          clusters.notdef.begin() + static_cast<std::ptrdiff_t>(end - chunk.byteStart);
-      const FontHandle face =
-          std::find(first, last, true) != last ? clusterFace(start, end) : run_.font;
+      const size_t end = nextClusterEnd(start, chunk, clusters, splitOnUnicodeRange);
+      const FontHandle face = resolveClusterFace(start, end, chunk, clusters, restrictedPrimary);
       if (!items.empty() && items.back().face == face) {
         items.back().range.byteEnd = end;
       } else {
@@ -6304,23 +6396,52 @@ private:
                      orientation, variant, false, {run_.fontVariationSettings, &variationWork_});
   }
 
-  /// The face for a cluster whose primary glyphs include `.notdef`. Repeated clusters reuse the
-  /// first answer, bounding the coverage queries per span by its distinct missing clusters.
+  /// The embedded fallback when \p run_.font's `unicode-range` excludes [start, end), else
+  /// \p run_.font itself.
+  FontHandle fallbackWhenUnmatched(size_t start, size_t end) const {
+    if (!coversUnicodeRange(run_.font, start, end)) {
+      const FontHandle embedded = fallback_.fontManager.fallbackFont();
+      if (embedded && embedded != run_.font) {
+        return embedded;
+      }
+    }
+    return run_.font;
+  }
+
+  /// The face for a cluster whose primary glyphs include `.notdef` or whose `unicode-range`
+  /// requires per-cluster composite matching. Repeated clusters reuse the first answer, bounding
+  /// the coverage queries per span by its distinct missing clusters.
   FontHandle clusterFace(size_t start, size_t end) const {
     const auto [entry, inserted] = clusterFaces_.try_emplace(text_.substr(start, end - start));
     if (inserted) {
       // A backend may report `.notdef` for a joiner the face need not map. Resolving the
       // candidates first applies the element's minimum grant before the exhaustion check.
-      entry->second =
-          covers(run_.font, start, end) || candidates().empty() || fallback_.coverage.exhausted()
-              ? run_.font
-              : findFace(start, end);
+      const bool needsSearch = composite_ || !covers(run_.font, start, end);
+      entry->second = !needsSearch ? run_.font
+                                   : (candidates().empty() || fallback_.coverage.exhausted()
+                                          ? fallbackWhenUnmatched(start, end)
+                                          : findFace(start, end));
     }
     return entry->second;
   }
 
+  /// Whether \p font's `unicode-range` includes every non-joiner codepoint of [start, end).
+  bool coversUnicodeRange(FontHandle font, size_t start, size_t end) const {
+    for (size_t position = start; position < end;) {
+      const uint32_t codepoint = decodeUtf8(text_, position);
+      if (!IsClusterJoiner(codepoint) &&
+          !fallback_.fontManager.unicodeRangeIncludes(font, codepoint)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Whether \p font maps every codepoint of the cluster at [start, end) except joiners.
   bool covers(FontHandle font, size_t start, size_t end) const {
+    if (!coversUnicodeRange(font, start, end)) {
+      return false;
+    }
     for (size_t position = start; position < end;) {
       const uint32_t codepoint = decodeUtf8(text_, position);
       if (!IsClusterJoiner(codepoint) &&
@@ -6331,15 +6452,27 @@ private:
     return true;
   }
 
-  /// The first fallback face covering the cluster at [start, end), or the primary face when none
-  /// does, which leaves the cluster's glyphs `.notdef`.
+  /// The first fallback face covering the cluster at [start, end), or the embedded fallback when
+  /// the primary face's `unicode-range` excludes the cluster, else the primary face (leaving
+  /// `.notdef`).
   FontHandle findFace(size_t start, size_t end) const {
     for (const FontHandle face : candidates()) {
       if (covers(face, start, end)) {
         return face;
       }
     }
-    return run_.font;
+    return fallbackWhenUnmatched(start, end);
+  }
+
+  void addEmbeddedFallbackIfRestricted(FontManager& fontManager) const {
+    if (!composite_ && !fontManager.hasRestrictedUnicodeRange(run_.font)) {
+      return;
+    }
+    const FontHandle embedded = fontManager.fallbackFont();
+    if (embedded && embedded != run_.font &&
+        std::find(candidates_.begin(), candidates_.end(), embedded) == candidates_.end()) {
+      candidates_.push_back(embedded);
+    }
   }
 
   /// The distinct fallback faces in priority order, resolved once per span.
@@ -6349,25 +6482,30 @@ private:
     }
     candidatesResolved_ = true;
     FontManager& fontManager = fallback_.fontManager;
-    const auto add = [&](std::string_view family) {
-      const FontHandle face =
-          fontManager.findFont(family, fallback_.weight, fallback_.style, fallback_.stretch);
-      if (face && face != run_.font &&
+    const auto addFace = [&](FontHandle face) {
+      if (face && (composite_ || face != run_.font) &&
           std::find(candidates_.begin(), candidates_.end(), face) == candidates_.end()) {
         candidates_.push_back(face);
       }
     };
+    const auto addFamily = [&](std::string_view family) {
+      for (const FontHandle face :
+           fontManager.findFonts(family, fallback_.weight, fallback_.style, fallback_.stretch)) {
+        addFace(face);
+      }
+    };
     for (const RcString& family : fallback_.families) {
       if (fontManager.hasFamily(family)) {
-        add(family);
+        addFamily(family);
       }
     }
     if (fontManager.hasDefaultFamily()) {
-      add(fontManager.defaultFamily());
+      addFamily(fontManager.defaultFamily());
     }
     for (const RcString& family : fallback_.declaredFamilies.get()) {
-      add(family);
+      addFamily(family);
     }
+    addEmbeddedFallbackIfRestricted(fontManager);
     // The primary face's check plus one query per candidate.
     fallback_.coverage.ensureGrantAtLeast(candidates_.size() + 1);
     return candidates_;
@@ -6386,6 +6524,7 @@ private:
   NormalBidiPlan* bidi_ = nullptr;
   size_t sourceSpan_ = 0;
   std::array<uint32_t, 3> languageTags_{};
+  bool composite_ = false;
   /// Resolved faces keyed by cluster text, which views the span text.
   mutable std::unordered_map<std::string_view, FontHandle> clusterFaces_;
   mutable std::vector<FontHandle> candidates_;
@@ -10583,11 +10722,100 @@ void UpdateCachedCharacterGeometry(
   charGeom.advance += std::hypot(glyph.xAdvance, glyph.yAdvance);
 }
 
-/// Add the extent of the glyph's SVG document or bitmap, in the order the renderers prefer them,
-/// and report whether it replaces the scalable outline. An SVG document is resolved here, before
-/// any draw, so the answer never depends on whether the text was drawn.
+#ifdef DONNER_TEXT_ENABLED
+Transform2d ColrLayerPixelFromDesign(const Transform2d& glyphFromLayer, float glyphScale) {
+  Transform2d pixelFromDesign;
+  pixelFromDesign.data[0] = glyphFromLayer.data[0];
+  pixelFromDesign.data[1] = -glyphFromLayer.data[1];
+  pixelFromDesign.data[2] = -glyphFromLayer.data[2];
+  pixelFromDesign.data[3] = glyphFromLayer.data[3];
+  pixelFromDesign.data[4] = glyphFromLayer.data[4] * glyphScale;
+  pixelFromDesign.data[5] = -glyphFromLayer.data[5] * glyphScale;
+  return pixelFromDesign;
+}
+
+bool ReserveColrLayerWork(const TextEngine& engine, const FontManager& fonts, FontHandle font,
+                          int layerGlyphIndex, const FontVariationSettings& variations,
+                          TextGeometryWork& work) {
+  if (work.colrLayerDecodesLeft == 0) {
+    work.colrBudgetExhausted = true;
+    return false;
+  }
+  const auto complexity = engine.glyphOutlineComplexity(font, layerGlyphIndex, variations);
+  if (complexity) {
+    if (complexity->work > work.colrWorkLeft) {
+      work.colrBudgetExhausted = true;
+      return false;
+    }
+    work.colrWorkLeft -= complexity->work;
+  } else if (!fonts.isTrustedFont(font)) {
+    work.colrBudgetExhausted = true;
+    return false;
+  }
+  --work.colrLayerDecodesLeft;
+  return true;
+}
+
+bool AddColrLayerExtent(TextEngine& engine, const FontManager& fonts, FontHandle font,
+                        const TextRun& run, const TextGlyph& glyph, float glyphScale,
+                        const ColrGlyphLayer& layer, TextGeometryWork& work,
+                        components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
+                        components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+  if (!ReserveColrLayerWork(engine, fonts, font, layer.glyphIndex, run.fontVariationSettings,
+                            work)) {
+    return false;
+  }
+  Path raw = engine.glyphOutline(font, layer.glyphIndex, glyphScale, glyph.allowSyntheticOblique,
+                                 run.fontVariationSettings);
+  if (raw.empty()) {
+    return false;
+  }
+  if (!layer.glyphFromLayer.isIdentity()) {
+    raw = transformPath(raw, ColrLayerPixelFromDesign(layer.glyphFromLayer, glyphScale));
+  }
+  Path placed = PlaceCachedGlyphOutline(std::move(raw), run, glyph);
+  if (placed.empty()) {
+    return false;
+  }
+  const Box2d extent = placed.bounds();
+  addBox(cache.inkBounds, hasInkBounds, extent);
+  addBox(charGeom.extent, charGeom.hasExtent, extent);
+  return true;
+}
+
+bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHandle font,
+                            const TextRun& run, const TextGlyph& glyph, float scale,
+                            TextGeometryWork& work,
+                            components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
+                            components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+  if (glyph.glyphIndex == 0) {
+    return false;
+  }
+  if (work.colrBudgetExhausted) {
+    return fonts.sfntTable(font, "COLR").has_value();
+  }
+  const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex);
+  if (!colrLayers) {
+    return false;
+  }
+  const float glyphScale = scale * glyph.fontSizeScale;
+  bool hasLayerBounds = false;
+  for (const ColrGlyphLayer& layer : *colrLayers) {
+    hasLayerBounds = AddColrLayerExtent(engine, fonts, font, run, glyph, glyphScale, layer, work,
+                                        charGeom, cache, hasInkBounds) ||
+                     hasLayerBounds;
+    if (work.colrBudgetExhausted) {
+      return true;
+    }
+  }
+  return hasLayerBounds;
+}
+#endif
+
+/// Add the extent of the glyph's SVG document, COLR layers, or bitmap, in the order the renderers
+/// prefer them, and report whether it replaces the scalable outline.
 bool CacheIntrinsicGlyphGeometry(
-    TextEngine& engine, Registry& registry, FontManager& fonts, FontHandle font,
+    TextEngine& engine, Registry& registry, FontManager& fonts, FontHandle font, const TextRun& run,
     const TextGlyph& glyph, float scale, [[maybe_unused]] float pixelEm, TextGeometryWork& work,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
     components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
@@ -10607,6 +10835,10 @@ bool CacheIntrinsicGlyphGeometry(
       }
       return true;
     }
+  }
+  if (CacheColrGlyphGeometry(engine, fonts, font, run, glyph, scale, work, charGeom, cache,
+                             hasInkBounds)) {
+    return true;
   }
 #endif
   const float glyphScale = scale * glyph.fontSizeScale;
@@ -10655,7 +10887,7 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   const float emScale = font ? engine.scaleForEmToPixels(font, runFontSizePx) : 0.0f;
   std::optional<Box2d> intrinsicStrokedExtent;
   if (!run.stretchedTextPath &&
-      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, glyph, emScale,
+      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, run, glyph, emScale,
                                   runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
                                   hasInkBounds, intrinsicStrokedExtent)) {
     RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,

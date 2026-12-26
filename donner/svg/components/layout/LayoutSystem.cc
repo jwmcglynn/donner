@@ -289,7 +289,8 @@ ElementType PresentedElementType(const Registry& registry, Entity entity) {
 bool IsSharedResource(const Registry& registry, Entity entity) {
   const ElementType type = PresentedElementType(registry, entity);
   return type == ElementType::ClipPath || type == ElementType::Mask ||
-         type == ElementType::Pattern || type == ElementType::Marker;
+         type == ElementType::Pattern || type == ElementType::Marker ||
+         type == ElementType::LinearGradient || type == ElementType::RadialGradient;
 }
 
 /// The parent of \p entity, or \c entt::null. The root of an offscreen branch has the parent of the
@@ -449,11 +450,50 @@ bool PlacesContentInUserSpace(EntityHandle entity) {
          IsElementType(entity, ElementType::ForeignObject);
 }
 
+bool LengthUsesViewBox(const Lengthd& length) {
+  return length.usesPercentage() || length.usesViewportUnit();
+}
+
+/// Stores the size of the viewBox around \p useEntity in \ref ExternalUseInstanceContext if
+/// \p shadowEntity is the root of an external instance.
+void StoreViewBoxSizeAroundUse(LayoutSystem& layoutSystem, Registry& registry, Entity shadowEntity,
+                               EntityHandle useEntity) {
+  // A `<use>` has no instance if it refers to a `<use>` that is recursive or has no target.
+  // \p shadowEntity is then null, also without a context.
+  auto* context = registry.ctx().find<ExternalUseInstanceContext>();
+  if (context && context->root == shadowEntity) {
+    context->hostViewport = Box2d::WithSize(layoutSystem.getViewBox(useEntity).size());
+  }
+}
+
 /// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
 bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
   const Entity rootEntity = handle.registry()->ctx().get<SVGDocumentContext>().rootEntity;
-  return handle.entity() == rootEntity && handle.all_of<SizedElementComponent>() &&
-         !PlacesContentInUserSpace(handle);
+  return handle.entity() == rootEntity &&
+         ExternalUseInstanceRoot(*handle.registry()) != handle.entity() &&
+         handle.all_of<SizedElementComponent>() && !PlacesContentInUserSpace(handle);
+}
+
+/// Resolve the transform reference box from the registered provider, mapping `content-box` to
+/// `fill-box` and `border-box` to `stroke-box`.
+Box2d ResolveProviderTransformReferenceBox(Registry& registry, Entity entity,
+                                           TransformBox transformBox) {
+  const bool includeStroke =
+      transformBox == TransformBox::StrokeBox || transformBox == TransformBox::BorderBox;
+  if (const auto* provider = registry.ctx().find<TransformReferenceBoxProvider>();
+      provider && provider->resolve) {
+    if (const std::optional<Box2d> referenceBox =
+            provider->resolve(registry, entity, includeStroke)) {
+      return *referenceBox;
+    }
+  }
+  return Box2d();
+}
+
+/// Whether the CSS transform or its origin depends on the nearest viewport/viewBox size.
+bool TransformUsesViewBox(const CssTransform& raw, const TransformOrigin& originValue) {
+  return raw.usesViewBox() ||
+         (!raw.isEmpty() && (LengthUsesViewBox(originValue.x) || LengthUsesViewBox(originValue.y)));
 }
 
 /// Returns the entity whose viewport establishes the `view-box` reference box for \p handle.
@@ -462,11 +502,22 @@ EntityHandle NearestViewportEntity(EntityHandle handle) {
   return ancestor != entt::null ? EntityHandle(*handle.registry(), ancestor) : handle;
 }
 
+/// Returns the `view-box` reference size for \p handle's transform.
+Vector2d TransformViewBoxSize(LayoutSystem& layoutSystem, EntityHandle handle) {
+  if (const auto* externalInstance = ExternalUseInstance(*handle.registry());
+      externalInstance != nullptr && handle.entity() == externalInstance->root) {
+    return externalInstance->hostViewport.size();
+  }
+  return layoutSystem.getViewBox(NearestViewportEntity(handle)).size();
+}
+
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
 Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProperties& properties,
                                    const Box2d& inheritedViewBox) {
-  // `auto` resolves to zero for `foreignObject`, which never takes the size of its content.
-  if (IsElementType(entity, ElementType::ForeignObject)) {
+  // `auto` resolves to zero for `foreignObject`, which never takes the size of its content. The
+  // initial `width` and `height` of a `pattern` are zero, which disables it.
+  if (IsElementType(entity, ElementType::ForeignObject) ||
+      IsElementType(entity, ElementType::Pattern)) {
     return Vector2d::Zero();
   }
 
@@ -954,7 +1005,8 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
   // > 2. If an SVG View is active:
   // > 3. If the 'viewBox' on the 'svg' element is correctly specified:
   // The presented viewBox is the one of the active view when that has one.
-  if (const std::optional<Box2d> viewBox = PresentedViewBox(registry, entity.entity())) {
+  if (const std::optional<Box2d> viewBox = PresentedViewBox(registry, entity.entity());
+      viewBox && !viewBox->isEmpty()) {
     // > 1. let viewBox be the viewBox defined by the 'viewBox' attribute on the 'svg' element
     // > 2. return viewBox.width / viewBox.height
     return viewBox->size().x / viewBox->size().y;
@@ -979,6 +1031,7 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
   std::optional<Box2d> parentViewBox;
 
   // Traverse up through the parent list until we find the root or a previously computed viewBox.
+  const auto* externalInstance = ExternalUseInstance(registry);
   for (Entity parent = entity; parent != entt::null; parent = ViewportAncestor(registry, parent)) {
     if (const auto* computedViewBox = registry.try_get<ComputedViewBoxComponent>(parent)) {
       parentViewBox = computedViewBox->viewBox;
@@ -986,6 +1039,10 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
     }
 
     parents.push_back(parent);
+    if (externalInstance != nullptr && parent == externalInstance->root) {
+      parentViewBox = externalInstance->hostViewport;
+      break;
+    }
   }
 
   assert(!parents.empty());
@@ -1010,8 +1067,18 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
 
 Box2d LayoutSystem::getViewBoxAround(EntityHandle entity) {
   Registry& registry = *entity.registry();
-  const Entity ancestor = ViewportAncestor(registry, entity.entity());
-  return getViewBox(ancestor != entt::null ? EntityHandle(registry, ancestor) : entity);
+  if (const auto* externalInstance = ExternalUseInstance(registry);
+      externalInstance != nullptr && entity.entity() == externalInstance->root) {
+    return externalInstance->hostViewport;
+  }
+  const Entity parent = ParentInDocument(registry, entity.entity());
+  const Entity ancestor =
+      parent != entt::null ? ViewportAroundResource(registry, parent) : entt::null;
+  if (ancestor != entt::null) {
+    return getViewBox(EntityHandle(registry, ancestor));
+  }
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  return getViewBox(EntityHandle(registry, rootEntity));
 }
 
 bool LayoutSystem::overridesViewBox(EntityHandle entity) const {
@@ -1911,7 +1978,10 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
   const Entity rootEntity = entity.registry()->ctx().get<SVGDocumentContext>().rootEntity;
   const Entity ancestor = ViewportAncestor(*entity.registry(), entity.entity());
   Box2d viewBox;
-  if (ancestor != entt::null) {
+  if (const auto* externalInstance = ExternalUseInstance(*entity.registry());
+      externalInstance != nullptr && entity.entity() == externalInstance->root) {
+    viewBox = externalInstance->hostViewport;
+  } else if (ancestor != entt::null) {
     viewBox = getViewBox(EntityHandle(*entity.registry(), ancestor));
   } else if (entity.entity() != rootEntity) {
     // An element outside the document tree resolves against the document viewport instead of
@@ -1992,20 +2062,12 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
       bounds = sizedElement.bounds;
     } else if (transformBox == TransformBox::ViewBox) {
       // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
-      // sits at user-space (0, 0) with the size of the nearest SVG viewport.
-      bounds = Box2d::WithSize(getViewBox(NearestViewportEntity(handle)).size());
+      // sits at user-space (0, 0) with the size of the nearest SVG viewport (or the host `<use>`
+      // viewport for an externally instanced root).
+      bounds = Box2d::WithSize(TransformViewBoxSize(*this, handle));
     } else {
-      // For SVG elements without an associated CSS layout box, `content-box` maps to `fill-box`
-      // and `border-box` maps to `stroke-box`.
-      const bool includeStroke =
-          transformBox == TransformBox::StrokeBox || transformBox == TransformBox::BorderBox;
-      if (const auto* provider = handle.registry()->ctx().find<TransformReferenceBoxProvider>();
-          provider && provider->resolve) {
-        if (const std::optional<Box2d> referenceBox =
-                provider->resolve(*handle.registry(), handle.entity(), includeStroke)) {
-          bounds = *referenceBox;
-        }
-      }
+      bounds =
+          ResolveProviderTransformReferenceBox(*handle.registry(), handle.entity(), transformBox);
     }
 
     // Percentages are resolved against the size of the bounding box.
@@ -2020,6 +2082,8 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
                                   ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
+    computedTransform.usesViewBox =
+        transformBox == TransformBox::ViewBox && TransformUsesViewBox(*raw, originValue);
 
     // The transform itself is also computed relative to the element's bounding box.
     if (const std::optional<Transform2d> maybeParentFromEntity =
@@ -2126,8 +2190,9 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMu
   // as if its natural dimensions were given as the specified size."
   //
   // > 2. Otherwise, its size is resolved as a contain constraint against the default object size.
+  // A viewBox with a zero size has no aspect ratio to keep.
   const std::optional<Box2d> viewBox = PresentedViewBox(registry, root.entity());
-  if (!viewBox) {
+  if (!viewBox || viewBox->isEmpty()) {
     return maybeCanvasSize.value_or(Vector2i(kDefaultWidth, kDefaultHeight));
   }
 
@@ -2159,6 +2224,8 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   if (branchType != ShadowBranchType::Main) {
     return false;
   }
+
+  StoreViewBoxSizeAroundUse(*this, registry, shadowEntity, useEntity);
 
   // Must be sized elements. An external `<use>` inside another instance is a copy, whose size
   // attributes are on the original.

@@ -31,6 +31,9 @@ bool PseudoClassSelector::isValid() const {
     return IsAnyOf(ident, kAnbNames) &&
            (!selector || ValidSelectorArguments(selector.get(), false));
   }
+  if (ident.equalsLowercase("lang")) {
+    return !langRanges.empty();
+  }
   const bool allowEmpty = ident.equalsLowercase("is") || ident.equalsLowercase("where");
   return IsAnyOf(ident, kSelectorListNames) && ValidSelectorArguments(selector.get(), allowEmpty);
 }
@@ -51,6 +54,7 @@ PseudoClassSelector& PseudoClassSelector::operator=(const PseudoClassSelector& o
   argsIfFunction = other.argsIfFunction;
   anbValueIfAnb = other.anbValueIfAnb;
   selector = other.selector ? std::make_unique<Selector>(*other.selector) : nullptr;
+  langRanges = other.langRanges;
 
   return *this;
 }

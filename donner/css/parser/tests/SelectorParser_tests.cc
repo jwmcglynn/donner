@@ -27,7 +27,7 @@ std::vector<ComponentValue> TokenizeString(std::string_view str) {
 
 TEST(SelectorParser, Level4StrictPseudoClassArguments) {
   for (const char* selector :
-       {":unsupported", ":unsupported(x)", ":hover", ":not(:hover)", ":not(.ok, :unsupported)",
+       {":unsupported", ":unsupported(x)", ":not(:unsupported)", ":not(.ok, :unsupported)",
         ":has(> .ok, :unsupported)", ":has(:has(a))", ":has(::before)", ":has(a::before)", ":has()",
         ":not()", ":nth-child(1 of .ok, :unsupported)"}) {
     SCOPED_TRACE(selector);
@@ -470,10 +470,14 @@ TEST(SelectorParser, ForgivingSelectorList) {
   );
 
   // Test case 4: Complex selectors with some invalid parts
-  EXPECT_THAT(SelectorParser::ParseForgivingSelectorList(
-                  TokenizeString("div > p, a[href]:not(:visited), span::before:invalid")),
-              SelectorsAre(ComplexSelectorIs(EntryIs(TypeSelectorIs("div")),
-                                             EntryIs(Combinator::Child, TypeSelectorIs("p")))));
+  EXPECT_THAT(
+      SelectorParser::ParseForgivingSelectorList(
+          TokenizeString("div > p, a[href]:not(:visited), span::before:invalid")),
+      SelectorsAre(ComplexSelectorIs(EntryIs(TypeSelectorIs("div")),
+                                     EntryIs(Combinator::Child, TypeSelectorIs("p"))),
+                   ComplexSelectorIs(EntryIs(
+                       TypeSelectorIs("a"), AttributeSelectorIs("href"),
+                       PseudoClassSelectorIs("not", ElementsAre(testing::_, testing::_))))));
 
   // Test case 5: Whitespace handling
   EXPECT_THAT(
@@ -493,11 +497,13 @@ TEST(SelectorParser, ForgivingSelectorList) {
   );
 
   // Test case 8: Pseudo-elements and pseudo-classes
-  EXPECT_THAT(SelectorParser::ParseForgivingSelectorList(
-                  TokenizeString("a:hover, p::first-line, div:nth-child(2n+1)")),
-              SelectorsAre(ComplexSelectorIs(EntryIs(
-                  TypeSelectorIs("div"),
-                  PseudoClassSelectorIs("nth-child", ElementsAre(testing::_, testing::_))))));
+  EXPECT_THAT(
+      SelectorParser::ParseForgivingSelectorList(
+          TokenizeString("a:hover, p::first-line, div:nth-child(2n+1)")),
+      SelectorsAre(ComplexSelectorIs(EntryIs(TypeSelectorIs("a"), PseudoClassSelectorIs("hover"))),
+                   ComplexSelectorIs(EntryIs(
+                       TypeSelectorIs("div"),
+                       PseudoClassSelectorIs("nth-child", ElementsAre(testing::_, testing::_))))));
 
   // Test case 9: Attribute selectors
   EXPECT_THAT(
@@ -559,6 +565,20 @@ TEST(SelectorParser, InvalidNthChildSuffixesRejectTheSelector) {
        {":nth-child(2n foo)", ":nth-child(2n of)", ":nth-of-type(2n of .item)"}) {
     SCOPED_TRACE(selector);
     EXPECT_TRUE(SelectorParser::Parse(selector).hasError());
+  }
+}
+
+TEST(SelectorParser, LinkUserActionAndLangPseudoClasses) {
+  for (const char* selector :
+       {":link", ":visited", ":any-link", ":hover", ":active", ":focus", ":focus-visible",
+        ":focus-within", "a, a:hover", ":lang(en)", ":lang(en-US, \"fr-CA\")", ":lang(\"*-CH\")"}) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(SelectorParser::Parse(selector), NoParseError());
+  }
+
+  for (const char* invalid : {":lang()", ":lang(123)", ":lang(en,)", ":lang(en fr)", ":link(x)"}) {
+    SCOPED_TRACE(invalid);
+    EXPECT_TRUE(SelectorParser::Parse(invalid).hasError());
   }
 }
 

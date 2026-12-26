@@ -117,14 +117,6 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
   return FontMetrics().rootFontSize;
 }
 
-void SynchronizeStylesheetFonts(ResourceManagerContext& resources, Registry& registry,
-                                Entity entity, const StylesheetComponent& stylesheet) {
-  const css::Stylesheet empty;
-  resources.synchronizeStylesheetFontFaces(
-      entity, HasSvgNamespace(registry, entity) ? stylesheet.cascadeFontFaces() : empty.fontFaces(),
-      stylesheet.fontFaceRevision);
-}
-
 /// Whether \p stylesheet has author rules that map to the document source, applied or not.
 bool IsSourceMappedAuthorStylesheet(const Registry& registry, Entity entity,
                                     const StylesheetComponent& stylesheet) {
@@ -138,8 +130,8 @@ css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent
 
 bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent& stylesheet,
                             Entity stylesheetEntity, Entity dataEntity) {
-  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isActive() ||
-      !IsSelectorElement(registry, dataEntity)) {
+  if ((!stylesheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) ||
+      !stylesheet.isActive() || !IsSelectorElement(registry, dataEntity)) {
     return false;
   }
   if (!stylesheet.isUserAgentStylesheet) {
@@ -860,6 +852,68 @@ struct ShadowedElementAdapter {
     // XML elements without an SVG element type are matched too.
     const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
     return type != nullptr && type->type() != svg::ElementType::Unknown;
+  }
+
+  bool isLink() const {
+    observeOtherKey();
+    if (!tagName().name.equalsLowercase("a")) {
+      return false;
+    }
+    return hasAttribute(xml::XMLQualifiedNameRef("href")) ||
+           hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  }
+
+  bool isVisited() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->visited;
+  }
+
+  bool isHovered() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->hovered;
+  }
+
+  bool isActive() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->active;
+  }
+
+  bool isFocused() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->focused;
+  }
+
+  bool isFocusVisible() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->focusVisible;
+  }
+
+  bool isFocusWithin(css::SelectorTraversalBudget* budget = nullptr) const {
+    observeOccurrence();
+    for (const auto [entity, state] :
+         registry_.get().view<const PseudoClassStateComponent>().each()) {
+      if (budget != nullptr && !budget->consume()) {
+        return false;
+      }
+      if (!state.focused) {
+        continue;
+      }
+      for (Entity current = entity; current != entt::null;
+           current = StyleParentElement(registry_.get(), current)) {
+        if (budget != nullptr && !budget->consume()) {
+          return false;
+        }
+        if (current == treeEntity_) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   RcString id() const {
@@ -3193,9 +3247,8 @@ FontMetrics ReadOnlyRootSizingMetrics(const PropertyRegistry* properties,
 
 std::optional<double> ReadOnlyRootAspect(const Registry& registry, Entity root) {
   const std::optional<Box2d> viewBox = PresentedViewBox(registry, root);
-  return viewBox && viewBox->height() > 0.0
-             ? std::make_optional(viewBox->width() / viewBox->height())
-             : std::nullopt;
+  return viewBox && !viewBox->isEmpty() ? std::make_optional(viewBox->width() / viewBox->height())
+                                        : std::nullopt;
 }
 
 std::optional<Vector2d> PublishedAutomaticViewportSize(const Registry& registry, Entity root) {
@@ -4801,18 +4854,12 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
 
 namespace {
 
-bool HasPotentialLayeredFonts(const StylesheetComponent& sheet) {
-  if (!sheet.isActive() || sheet.isUserAgentStylesheet || sheet.cascadeFontFaces().empty()) {
-    return false;
-  }
-  return sheet.stylesheet.layers() ||
-         std::ranges::any_of(sheet.importedStylesheets,
-                             [](const auto& imported) { return imported.layers(); });
-}
-
 class StylesheetFontOrder {
 public:
   explicit StylesheetFontOrder(ResourceManagerContext& resources) : resources_(resources) {}
+
+  /// Whether a face was left out because too many are registered.
+  bool refusedFace() const { return refusedFace_; }
 
   void add(const css::Stylesheet& sheet, const DocumentLayerOrder* layers) {
     const auto faces = sheet.fontFaces();
@@ -4848,7 +4895,10 @@ private:
   };
 
   void addFace(const css::FontFace& face, std::uint16_t rank) {
-    if (const auto index = resources_.registerStylesheetFontFace(face)) {
+    const auto index = resources_.registerStylesheetFontFace(face);
+    if (!index) {
+      refusedFace_ = true;
+    } else {
       if (*index >= priorities_.size()) {
         priorities_.resize(*index + 1);
       }
@@ -4858,8 +4908,9 @@ private:
   }
 
   ResourceManagerContext& resources_;
-  // Resource indices are stable and bounded by the registered face table. A zero rank denotes
-  // an entry that does not participate in authored layer order.
+  bool refusedFace_ = false;
+  // By index into the registered faces, which stays the same while this order is built. A zero rank
+  // denotes an entry that does not participate in authored layer order.
   std::vector<Priority> priorities_;
   std::size_t next_ = 0;
 };
@@ -4874,27 +4925,27 @@ void AddStylesheetFontLayers(StylesheetFontOrder& order, const StylesheetCompone
   order.add(sheet.stylesheet, layers);
 }
 
-void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resources) {
-  const auto* document = registry.ctx().find<SVGDocumentContext>();
-  const auto revision = document ? std::optional(document->mutationRevision()) : std::nullopt;
-  if (revision && resources.hasLayeredFontOrderFor(*revision)) {
-    return;
-  }
+/// Register the font faces that apply and set \p result to their indexes, the strongest one last.
+/// Returns false if some were left out because too many faces are registered.
+bool TryOrderStylesheetFonts(const Registry& registry, ResourceManagerContext& resources,
+                             std::vector<std::size_t>& result) {
   const auto layers = DocumentLayerOrder::Build(registry);
   const auto* activeLayers = layers && layers->hasRanks() ? layers.get() : nullptr;
   StylesheetFontOrder order(resources);
   const auto add = [&](Entity entity) {
     const auto& sheet = registry.get<StylesheetComponent>(entity);
-    if (sheet.isActive() && HasSvgNamespace(registry, entity)) {
+    if (sheet.isActive() &&
+        (sheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity))) {
       AddStylesheetFontLayers(order, sheet, activeLayers);
     }
   };
-  if (activeLayers) {
-    std::ranges::for_each(activeLayers->stylesheets(), add);
+  if (layers) {
+    std::ranges::for_each(layers->stylesheets(), add);
   } else {
     std::ranges::for_each(DocumentLayerOrder::StylesheetsInDocumentOrder(registry), add);
   }
-  resources.setLayeredStylesheetFontOrder(order.ordered(), revision);
+  result = order.ordered();
+  return !order.refusedFace();
 }
 
 }  // namespace
@@ -4902,20 +4953,27 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
 void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
   auto& resources = registry.ctx().get<ResourceManagerContext>();
   const auto view = registry.view<const StylesheetComponent>();
-  // Registration only ever adds faces, so a stylesheet that is disabled or whose media conditions
-  // changed also needs the explicit order, which leaves out the faces that no longer apply.
-  const auto needsFontOrder = [&](Entity entity) {
-    const auto& sheet = view.get<const StylesheetComponent>(entity);
-    return sheet.disabled || sheet.mediaHasChanged() || HasPotentialLayeredFonts(sheet);
+  const auto hasFontFaces = [&](Entity entity) {
+    return !view.get<const StylesheetComponent>(entity).cascadeFontFaces().empty();
   };
-  if (resources.layeredFontFaceOrder() || std::ranges::any_of(view, needsFontOrder)) {
-    UpdateLayeredFontOrder(registry, resources);
+  if (!resources.layeredFontFaceOrder() && std::ranges::none_of(view, hasFontFaces)) {
     return;
   }
-  for (Entity entity : view) {
-    SynchronizeStylesheetFonts(resources, registry, entity,
-                               view.get<const StylesheetComponent>(entity));
+
+  // The revision does not change between the edits of a mutation batch.
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  const auto revision = document && !document->hasUncountedMutation()
+                            ? std::optional(document->mutationRevision())
+                            : std::nullopt;
+  if (revision && resources.hasLayeredFontOrderFor(*revision)) {
+    return;
   }
+  std::vector<std::size_t> order;
+  if (!TryOrderStylesheetFonts(registry, resources, order) &&
+      resources.removeUnusedStylesheetFontFaces(order)) {
+    std::ignore = TryOrderStylesheetFonts(registry, resources, order);
+  }
+  resources.setLayeredStylesheetFontOrder(std::move(order), revision);
 }
 
 namespace {
@@ -5750,10 +5808,16 @@ void StyleSystem::computeStylesFor(Registry& registry, std::span<const Entity> e
 bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
                                                        std::string_view localName) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
-    if (!HasSvgNamespace(registry, stylesheetEntity)) {
+    const auto& sheet = view.get<StylesheetComponent>(stylesheetEntity);
+    if (!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) {
       continue;
     }
-    if (view.get<StylesheetComponent>(stylesheetEntity).usesAttributeInSelector(localName)) {
+    // The UA stylesheet's `a:link, a:visited` rule only depends on `href` for `<a>` elements,
+    // whose attribute writes already request a full style recompute; `<use>` retargeting does not.
+    if (sheet.isUserAgentStylesheet && localName == "href") {
+      continue;
+    }
+    if (sheet.usesAttributeInSelector(localName)) {
       return true;
     }
   }
@@ -5977,7 +6041,8 @@ std::uint8_t StyleSystem::styleEditDependencies(const Registry& registry,
   std::uint8_t relations = 0;
   for (auto view = registry.view<const StylesheetComponent>(); auto entity : view) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    if (!HasSvgNamespace(registry, entity) || !sheet.isActive()) {
+    if ((!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, entity)) ||
+        !sheet.isActive()) {
       continue;
     }
     const auto& summary = sheet.dependencySummary;
@@ -6086,6 +6151,17 @@ std::optional<uint32_t> StyleSystem::retainedStyleOrder(const Registry& registry
 
 void StyleSystem::invalidateComputed(EntityHandle handle) {
   handle.remove<ComputedStyleComponent>();
+}
+
+void StyleSystem::invalidateForInteractiveStateChange(EntityHandle handle) {
+  if (!handle) {
+    return;
+  }
+  Registry& registry = *handle.registry();
+  discardComputedStyles(registry);
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->requestFullStyleRecompute();
+  }
 }
 
 void StyleSystem::invalidateAll(EntityHandle handle) {

@@ -1,5 +1,5 @@
 {
-  "homepage": "https://github.com/jwmcglynn/donner",
+  "homepage": "https://github.com/jwmcglynn/donner-svg",
   "maintainers": [
     {
       "name": "Jeff McGlynn",
@@ -9,7 +9,7 @@
     }
   ],
   "repository": [
-    "github:jwmcglynn/donner"
+    "github:jwmcglynn/donner-svg"
   ],
   "versions": [],
   "yanked_versions": {}

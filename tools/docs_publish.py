@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -22,11 +23,13 @@ from tools import bcr_source
 from tools import docs_site as site
 from tools import docs_store as store
 from tools import pages_artifact
+from tools import release_branches
 from tools import release_candidate as candidate
+from tools import repository_identity
 from tools.ci import github_rate_limit
 
 WORKFLOW = ".github/workflows/deploy_docs.yaml"
-SITE_URL = "https://jwmcglynn.github.io/donner/"
+SITE_URL = repository_identity.PAGES_ORIGIN + repository_identity.site_base()
 # GitHub Pages CDN caches responses with Cache-Control: max-age=600; wait past one full TTL
 # window so back-to-back main publications do not time out behind a warm edge cache.
 LIVE_PROPAGATION_SECONDS = 660
@@ -120,9 +123,12 @@ def download(artifact_id: int, output: Path) -> None:
     site.require(output.stat().st_size <= site.MAX_SITE, "artifact is oversized")
 
 
-def _attestation_command(args: list[str], stdout) -> None:
+def _attestation_command(args: list[str]) -> bytes:
     try:
-        _gh(args, stdout)
+        with tempfile.TemporaryFile() as stream:
+            _gh(args, stream)
+            stream.seek(0)
+            return stream.read()
     except subprocess.CalledProcessError as error:
         diagnostic = error.stderr or b""
         tokens = {os.environ.get(name, "") for name in
@@ -130,17 +136,17 @@ def _attestation_command(args: list[str], stdout) -> None:
         for token in sorted(tokens, key=len, reverse=True):
             if token:
                 diagnostic = diagnostic.replace(token.encode(), b"[REDACTED]")
-        detail = json.dumps(diagnostic[:4096].decode("utf-8", errors="replace"))
+        # One check can fail once for each name of the repository, and both reports are kept.
+        detail = json.dumps(diagnostic[:2048].decode("utf-8", errors="replace"))
         detail = detail.replace("#", "\\u0023")
         raise ValueError(f"GitHub attestation verification failed (exit {error.returncode}): {detail}") from None
 
 
-def attestation(path: Path, workflow: str, commit: str, output: Path) -> None:
-    with output.open("wb") as stream:
-        _attestation_command(["gh", "attestation", "verify", str(path), "--repo", "jwmcglynn/donner",
-                        "--signer-workflow", "jwmcglynn/donner/" + workflow,
-                        "--source-digest", commit, "--source-ref", "refs/heads/main",
-                        "--deny-self-hosted-runners", "--format", "json"], stdout=stream)
+def attestation(path: Path, workflow: str, commit: str, output: Path,
+                ref: str = "refs/heads/main") -> None:
+    output.write_bytes(repository_identity.verify_attestation(
+        path, workflow=workflow, commit=commit, ref=ref,
+        execute=_attestation_command))
 
 
 def source_file(commit: str, name: str) -> str:
@@ -161,7 +167,7 @@ def release_source(reference: str, expected_digest: str, work: Path) -> tuple[Pa
                                      record_sha256=expected_digest, work=work / "record")
     record_path = Path(selected["record_path"])
     attestation(record_path, ".github/workflows/release_candidate.yml", selected["record_commit"],
-                work / "record-attestation.json")
+                work / "record-attestation.json", ref=selected["record_ref"])
     shutil.copyfile(record_path, work / "release-candidate.json")
     record = candidate.load_record(record_path.read_bytes(), expected_digest)
     candidate.docs_selection(record_path=record_path, record_commit=selected["record_commit"],
@@ -177,7 +183,7 @@ def release_source(reference: str, expected_digest: str, work: Path) -> tuple[Pa
     site.require(tag["type"] == "commit" and tag["sha"] == record["source"]["commit"],
                  "release tag differs from candidate source")
     candidate.fetch_role(record, "docs", candidate.NO_SOURCE_CHECKOUT, work / "release.zip",
-                         work / "release")
+                         work / "release", branch=release_branches.source_branch(version))
     archive = work / "release/artifact.tar"
     entry = record["artifacts"]["docs"]
     value = identity(record["source"]["commit"], entry["run_id"], entry["attempt"], archive)
@@ -234,7 +240,9 @@ def _verify_retained_release(api, snapshot, version, entry, work):
     path = proof / "candidate.json"
     path.write_bytes(record_bytes)
     _offline_attestation(path, api.file(snapshot, prefix + "record-attestation.json"),
-                         record["source"]["commit"], proof, workflow=".github/workflows/release_candidate.yml")
+                         record["source"]["commit"], proof,
+                         workflow=".github/workflows/release_candidate.yml",
+                         ref=release_branches.source_ref(version))
     require_release_binding(record, version, entry["identity"], entry["archive"]["sha256"])
     release = github_json(f"{store.REPO}/releases/tags/v{version}")
     site.require(release.get("tag_name") == "v" + version and release.get("draft") is False
@@ -350,7 +358,7 @@ def fetch_composition(reference: str, expected: str, work: Path) -> dict:
     site.require(site.DIGEST.fullmatch(expected), "invalid composition digest")
     run = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
     site.require(run.get("id") == run_id and run.get("run_attempt") == attempt
-                 and run.get("repository", {}).get("full_name") == "jwmcglynn/donner"
+                 and repository_identity.is_donner(run.get("repository"))
                  and run.get("path") == WORKFLOW and run.get("event") == "workflow_dispatch"
                  and run.get("head_branch") == "main" and site.SHA.fullmatch(run.get("head_sha", ""))
                  and run.get("status") == "completed" and run.get("conclusion") == "success",
@@ -411,6 +419,22 @@ def _fetch_pages(record: dict, work: Path, bundle: Path | None = None) -> None:
         _bundle_attestation(archive, bundle, record["workflow_commit"], work / "pages-attestation.json")
     site.unpack(archive, work / "site")
     site.verify_site(work / "site", record["manifest_sha256"])
+    _require_current_address(work / "site")
+
+
+def _composed_base(root: Path) -> str | None:
+    manifest = root / "_docs/versions.json"
+    return site.read_json(manifest).get("base") if manifest.is_file() else None
+
+
+def _require_current_address(root: Path) -> None:
+    """Refuse to deploy a verified site whose selector, styles and version links are dead here.
+
+    They name the address that the site was composed for, and the live checks compare only hashes.
+    """
+    site.require(_composed_base(root) == repository_identity.site_base(),
+                 "the site was composed for another address; "
+                 "compose it again and publish that composition")
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -613,6 +637,31 @@ def _live_identity(expected: dict, *, deadline: float | None = None) -> bool:
     return site.digest(data) == expected["index_sha256"] and live_marker(deadline=deadline) is None
 
 
+def _awaits_first_publication(prior: Path) -> bool:
+    """Whether the repository was renamed and nothing is published at its new address yet.
+
+    GitHub does not say whether a deployed site moves along with a rename. If it does not, no
+    prior site can be live, and requiring one would block every publication. `prior` is the
+    verified current composition. Only one composed for a former address counts, and only while
+    the new address has neither a marker nor an index page. GitHub's cache can repeat a 404 for
+    about ten minutes after a publication, also for a request that asks for a fresh answer.
+
+    The first publication that becomes current ends this state, and a rollback cannot bring it
+    back, because it refuses a composition for a former address.
+    """
+    base = _composed_base(prior)
+    if base == repository_identity.site_base() or base not in repository_identity.SITE_BASES:
+        return False
+    deadline = time.monotonic() + 120
+    return all(_read_site_url(SITE_URL + name, site.MAX_FILE, deadline=deadline,
+                              allow_not_found=True, check_prefix=SITE_URL) is None
+               for name in ("docs-site.json", "index.html"))
+
+
+def _prior_allows_publication(identity: dict, work: Path) -> bool:
+    return _live_identity(identity) or _awaits_first_publication(work / "prior-proof/site")
+
+
 def _candidate_identity(record: dict, work: Path) -> dict:
     marker = site.read_json(work / "site/docs-site.json")
     site.require(marker.get("manifest_sha256") == record.get("manifest_sha256"),
@@ -684,7 +733,7 @@ def _read_preflight_plan(work: Path) -> dict:
 
 def _preflight_record(record, prior, work, api, bootstrap=None):
     current = store.index(api, record["base_snapshot_commit"])
-    site.require("pending" not in current, "unfinished automatic publication must be reconciled first")
+    site.require("pending" not in current, "unfinished publication must be reconciled first")
     site.require(prior == current["current"] and record["previous_composition"] == prior,
                  "approved prior composition differs")
     site.require(record.get("bootstrap") == bootstrap, "publication differs from signed bootstrap selection")
@@ -699,7 +748,8 @@ def _preflight_record(record, prior, work, api, bootstrap=None):
                      "initial candidate must differ from its recovery selection")
         shutil.copytree(work / "bootstrap/pages", work / "previous-pages")
         prior_identity = {"kind": "legacy", "index_sha256": bootstrap["observed_index_sha256"]}
-    site.require(_live_identity(prior_identity), "live site differs from the approved prior")
+    site.require(_prior_allows_publication(prior_identity, work),
+                 "live site differs from the approved prior")
     plan = {"record": record, "current": current, "prior": prior,
             "prior_identity": prior_identity,
             "previous_archive_sha256": bcr_source.digest(work / "previous-pages/artifact.tar")}
@@ -728,7 +778,7 @@ def promote(work: Path, previous_id: int, api=None) -> dict:
     record = plan["record"]
     site.require(store.index(api, plan.get("snapshot", record["base_snapshot_commit"])) == plan["current"],
                  "snapshot index changed after preflight")
-    prior_live = _live_identity(plan["prior_identity"])
+    prior_live = _prior_allows_publication(plan["prior_identity"], work)
     candidate_live = (
         plan.get("candidate_live") is True
         and plan.get("automatic") is True
@@ -807,17 +857,19 @@ def _retain_and_deploy(record, plan, previous_id, work, api, *, candidate_id):
                      "promotion did not publish; inspect result.json")
         return result
     durable, archive_record = _retain_composition(record, work)
-    new_index = {**plan["current"], "releases": (plan["current"]["releases"]
-                 if record.get("bootstrap") is not None else selected["releases"])}
+    track_pending = (
+        record.get("bootstrap") is None and plan["current"]["current"] is not None
+    )
+    new_index = dict(plan["current"])
     result = {"candidate": composition_id, "prior": plan["prior"],
               "snapshot_commit": plan.get("snapshot", record["base_snapshot_commit"])}
     _record_publication_stage(work, result, candidate_id, "retention-ready")
-    if plan.get("automatic") is True:
+    if track_pending:
         new_index["pending"] = composition_id
     tip = store.commit(api, plan.get("snapshot", record["base_snapshot_commit"]), durable, new_index)
     store.restore(archive_record, work / "retained.tar", lambda path: api.file(tip, path))
     result["snapshot_commit"] = tip
-    if plan.get("automatic") is True:
+    if track_pending:
         # Keep the retention commit even when later cleanup advances snapshot_commit.
         result["pending_snapshot_commit"] = tip
     _record_publication_stage(work, result, candidate_id, "pre-post")
@@ -862,15 +914,15 @@ def _activate_published_candidate(record, plan, work, api, tip, new_index, resul
 
 def _failed_publication(record, plan, previous_id, work, api, error, tip, new_index, result,
                         releases=None):
-    candidate_identity = (_candidate_identity(record, work)
-                          if plan.get("automatic") is True else None)
+    track_pending = plan.get("automatic") is True or "pending" in new_index
+    candidate_identity = _candidate_identity(record, work) if track_pending else None
     result.update(_recover(record, plan["prior_identity"], previous_id, api, str(error),
                            tip, _deployment_id(work), recovery_identity=plan.get("recovery_identity"),
                            candidate_identity=candidate_identity))
     if result["status"] == "candidate-live":
         _activate_published_candidate(record, plan, work, api, tip, new_index, result, releases)
         return
-    if plan.get("automatic") is True and result["status"] in {"unchanged", "restored"}:
+    if track_pending and result["status"] in {"unchanged", "restored"}:
         activation = work / "recovery-activation"
         activation.mkdir()
         try:
@@ -948,17 +1000,17 @@ def _verify_live(manifest: str, expected_marker: dict, *, deadline: float | None
         site.require(site.digest(_live_file(name, deadline=deadline)) == marker["files"][name], "live content differs: " + name)
 
 
-def _offline_attestation(path: Path, raw: bytes, commit: str, work: Path, workflow: str = WORKFLOW) -> None:
+def _offline_attestation(path: Path, raw: bytes, commit: str, work: Path,
+                         workflow: str = WORKFLOW, ref: str = "refs/heads/main") -> None:
     site.require(isinstance(commit, str) and site.SHA.fullmatch(commit), "invalid attested source commit")
     site.require(len(raw) <= site.MAX_FILE, "stored attestation is oversized")
     values = json.loads(raw)
     site.require(isinstance(values, list) and bool(values), "stored attestation is missing")
     bundle = work / (path.name + ".bundle.json")
     bundle.write_bytes(site.canonical(values[0]["attestation"]["bundle"]))
-    _attestation_command(["gh", "attestation", "verify", str(path), "--bundle", str(bundle),
-                    "--repo", "jwmcglynn/donner", "--signer-workflow", "jwmcglynn/donner/" + workflow,
-                    "--source-digest", commit, "--source-ref", "refs/heads/main",
-                    "--deny-self-hosted-runners"], stdout=subprocess.DEVNULL)
+    repository_identity.verify_attestation(path, workflow=workflow, commit=commit,
+                                           ref=ref, bundle=bundle,
+                                           execute=_attestation_command)
 
 
 def rollback_preflight(target: str, snapshot: str, prior: str, work: Path, api=None) -> None:
@@ -966,9 +1018,10 @@ def rollback_preflight(target: str, snapshot: str, prior: str, work: Path, api=N
     site.require(site.DIGEST.fullmatch(target) and target != prior, "invalid rollback target")
     site.empty(work)
     current = store.index(api, snapshot)
-    site.require("pending" not in current, "unfinished automatic publication must be reconciled first")
+    site.require("pending" not in current, "unfinished publication must be reconciled first")
     site.require(current["current"] == prior, "prior composition differs")
     record, _ = _restore_composition(api, snapshot, target, work / "target")
+    _require_current_address(work / "target/site")
     shutil.copytree(work / "target/pages", work / "pages")
     shutil.copytree(work / "target/site", work / "site")
     _, prior_identity = _previous(api, snapshot, prior, work)
@@ -1100,7 +1153,7 @@ def _automatic_trigger() -> dict:
     run = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
     source = run.get("head_sha", "")
     site.require(bool(site.SHA.fullmatch(source))
-                 and run.get("head_repository", {}).get("full_name") == "jwmcglynn/donner",
+                 and repository_identity.is_donner(run.get("head_repository")),
                  "automatic docs source repository differs")
     pages_artifact.verify_source_run(run, {"run_id": run_id, "attempt": attempt,
                                          "source_commit": source})
@@ -1134,7 +1187,7 @@ def _verify_auto_source(value: dict) -> None:
 def _verify_retained_auto_source(value: dict) -> None:
     run = github_json(f"{store.REPO}/actions/runs/{value['run_id']}/attempts/{value['attempt']}")
     pages_artifact.verify_source_run(run, value)
-    site.require(run.get("head_repository", {}).get("full_name") == "jwmcglynn/donner",
+    site.require(repository_identity.is_donner(run.get("head_repository")),
                  "retained automatic source repository differs")
     head = github_json(f"{store.REPO}/git/ref/heads/main")["object"]["sha"]
     site.require(head == value["source_commit"] or _source_order(value["source_commit"], head),
@@ -1147,7 +1200,7 @@ def _pending_metadata(path: str) -> dict:
     return response
 
 
-def _pending_origins(record: dict) -> list[tuple[dict, int]]:
+def _pending_origins(record: dict, *, allow_manual: bool = False) -> list[tuple[dict, int]]:
     run_id = record["run_id"]
     site.require(type(run_id) is int and run_id > 0 and type(record.get("attempt")) is int
                  and record["attempt"] > 0, "pending publication identity is invalid")
@@ -1162,13 +1215,19 @@ def _pending_origins(record: dict) -> list[tuple[dict, int]]:
         origin = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
         site.require(isinstance(origin.get("repository"), dict),
                      "pending origin has no repository identity")
-        site.require(type(origin.get("id")) is int and origin["id"] == run_id
-                     and type(origin.get("run_attempt")) is int and origin["run_attempt"] == attempt
-                     and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
-                     and origin.get("head_branch") == "main"
-                     and origin.get("head_sha") == record["workflow_commit"]
-                     and origin.get("repository", {}).get("full_name") == "jwmcglynn/donner"
-                     and origin.get("status") == "completed",
+        common = (type(origin.get("id")) is int and origin["id"] == run_id
+                  and type(origin.get("run_attempt")) is int and origin["run_attempt"] == attempt
+                  and origin.get("path") == WORKFLOW
+                  and origin.get("head_branch") == "main"
+                  and origin.get("head_sha") == record["workflow_commit"]
+                  and repository_identity.is_donner(origin.get("repository"))
+                  and origin.get("status") == "completed")
+        if (allow_manual and attempt == record["attempt"]
+                and origin.get("event") == "workflow_dispatch"):
+            site.require(common and origin.get("conclusion") == "success",
+                         "pending publication is not a successful trusted-main manual attempt")
+            return [(origin, attempt)]
+        site.require(common and origin.get("event") == "workflow_run",
                      "pending publication is not a completed trusted automatic run")
         origins.append((origin, attempt))
     return origins
@@ -1554,7 +1613,8 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
                 error.closes if isinstance(error, _RequestWindowOpen) else None)
             raise failure from None
     prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
-    _verify_live(prior_record["manifest_sha256"], prior_marker)
+    if not _awaits_first_publication(work / "prior/site"):
+        _verify_live(prior_record["manifest_sha256"], prior_marker)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
     desired = dict(current)
     desired.pop("pending")
@@ -1567,6 +1627,74 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
     return tip, desired
 
 
+def _manifest_identities(manifest: object, message: str) -> dict:
+    site.require(isinstance(manifest, dict), message)
+    versions = manifest.get("versions")
+    site.require(isinstance(versions, dict), message)
+    identities = {}
+    for key, value in versions.items():
+        site.require(isinstance(value, dict) and "identity" in value, message)
+        identities[key] = value["identity"]
+    return identities
+
+
+def _release_identities(releases: object, message: str, *, require_schema: bool = False) -> dict:
+    site.require(isinstance(releases, dict), message)
+    if require_schema:
+        site.require(bool(releases), message)
+    identities = {}
+    for version, entry in releases.items():
+        site.require(isinstance(entry, dict) and "identity" in entry, message)
+        if require_schema:
+            site.require(isinstance(version, str) and bool(site.VERSION.fullmatch(version))
+                         and set(entry) == {"identity", "archive"}, message)
+        identities[version] = entry["identity"]
+    return identities
+
+
+def _require_subset_identities(subset: dict, superset: dict, message: str) -> None:
+    site.require(set(subset) <= set(superset)
+                 and all(superset[version] == identity for version, identity in subset.items()),
+                 message)
+
+
+def _manual_pending_scope(record: dict, selected: dict, current: dict, manifest: dict,
+                          candidate_manifest: dict) -> None:
+    site.require(isinstance(selected, dict), "pending manual publication metadata must be objects")
+    site.require(current["current"] is not None and record.get("bootstrap") is None
+                 and selected.get("bootstrap") is None,
+                 "pending manual publication cannot bootstrap")
+    release_ids = _release_identities(
+        selected.get("releases"), "pending manual publication has invalid releases",
+        require_schema=True)
+    current_ids = _release_identities(
+        current.get("releases"), "pending manual snapshot releases are invalid")
+    prior_ids = _manifest_identities(manifest, "pending manual prior manifest is invalid")
+    prior_ids.pop("main", None)
+    # After rollback() to an older composition, current["releases"] may retain newer releases
+    # absent from the rolled-back prior manifest. Require preservation rather than equality.
+    _require_subset_identities(
+        prior_ids, current_ids,
+        "pending manual publication prior manifest differs from snapshot index")
+    require_preserved_releases(manifest, selected["releases"])
+    _require_subset_identities(
+        current_ids, release_ids,
+        "pending manual publication removed an existing snapshot release")
+    source_inputs = selected.get("source_inputs")
+    site.require(isinstance(source_inputs, dict)
+                 and source_inputs == {**release_ids, "main": source_inputs.get("main")},
+                 "pending manual release source differs from its signed roster")
+    site.require(record.get("base_snapshot_commit") == selected.get("base_snapshot_commit")
+                 and record.get("previous_composition") == selected.get("previous_composition")
+                 and selected.get("previous_composition") == current["current"],
+                 "pending manual assembly provenance differs")
+    candidate_ids = _manifest_identities(candidate_manifest, "pending manual manifest is invalid")
+    site.require("main" in candidate_ids, "pending manual manifest is invalid")
+    candidate_main = candidate_ids.pop("main")
+    site.require(candidate_ids == release_ids and candidate_main == source_inputs["main"],
+                 "pending manual manifest differs from its signed selection")
+
+
 def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[str, dict]:
     if "pending" not in current:
         return snapshot, current
@@ -1576,7 +1704,7 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
     prior_record, _ = _restore_composition(api, snapshot, current["current"], work / "prior")
     manifest = site.read_json(work / "prior/site/_docs/versions.json")
     try:
-        origins = _pending_origins(record)
+        origins = _pending_origins(record, allow_manual=True)
     except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
             subprocess.SubprocessError) as error:
         attempt = record.get("attempt")
@@ -1586,21 +1714,36 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
             reason="pending-origin-evidence-unreadable", attempt=validated_attempt)
         _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
         raise
-    _automatic_scope(record, selected, current, manifest)
-    source = selected["source_inputs"]["main"]
-    _verify_retained_auto_source(source)
-    site.require(_source_order(manifest["versions"]["main"]["identity"]["source_commit"],
-                               source["source_commit"]), "pending source is not a forward update")
+    is_manual = origins[-1][0].get("event") == "workflow_dispatch"
+    if is_manual:
+        candidate_manifest = site.read_json(work / "candidate/site/_docs/versions.json")
+        _manual_pending_scope(record, selected, current, manifest, candidate_manifest)
+    else:
+        _automatic_scope(record, selected, current, manifest)
+        source = selected["source_inputs"]["main"]
+        _verify_retained_auto_source(source)
+        site.require(_source_order(manifest["versions"]["main"]["identity"]["source_commit"],
+                                   source["source_commit"]), "pending source is not a forward update")
     for version, entry in selected["releases"].items():
         _verify_retained_release(api, snapshot, version, entry, work / "candidate")
     marker = site.verify_site(work / "candidate/site", record["manifest_sha256"])
     try:
         _verify_live(record["manifest_sha256"], marker)
     except ValueError:
+        if is_manual:
+            # Fail closed: record["run_id"] names the compose run rather than the publishing run,
+            # so abandoned-attempt evidence cannot prove the publishing request stopped.
+            failure = PendingRecoveryBlocked(
+                "pending manual publication is not the live site",
+                reason="pending-manual-live-mismatch",
+                attempt=origins[-1][1])
+            _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
+            raise failure from None
         return _reconcile_abandoned_pending(api, snapshot, current, pending, record,
                                             prior_record, origins, work)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
-    desired = {**current, "current": pending, "previous": current["current"]}
+    desired = {**current, "current": pending, "previous": current["current"],
+               "releases": selected["releases"]}
     desired.pop("pending")
     activation = work / "activation"
     activation.mkdir()
@@ -1655,11 +1798,9 @@ def prepare_auto(work: Path, api=None) -> None:
 def _bundle_attestation(path: Path, bundle: Path, commit: str, output: Path) -> None:
     site.require(bundle.is_file() and not bundle.is_symlink() and bundle.stat().st_size <= site.MAX_FILE,
                  "automatic attestation bundle is missing or oversized")
-    with output.open("wb") as stream:
-        _attestation_command(["gh", "attestation", "verify", str(path), "--bundle", str(bundle),
-                        "--repo", "jwmcglynn/donner", "--signer-workflow", "jwmcglynn/donner/" + WORKFLOW,
-                        "--source-digest", commit, "--source-ref", "refs/heads/main",
-                        "--deny-self-hosted-runners", "--format", "json"], stdout=stream)
+    output.write_bytes(repository_identity.verify_attestation(
+        path, workflow=WORKFLOW, commit=commit, ref="refs/heads/main", bundle=bundle,
+        execute=_attestation_command))
 
 
 def _auto_artifact(name: str, work: Path, output: Path,
@@ -1681,7 +1822,7 @@ def _trusted_auto_run_attempt(run: dict, run_id: int, attempt: int, commit: str,
     return (run.get("id") == run_id and run.get("run_attempt") == attempt
             and run.get("path") == WORKFLOW and run.get("event") == "workflow_run"
             and run.get("head_branch") == "main" and run.get("head_sha") == commit
-            and (run.get("repository") or {}).get("full_name") == "jwmcglynn/donner"
+            and repository_identity.is_donner(run.get("repository"))
             and (not require_in_progress or run.get("status") == "in_progress"))
 
 
@@ -1764,7 +1905,7 @@ def preflight_auto(expected: str, work: Path, api=None) -> None:
     manifest = site.read_json(work / "prior-proof/site/_docs/versions.json")
     _automatic_scope(record, selected, current, manifest)
     _verify_auto_source(selected["source_inputs"]["main"])
-    prior_live = _live_identity(prior_identity)
+    prior_live = _prior_allows_publication(prior_identity, work)
     if not _source_order(manifest["versions"]["main"]["identity"]["source_commit"],
                          selected["source_inputs"]["main"]["source_commit"]):
         site.require(prior_live, "stale automatic candidate cannot reconcile a live mismatch")
@@ -1809,7 +1950,7 @@ def workflow_request(mode: str) -> dict:
 
 
 def workflow_context() -> None:
-    site.require(os.environ.get("GITHUB_REPOSITORY") == "jwmcglynn/donner"
+    site.require(repository_identity.runs_in_donner()
                  and os.environ.get("GITHUB_REF") == "refs/heads/main"
                  and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
                  "docs publication runs only through a manual trusted-main workflow")
