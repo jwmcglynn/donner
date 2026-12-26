@@ -9,7 +9,7 @@ This doc is the single source of truth for cutting a new Donner release on the [
 
 ## What's on BCR (and what isn't)
 
-The initial BCR module is `donner`, with **tiny-skia + text-base** as its default. A separate
+The initial BCR module is `donner-svg`, with **tiny-skia + text-base** as its default. A separate
 `tiny-skia-cpp` module is outside this initial v0.8 scope. Consumers need a C++20 compiler and standard
 library, including `std::format`; the validation matrix uses Ubuntu 24.04 and macOS with Bazel 7 and 8.
 The intended published surface is:
@@ -492,7 +492,7 @@ When you create a new top-level library under `//donner/...`, the BCR presubmit 
 
 Things that are deliberately out of scope for the first few BCR releases but may land later:
 
-- **text-full on BCR** — vendor HarfBuzz + WOFF2 via `git subtree` (~1–2 days of `BUILD.harfbuzz` work), or ship a sibling `donner-text-full` module that layers on top of `donner` and brings its own HB/WOFF2. Blocked on: deciding whether to own an additional BCR module or vendor.
+- **text-full on BCR** — vendor HarfBuzz + WOFF2 via `git subtree` (~1–2 days of `BUILD.harfbuzz` work), or ship a sibling `donner-text-full` module that layers on top of `donner-svg` and brings its own HB/WOFF2. Blocked on: deciding whether to own an additional BCR module or vendor.
 - **Separate `tiny-skia-cpp` BCR module** — it already has its own `MODULE.bazel` in `third_party/tiny-skia-cpp`; could be published independently and then consumed as a BCR `bazel_dep` from Donner. Blocked on: deciding the dev vs publish trade-off.
 - **Geode / wgpu-native on BCR** — wgpu-native is distributed only as a prebuilt binary release (no upstream Bazel rules; no public source build on BCR), so the Geode backend stays `git_override`-only for the foreseeable future. Revisit post-v1.0 if someone puts up a `donner-geode` BCR module that pulls the `http_archive` in itself.
 

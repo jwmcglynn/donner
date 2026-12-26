@@ -82,6 +82,12 @@ class RepositoryTest(unittest.TestCase):
                          bcr_source.source_url("1.2.3"))
         self.assertTrue(source["url"].startswith(f"https://github.com/{identity.NAME}/"))
 
+    def test_the_registry_presubmit_uses_the_module_name(self):
+        # The registry's own test module has no repo_name, so only the module's name resolves there.
+        repositories = re.findall(r"@+([^/\s\"']*)//", _text(".bcr/presubmit.yml"))
+        self.assertTrue(repositories)
+        self.assertEqual(set(repositories), {bcr_source.MODULE_NAME})
+
 
 class AttestationTest(unittest.TestCase):
     def verify(self, signed_as, output=_output(OURS), current=NEW, **changes):

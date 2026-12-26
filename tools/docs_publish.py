@@ -23,6 +23,7 @@ from tools import bcr_source
 from tools import docs_site as site
 from tools import docs_store as store
 from tools import pages_artifact
+from tools import release_branches
 from tools import release_candidate as candidate
 from tools import repository_identity
 from tools.ci import github_rate_limit
@@ -141,9 +142,10 @@ def _attestation_command(args: list[str]) -> bytes:
         raise ValueError(f"GitHub attestation verification failed (exit {error.returncode}): {detail}") from None
 
 
-def attestation(path: Path, workflow: str, commit: str, output: Path) -> None:
+def attestation(path: Path, workflow: str, commit: str, output: Path,
+                ref: str = "refs/heads/main") -> None:
     output.write_bytes(repository_identity.verify_attestation(
-        path, workflow=workflow, commit=commit, ref="refs/heads/main",
+        path, workflow=workflow, commit=commit, ref=ref,
         execute=_attestation_command))
 
 
@@ -165,7 +167,7 @@ def release_source(reference: str, expected_digest: str, work: Path) -> tuple[Pa
                                      record_sha256=expected_digest, work=work / "record")
     record_path = Path(selected["record_path"])
     attestation(record_path, ".github/workflows/release_candidate.yml", selected["record_commit"],
-                work / "record-attestation.json")
+                work / "record-attestation.json", ref=selected["record_ref"])
     shutil.copyfile(record_path, work / "release-candidate.json")
     record = candidate.load_record(record_path.read_bytes(), expected_digest)
     candidate.docs_selection(record_path=record_path, record_commit=selected["record_commit"],
@@ -181,7 +183,7 @@ def release_source(reference: str, expected_digest: str, work: Path) -> tuple[Pa
     site.require(tag["type"] == "commit" and tag["sha"] == record["source"]["commit"],
                  "release tag differs from candidate source")
     candidate.fetch_role(record, "docs", candidate.NO_SOURCE_CHECKOUT, work / "release.zip",
-                         work / "release")
+                         work / "release", branch=release_branches.source_branch(version))
     archive = work / "release/artifact.tar"
     entry = record["artifacts"]["docs"]
     value = identity(record["source"]["commit"], entry["run_id"], entry["attempt"], archive)
@@ -238,7 +240,9 @@ def _verify_retained_release(api, snapshot, version, entry, work):
     path = proof / "candidate.json"
     path.write_bytes(record_bytes)
     _offline_attestation(path, api.file(snapshot, prefix + "record-attestation.json"),
-                         record["source"]["commit"], proof, workflow=".github/workflows/release_candidate.yml")
+                         record["source"]["commit"], proof,
+                         workflow=".github/workflows/release_candidate.yml",
+                         ref=release_branches.source_ref(version))
     require_release_binding(record, version, entry["identity"], entry["archive"]["sha256"])
     release = github_json(f"{store.REPO}/releases/tags/v{version}")
     site.require(release.get("tag_name") == "v" + version and release.get("draft") is False
@@ -639,8 +643,11 @@ def _awaits_first_publication(prior: Path) -> bool:
     GitHub does not say whether a deployed site moves along with a rename. If it does not, no
     prior site can be live, and requiring one would block every publication. `prior` is the
     verified current composition. Only one composed for a former address counts, and only while
-    the new address has neither a marker nor an index page, so nothing unknown is replaced. The
-    first publication at the new address ends this state.
+    the new address has neither a marker nor an index page. GitHub's cache can repeat a 404 for
+    about ten minutes after a publication, also for a request that asks for a fresh answer.
+
+    The first publication that becomes current ends this state, and a rollback cannot bring it
+    back, because it refuses a composition for a former address.
     """
     base = _composed_base(prior)
     if base == repository_identity.site_base() or base not in repository_identity.SITE_BASES:
@@ -991,7 +998,8 @@ def _verify_live(manifest: str, expected_marker: dict, *, deadline: float | None
         site.require(site.digest(_live_file(name, deadline=deadline)) == marker["files"][name], "live content differs: " + name)
 
 
-def _offline_attestation(path: Path, raw: bytes, commit: str, work: Path, workflow: str = WORKFLOW) -> None:
+def _offline_attestation(path: Path, raw: bytes, commit: str, work: Path,
+                         workflow: str = WORKFLOW, ref: str = "refs/heads/main") -> None:
     site.require(isinstance(commit, str) and site.SHA.fullmatch(commit), "invalid attested source commit")
     site.require(len(raw) <= site.MAX_FILE, "stored attestation is oversized")
     values = json.loads(raw)
@@ -999,7 +1007,7 @@ def _offline_attestation(path: Path, raw: bytes, commit: str, work: Path, workfl
     bundle = work / (path.name + ".bundle.json")
     bundle.write_bytes(site.canonical(values[0]["attestation"]["bundle"]))
     repository_identity.verify_attestation(path, workflow=workflow, commit=commit,
-                                           ref="refs/heads/main", bundle=bundle,
+                                           ref=ref, bundle=bundle,
                                            execute=_attestation_command)
 
 

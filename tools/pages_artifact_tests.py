@@ -185,6 +185,24 @@ class PagesArtifactTest(unittest.TestCase):
             self._verify_command({artifact: self.artifact, run: self.run},
                                  self._selection_environment())
 
+    def test_a_named_branch_replaces_main_in_every_check(self) -> None:
+        selected = {"artifact_id": 456, "run_id": 123, "attempt": 1,
+                    "source_commit": self.run["head_sha"],
+                    "artifact_digest": self.artifact["digest"]}
+        release = "release/v0.8.1"
+        for run, artifact, branch, accepted in (
+                ("main", "main", "main", True), (release, release, release, True),
+                ("main", release, release, False), (release, "main", release, False),
+                ("main", "main", release, False), (release, release, "main", False)):
+            with self.subTest(run=run, artifact=artifact, branch=branch):
+                self.run["head_branch"] = run
+                self.artifact["workflow_run"]["head_branch"] = artifact
+                if accepted:
+                    pages_artifact.verify_metadata(self.artifact, self.run, selected, branch)
+                else:
+                    with self.assertRaisesRegex(ValueError, "docs build|Pages artifact does not"):
+                        pages_artifact.verify_metadata(self.artifact, self.run, selected, branch)
+
     def test_verify_fetches_nothing_for_a_noncanonical_selection(self) -> None:
         environ = {**self._selection_environment(), "DOC_ARTIFACT_ID": "0456"}
         # No response is configured, so any `gh api` read would fail with KeyError instead.

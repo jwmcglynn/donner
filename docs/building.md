@@ -198,7 +198,7 @@ processed report:
 
 ```sh
 curl -fsSL -o coverage-report/codecov-report.json \
-  'https://api.codecov.io/api/v2/github/jwmcglynn/repos/donner/report/?sha=<sha>'
+  'https://api.codecov.io/api/v2/github/jwmcglynn/repos/donner-svg/report/?sha=<sha>'
 tools/lcov_metrics.py coverage-report/filtered_report.dat \
   --codecov-reference-json coverage-report/codecov-report.json \
   --coverage-target 90

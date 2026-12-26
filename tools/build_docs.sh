@@ -12,7 +12,7 @@
 #   - extract docs/reports/coverage.zip into the output tree.
 #
 # That way docs/build_report.md's link to
-#   https://jwmcglynn.github.io/donner/reports/coverage/index.html
+#   https://jwmcglynn.github.io/donner-svg/reports/coverage/index.html
 # and its relative link to reports/binary-size/binary_size_report.html
 # both resolve on the deployed docs site.
 

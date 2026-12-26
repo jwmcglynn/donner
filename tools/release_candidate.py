@@ -18,7 +18,7 @@ import tempfile
 import zipfile
 import zlib
 
-from tools import bcr_source, pages_artifact, release_cli, release_macos_editor
+from tools import bcr_source, pages_artifact, release_branches, release_cli, release_macos_editor
 from tools import repository_identity
 
 
@@ -211,17 +211,18 @@ def _github_json(*args: str) -> dict:
     return json.loads(subprocess.check_output(["gh", "api", *args], text=True))
 
 
-def _verify_run(run: dict, run_id: int, attempt: int, commit: str, workflow: str) -> None:
+def _verify_run(run: dict, run_id: int, attempt: int, commit: str, workflow: str,
+                branch: str = "main") -> None:
     paths = pages_artifact.SOURCE_WORKFLOWS if workflow == ARTIFACT_WORKFLOWS["docs"] else (workflow,)
     if (run.get("id") != run_id or run.get("run_attempt") != attempt or
             not repository_identity.is_donner(run.get("repository")) or
             run.get("path") not in paths or run.get("head_sha") != commit or
-            run.get("head_branch") != "main" or
+            run.get("head_branch") != branch or
             run.get("event") not in ("push", "workflow_dispatch", "schedule") or
             run.get("status") != "completed" or run.get("conclusion") != "success"):
         raise ValueError("candidate evidence run is not a successful exact-source attempt")
-    if workflow == ARTIFACT_WORKFLOWS["docs"] and (run.get("event") != "push" or run.get("head_branch") != "main"):
-        raise ValueError("documentation artifact must come from a main push")
+    if workflow == ARTIFACT_WORKFLOWS["docs"] and run.get("event") != "push":
+        raise ValueError(f"documentation artifact must come from a {branch} push")
     # Registry publication (tools/bcr_release.py) accepts only a preflight dispatched on main, so
     # assembly refuses a nightly or other preflight run instead of failing after the release.
     if workflow == ARTIFACT_WORKFLOWS["source"] and run.get("event") != "workflow_dispatch":
@@ -247,7 +248,7 @@ def _verify_retention(artifact: dict, role: str, now: datetime,
 
 
 def _verify_artifact_metadata(artifact: dict, role: str, entry: dict, commit: str,
-                              run_record: dict) -> None:
+                              run_record: dict, branch: str) -> None:
     run = artifact.get("workflow_run") or {}
     repository_id = run_record.get("repository", {}).get("id")
     if (artifact.get("id") != entry["artifact_id"] or artifact.get("name") != entry["name"] or
@@ -256,7 +257,7 @@ def _verify_artifact_metadata(artifact: dict, role: str, entry: dict, commit: st
             type(artifact.get("size_in_bytes")) is not int or
             not 0 < artifact["size_in_bytes"] <= MAX_ZIP_BYTES or
             run.get("id") != entry["run_id"] or run.get("head_sha") != commit or
-            run.get("head_branch") != "main" or
+            run.get("head_branch") != branch or
             repository_id is None or run.get("repository_id") != repository_id or
             run.get("head_repository_id") != repository_id):
         raise ValueError(f"{role} artifact metadata does not match the selected retained bytes")
@@ -825,7 +826,7 @@ def _verify_evidence_content(path: Path, kind: str, entry: dict, commit: str,
 
 
 def _check_artifact_entry(role: str, entry: dict, record: dict, github_json, now: datetime,
-                          min_remaining: timedelta) -> tuple[int, int]:
+                          min_remaining: timedelta, branch: str = "main") -> tuple[int, int]:
     """Check one role's record entry against GitHub; return its run ID and attempt."""
     if not isinstance(entry, dict) or set(entry) != {
         "run_id", "attempt", "artifact_id", "name", "zip_sha256", "files"
@@ -840,16 +841,16 @@ def _check_artifact_entry(role: str, entry: dict, record: dict, github_json, now
     if entry["name"] != _artifact_name(role, commit, attempt):
         raise ValueError("artifact name is invalid")
     run = github_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
-    _verify_run(run, run_id, attempt, commit, ARTIFACT_WORKFLOWS[role])
+    _verify_run(run, run_id, attempt, commit, ARTIFACT_WORKFLOWS[role], branch)
     metadata = github_json(f"repos/{REPOSITORY}/actions/artifacts/{entry['artifact_id']}")
-    _verify_artifact_metadata(metadata, role, entry, commit, run)
+    _verify_artifact_metadata(metadata, role, entry, commit, run, branch)
     _verify_retention(metadata, role, now, min_remaining)
     if role == "docs":
         pages_artifact.verify_metadata(metadata, run, {
             "artifact_id": entry["artifact_id"], "run_id": run_id, "attempt": attempt,
             "source_commit": commit, "artifact_digest": "sha256:" + entry["zip_sha256"],
             "archive_sha256": entry["files"]["artifact.tar"],
-        })
+        }, branch)
     return run_id, attempt
 
 
@@ -1146,7 +1147,7 @@ def load_record(raw: bytes, record_sha256: str) -> dict:
 
 def _verify_record_artifact(metadata: dict, artifact_id: int, run_id: int, attempt: int,
                             commit: str, now: datetime,
-                            minimum: timedelta = PUBLICATION_REMAINING_RETENTION) -> str:
+                            minimum: timedelta, branch: str) -> str:
     run = metadata.get("workflow_run") or {}
     size = metadata.get("size_in_bytes")
     if (metadata.get("id") != artifact_id or
@@ -1154,7 +1155,7 @@ def _verify_record_artifact(metadata: dict, artifact_id: int, run_id: int, attem
             metadata.get("expired") is not False or
             type(size) is not int or not 0 < size <= MAX_ZIP_BYTES or
             run.get("id") != run_id or run.get("head_sha") != commit or
-            run.get("head_branch") != "main" or
+            run.get("head_branch") != branch or
             run.get("repository_id") is None or
             run.get("head_repository_id") != run.get("repository_id")):
         raise ValueError("candidate record artifact does not belong to the named assembly attempt")
@@ -1164,11 +1165,12 @@ def _verify_record_artifact(metadata: dict, artifact_id: int, run_id: int, attem
 
 def _fetch_record(artifact_id: int, run_id: int, attempt: int, commit: str, record_sha256: str,
                   named_by: str, work: Path, github_json, download,
-                  minimum: timedelta = PUBLICATION_REMAINING_RETENTION) -> tuple[bytes, dict, Path]:
+                  minimum: timedelta = PUBLICATION_REMAINING_RETENTION,
+                  branch: str = "main") -> tuple[bytes, dict, Path]:
     """Download the record artifact of one assembly attempt; return its bytes, record and files."""
     metadata = github_json(f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}")
     zip_sha256 = _verify_record_artifact(metadata, artifact_id, run_id, attempt, commit,
-                                         datetime.now(timezone.utc), minimum)
+                                         datetime.now(timezone.utc), minimum, branch)
     record_zip = work / "record.zip"
     _download_checked(artifact_id, zip_sha256, record_zip, download, "candidate record artifact")
     files = _zip_inventory(record_zip)
@@ -1193,7 +1195,8 @@ NO_SOURCE_CHECKOUT = None
 
 
 def fetch_role(record: dict, role: str, root: Path | None, zip_path: Path, output: Path,
-               github_json=_github_json, download=_download_artifact) -> Path:
+               github_json=_github_json, download=_download_artifact,
+               branch: str = "main") -> Path:
     """Download one role's artifact by its recorded ID, verify it and extract it to `output`.
 
     This runs the same checks as the verifier for that role. It is used after a record was
@@ -1205,7 +1208,7 @@ def fetch_role(record: dict, role: str, root: Path | None, zip_path: Path, outpu
         _verify_source(record["source"], root)
     entry = record["artifacts"][role]
     _check_artifact_entry(role, entry, record, github_json, datetime.now(timezone.utc),
-                          timedelta(0))
+                          timedelta(0), branch)
     _download_checked(entry["artifact_id"], entry["zip_sha256"], zip_path, download,
                       f"{role} artifact")
     _empty_directory(output, f"{role} output")
@@ -1259,16 +1262,21 @@ DOCS_ROLLBACK_ENVIRONMENT = ("DOC_ARTIFACT_ID", "DOC_SOURCE_RUN_ID", "DOC_SOURCE
                              "DOC_SOURCE_COMMIT", "DOC_ARTIFACT_DIGEST", "DOC_ARCHIVE_SHA256")
 
 
-def _assembly_record_id(run_id: int, attempt: int, github_json) -> tuple[int, str]:
-    """Return the record artifact ID and commit of one successful manual assembly on main."""
+def _assembly_record_id(run_id: int, attempt: int, github_json) -> tuple[int, str, str]:
+    """Return the record artifact ID, commit and branch of one successful manual assembly.
+
+    The branch is main or one of the closed table's; which release it may serve is not known yet.
+    """
     run = github_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
     if (not isinstance(run, dict) or run.get("id") != run_id or
             run.get("run_attempt") != attempt or
             not repository_identity.is_donner(run.get("repository")) or
             run.get("path") != ASSEMBLY_WORKFLOW or run.get("event") != "workflow_dispatch" or
-            run.get("head_branch") != "main" or run.get("status") != "completed" or
+            run.get("head_branch") not in ("main", *release_branches.RELEASE_BRANCHES.values()) or
+            run.get("status") != "completed" or
             run.get("conclusion") != "success"):
-        raise ValueError("candidate record must come from a successful manual assembly on main")
+        raise ValueError("candidate record must come from a successful manual assembly on main "
+                         "or a listed release branch")
     commit = _commit(run.get("head_sha"), "assembly commit")
     name = f"{RECORD_ARTIFACT_PREFIX}{attempt}"
     listing = github_json(
@@ -1278,7 +1286,8 @@ def _assembly_record_id(run_id: int, attempt: int, github_json) -> tuple[int, st
         if isinstance(found, list) else []
     if len(matches) != 1:
         raise ValueError("assembly attempt must retain exactly one candidate record artifact")
-    return _positive(matches[0].get("id"), "candidate record artifact ID"), commit
+    return (_positive(matches[0].get("id"), "candidate record artifact ID"), commit,
+            run["head_branch"])
 
 
 def docs_record(*, record_run_id: int, record_attempt: int, record_sha256: str, work: Path,
@@ -1286,16 +1295,22 @@ def docs_record(*, record_run_id: int, record_attempt: int, record_sha256: str, 
     """Download the record of one successful manual assembly attempt for a docs deploy.
 
     Only the record artifact is fetched and its digest checked; nothing it names is used yet. The
-    deploy job verifies the record's attestation before `docs_selection` reads its contents.
+    deploy job verifies the record's attestation before `docs_selection` reads its contents. The
+    record's version decides which one branch its assembly must have run on.
     """
     _digest(record_sha256, "candidate record digest")
     _empty_directory(work, "docs record work")
-    artifact_id, commit = _assembly_record_id(record_run_id, record_attempt, github_json)
+    artifact_id, commit, branch = _assembly_record_id(record_run_id, record_attempt, github_json)
     # A rollback may reselect this record after its publication window; it only must exist.
-    _, _, record_dir = _fetch_record(artifact_id, record_run_id, record_attempt, commit,
-                                     record_sha256, "dispatch input", work, github_json,
-                                     download, timedelta(0))
-    return {"record_path": str(record_dir / RECORD_NAME), "record_commit": commit}
+    _, record, record_dir = _fetch_record(artifact_id, record_run_id, record_attempt, commit,
+                                          record_sha256, "dispatch input", work, github_json,
+                                          download, timedelta(0), branch)
+    version = record["source"]["version"]
+    if release_branches.source_branch(version) != branch:
+        raise ValueError(f"release {version} must be assembled on "
+                         f"{release_branches.source_branch(version)}, not on {branch}")
+    return {"record_path": str(record_dir / RECORD_NAME), "record_commit": commit,
+            "record_ref": release_branches.source_ref(version)}
 
 
 def docs_selection(*, record_path: Path, record_commit: str, record_sha256: str, work: Path,
@@ -1320,9 +1335,10 @@ def docs_selection(*, record_path: Path, record_commit: str, record_sha256: str,
             (provenance.get("run_id"), provenance.get("attempt")):
         raise ValueError("docs provenance must come from the docs build attempt")
     now = datetime.now(timezone.utc)
-    _check_artifact_entry("docs", docs, record, github_json, now, timedelta(0))
+    branch = release_branches.source_branch(record["source"]["version"])
+    _check_artifact_entry("docs", docs, record, github_json, now, timedelta(0), branch)
     fetch_role(record, "docs-provenance", NO_SOURCE_CHECKOUT, work / "docs-provenance.zip",
-               work / "docs-provenance", github_json, download)
+               work / "docs-provenance", github_json, download, branch)
     return {"artifact_id": str(docs["artifact_id"]), "run_id": str(docs["run_id"]),
             "attempt": str(docs["attempt"]), "source_commit": commit,
             "artifact_digest": "sha256:" + docs["zip_sha256"],

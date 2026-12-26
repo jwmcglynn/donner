@@ -955,11 +955,17 @@ class AssemblyAndReleaseTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.prepare("0.8.0")
+
+    def prepare(self, version):
+        """Make a fresh source checkout of `version` and every run and artifact it needs."""
+        self.version = version
+        self.base = Path(tempfile.mkdtemp(dir=self.temp.name))
         self.root = self.base / "source"
         self.root.mkdir()
         (self.root / "MODULE.bazel").write_text(
-            'module(name="donner-svg", version="0.8.0", compatibility_level=1)\n', encoding="utf-8")
+            f'module(name="donner-svg", version="{version}", compatibility_level=1)\n',
+            encoding="utf-8")
         (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
@@ -1024,6 +1030,16 @@ class AssemblyAndReleaseTest(unittest.TestCase):
                     candidate._verify_run(run | change, 103, 1, self.commit,
                                           candidate.ARTIFACT_WORKFLOWS["docs"])
 
+    def test_documentation_comes_only_from_a_push_to_its_branch(self):
+        docs = candidate.ARTIFACT_WORKFLOWS["docs"]
+        for branch in ("main", "release/v0.8.1"):
+            run = self.fixture_run(103, 1, docs) | {"head_branch": branch}
+            candidate._verify_run(run, 103, 1, self.commit, docs, branch)
+            for event in ("workflow_dispatch", "schedule"):
+                with self.subTest(branch=branch, event=event), \
+                     self.assertRaisesRegex(ValueError, f"must come from a {branch} push"):
+                    candidate._verify_run(run | {"event": event}, 103, 1, self.commit, docs, branch)
+
     def fixture_run(self, run_id, attempt, workflow):
         # Docs builds run only on main pushes; the other qualifying runs were dispatched.
         event = "push" if workflow == candidate.ARTIFACT_WORKFLOWS["docs"] else "workflow_dispatch"
@@ -1033,7 +1049,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
                 "repository": {"full_name": candidate.REPOSITORY, "id": candidate.repository_identity.ID}}
 
     def role_files(self, role):
-        names = candidate._fixed_role_files(role, "0.8.0")
+        names = candidate._fixed_role_files(role, self.version)
         if names is None:
             names = {"provenance.json", "SHA256SUMS", "MODULE.bazel.lock", "site/editor.wasm",
                      "deploy/editor.wasm.gz"}
@@ -1472,7 +1488,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         self.downloads.clear()
         fetched = self.docs_record(record_sha256)
         self.assertEqual(fetched, {"record_path": str(self.base / "docs-record/record/candidate.json"),
-                                   "record_commit": self.commit})
+                                   "record_commit": self.commit, "record_ref": "refs/heads/main"})
         # Fetching the record downloads nothing it names: the job verifies the attestation first.
         self.assertEqual(self.downloads, [artifact_id])
         with self.patches():
@@ -1487,6 +1503,78 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         # Then the docs provenance; the Pages artifact is promoted by ID, not copied.
         self.assertEqual(self.downloads,
                          [artifact_id, record["artifacts"]["docs-provenance"]["artifact_id"]])
+
+    def publish_from(self, version, branch):
+        """Publish a record of `version` whose runs and artifacts all come from `branch`."""
+        self.prepare(version)
+        artifact_id, record_sha256, files = self.publish_record()
+        for run in (*self.runs.values(),
+                    *(artifact["workflow_run"] for artifact in self.artifacts.values())):
+            run["head_branch"] = branch
+        return artifact_id, record_sha256, json.loads(files["candidate.json"])
+
+    def test_docs_take_a_listed_release_only_from_its_own_branch(self):
+        release = "release/v0.8.1"
+        self.assertEqual(dict(candidate.release_branches.RELEASE_BRANCHES), {"0.8.1": release})
+        wrong = "must be assembled on "
+        for version, branch, refusal in (
+                ("0.8.1", release, None), ("0.8.2", "main", None),
+                ("0.8.1", "main", wrong + release), ("0.8.1", "release/v0.8.2", "a listed release"),
+                ("0.8.0", release, wrong + "main"), ("0.8.2", release, wrong + "main"),
+                ("0.8.10", release, wrong + "main")):
+            with self.subTest(version=version, branch=branch):
+                _, record_sha256, record = self.publish_from(version, branch)
+                if refusal is not None:
+                    with self.assertRaisesRegex(ValueError, refusal):
+                        self.docs_record(record_sha256)
+                    continue
+                self.assertEqual(self.docs_record(record_sha256)["record_ref"],
+                                 "refs/heads/" + branch)
+                self.docs_selection(record_sha256, name="selected")
+                with self.patches():
+                    candidate.fetch_role(record, "docs", candidate.NO_SOURCE_CHECKOUT,
+                                         self.base / "docs.zip", self.base / "fetched",
+                                         self.github, self.download, branch=branch)
+
+    def test_every_docs_check_of_a_listed_release_needs_its_branch(self):
+        def artifact(role):
+            return lambda record: self.artifacts[
+                record["artifacts"][role]["artifact_id"]]["workflow_run"]
+
+        checks = {
+            "assembly run": (lambda record: self.runs[400], "belong to the named assembly"),
+            "record artifact": (lambda record: next(
+                item for item in self.artifacts.values()
+                if item["name"] == "donner-release-candidate-1")["workflow_run"],
+                "belong to the named assembly"),
+            "docs run": (lambda record: self.runs[self.RUNS["docs"][0]], "exact-source attempt"),
+            "docs artifact": (artifact("docs"), "docs artifact metadata"),
+            "provenance artifact": (artifact("docs-provenance"),
+                                    "docs-provenance artifact metadata"),
+        }
+        for check, (select, refusal) in checks.items():
+            for branch in ("main", "feature"):
+                with self.subTest(check=check, branch=branch):
+                    _, record_sha256, record = self.publish_from("0.8.1", "release/v0.8.1")
+                    select(record)["head_branch"] = branch
+                    expected = refusal if (check, branch) != ("assembly run", "feature") \
+                        else "a listed release branch"
+                    with self.assertRaisesRegex(ValueError, expected):
+                        self.docs_selection(record_sha256)
+
+    def test_publishing_a_release_from_main_does_not_accept_a_listed_branch(self):
+        artifact_id, record_sha256, record = self.publish_from("0.8.1", "release/v0.8.1")
+        with self.assertRaisesRegex(ValueError, "belong to the named assembly attempt"):
+            self.release(artifact_id, record_sha256)
+        # Registry publication fetches its roles without naming a branch.
+        for role in ("source", "bcr-entry", "docs"):
+            with self.subTest(role=role), self.patches(), \
+                 self.assertRaisesRegex(ValueError, "exact-source attempt"):
+                candidate.fetch_role(record, role, self.root, self.base / f"{role}.zip",
+                                     self.base / role, self.github, self.download)
+        self.runs[400]["head_branch"] = "main"
+        with self.assertRaises(ValueError):
+            self.assemble(output="again", work="again-work")
 
     def test_docs_deploy_rejects_an_unapproved_or_unassembled_record(self):
         _, record_sha256, _ = self.publish_record()
