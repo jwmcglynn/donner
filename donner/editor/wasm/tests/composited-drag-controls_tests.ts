@@ -15,7 +15,7 @@ import {
 } from "./composited-probe";
 import {
   confirmBlueBodyRegressions,
-  judgeStaleReadbacks,
+  diagnoseStaleReadbacks,
   kOldOrderingCssPerSample,
   kOrderingDrag,
   orderingTrajectoryRegion,
@@ -699,26 +699,27 @@ describe("stale read-backs", () => {
     positions.forEach((entry, i) => entry.admissionSequence = 900 + i);
   }
 
-  function judge(change: (series: Series) => void) {
+  function diagnose(change: (series: Series) => void) {
     const series = staleSeries();
     change(series);
     const violations = dragRegressions(series.samples, series.trace, 1.0, 2.0, 150);
-    const verdict = judgeStaleReadbacks(violations, series);
+    const beforeIndices = violations.map((violation) => violation.sampleIndex);
+    const diagnostic = diagnoseStaleReadbacks(violations, series);
     return {
-      found: violations.map((violation) => violation.sampleIndex),
-      standing: verdict.violations.map((violation) => violation.sampleIndex),
-      excused: verdict.excused,
-      reasons: verdict.reasons,
+      found: beforeIndices,
+      after: violations.map((violation) => violation.sampleIndex),
+      staleReadbackCandidate: diagnostic.staleReadbackCandidate,
+      reasons: diagnostic.reasons,
     };
   }
 
-  test("one stale read-back is excused and reported with its data", () => {
-    const verdict = judge(() => {});
-    expect(verdict).toMatchObject({
+  test("one stale read-back matches diagnostic without dropping the violation", () => {
+    const diagnostic = diagnose(() => {});
+    expect(diagnostic).toMatchObject({
       found: [kStaleIndex],
-      standing: [],
+      after: [kStaleIndex],
       reasons: [],
-      excused: {
+      staleReadbackCandidate: {
         sampleIndex: kStaleIndex,
         earlierIndex: 1,
         earlierPictureAgeMs: 150,
@@ -887,14 +888,14 @@ describe("stale read-backs", () => {
     })),
   ];
   test("every reason is reported", () => {
-    const verdict = judge((series) => {
+    const diagnostic = diagnose((series) => {
       const positions = series.drawnDragPositions!;
       positions[kStaleIndex] = { ...positions[kStaleIndex], x: positions[1].x };
       positions.length = kStaleIndex + 2;
       series.secondReads[0].sample = series.samples[kStaleIndex];
     });
-    expect(verdict.excused).toBeNull();
-    expect(verdict.reasons).toEqual([
+    expect(diagnostic.staleReadbackCandidate).toBeNull();
+    expect(diagnostic.reasons).toEqual([
       "the second read is old as well",
       "the editor record ends too early",
       "the editor drew a position the drag had already left",
@@ -902,11 +903,11 @@ describe("stale read-backs", () => {
   });
 
   for (const { name, change, reason, also = [], found = [kStaleIndex] } of kStandingCases) {
-    test(`still fails: ${name}`, () => {
-      expect(judge(change)).toEqual({
+    test(`does not match diagnostic: ${name}`, () => {
+      expect(diagnose(change)).toEqual({
         found,
-        standing: found,
-        excused: null,
+        after: found,
+        staleReadbackCandidate: null,
         reasons: [reason, ...also].map((pattern) => expect.stringMatching(pattern)),
       });
     });

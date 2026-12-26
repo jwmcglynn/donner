@@ -19,7 +19,7 @@ import {
 } from "./composited-probe";
 import {
   confirmBlueBodyRegressions,
-  judgeStaleReadbacks,
+  diagnoseStaleReadbacks,
   kDragTolerancePx,
   kMinimumPointerDeltaCssPx,
   kOrderingDrag,
@@ -626,7 +626,8 @@ test.describe("composited drag invariants", () => {
     // shape that moved from a shape with chrome over it.
     test.setTimeout(scaledMs(120_000));
     // Firefox can return a stale read-back. Only there does the page record where the editor drew
-    // and the probe read the canvas twice, which is what tells the two apart.
+    // and the probe read the canvas twice, logging diagnostic data while keeping every violation
+    // failing.
     const mayReadStale = browserName === "firefox";
     const failures = await openEditor(page, mayReadStale ? "drawn-positions" : undefined);
     const { editorBounds, blueBounds } = await openBasicShapes(page);
@@ -707,14 +708,14 @@ test.describe("composited drag invariants", () => {
       );
     }
     const bodies = await retainedBlueBodyPairs(page, candidates);
-    const confirmed = confirmBlueBodyRegressions(
+    const violations = confirmBlueBodyRegressions(
       candidates,
       bodies,
       stream.trace,
       scaledMs(150),
     );
     const sampleBox = result.samples.find((sample) => sample.drawOk);
-    const { violations, excused, reasons } = judgeStaleReadbacks(confirmed, {
+    const staleReadback = diagnoseStaleReadbacks(violations, {
       engine: browserName,
       samples: result.samples,
       secondReads: result.secondReads,
@@ -726,7 +727,11 @@ test.describe("composited drag invariants", () => {
       },
       maxLatencyMs: scaledMs(150),
     });
-    if (excused !== null) console.log(`drag-stale-readback ${JSON.stringify(excused)}`);
+    if (staleReadback.staleReadbackCandidate !== null) {
+      console.log(
+        `drag-stale-readback-diagnostic ${JSON.stringify(staleReadback.staleReadbackCandidate)}`,
+      );
+    }
     const presentedFrames = new Set(
       result.samples.filter((sample) => sample.drawOk && sample.coloredWidth > 0).map((sample) =>
         `${Math.round(sample.coloredCentroidX)}x${Math.round(sample.coloredCentroidY)}`
@@ -735,7 +740,8 @@ test.describe("composited drag invariants", () => {
     console.log(
       `drag-frame-monotonicity engine=${browserName} samples=${result.samples.length}`
         + ` presentedFrames=${presentedFrames.size} candidates=${candidates.length}`
-        + ` violations=${violations.length} staleReadbacks=${excused === null ? 0 : 1}`
+        + ` violations=${violations.length}`
+        + ` staleReadbackDiagnostic=${staleReadback.staleReadbackCandidate === null ? 0 : 1}`
         + ` pointerEvents=${stream.pointerEvents}`
         + ` meanIntervalMs=${stream.meanIntervalMs.toFixed(1)}`,
     );
@@ -757,7 +763,10 @@ test.describe("composited drag invariants", () => {
             + ` editor-frame-went-backwards is an editor bug, readback-only means that the frame`
             + ` numbers and pointers do not show one):`
             + ` ${JSON.stringify(editorFrameOrdering(result.samples, violations))}`
-            + `; not a stale read-back: ${reasons.join(", ")}`),
+            + (staleReadback.staleReadbackCandidate !== null
+              ? `; stale-readback diagnostic matched:`
+                + ` ${JSON.stringify(staleReadback.staleReadbackCandidate)}`
+              : `; stale-readback diagnostic did not match: ${staleReadback.reasons.join(", ")}`)),
     ).toEqual([]);
     expect(failures).toEqual([]);
   });
