@@ -1273,8 +1273,7 @@ private:
     } else {
       span.hasFirstLetterPseudoStyle = true;
     }
-    if (pseudoProps.opacity.isSpecified() &&
-        (!isFirstLine || span.sourceEntity == rootHandle_.entity())) {
+    if (pseudoProps.opacity.isSpecified()) {
       const double pseudoAlpha = pseudoProps.opacity.get().value();
       span.pseudoOpacity = span.pseudoOpacity ? (*span.pseudoOpacity * pseudoAlpha) : pseudoAlpha;
     }

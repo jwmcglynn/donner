@@ -2083,4 +2083,35 @@ TEST_F(TextSystemTest, FirstLetterCoversUnicodePsPePiPfPoPunctuationCategories) 
   EXPECT_EQ(firstLetterSpanText("$Hello"), "$");
 }
 
+TEST_F(TextSystemTest, FirstLineOpacityAppliesToDescendantTspans) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        #zero::first-line { opacity: 0; }
+        #composed::first-line { opacity: 0.4; }
+        #composed::first-letter { opacity: 0.5; }
+      </style>
+      <text id="zero"><tspan>Hello</tspan></text>
+      <text id="composed"><tspan>Hello</tspan></text>
+    </svg>
+  )");
+
+  const Entity zeroText = document.querySelector("#zero")->unsafeEntityHandle().entity();
+  const auto& zeroComputed = document.registry().get<ComputedTextComponent>(zeroText);
+  ASSERT_THAT(zeroComputed.spans, SizeIs(2));
+  EXPECT_THAT(zeroComputed.spans[1], TextSpanTextIs("Hello"));
+  EXPECT_THAT(zeroComputed.spans[1].pseudoOpacity,
+              testing::Optional(testing::DoubleNear(0.0, 1e-6)));
+
+  const Entity composedText = document.querySelector("#composed")->unsafeEntityHandle().entity();
+  const auto& composedComputed = document.registry().get<ComputedTextComponent>(composedText);
+  ASSERT_THAT(composedComputed.spans, SizeIs(3));
+  EXPECT_THAT(composedComputed.spans[1], TextSpanTextIs("H"));
+  EXPECT_THAT(composedComputed.spans[1].pseudoOpacity,
+              testing::Optional(testing::DoubleNear(0.2, 1e-6)));
+  EXPECT_THAT(composedComputed.spans[2], TextSpanTextIs("ello"));
+  EXPECT_THAT(composedComputed.spans[2].pseudoOpacity,
+              testing::Optional(testing::DoubleNear(0.4, 1e-6)));
+}
+
 }  // namespace donner::svg::components

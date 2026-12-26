@@ -3270,6 +3270,9 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
                                     /*spansHaveOwnEffectInstances=*/true);
       span.effectOwner = ownership.effectOwner;
       span.opacity = ownership.opacity;
+      if (span.pseudoOpacity.has_value()) {
+        span.opacity *= *span.pseudoOpacity;
+      }
       owner = span.effectOwner;
     }
     auto& group = preparedRoot.groups[owner];

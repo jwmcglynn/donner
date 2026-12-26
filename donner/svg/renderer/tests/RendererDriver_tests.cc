@@ -3741,5 +3741,40 @@ TEST_F(RendererDriverTest, DrawInterruptiblyAbortsMidPrepareBeforeDrawing) {
   }
 }
 
+TEST_F(RendererDriverTest, FirstLineOpacityAppliesToDescendantTspanDuringDraw) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      #zero::first-line { opacity: 0; }
+      #composed::first-line { opacity: 0.5; }
+    </style>
+    <text id="zero" x="10" y="40" font-family="sans-serif" font-size="24"><tspan>Zero</tspan></text>
+    <text id="composed" x="10" y="80" font-family="sans-serif" font-size="24"><tspan opacity="0.4">Half</tspan></text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<double> zeroOpacity;
+  std::optional<double> halfOpacity;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* zeroSpan = FindSpanWithText(text, "Zero")) {
+              zeroOpacity = zeroSpan->opacity;
+            }
+            if (const auto* halfSpan = FindSpanWithText(text, "Half")) {
+              halfOpacity = halfSpan->opacity;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(zeroOpacity, testing::Optional(testing::DoubleNear(0.0, 1e-6)));
+  EXPECT_THAT(halfOpacity, testing::Optional(testing::DoubleNear(0.2, 1e-6)));
+}
+
 }  // namespace
 }  // namespace donner::svg
