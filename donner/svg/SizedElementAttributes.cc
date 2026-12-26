@@ -40,10 +40,4 @@ std::optional<Lengthd> GetComputedSizedElementLength(const ElementAnchor& handle
   return (properties.*property).get();
 }
 
-void SetSizedElementLength(const ElementAnchor& handle, DocumentWriteAccess& access,
-                           SizedElementLength property, std::optional<Lengthd> value) {
-  (handle.get_or_emplace<components::SizedElementComponent>(access).properties.*property)
-      .set(value, css::Specificity::Override());
-}
-
 }  // namespace donner::svg::details

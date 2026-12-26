@@ -984,6 +984,7 @@ _RENDER_WORKER_TEST_DEPS = [
     "//donner/editor:tracy_wrapper",
     "//donner/svg/compositor",
     "//donner/svg/internal:rendering_diagnostics",
+    "//donner/svg/internal:transient_transform",
     "//donner/svg/renderer",
     "//donner/svg/renderer/tests:mock_renderer_interface",
     "//donner/svg/renderer/tests:rgba_test_matchers",

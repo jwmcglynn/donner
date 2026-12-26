@@ -672,13 +672,19 @@ void ApplyTimelineSnapshot(EditorApp& app, AsyncSVGDocument& document,
         .target = *snapshot.writebackTarget,
         .transform = snapshot.transform,
         .sourceTransformAttributeValue = snapshot.sourceTransformAttributeValue,
-        .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue});
+        .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue,
+        .writesToInlineStyle = snapshot.writesToInlineStyle,
+        .sourceStyleAttributeValue = snapshot.sourceStyleAttributeValue,
+        .restoreSourceStyleAttributeValue = snapshot.restoreSourceStyleAttributeValue});
   } else if (auto target = captureAttributeWritebackTarget(*liveElement); target.has_value()) {
     app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
         .target = std::move(*target),
         .transform = snapshot.transform,
         .sourceTransformAttributeValue = snapshot.sourceTransformAttributeValue,
-        .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue});
+        .restoreSourceTransformAttributeValue = snapshot.restoreSourceTransformAttributeValue,
+        .writesToInlineStyle = snapshot.writesToInlineStyle,
+        .sourceStyleAttributeValue = snapshot.sourceStyleAttributeValue,
+        .restoreSourceStyleAttributeValue = snapshot.restoreSourceStyleAttributeValue});
   }
 
   for (const UndoSnapshot& extra : snapshot.extras) {

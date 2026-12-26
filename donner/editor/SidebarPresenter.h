@@ -451,6 +451,10 @@ private:
     std::optional<AttributeWritebackTarget> writebackTarget;
     /// Verbatim `transform=` source bytes at activation, restored on undo.
     std::optional<RcString> sourceTransformAttributeValue;
+    /// True when `transform` comes from a CSS rule or inline `style`.
+    bool writesToInlineStyle = false;
+    /// Verbatim `style=` source bytes at activation, restored on undo.
+    std::optional<RcString> sourceStyleAttributeValue;
     double fieldValue = 0.0;  ///< Current value of the active scalar field.
 
     /// Raw matrix components being edited for `TransformField::Matrix`.

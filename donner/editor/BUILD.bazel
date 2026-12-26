@@ -880,6 +880,8 @@ donner_cc_library(
         ":transform_syntax_preserving",
         "//donner/base",
         "//donner/base/xml",
+        "//donner/css",
+        "//donner/svg/internal:transient_transform",
     ],
 )
 
@@ -1126,6 +1128,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
+        "//donner/svg/internal:transient_transform",
         "//donner/svg/renderer:renderer_interface",
         "//third_party/bootstrap-icons:bootstrap_icons",
         "@imgui",
@@ -1580,6 +1583,7 @@ donner_cc_library(
         ":undo_timeline",
         "//donner/base",
         "//donner/svg",
+        "//donner/svg/internal:transient_transform",
     ],
 )
 

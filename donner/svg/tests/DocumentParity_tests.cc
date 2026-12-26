@@ -523,24 +523,22 @@ TEST(DocumentParityTests, Issue3296_SplittingSelfClosingTagPreservesNewElement) 
 }
 
 TEST(DocumentParityTests, Issue3309_PatternLengthEditedDuringAnimation) {
-  ExpectKnownFailure(3309, "Issue3309_PatternLengthEditedDuringAnimation", []() {
-    SVGDocument doc = MustParseSVG(
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><style>pattern { width: 6px; }</style><defs><pattern id="p" patternUnits="userSpaceOnUse" width="4" height="16"><set attributeName="width" to="8" dur="1s"/><rect width="2" height="16" fill="red"/></pattern></defs><rect width="16" height="16" fill="url(#p)"/></svg>)svg");
-    doc.setTime(0.5);
-    (void)RenderDocumentWithActiveBackend(doc);
+  SVGDocument doc = MustParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><style>pattern { width: 6px; }</style><defs><pattern id="p" patternUnits="userSpaceOnUse" width="4" height="16"><set attributeName="width" to="8" dur="1s"/><rect width="2" height="16" fill="red"/></pattern></defs><rect width="16" height="16" fill="url(#p)"/></svg>)svg");
+  doc.setTime(0.5);
+  (void)RenderDocumentWithActiveBackend(doc);
 
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)doc.querySelector("#p")->setAttribute("width", "12");
-    doc.setTime(2.0);
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)doc.querySelector("#p")->setAttribute("width", "12");
+  doc.setTime(2.0);
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 
-    SVGDocument fresh = MustParseSVG(doc.source());
-    fresh.setTime(2.0);
-    const RendererBitmap actual = RenderDocumentWithActiveBackend(doc);
-    const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
-    editor::tests::CompareBitmapToBitmap(actual, expected, "issue-3309-pattern-width",
-                                         editor::tests::PixelmatchIdentityParams());
-  });
+  SVGDocument fresh = MustParseSVG(doc.source());
+  fresh.setTime(2.0);
+  const RendererBitmap actual = RenderDocumentWithActiveBackend(doc);
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
+  editor::tests::CompareBitmapToBitmap(actual, expected, "issue-3309-pattern-width",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(DocumentParityTests, Issue3328_RemovedXmlNodeKeepsStaleSourcePosition) {

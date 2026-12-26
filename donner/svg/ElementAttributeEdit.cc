@@ -79,8 +79,8 @@ bool IsSeparatedViewBoxElementType(ElementType type) {
 }
 
 bool IsSeparatedGeometryElementType(ElementType type) {
-  constexpr std::array kTypes{ElementType::Circle,   ElementType::Ellipse, ElementType::Rect,
-                              ElementType::Line,     ElementType::Polyline, ElementType::Polygon,
+  constexpr std::array kTypes{ElementType::Circle, ElementType::Ellipse,  ElementType::Rect,
+                              ElementType::Line,   ElementType::Polyline, ElementType::Polygon,
                               ElementType::Path};
   return MatchesElementType(type, kTypes);
 }
@@ -136,8 +136,8 @@ bool IsSeparatedColorFilterParameter(EntityHandle handle, std::string_view name)
   constexpr std::array<std::string_view, 1> kBlend{"mode"};
   constexpr std::array<std::string_view, 5> kComposite{"operator", "k1", "k2", "k3", "k4"};
   constexpr std::array<std::string_view, 2> kColorMatrix{"type", "values"};
-  constexpr std::array<std::string_view, 7> kFunc{
-      "type", "tableValues", "slope", "intercept", "amplitude", "exponent", "offset"};
+  constexpr std::array<std::string_view, 7> kFunc{"type",      "tableValues", "slope", "intercept",
+                                                  "amplitude", "exponent",    "offset"};
   constexpr std::array<std::string_view, 1> kMergeNode{"in"};
   return HasNamedParameter<components::FEBlendComponent>(handle, name, kBlend) ||
          HasNamedParameter<components::FECompositeComponent>(handle, name, kComposite) ||
@@ -149,9 +149,9 @@ bool IsSeparatedColorFilterParameter(EntityHandle handle, std::string_view name)
 bool IsSeparatedSamplingFilterParameter(EntityHandle handle, std::string_view name) {
   constexpr std::array<std::string_view, 2> kBlur{"stdDeviation", "edgeMode"};
   constexpr std::array<std::string_view, 2> kOffset{"dx", "dy"};
-  constexpr std::array<std::string_view, 8> kConvolve{
-      "order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode",
-      "preserveAlpha"};
+  constexpr std::array<std::string_view, 8> kConvolve{"order",    "kernelMatrix", "divisor",
+                                                      "bias",     "targetX",      "targetY",
+                                                      "edgeMode", "preserveAlpha"};
   constexpr std::array<std::string_view, 3> kDisplace{"scale", "xChannelSelector",
                                                       "yChannelSelector"};
   constexpr std::array<std::string_view, 3> kDropShadow{"dx", "dy", "stdDeviation"};
@@ -172,7 +172,7 @@ bool IsSeparatedLightingFilterParameter(EntityHandle handle, std::string_view na
   constexpr std::array<std::string_view, 3> kSpecular{"surfaceScale", "specularConstant",
                                                       "specularExponent"};
   constexpr std::array<std::string_view, 10> kLight{
-      "azimuth", "elevation", "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
+      "azimuth",          "elevation",        "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
       "specularExponent", "limitingConeAngle"};
   return HasNamedParameter<components::FEDiffuseLightingComponent>(handle, name, kDiffuse) ||
          HasNamedParameter<components::FESpecularLightingComponent>(handle, name, kSpecular) ||

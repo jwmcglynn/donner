@@ -641,4 +641,25 @@ RcString serializeTransformForWriteback(const std::optional<RcString>& authorSou
   return CanonicalTransformAtEditPrecision(target);
 }
 
+RcString serializeTransformForCssStyle(const Transform2d& target) {
+  const RcString svgForm = serializeTransformForWriteback(std::nullopt, target);
+  if (std::string_view(svgForm).empty()) {
+    return RcString("none");
+  }
+  std::optional<std::vector<Fn>> fns = ParseFunctionList(std::string_view(svgForm));
+  if (!fns.has_value()) {
+    return svgForm;
+  }
+  for (Fn& fn : *fns) {
+    fn.usesComma = true;
+    const char* unit = fn.name == "translate" ? "px" : (fn.name == "rotate" ? "deg" : "");
+    if (*unit != '\0') {
+      for (Arg& arg : fn.args) {
+        arg.text += unit;
+      }
+    }
+  }
+  return RcString(RenderList(*fns));
+}
+
 }  // namespace donner::editor

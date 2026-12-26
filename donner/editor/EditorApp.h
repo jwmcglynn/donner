@@ -841,6 +841,9 @@ public:
     Transform2d transform;
     std::optional<RcString> sourceTransformAttributeValue;
     bool restoreSourceTransformAttributeValue = false;
+    bool writesToInlineStyle = false;
+    std::optional<RcString> sourceStyleAttributeValue;
+    bool restoreSourceStyleAttributeValue = false;
   };
 
   /// Source writeback information retained after an element removal completes.

@@ -20,6 +20,7 @@
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/CSS.h"
+#include "donner/css/Declaration.h"
 #include "donner/editor/AttachedNumericStepper.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/EditorCommand.h"
@@ -42,6 +43,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/graph/Reference.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "embed_resources/BootstrapIcons.h"
 #include "embed_resources/EditorIcons.h"
@@ -2936,6 +2938,8 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
     state.parentFromDocument = state.documentFromParent.inverse();
   }
   state.sourceTransformAttributeValue = element.getAttribute("transform");
+  state.writesToInlineStyle = svg::internal::HasCssCascadedTransform(element);
+  state.sourceStyleAttributeValue = element.getAttribute("style");
   state.unitViewBox = PercentReference(app.document().document());
   state.unitFontMetrics = TypedUnitFontMetrics(app.document().document().svgElement(), element);
   state.writebackTarget = captureAttributeWritebackTarget(element);
@@ -2945,10 +2949,23 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
 void SidebarPresenter::carryCommittedTransformBaseline(const svg::SVGElement& element,
                                                        const TransformEditState& completed,
                                                        TransformEditState& next) {
-  const RcString serialized = serializeTransformForWriteback(
-      completed.sourceTransformAttributeValue, completed.currentTransform);
-  next.sourceTransformAttributeValue =
-      std::string_view(serialized).empty() ? std::nullopt : std::optional<RcString>(serialized);
+  if (completed.writesToInlineStyle) {
+    next.writesToInlineStyle = true;
+    const std::string update =
+        "transform: " + std::string(serializeTransformForCssStyle(completed.currentTransform));
+    const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
+    const std::vector<css::Declaration> existingDecls =
+        css::CSS::ParseStyleAttribute(completed.sourceStyleAttributeValue.has_value()
+                                          ? std::string_view(*completed.sourceStyleAttributeValue)
+                                          : std::string_view());
+    next.sourceStyleAttributeValue =
+        RcString(css::mergeStyleDeclarations(existingDecls, updateDecls));
+  } else {
+    const RcString serialized = serializeTransformForWriteback(
+        completed.sourceTransformAttributeValue, completed.currentTransform);
+    next.sourceTransformAttributeValue =
+        std::string_view(serialized).empty() ? std::nullopt : std::optional<RcString>(serialized);
+  }
   next.writebackTarget = completed.writebackTarget;
   const bool pendingGeometry = next.startTransform != completed.currentTransform;
   next.startTransform = completed.currentTransform;
@@ -3184,6 +3201,9 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
           .transform = state.startTransform,
           .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
           .restoreSourceTransformAttributeValue = true,
+          .writesToInlineStyle = state.writesToInlineStyle,
+          .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+          .restoreSourceStyleAttributeValue = true,
       });
     }
     completedTransformBaseline_ = CompletedTransformBaseline{
@@ -3198,14 +3218,19 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
                       .transform = state.startTransform,
                       .writebackTarget = state.writebackTarget,
                       .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
-                      .restoreSourceTransformAttributeValue = true};
+                      .restoreSourceTransformAttributeValue = true,
+                      .writesToInlineStyle = state.writesToInlineStyle,
+                      .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
+                      .restoreSourceStyleAttributeValue = true};
   // Carry the author's original transform bytes on the forward ("after")
   // snapshot too so redo re-derives the same syntax-preserving writeback the
   // original edit produced (restore stays false: this is a forward apply).
   UndoSnapshot after{.element = state.element,
                      .transform = state.currentTransform,
                      .writebackTarget = state.writebackTarget,
-                     .sourceTransformAttributeValue = state.sourceTransformAttributeValue};
+                     .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+                     .writesToInlineStyle = state.writesToInlineStyle,
+                     .sourceStyleAttributeValue = state.sourceStyleAttributeValue};
   liveApp.undoTimeline().record(state.undoLabel, std::move(before), std::move(after));
 
   // Keep the source pane's transform= attribute in lock-step with the DOM;
@@ -3217,6 +3242,8 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
         .target = *state.writebackTarget,
         .transform = state.currentTransform,
         .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
+        .writesToInlineStyle = state.writesToInlineStyle,
+        .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
     });
   }
   completedTransformBaseline_ =

@@ -75,15 +75,15 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [x] Add each open issue of the evidence table and each edit under
         [Edits that need care](#edits-that-need-care) as a case. List known failures by issue
         number; the list may only get shorter
-- [ ] Milestone 2: One way to set an attribute
+- [x] Milestone 2: One way to set an attribute
   - [x] Give the parser an internal function that stores a typed value. Today it calls the public
         setters, which would otherwise write the attribute that is being read
   - [x] One `applyAttribute` per element type for loading, `setAttribute`, `removeAttribute` and
         source edits; removing an attribute restores the default
   - [x] Typed setters go through `setAttribute`, so the source changes too
-  - [ ] As the last step and alone: typed setters get the precedence of an attribute
+  - [x] As the last step and alone: typed setters get the precedence of an attribute
   - [x] Delete `ReapplyTypedAttribute`, the attribute routers and `DemoteEditedPatternLength`
-  - [ ] Closes #3269, #3278, #3280, #3309, #3679
+  - [x] Closes #3269, #3278, #3280, #3309, #3679
 - [ ] Milestone 3: Text only in the tree
   - [ ] First make the code that walks children accept text, white space and comments, with no
         change in behavior (see [Text in the tree](#text-in-the-tree))

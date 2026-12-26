@@ -774,6 +774,27 @@ bool MatchesComposedTranslation(const Transform2d& newCanvasFromBitmap,
          WithoutComposeTranslationResidue(composedCanvasFromNewCanvas).isIdentity();
 }
 
+bool LayerRangeHasResolvedFilter(Registry& registry, const CompositorLayer& layer) {
+  if (!registry.valid(layer.firstEntity()) || !registry.valid(layer.lastEntity())) {
+    return false;
+  }
+  RenderingInstanceView view(registry);
+  while (!view.done() && view.currentEntity() != layer.firstEntity()) {
+    view.advance();
+  }
+  while (!view.done()) {
+    const Entity current = view.currentEntity();
+    if (registry.get<components::RenderingInstanceComponent>(current).resolvedFilter.has_value()) {
+      return true;
+    }
+    if (current == layer.lastEntity()) {
+      break;
+    }
+    view.advance();
+  }
+  return false;
+}
+
 }  // namespace
 
 bool CompositorController::isAlreadyComposedSettledLayerTransform(
@@ -2195,6 +2216,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
                                             components::DirtyFlagsComponent::Transform |
                                             components::DirtyFlagsComponent::WorldTransform |
                                             components::DirtyFlagsComponent::RenderInstance;
+    constexpr uint16_t kSettledTransformMask =
+        kTransformOnlyMask | components::DirtyFlagsComponent::Paint;
 
     // Pre-compute per-entity resolution so we can validate ALL dirty
     // entities before mutating any RIC or layer state. If any check fails
@@ -2211,7 +2234,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
           resolutions.begin(), resolutions.end(),
           [entity](const FastPathResolution& resolution) { return resolution.entity == entity; });
     };
-    const auto appendLayerResolution = [&](Entity entity, CompositorLayer* matchedLayer) {
+    const auto appendLayerResolution = [&](Entity entity, CompositorLayer* matchedLayer,
+                                           bool settledPaintDirty) {
       if (!registry.all_of<components::RenderingInstanceComponent>(entity) ||
           matchedLayer == nullptr || !matchedLayer->hasRenderablePayload() ||
           !matchedLayer->bitmapEntityFromWorldTransform().has_value()) {
@@ -2241,6 +2265,18 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       const Transform2d bitmapEntityFromEntity =
           matchedLayer->bitmapEntityFromWorldTransform()->inverse() *
           (newWorldFromEntity * surfaceFromCanvas);
+      if (settledPaintDirty) {
+        if (!bitmapEntityFromEntity.isTranslation() ||
+            LayerRangeHasResolvedFilter(registry, *matchedLayer)) {
+          return false;
+        }
+        if (LayerClippedCanvasEdges(*matchedLayer) != CompositorLayer::kClipEdgeNone &&
+            !canReuseTranslatedNonInteractionLayer(registry, *matchedLayer, viewport,
+                                                   surfaceFromCanvas,
+                                                   bitmapEntityFromEntity.translation())) {
+          return false;
+        }
+      }
       const auto& instance = registry.get<components::RenderingInstanceComponent>(entity);
       if (!canReuseTranslatedLayerForFastPath(registry, entity, *matchedLayer, instance, viewport,
                                               surfaceFromCanvas, bitmapEntityFromEntity)) {
@@ -2279,10 +2315,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       if (dirty == nullptr) {
         continue;
       }
-      if ((dirty->flags & ~kTransformOnlyMask) != 0) {
+      if ((dirty->flags & ~kSettledTransformMask) != 0) {
         eligible = false;
         break;
       }
+      const bool settledPaintDirty = (dirty->flags & components::DirtyFlagsComponent::Paint) != 0;
       if (!registry.all_of<components::RenderingInstanceComponent>(e)) {
         eligible = false;
         break;
@@ -2313,13 +2350,13 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         // so a dirty descendant is an edit of its own and keeps the full render.
         if (claimDirtyDescendant(e, dirtyEntitySnapshot, maskedChild, patchedChild,
                                  singleActiveDragThisFrame, viewport, surfaceFromCanvas,
-                                 kTransformOnlyMask)) {
+                                 kSettledTransformMask)) {
           continue;
         }
         eligible = false;
         break;
       }
-      if (!appendLayerResolution(e, matchedLayer)) {
+      if (!appendLayerResolution(e, matchedLayer, settledPaintDirty)) {
         eligible = false;
         break;
       }
@@ -2337,7 +2374,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
           // to every cached layer in the subtree, so update each descendant
           // compose transform in the same fast-path batch instead of falling
           // back to an every-frame subtree re-rasterize.
-          if (!appendLayerResolution(other.entity(), &other)) {
+          if (!appendLayerResolution(other.entity(), &other, false)) {
             eligible = false;
             break;
           }

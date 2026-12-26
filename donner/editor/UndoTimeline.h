@@ -54,6 +54,18 @@ struct UndoSnapshot {
   /// `transform`.
   bool restoreSourceTransformAttributeValue = false;
 
+  /// True when the element's `transform` came from a CSS rule or inline `style`, so writeback
+  /// updates inline `style` instead of writing a `transform` presentation attribute.
+  bool writesToInlineStyle = false;
+
+  /// Exact `style=` attribute bytes captured before the edit when `writesToInlineStyle` is true.
+  /// `std::nullopt` means the attribute was absent in the captured source.
+  std::optional<RcString> sourceStyleAttributeValue;
+
+  /// Whether `sourceStyleAttributeValue` should be restored verbatim (removing `style` when
+  /// absent).
+  bool restoreSourceStyleAttributeValue = false;
+
   /// Full SVG source text for `Kind::DocumentSource` snapshots.
   std::string documentSource;
 
