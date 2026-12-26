@@ -7971,4 +7971,49 @@ TEST(XMLDocument, NewTextKeepsAnElementSplitOffInTheSource) {
   }
 }
 
+TEST(XMLDocument, ConsecutiveOpeningTagEditsBeforeWhitespaceDataKeepBoundsAndRemoveAttribute) {
+  XMLDocument doc =
+      ParseDocument(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">)"
+                    "\n  <rect/>\n</svg>\n");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode leadingWhitespace = svg.firstChild().value();
+  ASSERT_EQ(leadingWhitespace.type(), XMLNode::Type::Data);
+  ASSERT_THAT(leadingWhitespace.value(), Optional(Eq("\n  ")));
+
+  const std::string_view addFrom = R"(height="80">)";
+  const std::string_view addTo = R"(height="80" viewBox="0 0 0 0">)";
+  const std::size_t addOffset = doc.source().find(addFrom);
+  ASSERT_NE(addOffset, std::string_view::npos);
+  const ApplySourceEditResult addResult = doc.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(addOffset),
+                           FileOffset::Offset(addOffset + addFrom.size())},
+      .replacement = addTo,
+      .sourceVersion = doc.sourceVersion(),
+  });
+  EXPECT_TRUE(addResult.applied);
+  EXPECT_EQ(addResult.scope, ReparseScope::OpeningTag);
+  EXPECT_THAT(addResult.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(svg.getAttribute("viewBox"), Optional(Eq("0 0 0 0")));
+  ASSERT_THAT(leadingWhitespace.getNodeLocation(), testing::Ne(std::nullopt));
+  ExpectSourceRangeOffsets(*leadingWhitespace.getNodeLocation(), addOffset + addTo.size(),
+                           addOffset + addTo.size() + 3);
+
+  const std::size_t removeOffset = doc.source().find(addTo);
+  ASSERT_NE(removeOffset, std::string_view::npos);
+  const ApplySourceEditResult removeResult = doc.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(removeOffset),
+                           FileOffset::Offset(removeOffset + addTo.size())},
+      .replacement = addFrom,
+      .sourceVersion = doc.sourceVersion(),
+  });
+  EXPECT_TRUE(removeResult.applied);
+  EXPECT_EQ(removeResult.scope, ReparseScope::OpeningTag);
+  EXPECT_THAT(removeResult.diagnostic, Eq(std::nullopt));
+  EXPECT_FALSE(svg.hasAttribute("viewBox"));
+  EXPECT_THAT(leadingWhitespace.value(), Optional(Eq("\n  ")));
+  ASSERT_THAT(leadingWhitespace.getNodeLocation(), testing::Ne(std::nullopt));
+  ExpectSourceRangeOffsets(*leadingWhitespace.getNodeLocation(), removeOffset + addFrom.size(),
+                           removeOffset + addFrom.size() + 3);
+}
+
 }  // namespace donner::xml

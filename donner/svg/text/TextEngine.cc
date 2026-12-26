@@ -27,6 +27,7 @@
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
@@ -4493,6 +4494,20 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   }
 }
 
+namespace {
+
+void ComputeTextSubtreeStyles(EntityHandle textRootHandle, ParseWarningSink& outWarnings) {
+  components::StyleSystem styleSystem;
+  styleSystem.computeStyle(textRootHandle, outWarnings);
+  donner::components::ForAllChildrenRecursive(textRootHandle, [&](EntityHandle child) {
+    if (child.any_of<components::ElementTypeComponent, components::ShadowEntityComponent>()) {
+      styleSystem.computeStyle(child, outWarnings);
+    }
+  });
+}
+
+}  // namespace
+
 void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWarnings) {
   UTILS_RELEASE_ASSERT(handle.registry() == &registry_);
   const Entity textRootEntity = findTextRootEntity(handle);
@@ -4532,11 +4547,8 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
     addFontFaces(resourceManager->fontFaces());
   }
 
-  components::StyleSystem styleSystem;
   const EntityHandle textRootHandle(registry_, textRootEntity);
-  styleSystem.computeStyle(textRootHandle, outWarnings);
-  donner::components::ForAllChildrenRecursive(
-      textRootHandle, [&](EntityHandle child) { styleSystem.computeStyle(child, outWarnings); });
+  ComputeTextSubtreeStyles(textRootHandle, outWarnings);
 
   components::TextSystem().instantiateComputedComponent(textRootHandle, outWarnings);
 }

@@ -837,7 +837,12 @@ private:
    *
    * @param result XML edit result whose mutations to apply.
    */
-  void applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit = false);
+  xml::ApplySourceEditResult setElementAttributeImpl(const SVGElement& element,
+                                                     const xml::XMLQualifiedNameRef& name,
+                                                     std::string_view value,
+                                                     bool markSettledTransformPaint);
+  void applyXMLMutations(xml::ApplySourceEditResult& result, bool sourceEdit = false,
+                         bool markSettledTransformPaint = true);
 
   /**
    * Apply a single XML mutation to this SVG document's semantic projection.
@@ -845,7 +850,8 @@ private:
    * @param mutation XML mutation emitted by the source-edit layer.
    */
   std::optional<ParseDiagnostic> applyXMLMutation(const xml::XMLMutation& mutation,
-                                                  std::span<const xml::XMLSourceDelta> deltas);
+                                                  std::span<const xml::XMLSourceDelta> deltas,
+                                                  bool markSettledTransformPaint = true);
 
   /**
    * Apply a text or CDATA value change to the SVG projection: the new content of a text or style
@@ -881,7 +887,8 @@ private:
   std::optional<ParseDiagnostic> setAttributeLikeParse(SVGElement& element,
                                                        const xml::XMLQualifiedNameRef& name,
                                                        std::string_view value,
-                                                       bool reportTypedDiagnostic = true);
+                                                       bool reportTypedDiagnostic = true,
+                                                       bool markSettledTransformPaint = true);
 
   /**
    * Apply an attribute set or removal to the SVG projection. A namespace declaration change
@@ -891,7 +898,8 @@ private:
    * @param handle Entity of the mutated element.
    */
   std::optional<ParseDiagnostic> applyAttributeXMLMutation(const xml::XMLMutation& mutation,
-                                                           EntityHandle handle);
+                                                           EntityHandle handle,
+                                                           bool markSettledTransformPaint = true);
 
   /**
    * Apply \p node's attributes to its projected SVG element. An attribute that cannot be parsed

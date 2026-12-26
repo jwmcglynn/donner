@@ -298,36 +298,41 @@ std::optional<std::size_t> FindEditedOpeningTagEnd(std::string_view source, std:
   return nodeEnd ? FindDirtyOpeningTagEnd(source, tagStart, *nodeEnd) : std::nullopt;
 }
 
+std::optional<XMLNode> ElementForOpeningTagEdit(const XMLDocument& document, std::size_t offset) {
+  std::optional<XMLNode> node = document.nodeAtSourceOffset(offset);
+  if (node.has_value() && node->type() == XMLNode::Type::Data) {
+    node = node->parentElement();
+  }
+  return node.has_value() && node->type() == XMLNode::Type::Element ? node : std::nullopt;
+}
+
+bool RangeTargetsOpeningTag(SourceEditRange range, std::size_t tagStart, std::size_t tagEnd,
+                            std::optional<std::size_t> nodeEnd) {
+  if (range.start == tagStart &&
+      (range.end == tagStart || (nodeEnd == tagEnd && range.end == tagEnd))) {
+    return false;
+  }
+  return range.start >= tagStart && range.end <= tagEnd;
+}
+
 std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
                                                 SourceEditRange range) {
   if (document.source().empty() || range.start >= document.source().size()) {
     return std::nullopt;
   }
-
-  std::optional<XMLNode> node = document.nodeAtSourceOffset(range.start);
-  if (!node.has_value() || node->type() != XMLNode::Type::Element) {
-    return std::nullopt;
-  }
-
-  std::optional<SourceRange> nodeLocation = node->getNodeLocation();
+  const std::optional<XMLNode> node = ElementForOpeningTagEdit(document, range.start);
+  const std::optional<SourceRange> nodeLocation =
+      node.has_value() ? node->getNodeLocation() : std::nullopt;
   if (!nodeLocation.has_value() || !nodeLocation->start.offset.has_value()) {
     return std::nullopt;
   }
-
   const std::size_t tagStart = *nodeLocation->start.offset;
   const std::optional<std::size_t> tagEnd =
       FindEditedOpeningTagEnd(document.source(), tagStart, nodeLocation->end.offset, range);
-  if (range.start == tagStart && range.end == tagStart) {
+  if (!tagEnd.has_value() ||
+      !RangeTargetsOpeningTag(range, tagStart, *tagEnd, nodeLocation->end.offset)) {
     return std::nullopt;
   }
-  if (tagEnd.has_value() && nodeLocation->end.offset.has_value() && range.start == tagStart &&
-      range.end == *nodeLocation->end.offset && *tagEnd == *nodeLocation->end.offset) {
-    return std::nullopt;
-  }
-  if (!tagEnd.has_value() || range.start < tagStart || range.end > *tagEnd) {
-    return std::nullopt;
-  }
-
   return OpeningTagEdit{
       .node = *node,
       .tagStart = tagStart,
@@ -3110,6 +3115,34 @@ void ClearSpansReconciledByRename(XMLDocument& document, const ApplySourceEditRe
   }
 }
 
+void ClampTextNodeToSpan(XMLNode& text, SourceEditRange span) {
+  const SourceRange clamped = ToSourceRange(span);
+  text.setSourceStartOffset(clamped.start);
+  text.setSourceEndOffset(clamped.end);
+  text.setValueLocation(clamped);
+}
+
+void KeepAdjacentTextOutOfOpeningTag(const XMLNode& node, SourceEditRange tag) {
+  for (std::optional<XMLNode> child = node.firstChild();
+       child.has_value() && child->type() == XMLNode::Type::Data; child = child->nextSibling()) {
+    const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(*child);
+    if (!span.has_value() || span->start >= tag.end) {
+      break;
+    }
+    ClampTextNodeToSpan(*child,
+                        SourceEditRange{.start = tag.end, .end = std::max(span->end, tag.end)});
+  }
+  for (std::optional<XMLNode> prev = node.previousSibling();
+       prev.has_value() && prev->type() == XMLNode::Type::Data; prev = prev->previousSibling()) {
+    const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(*prev);
+    if (!span.has_value() || span->end <= tag.start) {
+      break;
+    }
+    ClampTextNodeToSpan(
+        *prev, SourceEditRange{.start = std::min(span->start, tag.start), .end = tag.start});
+  }
+}
+
 /// Record where a node's opening tag is after an edit to that tag. The node ends at \p nodeEnd or
 /// behind it.
 void SetOpeningTagPosition(XMLNode node, SourceEditRange tag, std::size_t nodeEnd) {
@@ -3122,6 +3155,7 @@ void SetOpeningTagPosition(XMLNode node, SourceEditRange tag, std::size_t nodeEn
     node.setSourceEndOffset(FileOffset::Offset(nodeEnd));
   }
   node.setOpeningTagLocation(ToSourceRange(tag));
+  KeepAdjacentTextOutOfOpeningTag(node, tag);
 }
 
 ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XMLEditIntent& intent,

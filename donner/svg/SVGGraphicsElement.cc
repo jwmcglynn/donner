@@ -173,7 +173,7 @@ void SVGGraphicsElement::setTransform(const Transform2d& transform) {
   if (serialized.empty()) {
     removeAttribute("transform");
   } else {
-    (void)setAttribute("transform", serialized);
+    setAttributeWithoutSettledTransformPaint("transform", serialized);
   }
 }
 

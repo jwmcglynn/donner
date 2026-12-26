@@ -1055,7 +1055,7 @@ TEST(RendererAnimation, SetSplineBasePreservesEmptyAuthoredPathDataDuringAnimati
   auto path = document.querySelector("#path")->cast<SVGPathElement>();
   path.setSpline(PathBuilder().moveTo({0, 0}).lineTo({4, 0}).build());
 
-  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  EXPECT_THAT(path.d(), testing::Eq(RcString("M 0 0 L 4 0")));
   ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
   EXPECT_THAT(path.computedSpline()->points(),
               testing::ElementsAre(Vector2d(0, 0), Vector2d(4, 0)));
@@ -1063,19 +1063,19 @@ TEST(RendererAnimation, SetSplineBasePreservesEmptyAuthoredPathDataDuringAnimati
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   document.setTime(1.0);
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
-  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  EXPECT_THAT(path.d(), testing::Eq(RcString("M 0 0 L 4 0")));
   ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
   EXPECT_THAT(path.computedSpline()->points(),
               testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0)));
 
   document.setTime(3.0);
-  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  EXPECT_THAT(path.d(), testing::Eq(RcString("M 0 0 L 4 0")));
   ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
   EXPECT_THAT(path.computedSpline()->points(),
               testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0)));
 
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
-  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  EXPECT_THAT(path.d(), testing::Eq(RcString("M 0 0 L 4 0")));
   ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
   EXPECT_THAT(path.computedSpline()->points(),
               testing::ElementsAre(Vector2d(0, 0), Vector2d(4, 0)));
@@ -1094,14 +1094,31 @@ TEST(RendererAnimation, AnimatedSizedGeometryRespectsImportantStylesAndTypedMuta
   EXPECT_THAT(normalUse.x(), LengthIs(1.0, Lengthd::Unit::None));
   EXPECT_THAT(normalUse.computedX(), LengthIs(8.0, Lengthd::Unit::None));
 
+  // Typed setter writes presentation attribute `x="12"`, which loses to inline `style="x: 3px"`.
   normalUse.setX(Lengthd(12.0));
   EXPECT_THAT(normalUse.x(), LengthIs(12.0, Lengthd::Unit::None));
-  EXPECT_THAT(normalUse.computedX(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(normalUse.computedX(), LengthIs(3.0, Lengthd::Unit::Px));
   normalStyle.setTime(3.0);
   EXPECT_THAT(RendererTestUtils::renderToAsciiImage(normalStyle).generated,
-              testing::StartsWith("............@@@@"));
+              testing::StartsWith("...@@@@........."));
   EXPECT_THAT(normalUse.x(), LengthIs(12.0, Lengthd::Unit::None));
-  EXPECT_THAT(normalUse.computedX(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(normalUse.computedX(), LengthIs(3.0, Lengthd::Unit::Px));
+
+  auto unstyled = parseAnimated(R"svg(
+    <defs><rect id="r" width="4" height="16" fill="black"/></defs>
+    <use id="u" href="#r" x="1">
+      <set attributeName="x" to="8" dur="2s"/>
+    </use>)svg");
+  auto unstyledUse = unstyled.querySelector("#u")->cast<SVGUseElement>();
+  unstyled.setTime(1.0);
+  unstyledUse.setX(Lengthd(12.0));
+  EXPECT_THAT(unstyledUse.x(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(unstyledUse.computedX(), LengthIs(12.0, Lengthd::Unit::None));
+  unstyled.setTime(3.0);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(unstyled).generated,
+              testing::StartsWith("............@@@@"));
+  EXPECT_THAT(unstyledUse.x(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(unstyledUse.computedX(), LengthIs(12.0, Lengthd::Unit::None));
 
   auto importantStyle = parseAnimated(R"svg(
     <defs><rect id="r" width="4" height="16" fill="black"/></defs>

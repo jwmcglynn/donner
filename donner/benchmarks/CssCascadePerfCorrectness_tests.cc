@@ -166,12 +166,12 @@ std::string CaseName(const ::testing::TestParamInfo<CascadeCase>& info) {
 INSTANTIATE_TEST_SUITE_P(
     FirstFrame, CssCascadeWorkTest,
     ::testing::Values(
-        Load("Splash", Document::Splash, {621, 1380, 1378, 1382, 0, 0}),
-        Load("BootstrapIcons", Document::Icons, {5137, 9293, 9291, 9291, 0, 0}),
-        Load("Tiger", Document::Tiger, {484, 483, 481, 481, 0, 0}),
-        Load("Synthetic2000x200", Document::Synthetic, {2003, 3543, 3254, 4506, 0, 0}),
-        Load("UseInstances", Document::UseInstances, {4425, 8848, 8846, 8846, 0, 0}),
-        Load("Descendant1000x100", Document::Descendant, {1003, 1913, 1010, 1018, 0, 0})),
+        Load("Splash", Document::Splash, {619, 1380, 1378, 1382, 0, 0}),
+        Load("BootstrapIcons", Document::Icons, {5136, 9293, 9291, 9291, 0, 0}),
+        Load("Tiger", Document::Tiger, {482, 483, 481, 481, 0, 0}),
+        Load("Synthetic2000x200", Document::Synthetic, {2002, 3543, 3254, 4506, 0, 0}),
+        Load("UseInstances", Document::UseInstances, {4424, 8848, 8846, 8846, 0, 0}),
+        Load("Descendant1000x100", Document::Descendant, {1002, 1913, 1010, 1018, 0, 0})),
     CaseName);
 
 TEST(CssCascadeStyleEditTest, CountsOnlyPreparedFramesInTheSelectedDirection) {
@@ -266,7 +266,7 @@ INSTANTIATE_TEST_SUITE_P(
              {1, 3, 3, 3, 0, 0}, OneDirection(kRepeatedEdits, RecordedRepetitions::Odd)),
         // The appended rule's class is on no element, so it is no element's candidate.
         Edit("SplashAppendRule", Document::Splash, kSplashTarget, CascadeEdit::AppendRule,
-             {621, 1380, 1378, 1382, 1, 0}, kAppendFrame),
+             {619, 1380, 1378, 1382, 1, 0}, kAppendFrame),
         Edit("SyntheticClass", Document::Synthetic, kSyntheticTarget, CascadeEdit::Class,
              {1, 2, 2, 3, 0, 0}),
         Edit("SyntheticFill", Document::Synthetic, kSyntheticTarget, CascadeEdit::Fill,
@@ -274,7 +274,7 @@ INSTANTIATE_TEST_SUITE_P(
         Edit("SyntheticStyle", Document::Synthetic, kSyntheticTarget, CascadeEdit::Style,
              {1, 1, 1, 1, 0, 0}),
         Edit("SyntheticAppendRule", Document::Synthetic, kSyntheticTarget, CascadeEdit::AppendRule,
-             {2003, 3543, 3254, 4506, 1, 0}, kAppendFrame),
+             {2002, 3543, 3254, 4506, 1, 0}, kAppendFrame),
         Edit("IconsClass", Document::Icons, kIconsTarget, CascadeEdit::Class, kIconsNarrowEdit),
         Edit("IconsFill", Document::Icons, kIconsTarget, CascadeEdit::Fill, kIconsNarrowEdit),
         Edit("IconsStyle", Document::Icons, kIconsTarget, CascadeEdit::Style, kIconsNarrowEdit)),
@@ -289,7 +289,7 @@ INSTANTIATE_TEST_SUITE_P(
                       Keystroke("SelectorLetterInserted", CascadeKeystroke::Selector,
                                 {1, 2, 2, 2, 0, 0}, kForwardKeystroke),
                       Keystroke("ClosingBraceDeleted", CascadeKeystroke::ClosingBrace,
-                                {621, 1380, 1240, 1241, 1, 0}, kForwardKeystroke),
+                                {619, 1380, 1240, 1241, 1, 0}, kForwardKeystroke),
                       Keystroke("ClassLetterInserted", CascadeKeystroke::ClassAttribute,
                                 {176, 352, 352, 352, 0, 0}, kForwardKeystroke)),
     CaseName);
@@ -297,37 +297,37 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     Scaling, CssCascadeWorkTest,
     ::testing::Values(
-        Generated("Mixed1000x0", 1000, 0, CascadeRuleKind::Mixed, {1002, 1002, 1000, 1000, 0, 0}),
-        Generated("Mixed1000x10", 1000, 10, CascadeRuleKind::Mixed, {1003, 1913, 1911, 2820, 0, 0}),
+        Generated("Mixed1000x0", 1000, 0, CascadeRuleKind::Mixed, {1001, 1002, 1000, 1000, 0, 0}),
+        Generated("Mixed1000x10", 1000, 10, CascadeRuleKind::Mixed, {1002, 1913, 1911, 2820, 0, 0}),
         Generated("Mixed1000x100", 1000, 100, CascadeRuleKind::Mixed,
-                  {1003, 1784, 1646, 2290, 0, 0}),
+                  {1002, 1784, 1646, 2290, 0, 0}),
         Generated("Mixed1000x1000", 1000, 1000, CascadeRuleKind::Mixed,
-                  {1003, 1769, 1638, 2274, 0, 0}),
-        Generated("Mixed4000x0", 4000, 0, CascadeRuleKind::Mixed, {4002, 4002, 4000, 4000, 0, 0}),
+                  {1002, 1769, 1638, 2274, 0, 0}),
+        Generated("Mixed4000x0", 4000, 0, CascadeRuleKind::Mixed, {4001, 4002, 4000, 4000, 0, 0}),
         Generated("Mixed4000x10", 4000, 10, CascadeRuleKind::Mixed,
-                  {4003, 7640, 7638, 11274, 0, 0}),
+                  {4002, 7640, 7638, 11274, 0, 0}),
         Generated("Mixed4000x100", 4000, 100, CascadeRuleKind::Mixed,
-                  {4003, 7106, 6546, 9090, 0, 0}),
+                  {4002, 7106, 6546, 9090, 0, 0}),
         // Only candidates are charged to the 1,048,576-test rule-element budget, so this document,
         // which would test four million rules unindexed, styles completely.
         Generated("Mixed4000x1000", 4000, 1000, CascadeRuleKind::Mixed,
-                  {4003, 7102, 6555, 9108, 0, 0}),
+                  {4002, 7102, 6555, 9108, 0, 0}),
         Generated("Class1000x1000", 1000, 1000, CascadeRuleKind::Class,
-                  {1003, 1913, 1911, 2820, 0, 0}),
+                  {1002, 1913, 1911, 2820, 0, 0}),
         Generated("Descendant1000x1000", 1000, 1000, CascadeRuleKind::Descendant,
-                  {1003, 1913, 1013, 1024, 0, 0}),
+                  {1002, 1913, 1013, 1024, 0, 0}),
         // Every type rule is keyed on its type, so each rect tests the 125 `rect` rules.
         Generated("Type1000x1000", 1000, 1000, CascadeRuleKind::Type,
-                  {1003, 126004, 2104, 3206, 0, 0}),
+                  {1002, 126004, 2104, 3206, 0, 0}),
         Generated("Attribute1000x1000", 1000, 1000, CascadeRuleKind::Attribute,
-                  {1003, 1004, 1002, 1002, 0, 0}),
+                  {1002, 1004, 1002, 1002, 0, 0}),
         // One rect naming `.a` 20,000 times tests each of the 2,000 `.a` rules once.
         CascadeCase{"RepeatedClassTokens2000x20000",
                     [] {
                       return MeasureCascadeLoad(MakeRepeatedClassTokensDocument(2000, 20000),
                                                 kOneRepetition, false);
                     },
-                    {4, 2005, 2003, 2003, 0, 0}}),
+                    {3, 2005, 2003, 2003, 0, 0}}),
     CaseName);
 
 struct CacheWork {
@@ -375,12 +375,12 @@ INSTANTIATE_TEST_SUITE_P(
     // skipped reflect actual worker-local reuse. A fixed seed must reproduce them.
     // The splash includes stop/flood base values and
     // cascade priority that the earlier approximate opportunity grouping did not distinguish.
-    ::testing::Values(Load("Splash", Document::Splash, CacheCounters(401, 220)),
-                      Load("BootstrapIcons", Document::Icons, CacheCounters(5129, 8)),
-                      Load("Tiger", Document::Tiger, CacheCounters(388, 96)),
-                      Load("Synthetic2000x200", Document::Synthetic, CacheCounters(1854, 149)),
-                      Load("UseInstances", Document::UseInstances, CacheCounters(4378, 47)),
-                      Load("Descendant1000x100", Document::Descendant, CacheCounters(991, 12))),
+    ::testing::Values(Load("Splash", Document::Splash, CacheCounters(401, 218)),
+                      Load("BootstrapIcons", Document::Icons, CacheCounters(5129, 7)),
+                      Load("Tiger", Document::Tiger, CacheCounters(388, 94)),
+                      Load("Synthetic2000x200", Document::Synthetic, CacheCounters(1854, 148)),
+                      Load("UseInstances", Document::UseInstances, CacheCounters(4378, 46)),
+                      Load("Descendant1000x100", Document::Descendant, CacheCounters(991, 11))),
     CaseName);
 
 /// Matches a measurement whose repetitions all made \p copies whole-registry copies.

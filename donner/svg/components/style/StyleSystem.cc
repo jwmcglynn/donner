@@ -5024,7 +5024,8 @@ void StyleSystem::computeDirtyStyles(Registry& registry, ParseWarningSink& warni
   }
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   for (auto entity : registry.view<DirtyFlagsComponent>()) {
-    if (!registry.get<DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::Style)) {
+    if (!registry.get<DirtyFlagsComponent>(entity).test(DirtyFlagsComponent::Style) ||
+        !IsStyleableEntity(registry, entity)) {
       continue;
     }
 
@@ -5254,7 +5255,7 @@ bool ExpandChangedStyleSubtrees(Registry& registry, std::vector<Entity>& affecte
     }
     for (Entity child = registry.get<Tree>(entity).firstChild(); child != entt::null;
          child = registry.get<Tree>(child).nextSibling()) {
-      if (!seen.contains(child)) {
+      if (IsStyleableEntity(registry, child) && !seen.contains(child)) {
         std::ignore = seen.push(child);
         affected.push_back(child);
       }

@@ -918,7 +918,9 @@ public:
       const auto& tree = current.get<donner::components::TreeComponent>();
       for (Entity child = tree.lastChild(); child != entt::null;
            child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
-        stack.push_back(child);
+        if (registry.any_of<ElementTypeComponent, ShadowEntityComponent>(child)) {
+          stack.push_back(child);
+        }
       }
     }
   }
@@ -1001,6 +1003,9 @@ private:
                          Stack& stack) const {
     const EntityHandle childHandle(registry, childEntity);
     const EntityHandle childLight = LightElement(childHandle);
+    if (!childLight.all_of<ElementTypeComponent>()) {
+      return;
+    }
     const auto* behavior = childLight.try_get<RenderingBehaviorComponent>();
     Transform2d parentFromChild;
     if (!behavior || behavior->appliesSelfTransform) {
@@ -1165,10 +1170,10 @@ private:
   /// directly (for example CSS basic-shape `clip-path` reference boxes on `<clipPath>`).
   static bool IsNonrenderedForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
     const auto* type = light.try_get<ElementTypeComponent>();
-    if (type && (type->type() == ElementType::Unknown || IsFilterElementFamily(type->type()))) {
+    if (!type || type->type() == ElementType::Unknown || IsFilterElementFamily(type->type())) {
       return true;
     }
-    if (isRoot && type && IsNonrenderedContainerType(type->type())) {
+    if (isRoot && IsNonrenderedContainerType(type->type())) {
       return false;
     }
     const auto* behavior = light.try_get<RenderingBehaviorComponent>();

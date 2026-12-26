@@ -64,6 +64,11 @@ bool IsStyleableEntity(const Registry& registry, Entity entity) {
          registry.all_of<ShadowEntityComponent>(entity);
 }
 
+std::size_t StyleableEntityCount(const Registry& registry) {
+  return registry.view<const ElementTypeComponent>().size() +
+         registry.view<const ShadowEntityComponent>().size();
+}
+
 Entity StyleParent(const Registry& registry, Entity entity) {
   const Entity parent = registry.get<TreeComponent>(entity).parent();
   return parent != entt::null && IsStyleableEntity(registry, parent) ? parent : entt::null;
@@ -105,7 +110,7 @@ struct Forest {
   bool collect(const Registry& registry, StylePassSelection selection, std::size_t threshold) {
     const auto size = selection == StylePassSelection::Dirty
                           ? registry.view<const DirtyFlagsComponent>().size()
-                          : registry.view<const TreeComponent>().size();
+                          : StyleableEntityCount(registry);
     const auto capacity = std::min<std::size_t>(size, Batch::kMaximumElements);
     nodes.reserve(capacity);
     requests.reserve(capacity);
@@ -561,7 +566,7 @@ bool HasShallowStylesheets(const Registry& registry) {
 }
 
 bool Eligible(const Registry& registry, std::size_t threshold) {
-  if (registry.view<const TreeComponent>().size() < threshold ||
+  if (StyleableEntityCount(registry) < threshold ||
       registry.ctx().contains<ExternalUseStyleContext>() ||
       !registry.view<const AnimatedValuesComponent>().empty()) {
     return false;

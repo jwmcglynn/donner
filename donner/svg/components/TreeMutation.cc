@@ -18,6 +18,7 @@
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
@@ -107,7 +108,11 @@ void ForSubtreeInclusive(EntityHandle root, const Func& func) {
 }
 
 void MarkDirtySubtree(EntityHandle root, uint16_t flags) {
-  ForSubtreeInclusive(root, [flags](EntityHandle node) { MarkDirty(node, flags); });
+  ForSubtreeInclusive(root, [flags](EntityHandle node) {
+    if (node.any_of<ElementTypeComponent, ShadowEntityComponent>()) {
+      MarkDirty(node, flags);
+    }
+  });
 }
 
 DetachedNodeState* FindDetachedNodeState(Registry& registry) {

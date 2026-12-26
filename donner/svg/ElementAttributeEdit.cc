@@ -308,8 +308,8 @@ void ClearRemovedViewAttribute(EntityHandle handle, const XMLQualifiedNameRef& n
 }
 
 bool IsViewportOrLayoutType(ElementType type) {
-  constexpr std::array kTypes{ElementType::SVG,    ElementType::Symbol, ElementType::View,
-                              ElementType::Marker, ElementType::Image,  ElementType::ForeignObject};
+  constexpr std::array kTypes{ElementType::Symbol, ElementType::Marker, ElementType::Image,
+                              ElementType::ForeignObject};
   return MatchesElementType(type, kTypes);
 }
 
@@ -368,8 +368,10 @@ void InvalidatePaintServer(EntityHandle handle, ElementType type) {
 void InvalidateEditedElement(EntityHandle handle, ElementType type,
                              const XMLQualifiedNameRef& name) {
   Registry& registry = *handle.registry();
-  if (IsViewportOrLayoutType(type)) {
+  if (type == ElementType::SVG || type == ElementType::View) {
     components::LayoutSystem().invalidate(handle, /*viewportChanged=*/type == ElementType::SVG);
+  } else if (IsViewportOrLayoutType(type)) {
+    components::LayoutSystem().invalidate(handle, /*viewportChanged=*/false);
     components::RenderingContext(registry).invalidateRenderTree();
   } else if (IsPaintServerType(type)) {
     InvalidatePaintServer(handle, type);

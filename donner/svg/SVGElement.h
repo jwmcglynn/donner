@@ -1134,7 +1134,7 @@ protected:
    */
   std::optional<ParseDiagnostic> setAttributeFromXMLMutation(
       const xml::XMLQualifiedNameRef& name, std::string_view value,
-      bool* consumedAsPresentationAttribute = nullptr);
+      bool* consumedAsPresentationAttribute = nullptr, bool markSettledTransformPaint = true);
 
   /**
    * Remove an attribute from an XML mutation without writing back to XML source.
@@ -1182,17 +1182,29 @@ private:
   ParseResult<bool> trySetPresentationAttributeImpl(
       std::string_view name, std::string_view value,
       PresentationAttributeStore syncSource = nullptr,
-      PresentationValue applied = PresentationValue::Authored);
+      PresentationValue applied = PresentationValue::Authored,
+      bool markSettledTransformPaint = true);
   /// Stores \p value, which did not parse, and applies the property's initial value for it.
   template <bool kLiveStyle>
   void setInvalidPresentationAttributeImpl(std::string_view name, std::string_view value);
   template <bool kLiveStyle>
   std::optional<ParseDiagnostic> setAttributeImpl(const xml::XMLQualifiedNameRef& name,
-                                                  std::string_view value, bool* consumed);
+                                                  std::string_view value, bool* consumed,
+                                                  bool markSettledTransformPaint = true);
   template <bool kLiveStyle>
   void removeAttributeImpl(const xml::XMLQualifiedNameRef& name);
 
 protected:
+  /**
+   * Set an attribute without forcing a settled-transform paint invalidation, preserving retained
+   * move updates for typed transform setters.
+   *
+   * @param name Attribute name to set.
+   * @param value Raw unescaped attribute value.
+   */
+  void setAttributeWithoutSettledTransformPaint(const xml::XMLQualifiedNameRef& name,
+                                                std::string_view value);
+
   /**
    * Acquire write access for creating an element in a document.
    *

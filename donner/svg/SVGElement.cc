@@ -244,12 +244,18 @@ void markConditionalProcessingChanged(EntityHandle handle) {
   markStyleCascadeDirty(handle);
 }
 
-void ForEachStyleDescendant(EntityHandle handle, void (*apply)(EntityHandle)) {
+template <typename Func>
+void ForEachStyleDescendant(EntityHandle handle, Func&& apply) {
   const auto& tree = handle.get<donner::components::TreeComponent>();
   Registry& registry = *handle.registry();
+  auto filtered = [&apply](EntityHandle descendant) {
+    if (descendant.any_of<components::ElementTypeComponent, components::ShadowEntityComponent>()) {
+      apply(descendant);
+    }
+  };
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    donner::components::ForAllChildrenRecursive(EntityHandle(registry, child), apply);
+    donner::components::ForAllChildrenRecursive(EntityHandle(registry, child), filtered);
   }
 }
 
@@ -298,7 +304,8 @@ bool TryNarrowStyleEdit(EntityHandle handle, std::string_view attribute,
           if (StyleSystem::isStyleEditSubtreeBoundary(registry, node.entity())) {
             local = false;
           }
-          if (local) {
+          if (local &&
+              node.any_of<components::ElementTypeComponent, components::ShadowEntityComponent>()) {
             affected.push_back(node.entity());
           }
           return local;
@@ -391,35 +398,23 @@ void markCompositingDirty(EntityHandle handle) {
   // Text layout memoizes span styles; dropping it sends the frame through the full rebuild.
   (void)components::InvalidateTextLayout(handle);
 
-  auto& tree = handle.get<donner::components::TreeComponent>();
-  Registry& registry = *handle.registry();
-  for (entt::entity child = tree.firstChild(); child != entt::null;
-       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    donner::components::ForAllChildrenRecursive(
-        EntityHandle(registry, child), [](EntityHandle desc) {
-          components::StyleSystem().invalidateComputed(desc);
-          markDirty(desc, kCompositingDirtyFlags);
-          // Text below the written element memoizes each span's opacity, which `opacity: inherit`
-          // ties to this element, so its layout is dropped too (taking the full rebuild).
-          if (desc.all_of<components::TextRootComponent>()) {
-            (void)components::InvalidateTextLayout(desc);
-          }
-        });
-  }
+  ForEachStyleDescendant(handle, [](EntityHandle desc) {
+    components::StyleSystem().invalidateComputed(desc);
+    markDirty(desc, kCompositingDirtyFlags);
+    // Text below the written element memoizes each span's opacity, which `opacity: inherit`
+    // ties to this element, so its layout is dropped too (taking the full rebuild).
+    if (desc.all_of<components::TextRootComponent>()) {
+      (void)components::InvalidateTextLayout(desc);
+    }
+  });
 }
 
 /// Propagate world-transform-related dirty flags to all descendants of the given entity.
 void propagateWorldTransformDirtyToDescendants(EntityHandle handle) {
-  auto& tree = handle.get<donner::components::TreeComponent>();
-  Registry& registry = *handle.registry();
-  for (entt::entity child = tree.firstChild(); child != entt::null;
-       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    donner::components::ForAllChildrenRecursive(
-        EntityHandle(registry, child), [](EntityHandle desc) {
-          markDirty(desc, components::DirtyFlagsComponent::WorldTransform |
-                              components::DirtyFlagsComponent::RenderInstance);
-        });
-  }
+  ForEachStyleDescendant(handle, [](EntityHandle desc) {
+    markDirty(desc, components::DirtyFlagsComponent::WorldTransform |
+                        components::DirtyFlagsComponent::RenderInstance);
+  });
 }
 
 /**
@@ -475,44 +470,65 @@ bool RoutePresentationStyleEdit(EntityHandle handle, std::string_view name, bool
   return true;
 }
 
-void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType,
-                                    std::string_view name, std::string_view actualName,
-                                    bool commonProperty, TryStyleEdit route) {
-  if (IsFilterElementFamily(elementType)) {
-    handle.registry()->clear<components::ComputedFilterComponent>();
-  }
+bool TryMarkFastPathPresentationAttributeDirty(EntityHandle handle, ElementType elementType,
+                                               std::string_view name, std::string_view actualName,
+                                               bool commonProperty, TryStyleEdit route,
+                                               bool markSettledTransformPaint) {
   if (actualName == "transform") {
     // The value is stored as an attribute, and attributes are a live selector input:
     // `[transform]`, `[transform="..."]` and combinators keyed on them can change matches.
     // Preserve the ordinary transform-only path when no stylesheet uses the attribute.
     MarkSelectorSensitivePresentationEdit(handle, name, route);
     components::LayoutSystem().invalidate(handle);
-    markDirty(handle, components::DirtyFlagsComponent::RenderInstance);
-    propagateWorldTransformDirtyToDescendants(handle);
-  } else if (actualName == "opacity" && elementType != ElementType::Stop) {
+    if (markSettledTransformPaint) {
+      markDirty(handle, components::DirtyFlagsComponent::RenderInstance);
+      propagateWorldTransformDirtyToDescendants(handle);
+    }
+    return true;
+  }
+  if (actualName == "opacity" && elementType != ElementType::Stop) {
     // Preserve the compositing-only path when no stylesheet selects on the attribute.
     MarkSelectorSensitivePresentationEdit(handle, name, route);
     markCompositingDirty(handle);
-  } else {
-    // For CSS properties (fill, stroke, etc.) and element-specific attributes (cx, cy, r, d,
-    // etc.), mark style cascade + shape dirty.
-    const bool useGeometry = elementType == ElementType::Use && IsUseGeometryAttribute(actualName);
-    // A rectangle's element-specific properties feed the same retained path preparation as
-    // stylesheet geometry. Route their selector dependencies and shadow occurrences together.
-    const bool localProperty = commonProperty || elementType == ElementType::Rect;
-    if (RoutePresentationStyleEdit(handle, name, localProperty && !useGeometry, route)) {
-      return;
-    }
-    markNeedsFullStyleRecompute(handle);
-    invalidateComputedStyle(handle);
-    markStyleCascadeDirty(handle, components::DirtyFlagsComponent::Shape);
-    if (ShouldInvalidateDescendantStyles(actualName)) {
-      ForEachStyleDescendant(handle, invalidateComputedStyle);
-      propagateStyleDirtyToDescendants(handle);
-    }
-    if (useGeometry) {
-      InvalidateUseGeometry(handle);
-    }
+    return true;
+  }
+  if (!commonProperty && elementType == ElementType::Use && IsUseGeometryAttribute(actualName)) {
+    MarkSelectorSensitivePresentationEdit(handle, name, nullptr);
+    InvalidateUseGeometry(handle);
+    return true;
+  }
+  return false;
+}
+
+void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType,
+                                    std::string_view name, std::string_view actualName,
+                                    bool commonProperty, TryStyleEdit route,
+                                    bool markSettledTransformPaint = true) {
+  if (IsFilterElementFamily(elementType)) {
+    handle.registry()->clear<components::ComputedFilterComponent>();
+  }
+  if (TryMarkFastPathPresentationAttributeDirty(handle, elementType, name, actualName,
+                                                commonProperty, route, markSettledTransformPaint)) {
+    return;
+  }
+  // For CSS properties (fill, stroke, etc.) and element-specific attributes (cx, cy, r, d,
+  // etc.), mark style cascade + shape dirty.
+  const bool useGeometry = elementType == ElementType::Use && IsUseGeometryAttribute(actualName);
+  // A rectangle's element-specific properties feed the same retained path preparation as
+  // stylesheet geometry. Route their selector dependencies and shadow occurrences together.
+  const bool localProperty = commonProperty || elementType == ElementType::Rect;
+  if (RoutePresentationStyleEdit(handle, name, localProperty && !useGeometry, route)) {
+    return;
+  }
+  markNeedsFullStyleRecompute(handle);
+  invalidateComputedStyle(handle);
+  markStyleCascadeDirty(handle, components::DirtyFlagsComponent::Shape);
+  if (ShouldInvalidateDescendantStyles(actualName)) {
+    ForEachStyleDescendant(handle, invalidateComputedStyle);
+    propagateStyleDirtyToDescendants(handle);
+  }
+  if (useGeometry) {
+    InvalidateUseGeometry(handle);
   }
 }
 
@@ -1265,24 +1281,23 @@ ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
 
 namespace {
 
-bool HasVariableTransform(const ElementAnchor& handle, std::string_view name) {
-  if (name != "transform") {
-    return false;
-  }
+bool HasPendingPresentationVariable(const ElementAnchor& handle, std::string_view name) {
   const auto* style = handle.try_get<components::StyleComponent>();
   return style && style->properties().hasPendingPresentationVariable(name);
 }
 
 void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWriteAccess& access,
-                                         std::string_view name, bool commonProperty,
-                                         bool previouslyVariableTransform) {
+                                         ElementType elementType, std::string_view name,
+                                         bool commonProperty, bool previouslyPendingVariable) {
   if (!commonProperty) {
     if (auto* style = handle.try_get<components::StyleComponent>(access)) {
       style->discardPendingPresentationVariable(name);
     }
   }
-  if (previouslyVariableTransform || HasVariableTransform(handle, name)) {
-    // The ordinary transform-only path does not redo the cascade.
+  const bool usesFastPath =
+      name == "transform" || (elementType == ElementType::Use && IsUseGeometryAttribute(name));
+  if (usesFastPath && (previouslyPendingVariable || HasPendingPresentationVariable(handle, name))) {
+    // The ordinary transform or `<use>` geometry path does not redo the cascade.
     MarkFullClassOrStyleEdit(handle);
   }
 }
@@ -1333,7 +1348,8 @@ template <bool kLiveStyle>
 ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view name,
                                                               std::string_view value,
                                                               PresentationAttributeStore syncSource,
-                                                              PresentationValue applied) {
+                                                              PresentationValue applied,
+                                                              bool markSettledTransformPaint) {
   if (IsTimingFill(name, *this)) {
     return false;
   }
@@ -1348,7 +1364,7 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
   const std::string_view actualName = ResolvedPresentationAttributeName(elementType, name);
 
   const bool initial = applied == PresentationValue::Initial;
-  const bool previouslyVariableTransform = HasVariableTransform(handle_, actualName);
+  const bool previouslyPendingVariable = HasPendingPresentationVariable(handle_, actualName);
   // Try common CSS properties first (fill, stroke, opacity, transform, etc.).
   auto trySetResult =
       TrySetCommonPresentationAttribute(handle_, access, actualName, initial ? "initial" : value);
@@ -1371,15 +1387,15 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view n
     // Set succeeded, so store the attribute value (and sync the XML source when called directly).
     StorePresentationAttribute(handle_, access, name, value, syncSource);
 
-    MarkPresentationVariableReplacement(handle_, access, actualName, commonProperty,
-                                        previouslyVariableTransform);
+    MarkPresentationVariableReplacement(handle_, access, elementType, actualName, commonProperty,
+                                        previouslyPendingVariable);
     ClearSizeReplacedByVariable(handle_, elementType, actualName);
     if constexpr (kLiveStyle) {
       MarkPresentationAttributeDirty(handle_, elementType, name, actualName, commonProperty,
-                                     RouteStyleEdit);
+                                     RouteStyleEdit, markSettledTransformPaint);
     } else {
       MarkPresentationAttributeDirty(handle_, elementType, name, actualName, commonProperty,
-                                     nullptr);
+                                     nullptr, markSettledTransformPaint);
     }
     return true;
   }
@@ -1442,13 +1458,24 @@ Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef
   }
 
   SVGDocument document = ownerDocument();
-  const xml::ApplySourceEditResult result = document.setElementAttribute(*this, name, value);
+  const xml::ApplySourceEditResult result =
+      document.setElementAttributeImpl(*this, name, value, /*markSettledTransformPaint=*/true);
   // Only an edit of the source text selects a smaller scope than the document. Without one, the
   // value is stored, and a diagnostic means that it does not parse, which is not an error.
   if (result.diagnostic && !result.applied && result.scope != xml::ReparseScope::Document) {
     return Unexpected(DomError{DomErrorType::OperationError, result.diagnostic->reason});
   }
   return {};
+}
+
+void SVGElement::setAttributeWithoutSettledTransformPaint(const xml::XMLQualifiedNameRef& name,
+                                                          std::string_view value) {
+  if (!IsValidAttributeName(name)) {
+    return;
+  }
+
+  SVGDocument document = ownerDocument();
+  (void)document.setElementAttributeImpl(*this, name, value, /*markSettledTransformPaint=*/false);
 }
 
 namespace {
@@ -1593,8 +1620,9 @@ void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
 
 std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
     const xml::XMLQualifiedNameRef& name, std::string_view value,
-    bool* consumedAsPresentationAttribute) {
-  return setAttributeImpl<true>(name, value, consumedAsPresentationAttribute);
+    bool* consumedAsPresentationAttribute, bool markSettledTransformPaint) {
+  return setAttributeImpl<true>(name, value, consumedAsPresentationAttribute,
+                                markSettledTransformPaint);
 }
 
 std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(SVGElement& element,
@@ -1660,7 +1688,8 @@ bool TrySetSpecialNonPresentationAttribute(ElementAnchor& handle, DocumentWriteA
 template <bool kLiveStyle>
 std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualifiedNameRef& name,
                                                             std::string_view value,
-                                                            bool* consumedAsPresentationAttribute) {
+                                                            bool* consumedAsPresentationAttribute,
+                                                            bool markSettledTransformPaint) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   RecordPresentationConsumed(consumedAsPresentationAttribute, false);
@@ -1692,10 +1721,13 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
   // TODO(jwmcglynn): Add support for namespace when parsing presentation attributes.
   // Only parse empty namespaces for now.
   if (name.namespacePrefix.empty()) {
-    auto trySetResult = trySetPresentationAttributeImpl<kLiveStyle>(name.name, value);
+    auto trySetResult = trySetPresentationAttributeImpl<kLiveStyle>(
+        name.name, value, nullptr, PresentationValue::Authored, markSettledTransformPaint);
     if (RecordPresentationConsumed(consumedAsPresentationAttribute,
                                    WasPresentationAttributeSet(trySetResult))) {
-      MarkSettledTransform(handle_, name.name);
+      if (markSettledTransformPaint) {
+        MarkSettledTransform(handle_, name.name);
+      }
       // Early-return since if this succeeds, the attribute has already been stored.
       return std::nullopt;
     }
@@ -1724,6 +1756,23 @@ void SVGElement::removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& 
   removeAttributeImpl<true>(name);
 }
 
+namespace {
+
+void FinishElementSpecificAttributeRemoval(EntityHandle handle, ElementType elementType,
+                                           std::string_view name, bool hadPendingVariable,
+                                           ParseResult<bool>& resetResult) {
+  if (elementType == ElementType::Use && IsUseGeometryAttribute(name) && !hadPendingVariable) {
+    if (!WasPresentationAttributeSet(resetResult)) {
+      MarkSelectorSensitivePresentationEdit(handle, name, nullptr);
+      InvalidateUseGeometry(handle);
+    }
+    return;
+  }
+  markNeedsFullStyleRecompute(handle);
+}
+
+}  // namespace
+
 template <bool kLiveStyle>
 void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
@@ -1742,6 +1791,7 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   } else if (!name.namespacePrefix.empty()) {
     markNeedsFullStyleRecompute(handle_);
   } else {
+    const bool hadPendingVariable = HasPendingPresentationVariable(handle_, name.name);
     bool removedDecl = false;
     if constexpr (kLiveStyle) {
       removedDecl =
@@ -1750,9 +1800,12 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
       removedDecl = RemovePresentationDeclaration(handle_, access, type(), name.name, nullptr);
     }
     if (!removedDecl) {
-      // Element-specific attributes reset their typed state and require a full restyle.
-      std::ignore = trySetPresentationAttributeImpl<kLiveStyle>(name.name, "initial");
-      markNeedsFullStyleRecompute(handle_);
+      // Element-specific attributes reset their typed state and require a full restyle unless
+      // `<use>` geometry can take its retained invalidation path.
+      auto resetResult = trySetPresentationAttributeImpl<kLiveStyle>(name.name, "initial", nullptr,
+                                                                     PresentationValue::Initial);
+      FinishElementSpecificAttributeRemoval(handle_, type(), name.name, hadPendingVariable,
+                                            resetResult);
     }
   }
 
