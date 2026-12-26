@@ -1149,9 +1149,7 @@ struct RetainedNodes {
 void FreeRemovedNodes(DocumentState& state) {
   // This never waits. If another thread uses the document now, a later edit frees the nodes.
   if (const std::optional<DocumentWriteAccess> access = state.tryWrite()) {
-    if (!state.detachedNodeState().detachedRoots.empty()) {
-      components::NodeLifetimeCollector::Collect(state.registry());
-    }
+    components::NodeLifetimeCollector::Collect(state.registry());
   }
 }
 

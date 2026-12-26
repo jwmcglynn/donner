@@ -4,28 +4,44 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/resources/FontCatalogTypes.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
 namespace {
@@ -1046,6 +1062,858 @@ TEST(SVGElementLifetimeTests, FreedXmlNodeCanBeCopiedAndCompared) {
 
   EXPECT_THAT(copy, Eq(node));
   EXPECT_THAT(copy, Ne(group));
+}
+
+/// Whether the entity of an element still exists.
+bool Exists(const SVGDocument& document, Entity entity) {
+  return document.registry().valid(entity);
+}
+
+/// Create an element, for a test that only needs its entity once the handle is gone.
+template <typename ElementType>
+std::pair<std::optional<ElementType>, Entity> CreateHeld(SVGDocument& document) {
+  std::optional<ElementType> element = ElementType::Create(document);
+  const Entity entity = element->unsafeEntityHandle().entity();
+  return {std::move(element), entity};
+}
+
+TEST(SVGElementCreatedLifetimeTests, IsFreedWithItsLastHandle) {
+  SVGDocument document;
+  auto [rect, entity] = CreateHeld<SVGRectElement>(document);
+  std::optional<SVGElement> copy = *rect;
+
+  rect.reset();
+  EXPECT_TRUE(Exists(document, entity));
+  copy.reset();
+  EXPECT_FALSE(Exists(document, entity));
+}
+
+/// A public way to get an element that has no parent.
+struct CreationPath {
+  std::string name;
+  std::function<SVGElement(SVGDocument&)> create;
+};
+
+std::ostream& operator<<(std::ostream& os, const CreationPath& path) {
+  return os << path.name;
+}
+
+template <typename ElementT>
+void AddCreationPaths(std::vector<CreationPath>& paths) {
+  const auto tag = std::string(std::string_view(ElementT::Tag));
+  const auto createElement = [](SVGDocument& document) {
+    return SVGElement::CreateElement(document, ElementT::Tag).value();
+  };
+  if constexpr (requires(SVGDocument& document) { ElementT::Create(document); }) {
+    paths.push_back({"Create_" + tag, [](SVGDocument& document) -> SVGElement {
+                       return ElementT::Create(document);
+                     }});
+  }
+  paths.push_back({"CreateElement_" + tag, createElement});
+  paths.push_back({"cloneNode_" + tag, [createElement](SVGDocument& document) {
+                     return createElement(document).cloneNode(true);
+                   }});
+}
+
+std::vector<CreationPath> AllCreationPaths() {
+  std::vector<CreationPath> paths;
+  [&]<typename... Types>(entt::type_list<Types...>) {
+    (AddCreationPaths<Types>(paths), ...);
+  }(AllSVGElements{});
+  paths.push_back({"Create_unknown", [](SVGDocument& document) -> SVGElement {
+                     return SVGUnknownElement::Create(document, "unknown");
+                   }});
+  paths.push_back({"CreateElement_unknown", [](SVGDocument& document) {
+                     return SVGElement::CreateElement(document, "unknown").value();
+                   }});
+  paths.push_back({"CreateElement_prefix", [](SVGDocument& document) {
+                     return SVGElement::CreateElement(document, {"svg", "rect"}).value();
+                   }});
+  paths.push_back({"cloneNode_attached", [](SVGDocument& document) {
+                     document.svgElement().appendChild(SVGRectElement::Create(document));
+                     return document.svgElement().cloneNode(true);
+                   }});
+  return paths;
+}
+
+class SVGElementCreationPathTests : public testing::TestWithParam<CreationPath> {};
+
+TEST_P(SVGElementCreationPathTests, IsFreedWithItsLastHandle) {
+  SVGDocument document;
+  std::optional<SVGElement> element = GetParam().create(document);
+  const Entity entity = element->unsafeEntityHandle().entity();
+  std::optional<SVGElement> child = GetParam().create(document);
+  const Entity childEntity = child->unsafeEntityHandle().entity();
+  element->appendChild(*child);
+
+  element.reset();
+  EXPECT_THAT((std::array{Exists(document, entity), Exists(document, childEntity)}),
+              testing::Each(true));
+  child.reset();
+  EXPECT_THAT((std::array{Exists(document, entity), Exists(document, childEntity)}),
+              testing::Each(false));
+}
+
+INSTANTIATE_TEST_SUITE_P(AllPaths, SVGElementCreationPathTests,
+                         testing::ValuesIn(AllCreationPaths()),
+                         [](const auto& info) { return info.param.name; });
+
+TEST(SVGElementCreatedLifetimeTests, AnyHandleKeepsTheTree) {
+  SVGDocument document;
+  constexpr std::size_t kChildren = 5;
+  for (const bool reverse : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "reverse=" << reverse);
+    auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+    std::vector<std::optional<SVGRectElement>> children;
+    std::vector<Entity> entities = {groupEntity};
+    for (std::size_t i = 0; i < kChildren; ++i) {
+      auto [child, entity] = CreateHeld<SVGRectElement>(document);
+      group->appendChild(*child);
+      children.push_back(std::move(child));
+      entities.push_back(entity);
+    }
+    if (reverse) {
+      std::ranges::reverse(children);
+    }
+
+    group.reset();
+    for (std::optional<SVGRectElement>& child : children) {
+      EXPECT_THAT(
+          entities,
+          testing::Each(testing::Truly([&](Entity entity) { return Exists(document, entity); })));
+      child.reset();
+    }
+    EXPECT_THAT(
+        entities,
+        testing::Each(testing::Truly([&](Entity entity) { return !Exists(document, entity); })));
+  }
+}
+
+TEST(SVGElementCreatedLifetimeTests, HandleTakenAgainKeepsTheTree) {
+  SVGDocument document;
+  auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+  group->appendChild(SVGGElement::Create(document));
+  group->appendChild(SVGRectElement::Create(document));
+
+  std::optional<SVGElement> last = group->lastChild();
+  group.reset();
+  std::optional<SVGElement> first = last->previousSibling();
+  last.reset();
+  EXPECT_TRUE(Exists(document, groupEntity));
+  std::optional<SVGElement> parent = first->parentElement();
+  first.reset();
+  ASSERT_TRUE(Exists(document, groupEntity));
+  document.svgElement().appendChild(*parent);
+  parent.reset();
+
+  EXPECT_THAT(document.querySelector("svg > g > g + rect"), Ne(std::nullopt));
+}
+
+TEST(SVGElementCreatedLifetimeTests, InsertedElementStays) {
+  SVGDocument document;
+  auto [rect, entity] = CreateHeld<SVGRectElement>(document);
+  document.svgElement().appendChild(*rect);
+  rect.reset();
+  EXPECT_TRUE(Exists(document, entity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, RemovedElementsInsideAreFreedToo) {
+  SVGDocument document = DocumentWithTwoRects();
+  std::optional<SVGElement> removed = document.querySelector("#a");
+  const Entity entity = removed->unsafeEntityHandle().entity();
+  removed->remove();
+  auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+  group->appendChild(*removed);
+
+  removed.reset();
+  EXPECT_TRUE(Exists(document, entity));
+  group.reset();
+  EXPECT_FALSE(Exists(document, groupEntity));
+  EXPECT_FALSE(Exists(document, entity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, TreeWithTheRootElementStays) {
+  SVGDocument document;
+  const Entity rootEntity = document.svgElement().unsafeEntityHandle().entity();
+  auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+  group->appendChild(document.svgElement());
+
+  group.reset();
+  EXPECT_TRUE(Exists(document, groupEntity));
+  EXPECT_TRUE(Exists(document, rootEntity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, TreeWithARootFromXmlStays) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode root = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  std::optional<SVGElement> removed = document.querySelector("#a");
+  xml::XMLNode child = xml::XMLNode::TryCast(removed->entityHandle()).value();
+  removed->remove();
+  root.appendChild(child);
+
+  removed.reset();
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_THAT(root.firstChild(), testing::Optional(Eq(child)));
+  EXPECT_THAT(child.getAttribute("id"), testing::Optional(Eq("a")));
+}
+
+TEST(SVGElementLifetimeDeathTest, XmlNodeDoesNotKeepACreatedTree) {
+  SVGDocument document = DocumentWithTwoRects();
+  std::optional<SVGElement> removed = document.querySelector("#a");
+  const xml::XMLNode child = xml::XMLNode::TryCast(removed->entityHandle()).value();
+  removed->remove();
+  {
+    SVGGElement group = SVGGElement::Create(document);
+    group.appendChild(*removed);
+    removed.reset();
+    EXPECT_THAT(child.getAttribute("id"), testing::Optional(Eq("a")));
+  }
+
+  EXPECT_DEATH((void)child.getAttribute("id"), kFreedNodeMessage);
+}
+
+TEST(SVGElementCreatedLifetimeTests, DeferralKeepsTheElementUntilTheNextCollection) {
+  SVGDocument document;
+  auto [rect, entity] = CreateHeld<SVGRectElement>(document);
+  auto [held, heldEntity] = CreateHeld<SVGRectElement>(document);
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    rect.reset();
+    components::NodeLifetimeCollector::Collect(document.registry());
+    EXPECT_TRUE(Exists(document, entity));
+  }
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_FALSE(Exists(document, entity));
+  EXPECT_TRUE(Exists(document, heldEntity));
+}
+
+/// Component that holds an element, so that freeing its entity releases a handle.
+struct HoldsElement {
+  std::optional<SVGRectElement> element;
+};
+
+TEST(SVGElementCreatedLifetimeTests, ReleaseDuringTheSearchIsNotLost) {
+  SVGDocument document;
+  auto [outer, outerEntity] = CreateHeld<SVGRectElement>(document);
+  // The search visits the newest element first, so the inner one is still held then.
+  auto [inner, innerEntity] = CreateHeld<SVGRectElement>(document);
+  document.registry().emplace<HoldsElement>(outerEntity, std::move(inner));
+  inner.reset();
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    outer.reset();
+  }
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  ASSERT_FALSE(Exists(document, outerEntity));
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_FALSE(Exists(document, innerEntity));
+}
+
+/// Call \p function while this thread and another one have read access.
+template <typename Function>
+void WithContendedReadAccess(SVGDocument& document, const Function& function) {
+  std::promise<void> otherReads;
+  std::promise<void> done;
+  document.withReadAccess([&](DocumentReadAccess& /*access*/) {
+    std::thread other([&]() {
+      const DocumentReadAccess otherAccess = document.readAccess();
+      otherReads.set_value();
+      done.get_future().wait();
+    });
+    otherReads.get_future().wait();
+    function();
+    done.set_value();
+    other.join();
+  });
+}
+
+TEST(SVGElementCreatedLifetimeTests, ReleaseUnderAnotherReaderIsNotLost) {
+  SVGDocument document;
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  auto [first, firstEntity] = CreateHeld<SVGRectElement>(document);
+  auto [second, secondEntity] = CreateHeld<SVGRectElement>(document);
+  const auto exists = [&](Entity entity) {
+    return document.withReadAccess(
+        [&](DocumentReadAccess& access) { return access.registry().valid(entity); });
+  };
+
+  WithContendedReadAccess(document, [&]() { first.reset(); });
+  EXPECT_TRUE(exists(firstEntity));
+
+  // The next release does the search.
+  second.reset();
+  EXPECT_FALSE(exists(firstEntity));
+  EXPECT_FALSE(exists(secondEntity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, InsertionAfterAReleaseUnderAnotherReaderKeepsTheElement) {
+  SVGDocument document;
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+  auto [rect, rectEntity] = CreateHeld<SVGRectElement>(document);
+  group->appendChild(*rect);
+
+  WithContendedReadAccess(document, [&]() { rect.reset(); });
+  document.svgElement().appendChild(*group);
+  group.reset();
+
+  document.withWriteAccess([&](DocumentWriteAccess& access) {
+    components::NodeLifetimeCollector::Collect(access.registry());
+    EXPECT_TRUE(access.registry().valid(groupEntity));
+    EXPECT_TRUE(access.registry().valid(rectEntity));
+  });
+}
+
+TEST(SVGElementLifetimeTests, TwoThreadsReleaseTheLastHandles) {
+  constexpr int kElements = 500;
+  for (const bool removed : {false, true}) {
+    SCOPED_TRACE(removed ? "Removed elements" : "Elements that were never inserted");
+    SVGDocument document;
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    int left = 0;
+    for (int i = 0; i < kElements; ++i) {
+      std::optional<SVGElement> first = SVGRectElement::Create(document);
+      const Entity entity = first->unsafeEntityHandle().entity();
+      if (removed) {
+        document.svgElement().appendChild(*first);
+        first->remove();
+      }
+      std::optional<SVGElement> second = first;
+
+      std::atomic<int> ready = 0;
+      const auto release = [&ready](std::optional<SVGElement>& element) {
+        ++ready;
+        while (ready.load() < 2) {
+          std::this_thread::yield();
+        }
+        element.reset();
+      };
+      std::thread other([&]() { release(second); });
+      release(first);
+      other.join();
+
+      left += document.withReadAccess(
+          [&](DocumentReadAccess& access) { return access.registry().valid(entity) ? 1 : 0; });
+    }
+    EXPECT_THAT(left, Eq(0));
+  }
+}
+
+/// Loader that calls a function instead of loading.
+class CallbackLoader : public ResourceLoaderInterface {
+public:
+  explicit CallbackLoader(std::function<void()> callback) : callback_(std::move(callback)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view /*url*/) override {
+    callback_();
+    return ResourceLoaderError::NotFound;
+  }
+
+private:
+  std::function<void()> callback_;
+};
+
+TEST(SVGElementCreatedLifetimeTests, ReleaseInAResourceLoaderWaits) {
+  std::optional<SVGImageElement> image;
+  Entity imageEntity = entt::null;
+  bool existsInCallback = false;
+  int calls = 0;
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<CallbackLoader>([&]() {
+    ++calls;
+    if (image) {
+      const SVGDocument document = image->ownerDocument();
+      image.reset();
+      existsInCallback = Exists(document, imageEntity);
+    }
+  });
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><image width="8" height="8" href="a.png"/></svg>)",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  std::tie(image, imageEntity) = CreateHeld<SVGImageElement>(document);
+
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+  EXPECT_THAT(calls, testing::Ge(1));
+  EXPECT_TRUE(existsInCallback);
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_FALSE(Exists(document, imageEntity));
+}
+
+class SVGElementResourceLoaderTests : public testing::TestWithParam<bool> {};
+
+/// The resources are loaded for a frame, or alone as for a text query, which defers nothing itself.
+TEST_P(SVGElementResourceLoaderTests, RemovedImagesReleasedInTheLoaderWait) {
+  std::vector<SVGImageElement> images;
+  std::vector<Entity> entities;
+  std::optional<SVGDocument> document;
+  std::vector<bool> existInCallback;
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<CallbackLoader>([&]() {
+    images.clear();
+    for (const Entity entity : entities) {
+      existInCallback.push_back(Exists(*document, entity));
+    }
+  });
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed =
+      parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"></svg>)", warnings,
+                                  parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  document = std::move(parsed).result();
+  for (int i = 0; i < 3; ++i) {
+    SVGImageElement image = SVGImageElement::Create(*document);
+    image.setHref(RcString("image" + std::to_string(i) + ".png"));
+    document->svgElement().appendChild(image);
+    image.remove();
+    entities.push_back(image.unsafeEntityHandle().entity());
+    images.push_back(image);
+  }
+
+  if (GetParam()) {
+    components::RenderingContext(document->registry()).instantiateRenderTree(false, warnings);
+  } else {
+    document->registry().ctx().get<components::ResourceManagerContext>().loadResources(
+        warnings, [](const css::FontFaceSource&) { return FontSourceVerdict::Font; });
+  }
+  EXPECT_THAT(existInCallback, testing::AllOf(testing::Not(IsEmpty()), testing::Each(true)));
+
+  components::NodeLifetimeCollector::Collect(document->registry());
+  EXPECT_THAT(
+      entities,
+      testing::Each(testing::Truly([&](Entity entity) { return !Exists(*document, entity); })));
+}
+
+INSTANTIATE_TEST_SUITE_P(AllCases, SVGElementResourceLoaderTests, testing::Bool(),
+                         [](const auto& info) {
+                           return std::string(info.param ? "Frame" : "OnlyResources");
+                         });
+
+TEST(SVGElementCreatedLifetimeTests, ReleaseWhileTheRenderTreeIsBuiltWaits) {
+  SVGDocument document = DocumentWithTwoRects();
+  auto [rect, entity] = CreateHeld<SVGRectElement>(document);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  int calls = 0;
+
+  EXPECT_TRUE(components::RenderingContext(document.registry())
+                  .instantiateRenderTreeInterruptibly(false, warnings, [&]() {
+                    ++calls;
+                    rect.reset();
+                    EXPECT_TRUE(Exists(document, entity));
+                    return false;
+                  }));
+  EXPECT_THAT(calls, testing::Ge(1));
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_FALSE(Exists(document, entity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, DeepTreeIsFreed) {
+  SVGDocument document;
+  constexpr int kDepth = 1000;
+  std::vector<Entity> entities;
+  {
+    SVGElement leaf = SVGGElement::Create(document);
+    entities.push_back(leaf.unsafeEntityHandle().entity());
+    for (int i = 1; i < kDepth; ++i) {
+      SVGElement child = SVGGElement::Create(document);
+      entities.push_back(child.unsafeEntityHandle().entity());
+      leaf.appendChild(child);
+      leaf = child;
+    }
+    EXPECT_TRUE(Exists(document, entities.front()));
+  }
+  EXPECT_THAT(
+      entities,
+      testing::Each(testing::Truly([&](Entity entity) { return !Exists(document, entity); })));
+}
+
+/// A change after which a node is no longer in the detached tree that it was in.
+struct LeavingCase {
+  std::string name;
+  std::function<void(SVGDocument&, SVGElement&)> leave;
+};
+
+std::ostream& operator<<(std::ostream& os, const LeavingCase& leavingCase) {
+  return os << leavingCase.name;
+}
+
+std::vector<LeavingCase> AllLeavingCases() {
+  return {
+      {"appendChild",
+       [](SVGDocument& document, SVGElement& node) { document.svgElement().appendChild(node); }},
+      {"insertBefore",
+       [](SVGDocument& document, SVGElement& node) {
+         document.svgElement().insertBefore(node, document.svgElement().firstChild());
+       }},
+      {"replaceChildInTheDocument",
+       [](SVGDocument& document, SVGElement& node) {
+         document.svgElement().replaceChild(node, document.svgElement().firstChild().value());
+       }},
+      {"remove", [](SVGDocument& /*document*/, SVGElement& node) { node.remove(); }},
+      {"removeChild", [](SVGDocument& /*document*/,
+                         SVGElement& node) { node.parentElement()->removeChild(node); }},
+      {"replaceChildInTheTree",
+       [](SVGDocument& document, SVGElement& node) {
+         node.parentElement()->replaceChild(SVGGElement::Create(document), node);
+       }},
+      {"setTextContentOnTheParent",
+       [](SVGDocument& /*document*/, SVGElement& node) {
+         EXPECT_THAT(node.parentElement()->setTextContent(""), Succeeds());
+       }},
+      {"appendChildInACreatedTree",
+       [](SVGDocument& document, SVGElement& node) {
+         SVGGElement::Create(document).appendChild(node);
+       }},
+      {"appendChildOfAnAncestor",
+       [](SVGDocument& document, SVGElement& node) {
+         document.svgElement().appendChild(node.parentElement().value());
+       }},
+      {"removeOfAnAncestor",
+       [](SVGDocument& /*document*/, SVGElement& node) { node.parentElement()->remove(); }},
+      {"XmlAppendChild",
+       [](SVGDocument& document, SVGElement& node) {
+         if (const auto xmlNode = xml::XMLNode::TryCast(node.entityHandle())) {
+           xml::XMLNode::TryCast(document.svgElement().entityHandle())->appendChild(*xmlNode);
+         } else {
+           document.svgElement().appendChild(node);
+         }
+       }},
+  };
+}
+
+class SVGElementLeavesTreeTests
+    : public testing::TestWithParam<std::tuple<LeavingCase, bool, bool>> {};
+
+/// A tree is freed when the only node with a handle leaves it, although no handle goes away then.
+TEST_P(SVGElementLeavesTreeTests, TreeIsFreed) {
+  const auto& [leavingCase, hasSource, wasRemoved] = GetParam();
+  SVGDocument document = hasSource ? DocumentWithTwoRects() : SVGDocument();
+  document.svgElement().appendChild(SVGGElement::Create(document));
+  auto [root, rootEntity] = CreateHeld<SVGGElement>(document);
+  auto [before, beforeEntity] = CreateHeld<SVGRectElement>(document);
+  auto [middle, middleEntity] = CreateHeld<SVGGElement>(document);
+  auto [node, nodeEntity] = CreateHeld<SVGRectElement>(document);
+  root->appendChild(*before);
+  root->appendChild(*middle);
+  middle->appendChild(*node);
+  if (wasRemoved) {
+    document.svgElement().appendChild(*root);
+    root->remove();
+  }
+  root.reset();
+  before.reset();
+  middle.reset();
+  ASSERT_TRUE(Exists(document, rootEntity));
+
+  leavingCase.leave(document, *node);
+
+  EXPECT_FALSE(Exists(document, rootEntity));
+  EXPECT_FALSE(Exists(document, beforeEntity));
+  EXPECT_TRUE(Exists(document, nodeEntity));
+}
+
+INSTANTIATE_TEST_SUITE_P(AllCases, SVGElementLeavesTreeTests,
+                         testing::Combine(testing::ValuesIn(AllLeavingCases()), testing::Bool(),
+                                          testing::Bool()),
+                         [](const auto& info) {
+                           return std::get<0>(info.param).name +
+                                  (std::get<1>(info.param) ? "_Source" : "_NoSource") +
+                                  (std::get<2>(info.param) ? "_Removed" : "_Created");
+                         });
+
+/// Where a `use` element that is outside the document comes from.
+enum class UseOrigin : uint8_t { Created, CreatedInGroup, Cloned, Removed };
+
+/// The query or drawing step that gives a `use` element its instance.
+enum class InstanceSource : uint8_t { BoundingBox, RenderTree };
+
+/// A change after which the title of a `use` element is no longer in it.
+struct TitleLeavingCase {
+  std::string_view name;
+  /// The title goes to \p newParent, which has the child \p child.
+  void (*leave)(SVGElement& title, SVGElement& newParent, SVGElement& child);
+  bool isMovedToDocument = false;
+};
+
+void PrintTo(const TitleLeavingCase& leavingCase, std::ostream* os) {
+  *os << leavingCase.name;
+}
+
+class SVGUseElementLeftByItsTitleTests
+    : public testing::TestWithParam<std::tuple<UseOrigin, InstanceSource, TitleLeavingCase>> {};
+
+/// The instance of a `use` element is the next sibling of its last child, but not a node of the
+/// document.
+TEST_P(SVGUseElementLeftByItsTitleTests, UseAndInstanceAreFreed) {
+  const auto& [origin, instanceSource, leavingCase] = GetParam();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SVGDocument document = parser::SVGParser::ParseSVG(
+                             R"(<svg xmlns="http://www.w3.org/2000/svg">
+                                  <rect id="r" width="8" height="8"/>
+                                  <use id="u" href="#r"><title/></use>
+                                </svg>)",
+                             warnings)
+                             .result();
+  std::optional<SVGElement> use = document.querySelector("#u");
+  if (origin == UseOrigin::Cloned) {
+    use = use->cloneNode(/*deep=*/true);
+  } else if (origin == UseOrigin::Removed) {
+    use->remove();
+  } else {
+    SVGUseElement created = SVGUseElement::Create(document);
+    created.setHref("#r");
+    created.appendChild(SVGTitleElement::Create(document));
+    use = created;
+  }
+  std::optional<SVGElement> root = use;
+  if (origin == UseOrigin::CreatedInGroup) {
+    root = SVGGElement::Create(document);
+    root->appendChild(*use);
+  }
+  SVGElement title = use->firstChild().value();
+  if (instanceSource == InstanceSource::BoundingBox) {
+    EXPECT_THAT(use->cast<SVGGraphicsElement>().getBBox(), Eq(Box2d::FromXYWH(0, 0, 8, 8)));
+  } else {
+    components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+  }
+  const Entity rootEntity = root->unsafeEntityHandle().entity();
+  const Entity useEntity = use->unsafeEntityHandle().entity();
+  const Entity titleEntity = title.unsafeEntityHandle().entity();
+  const Entity instance =
+      document.registry().get<donner::components::TreeComponent>(titleEntity).nextSibling();
+  ASSERT_THAT(instance, Ne(Entity(entt::null)));
+  root.reset();
+  use.reset();
+  ASSERT_TRUE(Exists(document, rootEntity));
+
+  SVGElement newParent = SVGGElement::Create(document);
+  SVGElement child = SVGGElement::Create(document);
+  newParent.appendChild(child);
+  if (leavingCase.isMovedToDocument) {
+    document.svgElement().appendChild(newParent);
+  }
+  leavingCase.leave(title, newParent, child);
+
+  EXPECT_FALSE(Exists(document, rootEntity));
+  EXPECT_FALSE(Exists(document, useEntity));
+  EXPECT_FALSE(Exists(document, instance));
+  EXPECT_TRUE(Exists(document, titleEntity));
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+}
+
+constexpr auto kAppendTitle = [](SVGElement& title, SVGElement& newParent, SVGElement& /*child*/) {
+  newParent.appendChild(title);
+};
+constexpr auto kInsertTitle = [](SVGElement& title, SVGElement& newParent, SVGElement& child) {
+  newParent.insertBefore(title, child);
+};
+constexpr auto kReplaceWithTitle = [](SVGElement& title, SVGElement& newParent, SVGElement& child) {
+  newParent.replaceChild(title, child);
+};
+
+std::string UseLeftByItsTitleName(
+    const testing::TestParamInfo<SVGUseElementLeftByItsTitleTests::ParamType>& info) {
+  constexpr std::array kOrigins = {"Created", "CreatedInGroup", "Cloned", "Removed"};
+  constexpr std::array kSources = {"BoundingBox", "RenderTree"};
+  const auto& [origin, instanceSource, leavingCase] = info.param;
+  return std::string(kOrigins[static_cast<std::size_t>(origin)]) + "_" +
+         kSources[static_cast<std::size_t>(instanceSource)] + "_" + std::string(leavingCase.name);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AllCases, SVGUseElementLeftByItsTitleTests,
+    testing::Combine(
+        testing::Values(UseOrigin::Created, UseOrigin::CreatedInGroup, UseOrigin::Cloned,
+                        UseOrigin::Removed),
+        testing::Values(InstanceSource::BoundingBox, InstanceSource::RenderTree),
+        testing::Values(
+            TitleLeavingCase{"remove", [](SVGElement& title, SVGElement& /*newParent*/,
+                                          SVGElement& /*child*/) { title.remove(); }},
+            TitleLeavingCase{"appendChild", kAppendTitle},
+            TitleLeavingCase{"insertBefore", kInsertTitle},
+            TitleLeavingCase{"replaceChild", kReplaceWithTitle},
+            TitleLeavingCase{"appendChildInTheDocument", kAppendTitle, /*isMovedToDocument=*/true},
+            TitleLeavingCase{"insertBeforeInTheDocument", kInsertTitle, /*isMovedToDocument=*/true},
+            TitleLeavingCase{"replaceChildInTheDocument", kReplaceWithTitle,
+                             /*isMovedToDocument=*/true})),
+    UseLeftByItsTitleName);
+
+TEST(SVGElementCreatedLifetimeTests, TreeThatANodeLeavesStaysWhileItIsHeld) {
+  SVGDocument document;
+  auto [root, rootEntity] = CreateHeld<SVGGElement>(document);
+  auto [first, firstEntity] = CreateHeld<SVGRectElement>(document);
+  auto [second, secondEntity] = CreateHeld<SVGRectElement>(document);
+  root->appendChild(*first);
+  root->appendChild(*second);
+  root.reset();
+
+  document.svgElement().appendChild(*first);
+  EXPECT_TRUE(Exists(document, rootEntity));
+  document.svgElement().appendChild(*second);
+  EXPECT_FALSE(Exists(document, rootEntity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, NodeThatLeavesDuringADeferralIsNotLost) {
+  SVGDocument document;
+  auto [root, rootEntity] = CreateHeld<SVGGElement>(document);
+  auto [rect, rectEntity] = CreateHeld<SVGRectElement>(document);
+  root->appendChild(*rect);
+  root.reset();
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    document.svgElement().appendChild(*rect);
+    EXPECT_TRUE(Exists(document, rootEntity));
+  }
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_FALSE(Exists(document, rootEntity));
+  EXPECT_TRUE(Exists(document, rectEntity));
+}
+
+TEST(SVGElementCreatedLifetimeTests, TreeWithARootFromXmlStaysWhenANodeLeaves) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode root = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  std::optional<SVGElement> removed = document.querySelector("#a");
+  removed->remove();
+  root.appendChild(xml::XMLNode::TryCast(removed->entityHandle()).value());
+
+  document.svgElement().appendChild(*removed);
+  EXPECT_THAT(root.firstChild(), Eq(std::nullopt));
+  EXPECT_THAT(root.tagName(), Eq(xml::XMLQualifiedNameRef("g")));
+}
+
+class SVGElementUnwrapTests : public testing::TestWithParam<std::tuple<bool, bool, bool>> {};
+
+/// Copying or building a wrapper, and keeping only its child, does not add nodes to the document.
+TEST_P(SVGElementUnwrapTests, NodeCountStaysTheSame) {
+  const auto [hasSource, isCopied, isInserted] = GetParam();
+  SVGDocument document = hasSource ? DocumentWithTwoRects() : SVGDocument();
+  SVGElement pattern = SVGGElement::Create(document);
+  for (int i = 0; i < 3; ++i) {
+    pattern.appendChild(SVGRectElement::Create(document));
+  }
+  const auto countNodes = [&]() {
+    return document.registry().view<donner::components::TreeComponent>().size();
+  };
+  const std::size_t nodesBefore = countNodes();
+
+  for (int round = 0; round < 10; ++round) {
+    std::optional<SVGElement> child;
+    {
+      SVGElement wrapper = isCopied ? pattern.cloneNode(true) : SVGGElement::Create(document);
+      if (!isCopied) {
+        wrapper.appendChild(SVGRectElement::Create(document));
+        wrapper.appendChild(SVGRectElement::Create(document));
+      }
+      child = wrapper.firstChild();
+    }
+    if (isInserted) {
+      document.svgElement().appendChild(*child);
+    }
+    child->remove();
+  }
+  EXPECT_THAT(countNodes(), Eq(nodesBefore));
+}
+
+INSTANTIATE_TEST_SUITE_P(AllCases, SVGElementUnwrapTests,
+                         testing::Combine(testing::Bool(), testing::Bool(), testing::Bool()),
+                         [](const auto& info) {
+                           return std::string(std::get<0>(info.param) ? "Source" : "NoSource") +
+                                  (std::get<1>(info.param) ? "_Copied" : "_Created") +
+                                  (std::get<2>(info.param) ? "_Inserted" : "_Removed");
+                         });
+
+TEST(SVGElementLifetimeTests, ReleaseDuringADeferralDoesNotSearch) {
+  SVGDocument document;
+  std::vector<std::optional<SVGRectElement>> elements;
+  std::vector<Entity> entities;
+  for (int i = 0; i < 3; ++i) {
+    auto [element, entity] = CreateHeld<SVGRectElement>(document);
+    document.svgElement().appendChild(*element);
+    element->remove();
+    elements.push_back(std::move(element));
+    entities.push_back(entity);
+  }
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    elements.clear();
+    EXPECT_THAT(components::NodeLifetimeCollector::Diagnostics(document.registry())
+                    .retainedBySnapshotOrObserverEpochs,
+                Eq(0u));
+  }
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_THAT(
+      entities,
+      testing::Each(testing::Truly([&](Entity entity) { return !Exists(document, entity); })));
+}
+
+/// Create an element, insert it and remove it again.
+std::pair<std::optional<SVGRectElement>, Entity> RemovedHeld(SVGDocument& document) {
+  auto result = CreateHeld<SVGRectElement>(document);
+  document.svgElement().appendChild(*result.first);
+  result.first->remove();
+  return result;
+}
+
+TEST(SVGElementLifetimeTests, ReleaseOfACreatedElementFreesWhatADeferralKept) {
+  SVGDocument document;
+  auto [released, releasedEntity] = RemovedHeld(document);
+  auto [created, createdEntity] = CreateHeld<SVGRectElement>(document);
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    released.reset();
+  }
+  EXPECT_TRUE(Exists(document, releasedEntity));
+
+  created.reset();
+  EXPECT_FALSE(Exists(document, createdEntity));
+  EXPECT_FALSE(Exists(document, releasedEntity));
+}
+
+TEST(SVGElementLifetimeTests, ReleaseOfACreatedElementFreesWhatWasRemovedDuringADeferral) {
+  SVGDocument document;
+  auto [removed, removedEntity] = CreateHeld<SVGRectElement>(document);
+  document.svgElement().appendChild(*removed);
+  removed.reset();
+  auto [created, createdEntity] = CreateHeld<SVGRectElement>(document);
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    components::TreeMutation::Remove(EntityHandle(document.registry(), removedEntity));
+  }
+  EXPECT_TRUE(Exists(document, removedEntity));
+
+  created.reset();
+  EXPECT_FALSE(Exists(document, removedEntity));
+}
+
+TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
+  SVGDocument document = DocumentWithTwoRects();
+  auto [created, createdEntity] = CreateHeld<SVGRectElement>(document);
+  {
+    const DetachedNodeCollectionDeferral deferral =
+        document.handle()->deferDetachedNodeCollection();
+    created.reset();
+  }
+  EXPECT_TRUE(Exists(document, createdEntity));
+
+  EXPECT_THAT(EditThroughXml(document, "\"b\"", "\"c\"").diagnostic, Eq(std::nullopt));
+  EXPECT_FALSE(Exists(document, createdEntity));
 }
 
 }  // namespace

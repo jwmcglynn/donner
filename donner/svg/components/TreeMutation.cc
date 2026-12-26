@@ -141,6 +141,7 @@ void MarkAttachedSubtree(EntityHandle root) {
           lifetime.detachedRoot != entt::null ? lifetime.detachedRoot : node.entity();
       if (detachedRoot == node.entity()) {
         detachedNodeState->removeDetachedRoot(detachedRoot);
+        node.remove<CreatedRootComponent>();
       }
     }
     lifetime.markAttached();
@@ -157,6 +158,7 @@ void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
           lifetime.detachedRoot != entt::null ? lifetime.detachedRoot : node.entity();
       if (oldDetachedRoot != detachedRoot && oldDetachedRoot == node.entity()) {
         detachedNodeState->removeDetachedRoot(oldDetachedRoot);
+        node.remove<CreatedRootComponent>();
       }
     }
     lifetime.markDetached(detachedRoot);
@@ -285,12 +287,14 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
   CheckReferenceChild(parent, referenceNode);
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const auto left = NodeLifetimeCollector::NeighborInDetachedTree(newNode);
   MarkOldParentDirty(newNode);
 
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), newNode.entity(), referenceNode ? referenceNode.entity() : entt::null);
   SplitDirectTextAtInsertedChild(newNode);
   UpdateAfterInsertion(parent, newNode);
+  NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
 
 void TreeMutation::UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling) {
@@ -308,11 +312,13 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   CheckCanInsert(parent, child);
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const auto left = NodeLifetimeCollector::NeighborInDetachedTree(child);
   MarkOldParentDirty(child);
 
   parent.get<donner::components::TreeComponent>().appendChild(*parent.registry(), child.entity());
   SplitDirectTextAtInsertedChild(child);
   UpdateAfterInsertion(parent, child);
+  NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
 
 void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, EntityHandle oldChild) {
@@ -323,6 +329,8 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
                            "oldChild must be a child of parent");
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const auto left = NodeLifetimeCollector::NeighborInDetachedTree(newChild);
+  const auto leftByOldChild = NodeLifetimeCollector::NeighborInDetachedTree(oldChild);
   MarkOldParentDirty(newChild);
 
   parent.get<donner::components::TreeComponent>().replaceChild(
@@ -335,9 +343,13 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   AdoptParentLifetime(parent, newChild);
   if (newChild.entity() != oldChild.entity()) {
     MarkDetachedSubtree(oldChild);
-    components::NodeLifetimeCollector::Collect(*parent.registry());
   }
   BumpMutationRevision(parent);
+  NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
+  NodeLifetimeCollector::CollectLeft(*parent.registry(), leftByOldChild);
+  if (newChild.entity() != oldChild.entity()) {
+    NodeLifetimeCollector::Collect(*parent.registry());
+  }
 }
 
 void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
@@ -347,12 +359,14 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
   UTILS_RELEASE_ASSERT_MSG(ParentOf(child) == parent.entity(), "child must be a child of parent");
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
 
+  const auto left = NodeLifetimeCollector::NeighborInDetachedTree(child);
   parent.get<donner::components::TreeComponent>().removeChild(*parent.registry(), child.entity());
 
   MarkChildRemoved(parent, child);
   MarkDetachedSubtree(child);
-  components::NodeLifetimeCollector::Collect(*parent.registry());
   BumpMutationRevision(parent);
+  NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
+  NodeLifetimeCollector::Collect(*parent.registry());
 }
 
 void TreeMutation::Remove(EntityHandle entity) {
@@ -365,12 +379,14 @@ void TreeMutation::Remove(EntityHandle entity) {
   }
 
   EntityHandle parent(*entity.registry(), parentEntity);
+  const auto left = NodeLifetimeCollector::NeighborInDetachedTree(entity);
   entity.get<donner::components::TreeComponent>().remove(*entity.registry());
 
   MarkChildRemoved(parent, entity);
   MarkDetachedSubtree(entity);
-  components::NodeLifetimeCollector::Collect(*entity.registry());
   BumpMutationRevision(parent);
+  NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
+  NodeLifetimeCollector::Collect(*parent.registry());
 }
 
 }  // namespace donner::svg::components

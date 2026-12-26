@@ -4,8 +4,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <variant>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
@@ -18,6 +25,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 
 namespace donner::svg {
 namespace {
@@ -722,6 +730,144 @@ TEST(SVGBoundingBoxTests, UseInsideDefsFollowsEdits) {
   Graphics(document, "#p").remove();
   // An unresolved reference keeps the position.
   EXPECT_THAT(use.getBBox(), IsBox(0, 0, 0, 0));
+}
+
+/// An element outside the document, given as the source text of its tree, and its boxes.
+struct DetachedCase {
+  std::string_view name;
+  std::string_view element;
+  Box2d box;
+  Box2d strokeBox;
+};
+
+void PrintTo(const DetachedCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class SVGBoundingBoxDetachedUseTests
+    : public testing::TestWithParam<std::tuple<DetachedCase, bool>> {
+protected:
+  /// A document with the element of the test, which is outside it, and which was either removed or
+  /// never inserted.
+  SVGBoundingBoxDetachedUseTests()
+      : document_(ParseDocument(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <rect id="r" x="10" y="10" width="20" height="20" />
+          <g id="inner"><use href="#r" x="100" /><rect width="5" height="5" /></g>
+          <g id="outer"><use href="#inner" y="100" /><use href="#s" width="10" height="10" /></g>
+          <g id="cycle"><rect width="3" height="3" /><use href="#cycle" x="9" /></g>
+          <symbol id="s" viewBox="0 0 10 10"><rect width="10" height="10" /></symbol>
+          <svg id="nestedSvg" width="30" height="30" viewBox="0 0 10 10">
+            <rect width="10" height="10" /></svg>)svg") +
+                                std::string(std::get<0>(GetParam()).element) + "</svg>")),
+        element_(Graphics(document_, "#e")) {
+    const bool neverInserted = std::get<1>(GetParam());
+    SVGGraphicsElement original = element_;
+    if (neverInserted) {
+      element_ = original.cloneNode(/*deep=*/true).cast<SVGGraphicsElement>();
+    }
+    original.remove();
+  }
+
+  SVGDocument document_;
+  SVGGraphicsElement element_;
+};
+
+// Elements outside the document are measured, also if a `use` gives them their content.
+TEST_P(SVGBoundingBoxDetachedUseTests, IsMeasuredLikeInTheDocument) {
+  const DetachedCase& expected = std::get<0>(GetParam());
+  EXPECT_THAT(element_.getBBox(), MatchesBox(expected.box));
+  EXPECT_THAT(element_.getBBox({.stroke = true}), MatchesBox(expected.strokeBox));
+
+  document_.svgElement().appendChild(element_);
+  EXPECT_THAT(element_.getBBox(), MatchesBox(expected.box));
+  EXPECT_THAT(element_.getBBox({.stroke = true}), MatchesBox(expected.strokeBox));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    , SVGBoundingBoxDetachedUseTests,
+    testing::Combine(
+        testing::Values(
+            DetachedCase{
+                "Use",
+                R"svg(<use id="e" href="#r" x="5" y="6" stroke="black" stroke-width="4" />)svg",
+                Box2d::FromXYWH(15, 16, 20, 20), Box2d::FromXYWH(13, 14, 24, 24)},
+            DetachedCase{
+                "TransformedUse",
+                R"svg(<use id="e" href="#r" x="5" transform="translate(9) scale(2)" />)svg",
+                Box2d::FromXYWH(15, 10, 20, 20), Box2d::FromXYWH(15, 10, 20, 20)},
+            DetachedCase{"Group", R"svg(<g id="e" stroke="black" stroke-width="4">
+                <use href="#r" x="5" transform="scale(2)" /><rect width="2" height="2" /></g>)svg",
+                         Box2d::FromXYWH(0, 0, 70, 60), Box2d::FromXYWH(-2, -2, 76, 66)},
+            DetachedCase{"NestedGroup", R"svg(<g id="e"><g transform="translate(7 8)">
+                <use href="#r" x="5" /></g></g>)svg",
+                         Box2d::FromXYWH(22, 18, 20, 20), Box2d::FromXYWH(22, 18, 20, 20)},
+            DetachedCase{"Symbol",
+                         R"svg(<use id="e" href="#s" x="3" y="4" width="40" height="60" />)svg",
+                         Box2d::FromXYWH(3, 14, 40, 40), Box2d::FromXYWH(3, 14, 40, 40)},
+            DetachedCase{"NestedSvg",
+                         R"svg(<use id="e" href="#nestedSvg" x="3" y="4" width="40" />)svg",
+                         Box2d::FromXYWH(8, 4, 30, 30), Box2d::FromXYWH(8, 4, 30, 30)},
+            DetachedCase{"NestedUses", R"svg(<use id="e" href="#outer" x="1" y="1" />)svg",
+                         Box2d::FromXYWH(1, 1, 130, 130), Box2d::FromXYWH(1, 1, 130, 130)},
+            DetachedCase{"Cycle", R"svg(<use id="e" href="#cycle" x="2" />)svg",
+                         Box2d::FromXYWH(2, 0, 3, 3), Box2d::FromXYWH(2, 0, 3, 3)},
+            DetachedCase{"UseInSymbol", R"svg(<symbol id="e"><use href="#r" x="5" /></symbol>)svg",
+                         Box2d::FromXYWH(15, 10, 20, 20), Box2d::FromXYWH(15, 10, 20, 20)},
+            DetachedCase{"FillBoxTransform", R"svg(<g id="e"><g transform="rotate(90)"
+                style="transform-box: fill-box; transform-origin: center">
+                <use href="#r" /><path d="M0 0H10" /></g></g>)svg",
+                         Box2d::FromXYWH(0, 0, 30, 30), Box2d::FromXYWH(0, 0, 30, 30)}),
+        testing::Bool()),
+    [](const auto& info) {
+      return std::string(std::get<0>(info.param).name) +
+             (std::get<1>(info.param) ? "NeverInserted" : "Removed");
+    });
+
+/// Loader that has the same content for each URL.
+class SingleResourceLoader : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view /*url*/) override {
+    constexpr std::string_view kSource =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="20" height="20" />
+        </svg>)svg";
+    return std::vector<uint8_t>(kSource.begin(), kSource.end());
+  }
+};
+
+// The content of another file is not part of the box, inside and outside the document.
+TEST(SVGBoundingBoxTests, DetachedUseWithExternalReference) {
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<SingleResourceLoader>();
+  int parsedFiles = 0;
+  settings.svgParseCallback =
+      [&parsedFiles](const std::vector<uint8_t>& bytes,
+                     ParseWarningSink& /*warnings*/) -> std::optional<SVGDocumentHandle> {
+    ++parsedFiles;
+    return ParseDocument(
+               std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()))
+        .handle();
+  };
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <g id="g"><use id="u" href="other.svg#r" x="3" y="4" />
+          <rect x="1" y="2" width="9" height="5" /></g></svg>)svg",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  SVGGraphicsElement group = Graphics(document, "#g");
+  EXPECT_THAT(group.getBBox(), IsBox(1, 2, 9, 5));
+  EXPECT_THAT(Graphics(document, "#u").getBBox(), IsBox(3, 4, 0, 0));
+
+  const SVGGraphicsElement copy = group.cloneNode(/*deep=*/true).cast<SVGGraphicsElement>();
+  group.remove();
+  for (SVGGraphicsElement detached : {group, copy}) {
+    EXPECT_THAT(detached.getBBox(), IsBox(1, 2, 9, 5));
+    EXPECT_THAT(detached.querySelector("#u")->cast<SVGGraphicsElement>().getBBox(),
+                IsBox(3, 4, 0, 0));
+  }
+  EXPECT_THAT(parsedFiles, testing::Ge(1));
 }
 
 // Paint servers, masks and markers on a `use` in `defs`, its own or inherited, do not replace its

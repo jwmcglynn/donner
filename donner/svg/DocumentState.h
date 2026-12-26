@@ -245,6 +245,7 @@ struct DetachedNodeState {
   std::vector<Entity> lastRetainedBySnapshotOrObserverEpochs;  ///< Roots skipped by epochs.
   std::uint64_t maxRetainedSnapshotOrObserverEpoch = 0;        ///< Max retaining epoch.
   bool isCollecting = false;                                   ///< Reentrancy guard for collection.
+  bool collectionPutOff = false;  ///< Whether a queued root could not be checked when it should be.
 
   /**
    * Queue a detached root for collection.
@@ -491,6 +492,18 @@ public:
     return detachedCollectionEpoch_.load(std::memory_order_acquire);
   }
 
+  /**
+   * Ask the next detached-node collection to look for elements that were never inserted and that
+   * nothing holds any more. For a last handle that goes away while its element cannot be freed.
+   */
+  void requestCreatedNodeSearch() { createdNodeSearchRequested_.store(true); }
+
+  /// Whether \ref requestCreatedNodeSearch was called since the last search.
+  bool hasCreatedNodeSearchRequest() const { return createdNodeSearchRequested_.load(); }
+
+  /// Return whether a search was requested, and clear the request. Call this before the search.
+  bool takeCreatedNodeSearchRequest() { return createdNodeSearchRequested_.exchange(false); }
+
   /// Current DOM threading policy.
   ThreadingMode threadingMode() const { return threadingMode_; }
 
@@ -696,6 +709,7 @@ private:
   std::atomic<std::uint32_t> activeWriteLocks_ = 0;
   std::atomic<std::uint32_t> activeDetachedCollectionDeferrals_ = 0;
   std::atomic<std::uint64_t> detachedCollectionEpoch_ = 0;
+  std::atomic<bool> createdNodeSearchRequested_ = false;
   mutable donner::Mutex mutationLogMutex_;
   std::deque<DocumentMutationRecord> mutationLog_ DONNER_GUARDED_BY(mutationLogMutex_);
   std::uint64_t latestMutationSequence_ DONNER_GUARDED_BY(mutationLogMutex_) = 0;

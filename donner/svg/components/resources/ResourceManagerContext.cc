@@ -33,13 +33,18 @@
 namespace donner::svg::components {
 namespace {
 
-void AssertNoDocumentWriteAccessForUserCallback(Registry& registry, const char* callbackName) {
+/// Check that no write access is held before a user callback runs. The result keeps detached nodes
+/// alive while the callback runs, because the caller is reading the document, and the callback can
+/// release the last handle to one.
+[[nodiscard]] std::optional<DetachedNodeCollectionDeferral> PrepareForUserCallback(
+    Registry& registry, const char* writeAccessMessage) {
   const auto* context = registry.ctx().find<SVGDocumentContext>();
   if (context == nullptr) {
-    return;
+    return std::nullopt;
   }
 
-  UTILS_RELEASE_ASSERT_MSG(!context->currentThreadHasWriteAccess(), callbackName);
+  UTILS_RELEASE_ASSERT_MSG(!context->currentThreadHasWriteAccess(), writeAccessMessage);
+  return context->deferDetachedNodeCollection();
 }
 
 class WriteAccessGuardedResourceLoader : public ResourceLoaderInterface {
@@ -49,7 +54,7 @@ public:
 
   std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
       std::string_view url) override {
-    AssertNoDocumentWriteAccessForUserCallback(
+    const auto deferral = PrepareForUserCallback(
         registry_, "ResourceLoader must not run while document write access is held");
     return loader_.fetchExternalResource(url);
   }
@@ -134,10 +139,12 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
     const auto* resources = registry.ctx().find<ResourceManagerContext>();
-    if (resources == nullptr || !resources->svgParseCallbackIsBuiltIn()) {
-      AssertNoDocumentWriteAccessForUserCallback(
-          registry, "SVG parse callback must not run while document write access is held");
-    }
+    const bool isBuiltIn = resources != nullptr && resources->svgParseCallbackIsBuiltIn();
+    const auto deferral =
+        isBuiltIn
+            ? std::optional<DetachedNodeCollectionDeferral>()
+            : PrepareForUserCallback(
+                  registry, "SVG parse callback must not run while document write access is held");
 
     if (svgContent.size() >= 2 && svgContent[0] == 0x1f && svgContent[1] == 0x8b) {
       const size_t expandedLimit =

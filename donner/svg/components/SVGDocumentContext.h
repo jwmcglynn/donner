@@ -266,6 +266,24 @@ public:
     return getSharedDocumentState()->hasActiveDetachedNodeCollectionDeferral();
   }
 
+  /// Keep detached nodes alive until the result is destroyed, while the document calls user code.
+  DetachedNodeCollectionDeferral deferDetachedNodeCollection() const {
+    return getSharedDocumentState()->deferDetachedNodeCollection();
+  }
+
+  /// See \ref DocumentState::requestCreatedNodeSearch.
+  void requestCreatedNodeSearch() const { getSharedDocumentState()->requestCreatedNodeSearch(); }
+
+  /// See \ref DocumentState::hasCreatedNodeSearchRequest.
+  bool hasCreatedNodeSearchRequest() const {
+    return getSharedDocumentState()->hasCreatedNodeSearchRequest();
+  }
+
+  /// See \ref DocumentState::takeCreatedNodeSearchRequest.
+  bool takeCreatedNodeSearchRequest() const {
+    return getSharedDocumentState()->takeCreatedNodeSearchRequest();
+  }
+
   /// Current detached-node collection epoch high-water.
   std::uint64_t activeDetachedNodeCollectionEpoch() const {
     return getSharedDocumentState()->activeDetachedNodeCollectionEpoch();

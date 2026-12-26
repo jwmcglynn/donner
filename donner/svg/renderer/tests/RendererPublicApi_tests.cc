@@ -4497,7 +4497,7 @@ TEST(RendererPublicApiTest, TwoDocumentsShareImageDocumentsInOppositeOrder) {
 /// Printed when an application callback would run with write access held. Debug builds print the
 /// function that checks, release builds the message.
 constexpr const char* kCallbackWithWriteAccess =
-    "AssertNoDocumentWriteAccessForUserCallback|must not run while document write access is held";
+    "PrepareForUserCallback|must not run while document write access is held";
 
 TEST(RendererPublicApiDeathTest, ConcurrentDomRejectsAnApplicationParseCallbackDuringADraw) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");

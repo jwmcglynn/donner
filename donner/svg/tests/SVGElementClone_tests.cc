@@ -26,6 +26,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
@@ -187,7 +188,11 @@ TEST(SVGElementClone, DeepCopyHasTheStateOfEveryElementType) {
       EXPECT_THAT(clones[i].tagName(), Eq(originals[i].tagName()));
       EXPECT_THAT(Attributes(clones[i]), Eq(Attributes(originals[i])));
       // A new component that holds authored state must be added to the list that cloneNode copies.
-      EXPECT_THAT(SvgComponentIds(clones[i]), Eq(SvgComponentIds(originals[i])));
+      std::set<entt::id_type> expectedComponents = SvgComponentIds(originals[i]);
+      if (i == 0) {  // The copy was not inserted.
+        expectedComponents.insert(entt::type_hash<components::CreatedRootComponent>::value());
+      }
+      EXPECT_THAT(SvgComponentIds(clones[i]), Eq(expectedComponents));
       seen.insert(originals[i].type());
     }
   }
