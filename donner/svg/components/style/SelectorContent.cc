@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLValueComponent.h"

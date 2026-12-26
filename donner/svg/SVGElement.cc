@@ -814,22 +814,71 @@ bool IsValidAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
   return IsWritableName(name, xml::XMLQualifiedNameRef(prefix, localName));
 }
 
-/// Whether an element in the SVG namespace can have this name, following "validate and extract" in
-/// https://dom.spec.whatwg.org/#validate-and-extract.
-bool IsValidElementName(const xml::XMLQualifiedNameRef& tagName) {
+/// Check whether an element name is valid in the SVG namespace, following "validate and extract"
+/// in https://dom.spec.whatwg.org/#validate-and-extract.
+std::optional<DomError> ValidateElementName(const xml::XMLQualifiedNameRef& tagName) {
+  if (!IsWritableName(tagName.toString(), tagName)) {
+    return DomError{DomErrorType::InvalidCharacterError,
+                    RcString("Element name is not a valid XML name")};
+  }
   if (tagName.namespacePrefix == "xml" || tagName.namespacePrefix == "xmlns" ||
       tagName == xml::XMLQualifiedNameRef("xmlns")) {
-    return false;
+    return DomError{DomErrorType::NamespaceError,
+                    RcString("Element name uses a reserved XML namespace")};
   }
-  return IsWritableName(tagName.toString(), tagName);
+  return std::nullopt;
+}
+
+bool IsSameOrDescendant(EntityHandle candidate, EntityHandle maybeAncestor) {
+  if (candidate.entity() == maybeAncestor.entity()) {
+    return true;
+  }
+  const Registry& registry = *candidate.registry();
+  for (Entity cursor = candidate.get<donner::components::TreeComponent>().parent();
+       cursor != entt::null;
+       cursor = registry.get<donner::components::TreeComponent>(cursor).parent()) {
+    if (cursor == maybeAncestor.entity()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<DomError> ValidateChildReference(const SVGElement& parent,
+                                               const SVGElement& reference) {
+  const EntityHandle parentHandle = parent.unsafeEntityHandle();
+  if (!reference.belongsToRegistry(parentHandle.registry()) ||
+      reference.unsafeEntityHandle().get<donner::components::TreeComponent>().parent() !=
+          parentHandle.entity()) {
+    return DomError{DomErrorType::NotFoundError,
+                    RcString("Reference node is not a child of this element")};
+  }
+  return std::nullopt;
+}
+
+std::optional<DomError> ValidateCanInsert(const SVGElement& parent, const SVGElement& child,
+                                          const std::optional<SVGElement>& reference) {
+  const Registry* parentRegistry = parent.unsafeEntityHandle().registry();
+  if (!child.belongsToRegistry(parentRegistry)) {
+    return DomError{DomErrorType::WrongDocumentError,
+                    RcString("Cannot insert an element from another document")};
+  }
+  if (IsSameOrDescendant(parent.unsafeEntityHandle(), child.unsafeEntityHandle())) {
+    return DomError{DomErrorType::HierarchyRequestError,
+                    RcString("Cannot insert an element as a descendant of itself")};
+  }
+  if (reference.has_value()) {
+    return ValidateChildReference(parent, *reference);
+  }
+  return std::nullopt;
 }
 
 }  // namespace
 
-std::optional<SVGElement> SVGElement::CreateElement(SVGDocument& document,
-                                                    const xml::XMLQualifiedNameRef& tagName) {
-  if (!IsValidElementName(tagName)) {
-    return std::nullopt;
+Expected<SVGElement, DomError> SVGElement::CreateElement(SVGDocument& document,
+                                                         const xml::XMLQualifiedNameRef& tagName) {
+  if (std::optional<DomError> error = ValidateElementName(tagName)) {
+    return Unexpected(std::move(*error));
   }
 
   DocumentMutationBatch mutation = CreateElementMutationBatch(document);
@@ -846,7 +895,7 @@ std::optional<SVGElement> SVGElement::CreateElement(SVGDocument& document,
           })) {
     result = details::ElementFactory::CreateUnknownOn(handle, tagName);
   }
-  return result;
+  return *result;
 }
 
 ElementType SVGElement::type() const {
@@ -1279,9 +1328,10 @@ void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess
 }  // namespace
 
 template <bool kLiveStyle>
-ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(
-    std::string_view name, std::string_view value, PresentationAttributeStore syncSource,
-    PresentationValue applied) {
+ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(std::string_view name,
+                                                              std::string_view value,
+                                                              PresentationAttributeStore syncSource,
+                                                              PresentationValue applied) {
   if (IsTimingFill(name, *this)) {
     return false;
   }
@@ -1545,9 +1595,10 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
   return setAttributeImpl<true>(name, value, consumedAsPresentationAttribute);
 }
 
-std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
-    SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
-    bool* consumedAsPresentationAttribute) {
+std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(SVGElement& element,
+                                                          const xml::XMLQualifiedNameRef& name,
+                                                          std::string_view value,
+                                                          bool* consumedAsPresentationAttribute) {
   return element.setAttributeImpl<false>(name, value, consumedAsPresentationAttribute);
 }
 
@@ -1581,9 +1632,9 @@ void SVGElement::setInvalidPresentationAttributeImpl(std::string_view name,
 }
 
 template <bool kLiveStyle>
-std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(
-    const xml::XMLQualifiedNameRef& name, std::string_view value,
-    bool* consumedAsPresentationAttribute) {
+std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualifiedNameRef& name,
+                                                            std::string_view value,
+                                                            bool* consumedAsPresentationAttribute) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   if (consumedAsPresentationAttribute != nullptr) {
@@ -1679,7 +1730,8 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   } else {
     bool removedDecl = false;
     if constexpr (kLiveStyle) {
-      removedDecl = RemovePresentationDeclaration(handle_, access, type(), name.name, RouteStyleEdit);
+      removedDecl =
+          RemovePresentationDeclaration(handle_, access, type(), name.name, RouteStyleEdit);
     } else {
       removedDecl = RemovePresentationDeclaration(handle_, access, type(), name.name, nullptr);
     }
@@ -1868,73 +1920,104 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   return result;
 }
 
-void SVGElement::insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode) {
-  if (referenceNode == newNode) {
-    return;
-  }
+Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
+                                                  std::optional<SVGElement> referenceNode) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  if (std::optional<DomError> error = ValidateCanInsert(*this, newNode, referenceNode)) {
+    return Unexpected(std::move(*error));
+  }
+  if (referenceNode == newNode) {
+    return {};
+  }
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    (void)document.insertElement(*this, newNode, referenceNode);
-    return;
+    const xml::ApplySourceEditResult res = document.insertElement(*this, newNode, referenceNode);
+    if (res.diagnostic.has_value()) {
+      return Unexpected(DomError{DomErrorType::OperationError, res.diagnostic->reason});
+    }
+    return {};
   }
   if (!document.prepareInsertionOutsideSource(*this, newNode, referenceNode)) {
-    return;
+    return Unexpected(
+        DomError{DomErrorType::OperationError, RcString("Insertion outside source was refused")});
   }
 
   components::TreeMutation::InsertBefore(handle_, newNode.handle_,
                                          referenceNode ? referenceNode->handle_ : EntityHandle());
   document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
+  return {};
 }
 
-void SVGElement::appendChild(const SVGElement& child) {
+Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  if (std::optional<DomError> error = ValidateCanInsert(*this, child, std::nullopt)) {
+    return Unexpected(std::move(*error));
+  }
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
-    (void)document.insertElement(*this, child, std::nullopt);
-    return;
+    const xml::ApplySourceEditResult res = document.insertElement(*this, child, std::nullopt);
+    if (res.diagnostic.has_value()) {
+      return Unexpected(DomError{DomErrorType::OperationError, res.diagnostic->reason});
+    }
+    return {};
   }
   if (!document.prepareInsertionOutsideSource(*this, child, std::nullopt)) {
-    return;
+    return Unexpected(
+        DomError{DomErrorType::OperationError, RcString("Insertion outside source was refused")});
   }
 
   components::TreeMutation::AppendChild(handle_, child.handle_);
   document.buildInsertedXMLElements(child.unsafeEntityHandle());
+  return {};
 }
 
-void SVGElement::replaceChild(const SVGElement& newChild, const SVGElement& oldChild) {
-  if (newChild == oldChild) {
-    return;
-  }
+Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
+                                                  const SVGElement& oldChild) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  if (std::optional<DomError> error = ValidateCanInsert(*this, newChild, oldChild)) {
+    return Unexpected(std::move(*error));
+  }
+  if (newChild == oldChild) {
+    return {};
+  }
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     xml::ApplySourceEditResult insertResult = document.insertElement(*this, newChild, oldChild);
-    if (insertResult.applied || !insertResult.diagnostic.has_value()) {
-      (void)document.removeElement(oldChild);
+    if (!insertResult.applied && insertResult.diagnostic.has_value()) {
+      return Unexpected(DomError{DomErrorType::OperationError, insertResult.diagnostic->reason});
     }
-    return;
+    const xml::ApplySourceEditResult removeResult = document.removeElement(oldChild);
+    if (removeResult.diagnostic.has_value()) {
+      return Unexpected(DomError{DomErrorType::OperationError, removeResult.diagnostic->reason});
+    }
+    return {};
   }
   if (!document.prepareInsertionOutsideSource(*this, newChild, oldChild)) {
-    return;
+    return Unexpected(
+        DomError{DomErrorType::OperationError, RcString("Replacement outside source was refused")});
   }
 
   components::TreeMutation::ReplaceChild(handle_, newChild.handle_, oldChild.handle_);
   document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
+  return {};
 }
 
-void SVGElement::removeChild(const SVGElement& child) {
+Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  const std::optional<SVGElement> childParent = child.parentElement();
-  if (childParent.has_value() && *childParent == *this) {
-    SVGDocument document = ownerDocument();
-    if (document.hasSourceStore()) {
-      (void)document.removeElement(child);
-      return;
+  if (std::optional<DomError> error = ValidateChildReference(*this, child)) {
+    return Unexpected(std::move(*error));
+  }
+  SVGDocument document = ownerDocument();
+  if (document.hasSourceStore()) {
+    const xml::ApplySourceEditResult res = document.removeElement(child);
+    if (res.diagnostic.has_value()) {
+      return Unexpected(DomError{DomErrorType::OperationError, res.diagnostic->reason});
     }
+    return {};
   }
 
   components::TreeMutation::RemoveChild(handle_, child.handle_);
+  return {};
 }
 
 void SVGElement::remove() {

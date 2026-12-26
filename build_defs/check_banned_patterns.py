@@ -762,6 +762,7 @@ _XML_SCAN_REMEDIATION = (
 _XML_SCAN_EXCEPTIONS = (
     "xml-parser",
     "xml-tokenizer",
+    "xml-writer",
     "dirty-range-fallback",
     "syntax-highlight",
     "css-tokenizer",

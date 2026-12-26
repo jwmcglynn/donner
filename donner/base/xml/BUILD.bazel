@@ -29,10 +29,40 @@ _XML_EDIT_COPTS = select({
 })
 
 donner_cc_library(
+    name = "xml_node_type",
+    hdrs = [
+        "XMLNodeType.h",
+        "XMLNodeTypeComponent.h",
+    ],
+    visibility = donner_internal_visibility(),
+)
+
+donner_cc_library(
+    name = "xml_escape",
+    srcs = ["XMLEscape.cc"],
+    hdrs = ["XMLEscape.h"],
+    visibility = donner_internal_visibility(),
+    deps = ["//donner/base"],
+)
+
+donner_cc_library(
+    name = "xml_writer",
+    srcs = ["XMLWriter.cc"],
+    hdrs = ["XMLWriter.h"],
+    visibility = donner_internal_visibility(),
+    deps = [
+        ":xml_escape",
+        ":xml_node_type",
+        ":xml_qualified_name",
+        "//donner/base",
+        "//donner/base/xml/components",
+    ],
+)
+
+donner_cc_library(
     name = "xml",
     srcs = [
         "XMLDocument.cc",
-        "XMLEscape.cc",
         "XMLIncrementalParser.cc",
         "XMLNode.cc",
         "XMLParser.cc",
@@ -40,10 +70,8 @@ donner_cc_library(
     ],
     hdrs = [
         "XMLDocument.h",
-        "XMLEscape.h",
         "XMLIncrementalParser.h",
         "XMLNode.h",
-        "XMLNodeTypeComponent.h",
         "XMLParser.h",
         "XMLSourceStore.h",
         "XMLTokenType.h",
@@ -52,7 +80,10 @@ donner_cc_library(
     copts = _XML_EDIT_COPTS,
     visibility = donner_internal_visibility(),
     deps = [
+        ":xml_escape",
+        ":xml_node_type",
         ":xml_qualified_name",
+        ":xml_writer",
         "//donner/base",
         "//donner/base/parser",
         "//donner/base/parser:line_offsets",
@@ -90,6 +121,7 @@ donner_cc_test(
     ],
     deps = [
         ":xml",
+        ":xml_writer",
         "//donner/base:base_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -104,6 +136,7 @@ donner_cc_test(
     shard_count = 4,
     deps = [
         ":xml",
+        ":xml_writer",
         "//donner/base:base_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -149,6 +182,7 @@ donner_cc_fuzzer(
     corpus = "tests/xml_parser_structured_corpus",
     deps = [
         ":xml",
+        ":xml_writer",
     ],
 )
 

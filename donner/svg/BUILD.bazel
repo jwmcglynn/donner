@@ -353,6 +353,20 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "svg_writer",
+    srcs = ["SVGWriter.cc"],
+    hdrs = ["SVGWriter.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":svg",
+        "//donner/base",
+        "//donner/base/xml:xml_writer",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components/shadow:components",
+    ],
+)
+
+donner_cc_library(
     name = "svg",
     hdrs = [
         "SVG.h",

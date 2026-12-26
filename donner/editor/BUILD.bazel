@@ -142,6 +142,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/encoding:base64",
         "//donner/base/xml",
+        "//donner/base/xml:xml_writer",
         "//donner/svg",
     ],
 )
@@ -590,6 +591,7 @@ donner_cc_library(
         ":shape_clipboard_payload",
         "//donner/base",
         "//donner/base/xml",
+        "//donner/base/xml:xml_writer",
         "//donner/css",
         "//donner/css/parser",
         "//donner/svg",

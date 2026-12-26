@@ -238,6 +238,59 @@ StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElem
   return {};
 }
 
+void AssertRefusedDomEditUnchanged(SVGDocument& doc, const std::string& sourceBefore,
+                                   std::uint64_t revisionBefore,
+                                   const std::vector<SVGElement>& elementsBefore,
+                                   std::string_view label) {
+  if (doc.source() != sourceBefore || doc.handle()->revision() != revisionBefore ||
+      CollectElements(doc) != elementsBefore) {
+    std::cerr << "Refused DOM edit mutated state: " << label << '\n';
+    std::abort();
+  }
+}
+
+void FuzzRefusedDomEdits(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
+  const std::string sourceBefore(doc.source());
+  const std::uint64_t revisionBefore = doc.handle()->revision();
+  const std::vector<SVGElement> elementsBefore = CollectElements(doc);
+  const uint8_t kind = fdp.ConsumeIntegralInRange<uint8_t>(0, 3);
+  if (kind == 0) {
+    const auto created = SVGElement::CreateElement(doc, "1invalid");
+    if (created.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
+                                  "CreateElement");
+  } else if (kind == 1) {
+    const auto cycle = target.appendChild(doc.svgElement());
+    if (cycle.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
+                                  "appendChild(root)");
+  } else if (kind == 2) {
+    SVGDocument other;
+    SVGElement foreign = SVGRectElement::Create(other);
+    const auto wrongDoc = target.appendChild(foreign);
+    if (wrongDoc.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, sourceBefore, revisionBefore, elementsBefore,
+                                  "appendChild(foreign)");
+  } else {
+    SVGElement detached = SVGRectElement::Create(doc);
+    const std::string detachedSourceBefore(doc.source());
+    const std::uint64_t detachedRevisionBefore = doc.handle()->revision();
+    const std::vector<SVGElement> detachedElementsBefore = CollectElements(doc);
+    const auto missing = target.removeChild(detached);
+    if (missing.has_value()) {
+      std::abort();
+    }
+    AssertRefusedDomEditUnchanged(doc, detachedSourceBefore, detachedRevisionBefore,
+                                  detachedElementsBefore, "removeChild(detached)");
+  }
+}
+
 StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target,
                            bool& hadArbitrarySourceEdit) {
   switch (op) {
@@ -247,6 +300,7 @@ StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, SVGDocument& doc
     case 3: return FuzzRemoveChild(doc, target);
     case 4: return FuzzSetText(fdp, target);
     case 5: return FuzzArbitrarySourceEdit(fdp, doc, hadArbitrarySourceEdit);
+    case 6: FuzzRefusedDomEdits(fdp, doc, target); return {};
     default: return FuzzOptionalGates(fdp, doc, target);
   }
 }
@@ -261,7 +315,7 @@ void RunStep(FuzzedDataProvider& fdp, SVGDocument& doc, bool& hadArbitrarySource
     return;
   }
 
-  const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 6);
+  const uint8_t op = fdp.ConsumeIntegralInRange<uint8_t>(0, 7);
   SVGElement target = elements[fdp.ConsumeIntegralInRange<std::size_t>(0, elements.size() - 1)];
   const std::uint64_t beforeRevision = doc.handle()->revision();
   const StepOutcome outcome = DispatchFuzzOp(op, fdp, doc, target, hadArbitrarySourceEdit);

@@ -20,6 +20,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
@@ -137,7 +138,7 @@ void ExpectSourceRangeOffsets(const SourceRange& range, std::size_t expectedStar
 void ExpectRejectedInsert(XMLDocument& doc, XMLNode parent, XMLNode node,
                           std::string_view diagnostic) {
   const std::string sourceBefore(doc.source());
-  const RcString treeBefore = doc.root().serializeToString();
+  const std::string treeBefore = WriteXmlNode(doc.root()).value();
   const std::uint64_t versionBefore = doc.sourceVersion();
   const std::optional<XMLNode> parentBefore = node.parentElement();
   const std::optional<SourceRange> locationBefore = node.getNodeLocation();
@@ -148,7 +149,7 @@ void ExpectRejectedInsert(XMLDocument& doc, XMLNode parent, XMLNode node,
   EXPECT_THAT(result.sourceDeltas, IsEmpty());
   EXPECT_EQ(doc.source(), sourceBefore);
   EXPECT_EQ(doc.sourceVersion(), versionBefore);
-  EXPECT_EQ(doc.root().serializeToString(), treeBefore);
+  EXPECT_EQ(WriteXmlNode(doc.root()).value(), treeBefore);
   EXPECT_THAT(node.parentElement(), Eq(parentBefore));
   EXPECT_THAT(node.getNodeLocation(), Eq(locationBefore));
 }
@@ -166,7 +167,7 @@ void ExpectInvalidRawEditAndValidReplacement(std::string_view source, std::strin
   XMLDocument document = ParseDocument(source, XMLParser::Options::ParseAll());
   XMLNode root = document.root().firstChild().value();
   XMLNode tracked = root.firstChild().value();
-  const RcString treeBefore = document.root().serializeToString();
+  const std::string treeBefore = WriteXmlNode(document.root()).value();
   const auto versionBefore = document.sourceVersion();
   const size_t start = document.source().find(marker);
   ASSERT_NE(start, std::string_view::npos);
@@ -185,7 +186,7 @@ void ExpectInvalidRawEditAndValidReplacement(std::string_view source, std::strin
   EXPECT_EQ(document.source(), source);
   EXPECT_EQ(document.sourceVersion(), versionBefore);
   EXPECT_EQ(root.firstChild(), tracked);
-  EXPECT_EQ(document.root().serializeToString(), treeBefore);
+  EXPECT_EQ(WriteXmlNode(document.root()).value(), treeBefore);
   EXPECT_FALSE(document.sourceDiagnostic());
 
   const auto accepted = document.applySourceEdit(XMLEditIntent{
@@ -198,7 +199,7 @@ void ExpectInvalidRawEditAndValidReplacement(std::string_view source, std::strin
   EXPECT_FALSE(accepted.diagnostic);
   EXPECT_FALSE(document.sourceDiagnostic());
   EXPECT_EQ(root.firstChild(), tracked);
-  EXPECT_THAT(document.root().serializeToString(), testing::HasSubstr("fixed\xC3\xA9"));
+  EXPECT_THAT(WriteXmlNode(document.root()).value(), testing::HasSubstr("fixed\xC3\xA9"));
 }
 
 }  // namespace
@@ -281,7 +282,7 @@ TEST_F(XMLDocumentTests, RawInputSplitUtf8ScalarIsRejectedBeforeWholeScalarRepla
   XMLNode child = document.root().firstChild()->firstChild().value();
   XMLNode text = child.firstChild().value();
   const auto versionBefore = document.sourceVersion();
-  const RcString treeBefore = document.root().serializeToString();
+  const std::string treeBefore = WriteXmlNode(document.root()).value();
   const size_t lead = document.source().find("\xC3\xA9");
   const auto rejected = document.applySourceEdit(XMLEditIntent{
       .range = {FileOffset::Offset(lead + 1), FileOffset::Offset(lead + 2)},
@@ -295,7 +296,7 @@ TEST_F(XMLDocumentTests, RawInputSplitUtf8ScalarIsRejectedBeforeWholeScalarRepla
   EXPECT_TRUE(rejected.mutations.empty());
   EXPECT_EQ(document.source(), source);
   EXPECT_EQ(document.sourceVersion(), versionBefore);
-  EXPECT_EQ(document.root().serializeToString(), treeBefore);
+  EXPECT_EQ(WriteXmlNode(document.root()).value(), treeBefore);
   EXPECT_FALSE(document.sourceDiagnostic());
   EXPECT_EQ(child.firstChild(), text);
 
@@ -3227,8 +3228,7 @@ TEST_F(XMLDocumentTests, RepeatedElementSubtreeEditsRetireHistoricalSourceAnchor
   limits.maximumAnchorUpdateWorkPerEdit = initialStats.liveAnchorCount - 1;
   ASSERT_TRUE(store->setResourceLimits(limits));
   const std::string sourceBeforeRejection(document.source());
-  const std::string treeBeforeRejection(
-      std::string_view(root.serializeToString(0, /*prettyPrint=*/false)));
+  const std::string treeBeforeRejection = WriteXmlNode(root).value();
   const std::uint64_t versionBeforeRejection = document.sourceVersion();
 
   ApplySourceEditResult rejected = document.applySourceEdit(XMLEditIntent{
@@ -3240,7 +3240,7 @@ TEST_F(XMLDocumentTests, RepeatedElementSubtreeEditsRetireHistoricalSourceAnchor
   EXPECT_FALSE(rejected.applied);
   EXPECT_THAT(rejected, DiagnosticReasonContains("Invalid source replacement"));
   EXPECT_EQ(document.source(), sourceBeforeRejection);
-  EXPECT_EQ(root.serializeToString(0, /*prettyPrint=*/false), treeBeforeRejection);
+  EXPECT_EQ(WriteXmlNode(root).value(), treeBeforeRejection);
   EXPECT_EQ(document.sourceVersion(), versionBeforeRejection);
   std::vector<XMLNode> childrenAfterRejection;
   for (std::optional<XMLNode> child = root.firstChild(); child.has_value();
@@ -6456,7 +6456,7 @@ ApplySourceEditResult RetryAfterAnchorWorkRejection(XMLDocument& doc, std::strin
   limits.maximumAnchorUpdateWorkPerEdit = 0;
   EXPECT_TRUE(store->setResourceLimits(limits));
   const std::string sourceBefore(doc.source());
-  const RcString treeBefore = doc.root().serializeToString();
+  const std::string treeBefore = WriteXmlNode(doc.root()).value();
   const auto versionBefore = doc.sourceVersion();
 
   const ApplySourceEditResult rejected = edit();
@@ -6465,7 +6465,7 @@ ApplySourceEditResult RetryAfterAnchorWorkRejection(XMLDocument& doc, std::strin
   EXPECT_THAT(rejected.sourceDeltas, IsEmpty());
   EXPECT_THAT(rejected.mutations, IsEmpty());
   EXPECT_EQ(doc.source(), sourceBefore);
-  EXPECT_EQ(doc.root().serializeToString(), treeBefore);
+  EXPECT_EQ(WriteXmlNode(doc.root()).value(), treeBefore);
   EXPECT_EQ(doc.sourceVersion(), versionBefore);
   EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
   const auto rejectedStats = store->resourceStats();
@@ -6688,7 +6688,7 @@ TEST_F(XMLDocumentTests, ForwardMoveCapacityFailureReportsOnlyCommittedRemoval) 
   XMLNode root = *doc.root().firstChild();
   XMLNode moved = ElementChild(root, 0);
   XMLNode host = ElementChild(root, 1);
-  const RcString treeBefore = root.serializeToString();
+  const std::string treeBefore = WriteXmlNode(root).value();
   const auto versionBefore = doc.sourceVersion();
   auto limits = doc.sourceStore()->resourceLimits();
   limits.maximumSourceSize = kSource.size();
@@ -6704,7 +6704,7 @@ TEST_F(XMLDocumentTests, ForwardMoveCapacityFailureReportsOnlyCommittedRemoval) 
   EXPECT_EQ(result.sourceDeltas.front().insertedLength, 0u);
   EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
   EXPECT_EQ(doc.source(), "<root>\n  <host/>\n</root>");
-  EXPECT_EQ(root.serializeToString(), treeBefore);
+  EXPECT_EQ(WriteXmlNode(root).value(), treeBefore);
   EXPECT_THAT(moved.parentElement(), Optional(Eq(root)));
   EXPECT_FALSE(host.firstChild().has_value());
   EXPECT_THAT(MutationKinds(result),
@@ -7557,7 +7557,7 @@ TEST_F(XMLDocumentTests, DirectInsertionsAreReportedOnce) {
   root.appendChild(group);
   EXPECT_THAT(changes, testing::ElementsAre("NodeInserted child", "NodeInserted group",
                                             "NodeInserted c", "NodeInserted group moved"));
-  EXPECT_EQ(root.serializeToString(0, false), "<root><c/><b/><group><child/></group></root>");
+  EXPECT_EQ(WriteXmlNode(root).value(), "<root><c/><b/><group><child/></group></root>");
 
   changes.clear();
   root.removeChild(group);

@@ -1,0 +1,406 @@
+#include "donner/base/xml/XMLWriter.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "donner/base/xml/XMLEscape.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
+#include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLValueComponent.h"
+
+namespace donner::xml {
+namespace {
+
+using donner::components::AttributesComponent;
+using donner::components::TreeComponent;
+
+bool IsContinuationByte(char ch) {
+  return (static_cast<unsigned char>(ch) & 0xC0) == 0x80;
+}
+
+bool DecodeUtf8TwoByte(std::string_view text, std::size_t& pos, std::uint32_t& out) {
+  if (pos + 1 >= text.size() || !IsContinuationByte(text[pos + 1])) {
+    return false;
+  }
+  const auto b0 = static_cast<unsigned char>(text[pos]);
+  const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+  const std::uint32_t cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+  if (cp < 0x80) {
+    return false;
+  }
+  out = cp;
+  pos += 2;
+  return true;
+}
+
+bool DecodeUtf8ThreeByte(std::string_view text, std::size_t& pos, std::uint32_t& out) {
+  if (pos + 2 >= text.size() || !IsContinuationByte(text[pos + 1]) ||
+      !IsContinuationByte(text[pos + 2])) {
+    return false;
+  }
+  const auto b0 = static_cast<unsigned char>(text[pos]);
+  const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+  const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+  const std::uint32_t cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+  if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+    return false;
+  }
+  out = cp;
+  pos += 3;
+  return true;
+}
+
+bool DecodeUtf8FourByte(std::string_view text, std::size_t& pos, std::uint32_t& out) {
+  if (pos + 3 >= text.size() || !IsContinuationByte(text[pos + 1]) ||
+      !IsContinuationByte(text[pos + 2]) || !IsContinuationByte(text[pos + 3])) {
+    return false;
+  }
+  const auto b0 = static_cast<unsigned char>(text[pos]);
+  const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+  const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+  const auto b3 = static_cast<unsigned char>(text[pos + 3]);
+  const std::uint32_t cp =
+      ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+  if (cp < 0x10000 || cp > 0x10FFFF) {
+    return false;
+  }
+  out = cp;
+  pos += 4;
+  return true;
+}
+
+bool DecodeUtf8Scalar(std::string_view text, std::size_t& pos, std::uint32_t& out) {
+  const auto b0 = static_cast<unsigned char>(text[pos]);
+  if (b0 < 0x80) {
+    out = b0;
+    ++pos;
+    return true;
+  }
+  if ((b0 & 0xE0) == 0xC0) {
+    return DecodeUtf8TwoByte(text, pos, out);
+  }
+  if ((b0 & 0xF0) == 0xE0) {
+    return DecodeUtf8ThreeByte(text, pos, out);
+  }
+  if ((b0 & 0xF8) == 0xF0) {
+    return DecodeUtf8FourByte(text, pos, out);
+  }
+  return false;
+}
+
+bool IsAsciiNameStart(std::uint32_t cp) {
+  return (cp >= 'A' && cp <= 'Z') || cp == '_' || (cp >= 'a' && cp <= 'z');
+}
+
+bool IsNameStartChar(std::uint32_t cp) {
+  if (IsAsciiNameStart(cp)) {
+    return true;
+  }
+  return (cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0x2FF) ||
+         (cp >= 0x370 && cp <= 0x37D) || (cp >= 0x37F && cp <= 0x1FFF) ||
+         (cp >= 0x200C && cp <= 0x200D) || (cp >= 0x2070 && cp <= 0x218F) ||
+         (cp >= 0x2C00 && cp <= 0x2FEF) || (cp >= 0x3001 && cp <= 0xD7FF) ||
+         (cp >= 0xF900 && cp <= 0xFDCF) || (cp >= 0xFDF0 && cp <= 0xFFFD) ||
+         (cp >= 0x10000 && cp <= 0xEFFFF);
+}
+
+bool IsNameChar(std::uint32_t cp) {
+  return IsNameStartChar(cp) || cp == '-' || cp == '.' || (cp >= '0' && cp <= '9') || cp == 0xB7 ||
+         (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x203F && cp <= 0x2040);
+}
+
+bool HasOnlyValidXmlCharacters(std::string_view text) {
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    std::uint32_t cp = 0;
+    if (!DecodeUtf8Scalar(text, pos, cp) || !IsValidXmlCharacter(cp)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsReservedXmlPiTarget(std::string_view target) {
+  if (target.size() != 3) {
+    return false;
+  }
+  const auto lower = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c; };
+  return lower(target[0]) == 'x' && lower(target[1]) == 'm' && lower(target[2]) == 'l';
+}
+
+std::optional<WriteError> ValidateQualifiedName(const XMLQualifiedNameRef& name,
+                                                std::string_view label) {
+  if (!name.namespacePrefix.empty() && !IsValidXmlNCName(name.namespacePrefix)) {
+    return WriteError{
+        WriteErrorType::InvalidName,
+        RcString(std::string("Invalid XML namespace prefix on ") + std::string(label))};
+  }
+  if (!IsValidXmlNCName(name.name)) {
+    return WriteError{WriteErrorType::InvalidName,
+                      RcString(std::string("Invalid XML name on ") + std::string(label))};
+  }
+  return std::nullopt;
+}
+
+void AppendQualifiedName(std::string& out, const XMLQualifiedNameRef& name) {
+  if (!name.namespacePrefix.empty()) {
+    out.append(name.namespacePrefix);
+    out.push_back(':');
+  }
+  out.append(name.name);
+}
+
+std::string_view EntityValue(const Registry& registry, Entity entity) {
+  const auto* value = registry.try_get<components::XMLValueComponent>(entity);
+  return value != nullptr ? std::string_view(value->value) : std::string_view();
+}
+
+XMLNodeType EntityNodeType(const Registry& registry, Entity entity) {
+  const auto* kind = registry.try_get<components::XMLNodeTypeComponent>(entity);
+  return kind != nullptr ? kind->type() : XMLNodeType::Element;
+}
+
+std::optional<WriteError> AppendAttributes(const Registry& registry, Entity entity,
+                                           std::string& out) {
+  const auto* attrs = registry.try_get<AttributesComponent>(entity);
+  if (attrs == nullptr) {
+    return std::nullopt;
+  }
+  for (const XMLQualifiedNameRef& attrName : attrs->attributes()) {
+    if (std::optional<WriteError> err = ValidateQualifiedName(attrName, "attribute")) {
+      return err;
+    }
+    const std::optional<RcString> value = attrs->getAttribute(attrName);
+    if (!value.has_value()) {
+      continue;
+    }
+    const std::optional<RcString> escaped = EscapeAttributeValue(*value, '"');
+    if (!escaped.has_value()) {
+      return WriteError{WriteErrorType::InvalidCharacter,
+                        RcString("Attribute value contains characters forbidden in XML")};
+    }
+    out.push_back(' ');
+    AppendQualifiedName(out, attrName);
+    out.append("=\"");
+    out.append(*escaped);
+    out.push_back('"');
+  }
+  return std::nullopt;
+}
+
+std::optional<WriteError> AppendTextData(std::string_view value, std::string& out) {
+  const std::optional<RcString> escaped = EscapeTextContent(value);
+  if (!escaped.has_value()) {
+    return WriteError{WriteErrorType::InvalidCharacter,
+                      RcString("Text content contains characters forbidden in XML")};
+  }
+  for (const char ch : std::string_view(*escaped)) {
+    if (ch == '\r') {
+      out.append("&#13;");
+    } else {
+      out.push_back(ch);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteCData(std::string_view val, std::string& out) {
+  if (!HasOnlyValidXmlCharacters(val)) {
+    return WriteError{WriteErrorType::InvalidCharacter,
+                      RcString("CDATA contains characters forbidden in XML")};
+  }
+  if (val.find("]]>") != std::string_view::npos) {  // NOLINT(banned_patterns: xml-scan xml-writer)
+    return WriteError{WriteErrorType::InvalidCData, RcString("CDATA contains ']]>'")};
+  }
+  out.append("<![CDATA[");
+  out.append(val);
+  out.append("]]>");
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteComment(std::string_view val, std::string& out) {
+  if (!HasOnlyValidXmlCharacters(val)) {
+    return WriteError{WriteErrorType::InvalidCharacter,
+                      RcString("Comment contains characters forbidden in XML")};
+  }
+  if (val.find("--") != std::string_view::npos || (!val.empty() && val.back() == '-')) {
+    return WriteError{WriteErrorType::InvalidComment,
+                      RcString("Comment contains '--' or ends with '-'")};
+  }
+  out.append("<!--");
+  out.append(val);
+  out.append("-->");
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteProcessingInstruction(const Registry& registry, Entity entity,
+                                                     std::string_view val, std::string& out) {
+  const XMLQualifiedName& target = registry.get<TreeComponent>(entity).tagName();
+  if (std::optional<WriteError> err = ValidateQualifiedName(target, "processing instruction")) {
+    return err;
+  }
+  if (IsReservedXmlPiTarget(target.name) && target.namespacePrefix.empty()) {
+    return WriteError{WriteErrorType::InvalidProcessingInstruction,
+                      RcString("Processing instruction target 'xml' is reserved")};
+  }
+  if (!HasOnlyValidXmlCharacters(val)) {
+    return WriteError{WriteErrorType::InvalidCharacter,
+                      RcString("Processing instruction contains forbidden XML characters")};
+  }
+  if (val.find("?>") != std::string_view::npos) {  // NOLINT(banned_patterns: xml-scan xml-writer)
+    return WriteError{WriteErrorType::InvalidProcessingInstruction,
+                      RcString("Processing instruction contains '?>'")};
+  }
+  out.append("<?");
+  AppendQualifiedName(out, target);
+  if (!val.empty()) {
+    out.push_back(' ');
+    out.append(val);
+  }
+  out.append("?>");
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteNonElementNode(const Registry& registry, Entity entity,
+                                              XMLNodeType type, std::string& out) {
+  const std::string_view val = EntityValue(registry, entity);
+  switch (type) {
+    case XMLNodeType::Data: return AppendTextData(val, out);
+    case XMLNodeType::CData: return WriteCData(val, out);
+    case XMLNodeType::Comment: return WriteComment(val, out);
+    case XMLNodeType::DocType:
+      if (!HasOnlyValidXmlCharacters(val)) {
+        return WriteError{WriteErrorType::InvalidCharacter,
+                          RcString("DOCTYPE contains characters forbidden in XML")};
+      }
+      out.append("<!DOCTYPE ");
+      out.append(val);
+      out.push_back('>');
+      return std::nullopt;
+    case XMLNodeType::ProcessingInstruction:
+      return WriteProcessingInstruction(registry, entity, val, out);
+    case XMLNodeType::XMLDeclaration:
+      out.append("<?xml");
+      if (std::optional<WriteError> err = AppendAttributes(registry, entity, out)) {
+        return err;
+      }
+      out.append("?>");
+      return std::nullopt;
+    case XMLNodeType::Document:
+    case XMLNodeType::Element: break;
+  }
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
+                                               const XmlEntityWriteOptions& options, bool isRoot,
+                                               std::string& out);
+
+std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComponent& tree,
+                                        const XmlEntityWriteOptions& options, std::string& out,
+                                        bool& wroteAnyChild) {
+  for (Entity child = tree.firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    const bool isXmlNode = registry.all_of<components::XMLNodeTypeComponent>(child);
+    const bool isExtraElement =
+        options.isElementEntity != nullptr && options.isElementEntity(registry, child);
+    if (!isXmlNode && !isExtraElement) {
+      continue;
+    }
+    if (options.skipEntity != nullptr && options.skipEntity(registry, child)) {
+      continue;
+    }
+    wroteAnyChild = true;
+    if (std::optional<WriteError> err =
+            WriteEntityRecursive(registry, child, options, false, out)) {
+      return err;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity entity,
+                                             const XmlEntityWriteOptions& options, bool isRoot,
+                                             std::string& out) {
+  const TreeComponent& tree = registry.get<TreeComponent>(entity);
+  const XMLQualifiedName& tag = tree.tagName();
+  if (std::optional<WriteError> err = ValidateQualifiedName(tag, "element")) {
+    return err;
+  }
+  out.push_back('<');
+  AppendQualifiedName(out, tag);
+  if (isRoot && options.addSvgXmlnsIfMissing && tag.namespacePrefix.empty() && tag.name == "svg") {
+    const auto* attrs = registry.try_get<AttributesComponent>(entity);
+    if (attrs == nullptr || !attrs->hasAttribute(XMLQualifiedNameRef("xmlns"))) {
+      out.append(R"( xmlns="http://www.w3.org/2000/svg")");
+    }
+  }
+  if (std::optional<WriteError> err = AppendAttributes(registry, entity, out)) {
+    return err;
+  }
+
+  std::string childBuffer;
+  bool hasChild = false;
+  if (std::optional<WriteError> err =
+          WriteChildren(registry, tree, options, childBuffer, hasChild)) {
+    return err;
+  }
+  if (!hasChild) {
+    out.append("/>");
+    return std::nullopt;
+  }
+  out.push_back('>');
+  out.append(childBuffer);
+  out.append("</");
+  AppendQualifiedName(out, tag);
+  out.push_back('>');
+  return std::nullopt;
+}
+
+std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
+                                               const XmlEntityWriteOptions& options, bool isRoot,
+                                               std::string& out) {
+  const XMLNodeType type = EntityNodeType(registry, entity);
+  if (type == XMLNodeType::Document) {
+    bool ignored = false;
+    return WriteChildren(registry, registry.get<TreeComponent>(entity), options, out, ignored);
+  }
+  if (type == XMLNodeType::Element) {
+    return WriteElementEntity(registry, entity, options, isRoot, out);
+  }
+  return WriteNonElementNode(registry, entity, type, out);
+}
+
+}  // namespace
+
+bool IsValidXmlNCName(std::string_view name) {
+  if (name.empty()) {
+    return false;
+  }
+  std::size_t pos = 0;
+  std::uint32_t cp = 0;
+  if (!DecodeUtf8Scalar(name, pos, cp) || !IsNameStartChar(cp)) {
+    return false;
+  }
+  while (pos < name.size()) {
+    if (!DecodeUtf8Scalar(name, pos, cp) || !IsNameChar(cp)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWriteOptions options) {
+  std::string out;
+  if (std::optional<WriteError> err =
+          WriteEntityRecursive(*root.registry(), root.entity(), options, true, out)) {
+    return Unexpected(std::move(*err));
+  }
+  return out;
+}
+
+}  // namespace donner::xml

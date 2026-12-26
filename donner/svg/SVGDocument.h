@@ -1061,8 +1061,8 @@ public:
    * @param newNode Node to insert.
    * @param referenceNode Existing child to insert before, or \c std::nullopt.
    */
-  void insertBefore(SVGElement parent, const SVGElement& newNode,
-                    std::optional<SVGElement> referenceNode);
+  Expected<void, DomError> insertBefore(SVGElement parent, const SVGElement& newNode,
+                                        std::optional<SVGElement> referenceNode);
 
   /**
    * Append \p child to \p parent.
@@ -1070,7 +1070,7 @@ public:
    * @param parent Parent element to mutate.
    * @param child Child to append.
    */
-  void appendChild(SVGElement parent, const SVGElement& child);
+  Expected<void, DomError> appendChild(SVGElement parent, const SVGElement& child);
 
   /**
    * Replace \p oldChild with \p newChild under \p parent.
@@ -1079,7 +1079,8 @@ public:
    * @param newChild Child to insert.
    * @param oldChild Existing child to remove.
    */
-  void replaceChild(SVGElement parent, const SVGElement& newChild, const SVGElement& oldChild);
+  Expected<void, DomError> replaceChild(SVGElement parent, const SVGElement& newChild,
+                                        const SVGElement& oldChild);
 
   /**
    * Remove \p child from \p parent.
@@ -1087,7 +1088,7 @@ public:
    * @param parent Parent element to mutate.
    * @param child Child to remove.
    */
-  void removeChild(SVGElement parent, const SVGElement& child);
+  Expected<void, DomError> removeChild(SVGElement parent, const SVGElement& child);
 
   /**
    * Remove \p element from its parent, if it has one.

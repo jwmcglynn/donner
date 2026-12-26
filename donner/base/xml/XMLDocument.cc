@@ -15,6 +15,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenType.h"
 #include "donner/base/xml/XMLTokenizer.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
@@ -4386,7 +4387,12 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     return result;
   }
 
-  const std::string serialized(std::string_view(node.serializeToString(0, false)));
+  const Expected<std::string, WriteError> written = WriteXmlNode(node);
+  if (!written.has_value()) {
+    result.diagnostic = MakeEditDiagnostic(written.error().message, diagnosticRange);
+    return result;
+  }
+  const std::string& serialized = written.value();
   std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
       *this, parent, referenceNode, serialized, InsertionFormatting::kStructural);
   if (!insertionPlan.has_value()) {
@@ -5042,6 +5048,10 @@ void XMLDocument::setSource(std::string source, std::size_t maximumSourceSize) {
   context.sourceRequiresDocumentEntityParser = false;
   context.sourceRequiresDocumentReparse = false;
   context.sourceParserOptions.reset();
+}
+
+Expected<std::string, WriteError> WriteXmlDocument(const XMLDocument& document) {
+  return WriteXmlEntity(document.rootEntityHandle());
 }
 
 }  // namespace donner::xml

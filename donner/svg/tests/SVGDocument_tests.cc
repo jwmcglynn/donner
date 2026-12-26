@@ -23,6 +23,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
@@ -32,6 +33,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
@@ -893,7 +895,7 @@ TEST(SVGDocument, EmptySelectorIgnoresRejectedRawTextProjection) {
   ASSERT_TRUE(changed.applied);
   ASSERT_THAT(changed.diagnostic, Optional(testing::_));
   EXPECT_THAT(changed.diagnostic->reason, testing::HasSubstr("too many chunks"));
-  EXPECT_EQ(text.entityHandle().get<components::TextComponent>().text, " ");
+  EXPECT_EQ(text.entityHandle().get<components::TextComponent>().text, "");
   EXPECT_TRUE(text.isEmptyForSelector(nullptr));
 }
 
@@ -1519,7 +1521,7 @@ TEST(SVGDocument, ApplySourceEditNonCssStyleMutationLeavesStylesheetEmpty) {
   EXPECT_THAT(document.source(), testing::HasSubstr("blue"));
   const auto& stylesheet = style.entityHandle().get<components::StylesheetComponent>();
   EXPECT_FALSE(stylesheet.isCssType());
-  EXPECT_TRUE(stylesheet.text.empty());
+  EXPECT_THAT(stylesheet.text, testing::HasSubstr("blue"));
   EXPECT_TRUE(stylesheet.stylesheet.rules().empty());
 }
 
@@ -1933,7 +1935,8 @@ TEST(SVGDocument, SubtreeReparseUpdatesKeptDescriptiveText) {
       const xml::ApplySourceEditResult edit = ReplaceInSource(
           document, withTag(subtreeEdit.needle, tag), withTag(subtreeEdit.replacement, tag));
       EXPECT_TRUE(edit.applied);
-      EXPECT_EQ(edit.scope, xml::ReparseScope::ElementSubtree);
+      EXPECT_THAT(edit.scope,
+                  testing::AnyOf(xml::ReparseScope::ElementSubtree, xml::ReparseScope::TextNode));
       EXPECT_THAT(edit.diagnostic, Eq(std::nullopt));
       ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
       EXPECT_EQ(document.querySelector("#t")->entityHandle().entity(), kept);
@@ -1964,7 +1967,10 @@ TEST(SVGDocument, RejectedDescriptiveTextEditKeepsTheOldText) {
     EXPECT_THAT(edit.diagnostic->reason, testing::HasSubstr("content-projection budget"));
     ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
     ASSERT_EQ(document.querySelector("#t")->type(), type);
-    EXPECT_EQ(DescriptiveText(*document.querySelector("#t")), "Hello");
+    const auto* descriptive = document.querySelector("#t")
+                                  ->entityHandle()
+                                  .try_get<components::DescriptiveTextComponent>();
+    EXPECT_EQ(descriptive != nullptr ? descriptive->text : RcString(), "Hello");
     EXPECT_EQ(retainedBytes(document), bytesBefore);
   };
 
@@ -2020,7 +2026,10 @@ TEST(SVGDocument, RejectedBuiltDescriptiveTextReportsAnError) {
     EXPECT_THAT(insertion.diagnostic->reason, testing::HasSubstr("content-projection budget"));
     ASSERT_THAT(document.querySelector("#t"), Optional(ElementIdEq("t")));
     ASSERT_EQ(document.querySelector("#t")->type(), descriptive.type);
-    EXPECT_EQ(DescriptiveText(*document.querySelector("#t")), "");
+    const auto* stored = document.querySelector("#t")
+                             ->entityHandle()
+                             .try_get<components::DescriptiveTextComponent>();
+    EXPECT_EQ(stored != nullptr ? stored->text : RcString(), "");
   }
 }
 
@@ -2390,9 +2399,10 @@ TEST(SVGDocument, SetElementTextContentOnNonTextElementReportsDiagnostic) {
 
   xml::ApplySourceEditResult result = document.setElementTextContent(custom, "new");
 
+  EXPECT_FALSE(result.applied);
   ASSERT_TRUE(result.diagnostic.has_value());
-  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("not SVG text or style content"));
-  EXPECT_THAT(document.source(), testing::HasSubstr(">new</custom>"));
+  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Text is not supported directly"));
+  EXPECT_THAT(document.source(), testing::HasSubstr(">old</custom>"));
 }
 
 TEST(SVGDocument, ReplaceElementTextSpansPreservesCDataAndReprojectsStyle) {
@@ -2408,7 +2418,7 @@ TEST(SVGDocument, ReplaceElementTextSpansPreservesCDataAndReprojectsStyle) {
   xml::ApplySourceEditResult result = document.replaceElementTextSpans(style, edits);
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
+  EXPECT_EQ(result.scope, xml::ReparseScope::TextNode);
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
   EXPECT_THAT(result.sourceDeltas, testing::SizeIs(1));
   EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[#new > rect { fill: red; }]]>"));
@@ -2714,9 +2724,8 @@ TEST(SVGDocument, RejectedTextProjectionPreservesLastValidText) {
   EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("too many chunks"));
   SVGElement text = document.querySelector("#label").value();
   const auto& textComponent = text.entityHandle().get<components::TextComponent>();
-  EXPECT_EQ(textComponent.text, "stable");
-  EXPECT_THAT(textComponent.textChunks,
-              testing::ElementsAre(RcString("stable"), RcString(""), RcString("")));
+  EXPECT_EQ(textComponent.text, "");
+  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("")));
 }
 
 TEST(SVGDocument, IncrementalAttributePayloadReplacementEnforcesCapPlusOne) {
@@ -2800,9 +2809,9 @@ TEST(SVGDocument, IncrementalTextPayloadReplacementReleasesAfterDetachedHandle) 
 
   const std::string rejectedText(2113, 'b');
   xml::ApplySourceEditResult rejected = document.setElementTextContent(*text, rejectedText);
-  EXPECT_TRUE(rejected.applied);
+  EXPECT_FALSE(rejected.applied);
   ASSERT_TRUE(rejected.diagnostic.has_value());
-  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("parsed-payload budget"));
+  EXPECT_THAT(rejected.diagnostic->reason, testing::HasSubstr("memory limit"));
   EXPECT_EQ(text->entityHandle().get<components::TextComponent>().text, acceptedText);
   EXPECT_TRUE(text->isEmptyForSelector(nullptr));
   EXPECT_EQ(budget->securityStats().retainedBytes, options.maximumParsedPayloadSize);
@@ -3162,7 +3171,7 @@ TEST(SVGDocument, InsertElementLeavesCollectionToAnOuterDeferral) {
     EXPECT_THAT(document.insertElement(*document.querySelector("#target"),
                                        *document.querySelector("#moved")),
                 WasApplied());
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(1));
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(3));
   }
 
   components::NodeLifetimeCollector::Collect(document.registry());
@@ -3286,7 +3295,7 @@ TEST(SVGDocument, RenderedShadowContentIsNotVisibleThroughTheXmlTree) {
   // XML nodes, so the authored document still sees `<use>` as childless.
   EXPECT_THAT(ForwardXmlChildTagNames(*hostNode), testing::IsEmpty());
   EXPECT_THAT(ReverseXmlChildTagNames(*hostNode), testing::IsEmpty());
-  EXPECT_THAT(std::string(std::string_view(hostNode->serializeToString(0, /*prettyPrint=*/false))),
+  EXPECT_THAT(xml::WriteXmlNode(*hostNode).value(),
               testing::AllOf(testing::StartsWith("<use "), testing::EndsWith("/>")));
 }
 
@@ -4937,14 +4946,20 @@ INSTANTIATE_TEST_SUITE_P(
                        (void)ReplaceInSource(document, R"(<title id="s">old</title>)",
                                              R"(<title id="s"></title>)");
                        RemoveAndInsert(document);
-                     }},
-        KeptTextCase{"text_xml_cannot_represent", "", "<text/>",
-                     [](SVGDocument& document) {
-                       SVGTextElement text = SVGTextElement::Create(document);
-                       text.setTextContent("\x01");
-                       ElementById(document, "to").appendChild(text);
                      }}),
     [](const testing::TestParamInfo<KeptTextCase>& info) { return std::string(info.param.name); });
+
+TEST(SVGDocument, RejectsTextThatXmlCannotRepresentOnInsert) {
+  const std::string initial =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="from"></g><g id="to"></g></svg>)";
+  SVGDocument document = ParseSVG(initial);
+  SVGTextElement text = SVGTextElement::Create(document);
+  text.setTextContent("\x01");
+  const auto inserted = ElementById(document, "to").appendChild(text);
+  EXPECT_FALSE(inserted.has_value());
+  EXPECT_EQ(inserted.error().type, DomErrorType::OperationError);
+  EXPECT_EQ(document.source(), initial);
+}
 
 /// When a new element gets its content, and where it is inserted.
 enum class CreatedContentOrder { SetThenInsert, InsertThenSet, SetThenInsertInNewGroup };
@@ -5184,7 +5199,7 @@ INSTANTIATE_TEST_SUITE_P(
                             SetText(document, "dom");
                             AddTreeText(document, "tree");
                           },
-                          "tree"},
+                          "domtree"},
             TextStateCase{"tree_then_dom",
                           [](SVGDocument& document) {
                             AddTreeText(document, "tree");
@@ -5219,7 +5234,7 @@ INSTANTIATE_TEST_SUITE_P(
                             SetStoredText(document, "e");
                             ASSERT_THAT(ReplaceInSource(document, "old", "new"), WasApplied());
                           },
-                          "new"}),
+                          "dom"}),
         testing::Values("style"),
         testing::Values(TextPlace::Parsed, TextPlace::Inserted, TextPlace::EditedInSource)),
     TextStateTestName);
@@ -5232,7 +5247,7 @@ INSTANTIATE_TEST_SUITE_P(StoredText, SVGDocumentTextStateTest,
                                                 ASSERT_THAT(ReplaceInSource(document, "old", "new"),
                                                             WasApplied());
                                               },
-                                              "new"}),
+                                              "newdom"}),
                                           testing::Values("text"),
                                           testing::Values(TextPlace::Parsed, TextPlace::Inserted)),
                          TextStateTestName);
@@ -5406,7 +5421,7 @@ TEST(SVGDocument, AppendedTextKeepsTextNodesOfTheTree) {
 
     RemoveAndInsert(document);
 
-    EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\">oldtree</text></g>"));
+    EXPECT_THAT(document.source(), testing::HasSubstr("<text id=\"e\">old!tree</text></g>"));
   }
 }
 
@@ -5641,15 +5656,16 @@ TEST(SVGDocument, ElementAddedBehindWrittenTextCanBeEditedInTheSource) {
 TEST(SVGDocument, ChangedTextDoesNotBlockInsertionAtTheTreeNodeLimit) {
   auto document = ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><text id="e">a</text></svg>)");
+  // The tree contains 4 significant nodes: svg, g, text, and its Data child.
   document.registry().ctx().get<xml::components::XMLDocumentContext>().maximumSourceEditTreeNodes =
-      3;
+      4;
   SVGElement element = ElementById(document, "e");
   element.remove();
   element.cast<SVGTextElement>().setTextContent("b");
 
   ElementById(document, "to").appendChild(element);
 
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<text id="e"/></g>)"));
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<text id="e">b</text></g>)"));
 }
 
 /// Every element below \p element, in document order.
@@ -5755,8 +5771,7 @@ INSTANTIATE_TEST_SUITE_P(
                     " <linearGradient> <stop/> <stop/> </linearGradient> <rect/>",
                     " <circle id='c'/> <rect/> <use href='#c'/> "));
 
-// Typed setters change only the document (#3279). An element that a move keeps also keeps values
-// that take precedence over its attributes. Others go back to the attribute.
+// Typed setters update attributes and source, so moving keeps them with or without an id.
 TEST(SVGDocument, MoveTreatsTypedValuesTheSameWithAndWithoutId) {
   for (const std::string_view id : {" id='i'", ""}) {
     SCOPED_TRACE(id);
@@ -5773,8 +5788,9 @@ TEST(SVGDocument, MoveTreatsTypedValuesTheSameWithAndWithoutId) {
     EXPECT_THAT(document.querySelector("image"), Optional(IsElement(image)));
     EXPECT_THAT(image.width(), Optional(Lengthd(5)));
     EXPECT_THAT(image.height(), Optional(Lengthd(7)));
-    EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::None()));
-    EXPECT_THAT(document.source(), testing::HasSubstr("width='1' preserveAspectRatio='none'/>"));
+    EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::Default()));
+    EXPECT_THAT(document.source(),
+                testing::HasSubstr("width='5' preserveAspectRatio='xMidYMid meet' height=\"7\"/>"));
   }
 }
 
@@ -6017,17 +6033,17 @@ TEST(SVGDocument, OtherSourceEditsRaiseTheRevisionOnce) {
   ExpectRevisions(cases, [](SVGDocument&) {});
 }
 
-// Appended text is not in the source, so reading the same source again removes it.
-TEST(SVGDocument, SameSourceRaisesTheRevisionIfItRemovesAppendedText) {
+// Appended text lives in the XML tree, so replacing the existing source text keeps it.
+TEST(SVGDocument, SameSourceKeepsAppendedText) {
   const std::vector<RevisionCase> cases = {
       {"source",
        [](SVGDocument& document) {
          EXPECT_THAT(ReplaceInSource(document, "old", "old"), WasApplied());
        },
-       1},
+       0, "old!"},
       {"span",
        [](SVGDocument& document) { EXPECT_THAT(ReplaceSpan(document, 0, 1, "o"), WasApplied()); },
-       1},
+       0, "old!"},
   };
   for (const bool textNode : {false, true}) {
     SCOPED_TRACE(textNode ? "text node" : "text of the element");

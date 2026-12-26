@@ -136,6 +136,20 @@ std::optional<std::size_t> StylesheetSourceMap::mapToLocalCssOffset(
   return std::nullopt;
 }
 
+void StylesheetSourceMap::shiftSourceOffsets(std::size_t offset, std::size_t removedLength,
+                                             std::size_t insertedLength) {
+  const std::size_t removedEnd = offset + removedLength;
+  for (StylesheetSourceMapSegment& segment : segments_) {
+    if (!segment.documentStartOffset.offset.has_value()) {
+      continue;
+    }
+    const std::size_t start = *segment.documentStartOffset.offset;
+    if (start >= removedEnd) {
+      segment.documentStartOffset = FileOffset::Offset(start - removedLength + insertedLength);
+    }
+  }
+}
+
 void StylesheetComponent::parseStylesheet(const RcStringOrRef& str) {
   parseStylesheet(str, StylesheetSourceMap());
 }

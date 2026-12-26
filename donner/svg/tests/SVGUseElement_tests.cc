@@ -213,14 +213,13 @@ TEST(SVGUseElementTests, SetEmptyHrefOverridesXlinkHref) {
   EXPECT_THAT(use.entityHandle().all_of<components::ShadowTreeComponent>(), testing::IsFalse());
 }
 
-/// Like the other typed setters, `setHref` changes the DOM without editing the source text.
-TEST(SVGUseElementTests, SetHrefLeavesSourceTextUnchanged) {
+/// Like the other typed setters, `setHref` updates the attribute and the source text.
+TEST(SVGUseElementTests, SetHrefUpdatesSourceText) {
   SVGDocument document;
   SVGUseElement use = ParseUse(document, R"(href="#a")");
-  const std::string source(document.source());
   use.setHref(RcString("#b"));
   EXPECT_THAT(use, HrefEq(RcString("#b")));
-  EXPECT_EQ(document.source(), source);
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(href="#b")"));
 }
 
 /// An attribute that `setHref` added to the DOM can then be edited through the attribute API, which

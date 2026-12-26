@@ -91,14 +91,14 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
         elements; delete `TextInTreeTag`, the stored-text readers in `SVGDocument.cc` and
         `ElementClone.cc`, and the copying between typed state and tree
   - [x] Closes #3411, #3501, #3568, #3604, #3634, #3691, #3705
-- [ ] Milestone 4: Errors before changes
-  - [ ] SVG DOM methods check their arguments first and return `DomError`, including selectors, text
+- [x] Milestone 4: Errors before changes
+  - [x] SVG DOM methods check their arguments first and return `DomError`, including selectors, text
         queries, `getPointAtLength` and `CreateElement`
-  - [ ] Inserting an element of another document adopts it, or #3458 stays open for that case
-  - [ ] The writer in its own library under `donner/base/xml`, used by `WriteSvg` and, until
+  - [x] Inserting an element of another document adopts it, or #3458 stays open for that case
+  - [x] The writer in its own library under `donner/base/xml`, used by `WriteSvg` and, until
         Milestone 5, by `XMLDocument::insertNode`; delete `XMLNode::serializeToString`, which leaves
         out attributes that it cannot write
-  - [ ] Closes #3457, #3458, #3459
+  - [x] Closes #3457, #3459, #3704 (#3458 stays open for cross-document adoption)
 - [ ] Milestone 5: Source view, as one stack of pull requests
   - [ ] `TreeChange` and `TreeObserver`; `xml::XMLNode` uses them too
   - [ ] The view with lengths, compared with today's anchors in tests only

@@ -322,11 +322,12 @@ public:
    *
    * @param document Containing document.
    * @param tagName Tag name, with an optional namespace prefix.
-   * @return The new element, or \c std::nullopt if \p tagName is not a valid XML name, or uses the
-   * reserved names `xml` or `xmlns` as a prefix, or is `xmlns`.
+   * @return The new element, \ref DomErrorType::InvalidCharacterError if \p tagName is not a valid
+   * XML name, or \ref DomErrorType::NamespaceError if it uses the reserved `xml` or `xmlns` prefix
+   * or is `xmlns`.
    */
-  static std::optional<SVGElement> CreateElement(SVGDocument& document,
-                                                 const xml::XMLQualifiedNameRef& tagName);
+  static Expected<SVGElement, DomError> CreateElement(SVGDocument& document,
+                                                      const xml::XMLQualifiedNameRef& tagName);
 
   /// Create another reference to the same SVGElement.
   SVGElement(const SVGElement& other);
@@ -732,21 +733,23 @@ public:
    * descendant would create a cycle, which is undefined behavior).
    *
    * @param newNode New node to insert.
-   * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt. Must
-   * be a child of the current node.
+   * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt.
+   * @return Success, or a \ref DomError (\ref DomErrorType::WrongDocumentError,
+   * \ref DomErrorType::HierarchyRequestError, \ref DomErrorType::NotFoundError, or
+   * \ref DomErrorType::OperationError) leaving the tree and source unchanged.
    */
-  void insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode);
+  Expected<void, DomError> insertBefore(const SVGElement& newNode,
+                                        std::optional<SVGElement> referenceNode);
 
   /**
    * Append \p child as a child of the current node.
    *
    * If child is already in the tree, it is first removed from its parent before reinsertion.
    *
-   * @pre \p child must not be an ancestor of this element (would create a cycle).
-   *
    * @param child Node to append.
+   * @return Success, or a \ref DomError leaving the tree and source unchanged.
    */
-  void appendChild(const SVGElement& child);
+  Expected<void, DomError> appendChild(const SVGElement& child);
 
   /**
    * Replace \p oldChild with \p newChild in the tree, removing \p oldChild and inserting \p
@@ -754,19 +757,19 @@ public:
    *
    * If \p newChild is already in the tree, it is first removed from its parent before reinsertion.
    *
-   * @pre \p newChild must not be an ancestor of this element (would create a cycle).
-   *
    * @param newChild New child to insert.
    * @param oldChild Old child to remove, must be a child of the current node.
+   * @return Success, or a \ref DomError leaving the tree and source unchanged.
    */
-  void replaceChild(const SVGElement& newChild, const SVGElement& oldChild);
+  Expected<void, DomError> replaceChild(const SVGElement& newChild, const SVGElement& oldChild);
 
   /**
    * Remove \p child from this node.
    *
    * @param child Child to remove, must be a child of the current node.
+   * @return Success, or a \ref DomError leaving the tree and source unchanged.
    */
-  void removeChild(const SVGElement& child);
+  Expected<void, DomError> removeChild(const SVGElement& child);
 
   /**
    * Remove this node from its parent, if it has one. Has no effect if this has no parent or is the

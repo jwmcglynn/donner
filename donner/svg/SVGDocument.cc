@@ -307,6 +307,12 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
                                   MutationRange(source, mutation));
   }
 
+  if (mutation.node.type() == xml::XMLNode::Type::Comment ||
+      mutation.node.type() == xml::XMLNode::Type::ProcessingInstruction ||
+      mutation.node.type() == xml::XMLNode::Type::DocType) {
+    return std::nullopt;
+  }
+
   std::optional<xml::XMLNode> targetNode;
   if (mutation.node.type() == xml::XMLNode::Type::Element) {
     targetNode = mutation.node;
@@ -635,8 +641,7 @@ void ResetOverLimitTextComponent(EntityHandle handle, const xml::XMLNode& node) 
   text.text = RcString();
   text.textChunks.clear();
   text.textChunks.emplace_back();
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child;
-       child = child->nextSibling()) {
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
     child->entityHandle().remove<components::TextChunkPositionComponent>();
   }
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
@@ -1021,8 +1026,7 @@ std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml:
 void SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
                           components::StylesheetComponent& stylesheet) {
   std::string rawText;
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child;
-       child = child->nextSibling()) {
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
       if (const std::optional<RcString> value = child->value()) {
         rawText.append(value->data(), value->size());
@@ -1264,22 +1268,25 @@ void SVGDocumentMutation::removeAttribute(SVGElement element,
   element.removeAttribute(name);
 }
 
-void SVGDocumentMutation::insertBefore(SVGElement parent, const SVGElement& newNode,
-                                       std::optional<SVGElement> referenceNode) {
-  parent.insertBefore(newNode, std::move(referenceNode));
+Expected<void, DomError> SVGDocumentMutation::insertBefore(
+    SVGElement parent, const SVGElement& newNode, std::optional<SVGElement> referenceNode) {
+  return parent.insertBefore(newNode, std::move(referenceNode));
 }
 
-void SVGDocumentMutation::appendChild(SVGElement parent, const SVGElement& child) {
-  parent.appendChild(child);
+Expected<void, DomError> SVGDocumentMutation::appendChild(SVGElement parent,
+                                                          const SVGElement& child) {
+  return parent.appendChild(child);
 }
 
-void SVGDocumentMutation::replaceChild(SVGElement parent, const SVGElement& newChild,
-                                       const SVGElement& oldChild) {
-  parent.replaceChild(newChild, oldChild);
+Expected<void, DomError> SVGDocumentMutation::replaceChild(SVGElement parent,
+                                                           const SVGElement& newChild,
+                                                           const SVGElement& oldChild) {
+  return parent.replaceChild(newChild, oldChild);
 }
 
-void SVGDocumentMutation::removeChild(SVGElement parent, const SVGElement& child) {
-  parent.removeChild(child);
+Expected<void, DomError> SVGDocumentMutation::removeChild(SVGElement parent,
+                                                          const SVGElement& child) {
+  return parent.removeChild(child);
 }
 
 void SVGDocumentMutation::remove(SVGElement element) {
@@ -2179,6 +2186,19 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     }
     xml::XMLDocument document = xmlDocument();
     result = document.applySourceEdit(intent);
+    if (const std::optional<std::size_t> offset = intent.range.start.offset;
+        result.applied && result.diagnostic && offset && intent.replacement.empty()) {
+      std::optional<xml::XMLNode> node = document.nodeAtSourceOffset(*offset);
+      if (node &&
+          (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData)) {
+        node = node->parentElement();
+      }
+      if (node && node->type() == xml::XMLNode::Type::Element && node->getValueLocation() &&
+          node->getValueLocation()->start.offset == offset &&
+          node->getValueLocation()->start.offset == node->getValueLocation()->end.offset) {
+        details::ReplaceContentWithText(node->entityHandle(), RcString());
+      }
+    }
     applyXMLMutations(result, true);
     if (HasChangedContents(source(), svgElement(), result, before)) {
       mutation.access().bumpMutationRevision();
@@ -2662,14 +2682,10 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
   }
 
   const EntityHandle handle = elementNode->entityHandle();
-  const bool hasChildElements = element.firstChild().has_value();
-  if (hasChildElements) {
-    // The edit removes the children, so refuse text that cannot take their place.
-    if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(handle, text.size())) {
-      result.diagnostic = ParseDiagnostic::Error(
-          std::move(*refusal), elementNode->getNodeLocation().value_or(FallbackRange()));
-      return result;
-    }
+  if (std::optional<RcString> refusal = details::WhyTextCannotBeStored(handle, text.size())) {
+    result.diagnostic = ParseDiagnostic::Error(
+        std::move(*refusal), elementNode->getNodeLocation().value_or(FallbackRange()));
+    return result;
   }
 
   {
@@ -2764,6 +2780,43 @@ std::optional<SVGElement> SVGDocument::getElementById(std::string_view id) const
   return details::FindElementById(id, root);
 }
 
+namespace {
+
+bool HasProjectedAncestor(Registry& registry, Entity entity,
+                          const std::unordered_set<Entity>& projectedRoots) {
+  for (std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+       node; node = node->parentElement()) {
+    if (projectedRoots.contains(node->entityHandle().entity())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void ShiftUnprojectedStylesheetOffsets(Registry& registry,
+                                       const std::unordered_set<Entity>& projectedRoots,
+                                       const std::unordered_set<Entity>& reprojectedStylesheets,
+                                       std::span<const xml::XMLSourceDelta> sourceDeltas) {
+  if (sourceDeltas.empty()) {
+    return;
+  }
+  for (auto view = registry.view<components::StylesheetComponent>(); auto entity : view) {
+    if (reprojectedStylesheets.contains(entity) || projectedRoots.contains(entity)) {
+      continue;
+    }
+    auto& sheet = view.get<components::StylesheetComponent>(entity);
+    if (sheet.isUserAgentStylesheet || sheet.sourceMap.empty() ||
+        HasProjectedAncestor(registry, entity, projectedRoots)) {
+      continue;
+    }
+    for (const xml::XMLSourceDelta& delta : sourceDeltas) {
+      sheet.sourceMap.shiftSourceOffsets(delta.offset, delta.removedLength, delta.insertedLength);
+    }
+  }
+}
+
+}  // namespace
+
 xml::XMLDocument SVGDocument::xmlDocument() const {
   return xml::XMLDocument::EnsureFromRegistry(documentState_->sharedRegistry());
 }
@@ -2773,17 +2826,18 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
       sourceEdit ? std::span<const xml::XMLSourceDelta>(result.sourceDeltas)
                  : std::span<const xml::XMLSourceDelta>();
   std::unordered_set<Entity> projectedRoots;
+  std::unordered_set<Entity> reprojectedStylesheets;
   for (const xml::XMLMutation& mutation : result.mutations) {
     // Subtree projection already consumes the final child/value state in this XML edit batch.
-    bool covered = false;
-    for (std::optional<xml::XMLNode> node = mutation.node; node; node = node->parentElement()) {
-      if (projectedRoots.contains(node->entityHandle().entity())) {
-        covered = true;
-        break;
-      }
-    }
-    if (covered && mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
+    if (HasProjectedAncestor(documentState_->registry(), mutation.node.entityHandle().entity(),
+                             projectedRoots) &&
+        mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
       continue;
+    }
+    if (mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
+      if (const std::optional<xml::XMLNode> element = NodeValueMutationElement(mutation)) {
+        reprojectedStylesheets.insert(element->entityHandle().entity());
+      }
     }
     std::optional<ParseDiagnostic> projectionDiagnostic = applyXMLMutation(mutation, deltas);
     if (projectionDiagnostic.has_value() && !result.diagnostic.has_value()) {
@@ -2793,6 +2847,8 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
       projectedRoots.insert(mutation.node.entityHandle().entity());
     }
   }
+  ShiftUnprojectedStylesheetOffsets(documentState_->registry(), projectedRoots,
+                                    reprojectedStylesheets, result.sourceDeltas);
 }
 
 namespace {

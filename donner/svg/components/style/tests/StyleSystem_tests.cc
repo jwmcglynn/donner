@@ -748,19 +748,21 @@ TEST_F(StyleSystemTest, NonCssStyleRulesAreHiddenFromQueries) {
   const auto element = document.querySelector("#sheet");
   ASSERT_THAT(element, testing::Optional(testing::_));
   auto style = element->cast<SVGStyleElement>();
-  const std::size_t offset = std::string_view(document.source()).find("rect:first-child");
-  ASSERT_NE(offset, std::string_view::npos);
 
   style.setType("text/plain");
+  const std::size_t plainOffset = std::string_view(document.source()).find("rect:first-child");
+  ASSERT_NE(plainOffset, std::string_view::npos);
   EXPECT_THAT(CollectStylesheetRules(document), testing::IsEmpty());
-  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, offset), Eq(std::nullopt));
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, plainOffset), Eq(std::nullopt));
   EXPECT_THAT(AuthorStyleDependsOnTreePosition(document), testing::IsFalse());
   EXPECT_THAT(styleSystem.anyStylesheetUsesAttributeInSelector(document.registry(), "data-k"),
               testing::IsFalse());
 
   style.setType("TEXT/CSS");
+  const std::size_t cssOffset = std::string_view(document.source()).find("rect:first-child");
+  ASSERT_NE(cssOffset, std::string_view::npos);
   EXPECT_THAT(CollectStylesheetRules(document), testing::SizeIs(1));
-  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, offset), testing::Optional(testing::_));
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(document, cssOffset), testing::Optional(testing::_));
   EXPECT_THAT(AuthorStyleDependsOnTreePosition(document), testing::IsTrue());
   EXPECT_THAT(styleSystem.anyStylesheetUsesAttributeInSelector(document.registry(), "data-k"),
               testing::IsTrue());

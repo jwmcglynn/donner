@@ -1,0 +1,128 @@
+#include "donner/svg/SVGWriter.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <string>
+#include <string_view>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLWriter.h"
+#include "donner/svg/AllSVGElements.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/tests/DocumentParityCheck.h"
+
+namespace donner::svg {
+namespace {
+
+using testing::HasSubstr;
+using testing::Not;
+
+SVGDocument ParseOrFail(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  return std::move(parsed).result();
+}
+
+void ExpectRoundTripParity(std::string_view source) {
+  SVGDocument original = ParseOrFail(source);
+  original.setCanvasSize(64, 64);
+
+  const auto written = WriteSvg(original);
+  ASSERT_TRUE(written.has_value()) << written.error();
+
+  SVGDocument reparsed = ParseOrFail(written.value());
+  reparsed.setCanvasSize(64, 64);
+
+  tests::DocumentParityOptions options;
+  options.checkNodePositions = false;
+  options.checkRevision = false;
+  options.checkPreparedRenderState = false;
+  const tests::ParityReport report = tests::CompareDocumentsParity(original, reparsed, 0, options);
+  EXPECT_TRUE(report.ok()) << report << "\nwritten: " << written.value();
+}
+
+TEST(SVGWriterTests, RoundTripsDiverseSvgDocuments) {
+  constexpr std::string_view kSamples[] = {
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect id="r" x="4" y="6" width="20" height="30" fill="red"/><circle id="c" cx="40" cy="30" r="10" stroke="blue"/></svg>)",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="40" height="40" fill="url(#g)"/></svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs><rect width="20" height="20" filter="url(#f)"/></svg>)svg",
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>/* keep */ rect { fill: green; }</style><rect width="12" height="12"/></svg>)",
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text x="4" y="16">Hello <tspan font-weight="bold">world</tspan><![CDATA[ & !]]></text></svg>)",
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64"><defs><rect id="s" width="10" height="10"/></defs><use xlink:href="#s" x="5" y="6"/></svg>)",
+  };
+
+  for (const std::string_view sample : kSamples) {
+    SCOPED_TRACE(sample);
+    ExpectRoundTripParity(sample);
+  }
+}
+
+TEST(SVGWriterTests, AddsSvgXmlnsForBuiltDocumentsAndRoundTrips) {
+  SVGDocument built;
+  SVGGElement group = SVGGElement::Create(built);
+  (void)group.setAttribute("id", "layer");
+  SVGRectElement rect = SVGRectElement::Create(built);
+  (void)rect.setAttribute("x", "2");
+  (void)rect.setAttribute("width", "10");
+  (void)rect.setAttribute("height", "8");
+  (void)group.appendChild(rect);
+  SVGTextElement text = SVGTextElement::Create(built);
+  (void)text.setTextContent("hi & bye");
+  (void)group.appendChild(text);
+  (void)built.svgElement().appendChild(group);
+
+  const auto written = WriteSvg(built);
+  ASSERT_TRUE(written.has_value()) << written.error();
+  EXPECT_THAT(written.value(), HasSubstr(R"(xmlns="http://www.w3.org/2000/svg")"));
+
+  SVGDocument reparsed = ParseOrFail(written.value());
+  ASSERT_TRUE(reparsed.querySelector("#layer").has_value()) << written.value();
+  ASSERT_TRUE(reparsed.querySelector("text").has_value()) << written.value();
+  EXPECT_EQ(reparsed.querySelector("text")->textContent(), "hi & bye");
+}
+
+TEST(SVGWriterTests, OmitsUseShadowTrees) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)"
+      R"(<defs><rect id="tile" width="10" height="10" fill="red"/></defs>)"
+      R"(<use id="u" href="#tile" x="4" y="4"/></svg>)";
+  SVGDocument document = ParseOrFail(kSource);
+  document.setCanvasSize(32, 32);
+  (void)document.querySelector("#u")->cast<SVGGraphicsElement>().getBBox();
+
+  const auto written = WriteSvg(document);
+  ASSERT_TRUE(written.has_value()) << written.error();
+  EXPECT_THAT(written.value(), HasSubstr("<use "));
+  EXPECT_THAT(written.value(), Not(HasSubstr("use><rect")));
+}
+
+TEST(SVGWriterTests, RefusesUnrepresentableTextContent) {
+  SVGDocument document;
+  SVGTextElement text = SVGTextElement::Create(document);
+  ASSERT_TRUE(text.setTextContent("bad\x01text").has_value());
+  ASSERT_TRUE(document.svgElement().appendChild(text).has_value());
+
+  const auto written = WriteSvg(document);
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().type, xml::WriteErrorType::InvalidCharacter);
+}
+
+TEST(SVGWriterTests, RefusesInvalidElementNames) {
+  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+  xml::XMLDocument xmlDoc = document.xmlDocument();
+  xml::XMLNode bad = xml::XMLNode::CreateElementNode(xmlDoc, "1invalid");
+  xml::XMLNode root = xmlDoc.root().firstChild().value();
+  root.appendChild(bad);
+
+  const auto written = WriteSvg(document);
+  ASSERT_FALSE(written.has_value());
+  EXPECT_EQ(written.error().type, xml::WriteErrorType::InvalidName);
+}
+
+}  // namespace
+}  // namespace donner::svg

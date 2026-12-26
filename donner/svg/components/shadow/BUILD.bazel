@@ -13,6 +13,7 @@ donner_cc_library(
         "ShadowTreeComponent.h",
     ],
     visibility = [
+        "//donner/svg:__pkg__",
         "//donner/svg/components:__subpackages__",
     ],
     deps = [

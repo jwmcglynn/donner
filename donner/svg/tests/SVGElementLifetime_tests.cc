@@ -17,6 +17,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -668,7 +669,7 @@ std::vector<std::string> GroupChildren(const SVGDocument& document) {
   const xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
   for (std::optional<xml::XMLNode> child = group.firstChild(); child;
        child = child->nextSibling()) {
-    result.emplace_back(std::string_view(child->serializeToString(0, false)));
+    result.emplace_back(xml::WriteXmlNode(*child).value());
   }
   return result;
 }

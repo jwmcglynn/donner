@@ -634,17 +634,15 @@ TEST(DocumentParityTests, Issue3429_XmlNodeMutationDoesNotUpdateSvgState) {
 }
 
 TEST(DocumentParityTests, Issue3458_XmlNodeAncestorAppendLeavesCycle) {
-  ExpectKnownFailure(3458, "Issue3458_XmlNodeAncestorAppendLeavesCycle", []() {
-    auto parsed = xml::XMLParser::Parse(R"(<svg><g id="p"><rect id="c"/></g></svg>)");
-    ASSERT_FALSE(parsed.hasError());
-    xml::XMLDocument xmlDoc = std::move(parsed.result());
-    xml::XMLNode p = xmlDoc.root().firstChild()->firstChild().value();
-    xml::XMLNode c = p.firstChild().value();
-    c.appendChild(p);
-    // Expected: ancestor insertion rejected; p must still be parent of c, not child of c.
-    EXPECT_THAT(c.firstChild(), Eq(std::nullopt));
-    EXPECT_THAT(p.firstChild(), Optional(Eq(c)));
-  });
+  auto parsed = xml::XMLParser::Parse(R"(<svg><g id="p"><rect id="c"/></g></svg>)");
+  ASSERT_FALSE(parsed.hasError());
+  xml::XMLDocument xmlDoc = std::move(parsed.result());
+  xml::XMLNode p = xmlDoc.root().firstChild()->firstChild().value();
+  xml::XMLNode c = p.firstChild().value();
+  c.appendChild(p);
+  // Ancestor insertion is rejected; p must still be parent of c, not child of c.
+  EXPECT_THAT(c.firstChild(), Eq(std::nullopt));
+  EXPECT_THAT(p.firstChild(), Optional(Eq(c)));
 }
 
 TEST(DocumentParityTests, Issue3459_SetAttributeRejectsInvalidName) {
@@ -860,17 +858,15 @@ TEST(DocumentParityTests, Issue3703_RemoveAfterSplitTextElementDeletesNextElemen
 }
 
 TEST(DocumentParityTests, Issue3704_SetElementTextContentMutatesSourceOnError) {
-  ExpectKnownFailure(3704, "Issue3704_SetElementTextContentMutatesSourceOnError", []() {
-    SVGDocument doc = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
-    const std::string sourceBefore = std::string(doc.source());
-    const std::uint64_t revBefore = doc.handle()->revision();
-    const auto res = doc.setElementTextContent(doc.querySelector("#g").value(), "hello");
-    EXPECT_FALSE(res.applied);
-    EXPECT_THAT(std::string(doc.source()), Eq(sourceBefore));
-    DocumentParityOptions opts;
-    opts.expectMutation = false;
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, revBefore, opts));
-  });
+  SVGDocument doc = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
+  const std::string sourceBefore = std::string(doc.source());
+  const std::uint64_t revBefore = doc.handle()->revision();
+  const auto res = doc.setElementTextContent(doc.querySelector("#g").value(), "hello");
+  EXPECT_FALSE(res.applied);
+  EXPECT_THAT(std::string(doc.source()), Eq(sourceBefore));
+  DocumentParityOptions opts;
+  opts.expectMutation = false;
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, revBefore, opts));
 }
 
 TEST(DocumentParityTests, Issue3705_ReplaceTextSpansInStyleWithCommentDropsRules) {
