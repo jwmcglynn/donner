@@ -1424,7 +1424,7 @@ private:
       const auto* rootStyle = rootHandle_.try_get<ComputedStyleComponent>();
       if (rootStyle && rootStyle->properties() &&
           rootStyle->properties()->inlineSize.isSpecified()) {
-        const Lengthd& inlineSize = rootStyle->properties()->inlineSize.get().value();
+        const Lengthd inlineSize = rootStyle->properties()->inlineSize.get().value();
         if (inlineSize.hasMathExpr() || inlineSize.value > 0.0) {
           computed_.needsWrappedFirstLineTrim = true;
         }
