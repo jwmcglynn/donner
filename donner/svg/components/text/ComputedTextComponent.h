@@ -213,9 +213,11 @@ struct ComputedTextComponent {
     /// When set, layout and paint resolution use these properties instead of `sourceEntity`'s
     /// `ComputedStyleComponent`.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
-    /// Properties in `pseudoStyle` explicitly overridden by a pseudo-element rule, used to overlay
-    /// pseudo declarations onto `<use>` occurrence styles without clobbering inherited values.
-    PseudoPropertyMask pseudoOverrideMask;
+    /// Properties explicitly overridden by `::first-line` on this span, used to re-resolve
+    /// pseudo declarations against `<use>` occurrence styles without clobbering inherited values.
+    PseudoPropertyMask firstLineOverrideMask;
+    /// Properties explicitly overridden by `::first-letter` on this span.
+    PseudoPropertyMask firstLetterOverrideMask;
     /// Optional opacity declared directly on `::first-line` / `::first-letter`.
     std::optional<double> pseudoOpacity;
     /// Optional resolved `line-height` in pixels from `::first-line` / `::first-letter`.
@@ -547,24 +549,6 @@ inline PropertyRegistry MergePseudoStyleIntoOccurrence(
     }
   });
   return merged;
-}
-
-/// Resolves the effective PropertyRegistry for a span that may carry pseudo-element overrides.
-/// When \p styleEntity differs from \p span.sourceEntity (e.g. a `<use>` occurrence), overlays
-/// only the properties marked in \p span.pseudoOverrideMask onto \p occurrenceProperties;
-/// otherwise returns \p span.pseudoStyle directly without copying.
-inline const PropertyRegistry* ResolveEffectiveSpanProperties(
-    const ComputedTextComponent::TextSpan& span, entt::entity styleEntity,
-    const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage) {
-  if (!span.pseudoStyle) {
-    return occurrenceProperties;
-  }
-  if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
-    mergedStorage.emplace(MergePseudoStyleIntoOccurrence(*occurrenceProperties, *span.pseudoStyle,
-                                                         span.pseudoOverrideMask));
-    return &*mergedStorage;
-  }
-  return span.pseudoStyle.get();
 }
 
 }  // namespace donner::svg::components

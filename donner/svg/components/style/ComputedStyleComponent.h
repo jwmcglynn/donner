@@ -215,6 +215,12 @@ struct ComputedTextPseudoStylesComponent {
   std::shared_ptr<const PropertyRegistry> firstLine;
   /// Allowed properties specified by matching `::first-letter` rules.
   std::shared_ptr<const PropertyRegistry> firstLetter;
+  /// Unresolved allowed declarations for `::first-line`, used to re-resolve relative font and
+  /// inherited values against `<use>` occurrence styles.
+  std::shared_ptr<const PropertyRegistry> firstLineRaw;
+  /// Unresolved allowed declarations for `::first-letter`, used to re-resolve relative font and
+  /// inherited values against `<use>` occurrence styles.
+  std::shared_ptr<const PropertyRegistry> firstLetterRaw;
 };
 
 // A stored record may be shared by other entities and by render snapshots, so nothing reachable

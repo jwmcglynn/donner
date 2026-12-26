@@ -1377,8 +1377,25 @@ void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponen
                         styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
 }
 
-void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComponent& text,
-                                const Box2d& viewBox, const FontMetrics& fontMetrics,
+const PropertyRegistry* ResolveSpanLayoutProperties(
+    const Registry& registry, Entity textRootEntity,
+    const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
+    const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage) {
+  if (!span.pseudoStyle) {
+    return occurrenceProperties;
+  }
+  if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    mergedStorage.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
+        registry, textRootEntity, styleEntity, *occurrenceProperties, span.hasFirstLinePseudoStyle,
+        span.hasFirstLetterPseudoStyle, span.firstLineOverrideMask, span.firstLetterOverrideMask));
+    return &*mergedStorage;
+  }
+  return span.pseudoStyle.get();
+}
+
+void ResolvePerSpanLayoutStyles(Registry& registry, Entity textRootEntity,
+                                components::ComputedTextComponent& text, const Box2d& viewBox,
+                                const FontMetrics& fontMetrics,
                                 const TextStyleContext* styleContext = nullptr) {
   SpanFontFamilyLists fontFamilyLists;
   SpanMetricsCache metrics(registry, viewBox, fontMetrics);
@@ -1391,9 +1408,9 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
     std::optional<PropertyRegistry> mergedOccurrenceStyle;
-    const PropertyRegistry* propertiesPtr = components::ResolveEffectiveSpanProperties(
-        span, resolved.entity, resolved.style ? resolved.style->properties() : nullptr,
-        mergedOccurrenceStyle);
+    const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
+        registry, textRootEntity, span, resolved.entity,
+        resolved.style ? resolved.style->properties() : nullptr, mergedOccurrenceStyle);
     if (!propertiesPtr) {
       continue;
     }
@@ -4750,7 +4767,8 @@ bool ClearFirstLinePseudoStylesFrom(components::ComputedTextComponent& text,
     auto& target = text.spans[i];
     if (target.hasFirstLinePseudoStyle && !target.hasFirstLetterPseudoStyle) {
       target.pseudoStyle.reset();
-      target.pseudoOverrideMask.reset();
+      target.firstLineOverrideMask.reset();
+      target.firstLetterOverrideMask.reset();
       target.pseudoOpacity.reset();
       target.pseudoLineHeightPx.reset();
       target.firstLineDecorationStyle = {};
@@ -4764,8 +4782,9 @@ bool ClearFirstLinePseudoStylesFrom(components::ComputedTextComponent& text,
   return clearedAny;
 }
 
-void TrimWrappedFirstLinePseudoStyles(Registry& registry, FontManager& fontManager,
-                                      TextBackend& backend, components::ComputedTextComponent& text,
+void TrimWrappedFirstLinePseudoStyles(Registry& registry, Entity textRootEntity,
+                                      FontManager& fontManager, TextBackend& backend,
+                                      components::ComputedTextComponent& text,
                                       const TextLayoutParams& params,
                                       const TextStyleContext* styleContext,
                                       std::size_t variationWorkLimit) {
@@ -4796,7 +4815,8 @@ void TrimWrappedFirstLinePseudoStyles(Registry& registry, FontManager& fontManag
     if (clearStartSpan < text.spans.size()) {
       text.spans[clearStartSpan].forceWrapBreakBefore = true;
     }
-    ResolvePerSpanLayoutStyles(registry, text, params.viewBox, params.fontMetrics, styleContext);
+    ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
+                               styleContext);
   }
 }
 
@@ -4814,9 +4834,10 @@ void TextEngine::resolvePerSpanLayoutStyles(EntityHandle textRootHandle,
   }
 
   const TextLayoutParams params = buildTextLayoutParams(registry_, styleRoot, *style, *textComp);
-  ResolvePerSpanLayoutStyles(registry_, text, params.viewBox, params.fontMetrics, styleContext);
-  TrimWrappedFirstLinePseudoStyles(registry_, fontManager_, *backend_, text, params, styleContext,
-                                   variationWorkLimit_);
+  ResolvePerSpanLayoutStyles(registry_, textRootHandle.entity(), text, params.viewBox,
+                             params.fontMetrics, styleContext);
+  TrimWrappedFirstLinePseudoStyles(registry_, textRootHandle.entity(), fontManager_, *backend_,
+                                   text, params, styleContext, variationWorkLimit_);
 }
 
 void TextEngine::addFontFace(const css::FontFace& face) {
@@ -11357,7 +11378,10 @@ std::optional<TextEngine::ReferenceGeometry> TextEngine::referenceGeometry(
     auto styled = *computed;
     const TextLayoutParams params =
         buildTextLayoutParams(registry_, EntityHandle(registry_, styleRootEntity), *style, *text);
-    ResolvePerSpanLayoutStyles(registry_, styled, params.viewBox, params.fontMetrics, styleContext);
+    ResolvePerSpanLayoutStyles(registry_, root, styled, params.viewBox, params.fontMetrics,
+                               styleContext);
+    TrimWrappedFirstLinePseudoStyles(registry_, root, fontManager_, *backend_, styled, params,
+                                     styleContext, variationWorkLimit_);
     bool layoutResourceRejected = false;
     const auto runs = const_cast<TextEngine*>(this)->layoutWithResourceStatus(
         styled, params, layoutResourceRejected);
@@ -11423,9 +11447,10 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   components::ComputedTextComponent styledText = *computedText;
   const EntityHandle rootHandle(registry_, textRootEntity);
   const TextLayoutParams params = buildTextLayoutParams(registry_, rootHandle, *style, *textComp);
-  ResolvePerSpanLayoutStyles(registry_, styledText, params.viewBox, params.fontMetrics);
-  TrimWrappedFirstLinePseudoStyles(registry_, fontManager_, *backend_, styledText, params,
-                                   /*styleContext=*/nullptr, variationWorkLimit_);
+  ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
+                             params.fontMetrics);
+  TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
+                                   params, /*styleContext=*/nullptr, variationWorkLimit_);
 
   components::ComputedTextGeometryComponent cache;
   std::vector<TextRun> runs;
@@ -11584,8 +11609,10 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
 
   components::ComputedTextComponent styledText = *computedText;
   const TextLayoutParams params = buildTextLayoutParams(registry_, styleRoot, *style, *textComp);
-  ResolvePerSpanLayoutStyles(registry_, styledText, params.viewBox, params.fontMetrics,
-                             &styleContext);
+  ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
+                             params.fontMetrics, &styleContext);
+  TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
+                                   params, &styleContext, variationWorkLimit_);
   std::vector<TextRun> runs = const_cast<TextEngine*>(this)->layout(styledText, params);
 
   components::ComputedTextGeometryComponent geometry;

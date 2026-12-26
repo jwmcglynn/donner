@@ -3825,5 +3825,94 @@ TEST_F(RendererDriverTest, FirstLetterPseudoStylePreservesUseOccurrencePaintAndF
   EXPECT_THAT(restFontSize, testing::Optional(testing::DoubleNear(30.0, 1e-6)));
 }
 
+TEST_F(RendererDriverTest, FirstLetterRelativeFontSizeResolvesAgainstUseOccurrenceFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-letter { font-size: 200%; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="60" font-family="sans-serif">Hello</text>
+    </defs>
+    <use href="#t" font-size="30"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<double> firstFontSize;
+  std::optional<double> restFontSize;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstFontSize = h->fontSize.value;
+            }
+            if (const auto* ello = FindSpanWithText(text, "ello")) {
+              restFontSize = ello->fontSize.value;
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(firstFontSize, testing::Optional(testing::DoubleNear(60.0, 1e-6)));
+  EXPECT_THAT(restFontSize, testing::Optional(testing::DoubleNear(30.0, 1e-6)));
+}
+
+TEST_F(RendererDriverTest, FirstLineWrapTrimmingIsIndependentPerUseOccurrence) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text { inline-size: 80px; }
+      text::first-line { fill: red; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="40" font-family="sans-serif">aaa bbb ccc</text>
+    </defs>
+    <use href="#t" font-size="24"/>
+    <use href="#t" y="60" font-size="6"/>
+  )svg",
+                                      Vector2i(200, 140));
+
+  struct DrawRecord {
+    std::size_t styledSpanCount = 0;
+    std::size_t unstyledSpanCount = 0;
+  };
+  std::vector<DrawRecord> draws;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            DrawRecord record;
+            for (const auto& span : text.spans) {
+              if (span.pseudoStyle) {
+                ++record.styledSpanCount;
+              } else {
+                ++record.unstyledSpanCount;
+              }
+            }
+            draws.push_back(record);
+          });
+
+  driver.draw(document);
+
+  ASSERT_THAT(draws, SizeIs(2));
+  EXPECT_GE(draws[0].styledSpanCount, 1u);
+  EXPECT_GE(draws[0].unstyledSpanCount, 1u);
+  EXPECT_GE(draws[1].styledSpanCount, 1u);
+  EXPECT_EQ(draws[1].unstyledSpanCount, 0u);
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const auto* sharedText = textElement->entityHandle().try_get<components::ComputedTextComponent>();
+  ASSERT_NE(sharedText, nullptr);
+  EXPECT_TRUE(sharedText->needsWrappedFirstLineTrim);
+}
+
 }  // namespace
 }  // namespace donner::svg

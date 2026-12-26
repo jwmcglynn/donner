@@ -2,6 +2,7 @@
 /// @file
 
 #include <algorithm>
+#include <bitset>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -797,6 +798,27 @@ public:
    */
   void computeTextPseudoStylesForEntity(Registry& registry, Entity entity,
                                         ParseWarningSink& warningSink) const;
+
+  /**
+   * Re-resolves `::first-line` and/or `::first-letter` pseudo-element overrides against a `<use>`
+   * occurrence's style so relative font sizes, font-relative lengths, and `inherit` values evaluate
+   * in the occurrence's inheritance context rather than the light tree.
+   *
+   * @param registry Registry containing the text root's pseudo-element declarations.
+   * @param textRootEntity Originating `<text>` entity in the light tree.
+   * @param styleEntity Occurrence style entity (shadow `<text>` / `<tspan>`).
+   * @param occurrenceStyle Resolved style properties of \p styleEntity.
+   * @param hasFirstLine True when the span carries `::first-line` styling.
+   * @param hasFirstLetter True when the span carries `::first-letter` styling.
+   * @param firstLineMask Properties overridden by `::first-line` on this span.
+   * @param firstLetterMask Properties overridden by `::first-letter` on this span.
+   * @return Merged PropertyRegistry with pseudo overrides resolved against \p occurrenceStyle.
+   */
+  static PropertyRegistry resolveOccurrencePseudoStyle(
+      const Registry& registry, Entity textRootEntity, Entity styleEntity,
+      const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask);
 
   /**
    * Computes the style for all entities in the registry.
