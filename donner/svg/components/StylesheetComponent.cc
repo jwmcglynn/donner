@@ -190,7 +190,6 @@ void StylesheetComponent::resetImports() {
   importOrigins.clear();
   combinedFontFaces.clear();
   importGeneration.reset();
-  ++fontFaceRevision;
 }
 
 bool StylesheetComponent::setMedia(const RcString& value) {
@@ -216,7 +215,6 @@ bool StylesheetComponent::applyMediaEnvironment(const css::MediaEnvironment& env
   apply(stylesheet);
   std::ranges::for_each(importedStylesheets, apply);
   if (changed) {
-    mediaHasChanged_ = true;
     if (importsChanged) {
       resetImports();
     } else {
@@ -232,10 +230,8 @@ StylesheetComponent StylesheetComponent::withoutContents() const {
   result.type = type;
   result.media = media;
   result.isUserAgentStylesheet = isUserAgentStylesheet;
-  result.fontFaceRevision = fontFaceRevision;
   result.mediaEnvironment_ = mediaEnvironment_;
   result.mediaMatches_ = mediaMatches_;
-  result.mediaHasChanged_ = mediaHasChanged_;
   return result;
 }
 
@@ -250,7 +246,6 @@ void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& 
 }
 
 void StylesheetComponent::combineFontFaces() {
-  ++fontFaceRevision;
   combinedFontFaces.clear();
   for (const css::Stylesheet& sheet : importedStylesheets) {
     combinedFontFaces.insert(combinedFontFaces.end(), sheet.fontFaces().begin(),

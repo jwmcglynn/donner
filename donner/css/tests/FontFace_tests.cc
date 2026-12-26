@@ -249,6 +249,23 @@ TEST(FontFaceIdentityKeyTest, SeparatorsEmbeddedInFieldValuesDoNotCollide) {
   EXPECT_NE(FontFaceIdentityKey(hintSpillover), FontFaceIdentityKey(hintSplit));
 }
 
+TEST(FontFaceIdentityKeyTest, UnicodeRangeAndFontDisplaySeparateDeclarations) {
+  const auto payload = MakeBytes(64);
+  const FontFace base = MakeDataFace("TestFont", payload);
+  const std::string baseKey = FontFaceIdentityKey(base);
+
+  FontFace withRange = base;
+  withRange.unicodeRange.push_back(UnicodeRange{0x0041, 0x005A});
+  EXPECT_NE(FontFaceIdentityKey(withRange), baseKey);
+  EXPECT_TRUE(withRange.coversCodepoint('A'));
+  EXPECT_FALSE(withRange.coversCodepoint('a'));
+  EXPECT_TRUE(base.coversCodepoint('a'));
+
+  FontFace withDisplay = base;
+  withDisplay.fontDisplay = FontDisplay::Swap;
+  EXPECT_NE(FontFaceIdentityKey(withDisplay), baseKey);
+}
+
 /// The case that decides the encoding, rather than merely surviving it. Two tech hints are two
 /// adjacent fields the document controls with no fixed-width field between them, so moving the
 /// boundary between their values leaves the concatenation identical: `{"a:b", "c"}` and

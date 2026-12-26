@@ -84,6 +84,31 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "cbdt_glyph",
+    srcs = ["CbdtGlyph.cc"],
+    hdrs = ["CbdtGlyph.h"],
+    deps = [
+        ":bitmap_glyph_utils",
+        ":text_types_headers",
+        "//donner/base",
+        "//donner/svg/resources:font_manager_headers",
+        "//donner/svg/resources:image_loader",
+    ],
+)
+
+donner_cc_library(
+    name = "colr_glyph",
+    srcs = ["ColrGlyph.cc"],
+    hdrs = ["ColrGlyph.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        "//donner/base",
+        "//donner/css:core",
+        "//donner/svg/resources:font_manager_headers",
+    ],
+)
+
+donner_cc_library(
     name = "open_type_svg_glyph",
     srcs = ["OpenTypeSvgGlyph.cc"],
     hdrs = ["OpenTypeSvgGlyph.h"],
@@ -251,6 +276,7 @@ donner_cc_library(
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":bidi_types",
+        ":cbdt_glyph",
         ":open_type_variations",
         ":sbix_glyph",
         ":text_backend",
@@ -312,6 +338,7 @@ donner_cc_library(
     implementation_deps = select({
         "//donner/svg/renderer:text_enabled": [
             ":bidi_paragraph",
+            ":colr_glyph",
             ":open_type_svg_glyph",
         ],
         "//conditions:default": [],
@@ -394,6 +421,7 @@ donner_cc_library(
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":bitmap_glyph_utils",
+        ":cbdt_glyph",
         ":open_type_variations",
         ":sbix_glyph",
         ":text_backend",
@@ -531,6 +559,30 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:runfiles",
         "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "colr_glyph_tests",
+    srcs = ["tests/ColrGlyph_tests.cc"],
+    deps = [
+        ":colr_glyph",
+        ":sfnt_table_test_utils",
+        "//donner/base",
+        "//donner/svg/resources:font_manager",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "cbdt_glyph_tests",
+    srcs = ["tests/CbdtGlyph_tests.cc"],
+    deps = [
+        ":cbdt_glyph",
+        ":sfnt_table_test_utils",
+        "//donner/base",
+        "//donner/svg/resources:font_manager",
         "@com_google_gtest//:gtest_main",
     ],
 )

@@ -670,7 +670,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "frame_presentation",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["FramePresentation.cc"],
     hdrs = ["FramePresentation.h"],
@@ -760,44 +760,31 @@ donner_cc_library(
     name = "gl_texture_cache",
     srcs = ["GlTextureCache.cc"],
     hdrs = ["GlTextureCache.h"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Compiles with Geode headers and devices.
     variant_neutral = False,
-    defines = select({
-        ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":render_worker",
         ":captured_presentation",
         ":frame_cost_breakdown",
         ":imgui_headers",
+        ":runtime_bitmap_upload",
         ":tracy_wrapper",
         "//donner/base",
+        "//donner/editor/gui:imgui_runtime_renderer",
+        "//donner/editor/gui:ui_texture_registration",
         "//donner/svg",
+        "//donner/svg/renderer:renderer_geode",
     ] + select({
         ":wasm_geode_enabled": [
-            ":runtime_bitmap_upload",
-            "//donner/editor/gui:imgui_runtime_renderer",
-            "//donner/editor/gui:ui_texture_registration",
-            "//donner/svg/renderer:renderer_geode",
             "//third_party/emscripten-glfw",
         ],
-        "//donner/svg/renderer:renderer_backend_geode": [
-            ":runtime_bitmap_upload",
-            "//donner/editor/gui:imgui_runtime_renderer",
-            "//donner/editor/gui:ui_texture_registration",
-            "//donner/svg/renderer:renderer_geode",
-        ],
-        "//conditions:default": [
-            "//third_party/glad",
-        ],
+        "//conditions:default": [],
     }),
 )
 
 donner_cc_library(
     name = "editor_input_bridge",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["EditorInputBridge.cc"],
     hdrs = ["EditorInputBridge.h"],
@@ -1159,41 +1146,27 @@ donner_cc_library(
     name = "compositor_debug_panel",
     srcs = ["CompositorDebugPanel.cc"],
     hdrs = ["CompositorDebugPanel.h"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Compiles with Geode headers and devices.
     variant_neutral = False,
-    defines = select({
-        ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":editor_theme",
         ":gl_texture_cache",
         ":imgui_headers",
         ":layer_inspector_diagnostics",
+        ":runtime_bitmap_upload",
         "//donner/base",
+        "//donner/editor/gui:imgui_runtime_renderer",
+        "//donner/editor/gui:ui_texture_registration",
+        "//donner/editor/gui:ui_texture_registry",
         "//donner/gpu",
         "//donner/svg/compositor",
+        "//donner/svg/renderer:renderer_geode",
         "@imgui",
     ] + select({
         ":wasm_geode_enabled": [
-            ":runtime_bitmap_upload",
-            "//donner/editor/gui:imgui_runtime_renderer",
-            "//donner/editor/gui:ui_texture_registration",
-            "//donner/editor/gui:ui_texture_registry",
-            "//donner/svg/renderer:renderer_geode",
             "//third_party/emscripten-glfw",
         ],
-        "//donner/svg/renderer:renderer_backend_geode": [
-            ":runtime_bitmap_upload",
-            "//donner/editor/gui:imgui_runtime_renderer",
-            "//donner/editor/gui:ui_texture_registration",
-            "//donner/editor/gui:ui_texture_registry",
-            "//donner/svg/renderer:renderer_geode",
-        ],
-        "//conditions:default": [
-            "//third_party/glad",
-        ],
+        "//conditions:default": [],
     }),
 )
 
@@ -1218,22 +1191,12 @@ donner_cc_library(
 )
 
 donner_cc_library(
-    name = "document_composite_texture",
-    hdrs = ["DocumentCompositeTexture.h"],
-    deps = [
-        ":imgui_headers",
-        "//donner/base",
-    ],
-)
-
-donner_cc_library(
     name = "render_pane_presenter",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["RenderPanePresenter.cc"],
     hdrs = ["RenderPanePresenter.h"],
     deps = [
-        ":document_composite_texture",
         ":frame_presentation",
         ":gl_texture_cache",
         ":imgui_headers",
@@ -1253,13 +1216,8 @@ donner_cc_library(
     name = "document_presenter",
     srcs = ["DocumentPresenter.cc"],
     hdrs = ["DocumentPresenter.h"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Depends on Geode-only gl_texture_cache.
     variant_neutral = False,
-    defines = select({
-        ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":render_worker",
         ":frame_presentation",
@@ -1276,13 +1234,8 @@ donner_cc_library(
     name = "editor_shell_presentation",
     srcs = ["EditorShellPresentation.cc"],
     hdrs = ["EditorShellPresentation.h"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Compiles with Geode headers and devices.
     variant_neutral = False,
-    defines = select({
-        ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     deps = [
         ":frame_cost_breakdown",
         ":frame_presentation",
@@ -1295,54 +1248,14 @@ donner_cc_library(
         ":viewport_state",
         "//donner/base",
         "//donner/editor/gui:editor_window",
+        "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
-    ] + select({
-        ":wasm_geode_enabled": [
-            "//donner/svg/renderer:renderer_geode",
-        ],
-        "//donner/svg/renderer:renderer_backend_geode": [
-            "//donner/svg/renderer:renderer_geode",
-        ],
-        "//conditions:default": [],
-    }),
-)
-
-donner_cc_library(
-    name = "document_presentation_compositor",
-    srcs = ["DocumentPresentationCompositor.cc"],
-    hdrs = ["DocumentPresentationCompositor.h"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
-    variant_neutral = False,
-    defines = select({
-        ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
-    deps = [
-        ":document_composite_texture",
-        ":editor_shell_presentation",
-        ":frame_presentation",
-        ":gl_texture_cache",
-        ":overlay_renderer",
-        ":presented_frame_composer",
-        ":render_pane_presenter",
-        ":select_tool",
-        ":serial_renderer",
-        ":viewport_state",
-        "//donner/base",
-        "//donner/svg/renderer",
-    ] + select({
-        ":wasm_geode_enabled": [],
-        "//donner/svg/renderer:renderer_backend_geode": [],
-        "//conditions:default": [
-            "//third_party/glad",
-        ],
-    }),
+    ],
 )
 
 donner_cc_library(
     name = "presentation_render_scheduler",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["PresentationRenderScheduler.cc"],
     hdrs = ["PresentationRenderScheduler.h"],
@@ -1357,7 +1270,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_coordinator",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["RenderCoordinator.cc"],
     hdrs = ["RenderCoordinator.h"],
@@ -1454,20 +1367,14 @@ donner_cc_library(
         "FillStrokeWidget.h",
         "SessionUiShapes.h",
     ],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Compiles with Geode headers and devices.
     variant_neutral = False,
-    defines = select({
-        ":wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     implementation_deps = [
         "@stb//:truetype",
         ":attribute_writeback",
         ":css_source_syntax",
         ":disclosure_chevron",
         ":document_pixel_sampler",
-        ":document_presentation_compositor",
         ":document_save",
         ":drag_coalesce",
         ":editor_dock_layout",
@@ -1498,19 +1405,12 @@ donner_cc_library(
         "//donner/base:memory_attribution",
         "//donner/base/xml",
         "//donner/svg/internal:presented_root_viewport",
+        "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/resources:font_manager",
         "//third_party/fira-code",
         "//third_party/roboto",
     ] + select({
-        ":wasm_geode_enabled": [
-            "//donner/svg/renderer:renderer_geode",
-        ],
-        "//donner/svg/renderer:renderer_backend_geode": [
-            "//donner/svg/renderer:renderer_geode",
-        ],
-        "//conditions:default": [],
-    }) + select({
         "@platforms//os:emscripten": [
             "//donner/editor/wasm:editor_task_scheduler",
         ],
@@ -1652,7 +1552,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "composited_presentation",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     hdrs = ["CompositedPresentation.h"],
     deps = [
@@ -1953,7 +1853,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "editor_notice_inputs",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     target_compatible_with = select({
         "@platforms//os:macos": [],

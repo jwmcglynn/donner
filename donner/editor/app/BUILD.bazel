@@ -54,6 +54,7 @@ donner_cc_binary(
     name = "render_repl",
     srcs = ["donner_editor_main.cc"],
     data = [":render_repl_resources"],
+    renderer_backend = "inherit",
     tags = ["codeql_default"],
     target_compatible_with = renderer_backend_compatible_with([
         "tiny_skia",

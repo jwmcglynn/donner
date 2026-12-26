@@ -12,6 +12,7 @@
 #include <barrier>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <ostream>
 #include <span>
@@ -1436,27 +1437,107 @@ TEST_F(StyleSystemTest, EquivalentStylesheetReparseCountsOnlyNewFontFaces) {
   EXPECT_EQ(resourceManager.stylesheetFontFaceCountForTesting(), 1u);
 }
 
-TEST_F(StyleSystemTest, DestroyedStylesheetRemovesRegistrationState) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg">
-      <style>@font-face { font-family: TestFont; src: local(TestFont); }</style>
-    </svg>
-  )");
-  std::optional<SVGElement> style = document.querySelector("style");
-  ASSERT_TRUE(style.has_value());
-  auto root = document.svgElement();
-  ParseWarningSink warningSink;
-  styleSystem.computeAllStyles(document.registry(), warningSink);
-  auto& resourceManager = document.registry().ctx().get<ResourceManagerContext>();
-  const std::size_t registrationsBeforeRemoval =
-      resourceManager.stylesheetFontFaceRegistrationCountForTesting();
-  ASSERT_GT(registrationsBeforeRemoval, 0u);
+/// The families of the font faces that apply in \p document, from the weakest to the strongest.
+std::vector<std::string> ApplicableFontFamilies(SVGDocument& document) {
+  StyleSystem::synchronizeDocumentFontFaces(document.registry());
+  const auto& resources = document.registry().ctx().get<ResourceManagerContext>();
+  std::vector<std::string> families;
+  if (const auto& order = resources.layeredFontFaceOrder()) {
+    for (const std::size_t index : *order) {
+      families.emplace_back(resources.fontFaces()[index].familyName);
+    }
+  } else {
+    for (const css::FontFace& face : resources.fontFaces()) {
+      families.emplace_back(face.familyName);
+    }
+  }
+  return families;
+}
 
-  root.removeChild(*style);
-  style.reset();
+std::string LocalFontFace(std::string_view family) {
+  return "@font-face { font-family: " + std::string(family) + "; src: local(" +
+         std::string(family) + "); }";
+}
 
-  EXPECT_EQ(resourceManager.stylesheetFontFaceRegistrationCountForTesting(),
-            registrationsBeforeRemoval - 1);
+/// A document with one stylesheet, which has a font face for each of \p families.
+SVGDocument DocumentWithFontFaces(std::initializer_list<std::string_view> families) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg"><style>)";
+  for (const std::string_view family : families) {
+    source += LocalFontFace(family);
+  }
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(source + "</style></svg>", warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  return std::move(parsed).result();
+}
+
+SVGStyleElement OnlyStylesheet(SVGDocument& document) {
+  return document.querySelector("style").value().cast<SVGStyleElement>();
+}
+
+TEST_F(StyleSystemTest, FontFacesOfADetachedStylesheetDoNotApply) {
+  SVGDocument document = DocumentWithFontFaces({"First"});
+  ASSERT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("First"));
+
+  SVGStyleElement style = OnlyStylesheet(document);
+  style.remove();
+  EXPECT_THAT(ApplicableFontFamilies(document), testing::IsEmpty());
+  document.svgElement().appendChild(style);
+  style.setContents(LocalFontFace("First"));
+  EXPECT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("First"));
+}
+
+TEST_F(StyleSystemTest, FontFacesOfADestroyedStylesheetDoNotApply) {
+  SVGDocument document = DocumentWithFontFaces({"First"});
+  ASSERT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("First"));
+  document.svgElement().removeChild(OnlyStylesheet(document));
+  EXPECT_THAT(ApplicableFontFamilies(document), testing::IsEmpty());
+}
+
+TEST_F(StyleSystemTest, FontFacesFollowEachEditInAWriteAccess) {
+  SVGDocument document = DocumentWithFontFaces({"First", "Second"});
+  ASSERT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("First", "Second"));
+
+  SVGStyleElement style = OnlyStylesheet(document);
+  document.withWriteAccess([&](DocumentWriteAccess&) {
+    style.setContents(LocalFontFace("Third"));
+    EXPECT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("Third"));
+    style.setContents(LocalFontFace("Fourth"));
+    EXPECT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("Fourth"));
+  });
+  EXPECT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("Fourth"));
+}
+
+TEST_F(StyleSystemTest, UnusedFontFacesMakeRoomForNewOnes) {
+  SVGDocument document = DocumentWithFontFaces({"First"});
+  auto& resources = document.registry().ctx().get<ResourceManagerContext>();
+  css::FontFace added;
+  added.familyName = "Added";
+  resources.addFontFaces(std::span(&added, 1));
+
+  SVGStyleElement style = OnlyStylesheet(document);
+  constexpr std::size_t kEdits = ResourceManagerContext::kMaximumStylesheetFontFaces + 10;
+  for (std::size_t edit = 0; edit < kEdits; ++edit) {
+    const std::string family = "Edit" + std::to_string(edit);
+    style.setContents(LocalFontFace("Kept") + LocalFontFace(family));
+    ASSERT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("Added", "Kept", family));
+  }
+  EXPECT_THAT(resources.stylesheetFontFaceLimitRejected(), testing::IsFalse());
+  EXPECT_THAT(resources.fontFaces().size(),
+              testing::Le(ResourceManagerContext::kMaximumStylesheetFontFaces + 1));
+  EXPECT_THAT(resources.pendingFontFaceCount(), testing::Eq(resources.fontFaces().size()));
+}
+
+TEST_F(StyleSystemTest, StylesheetFontFacesReplaceEachOtherBesideAnAddedOne) {
+  SVGDocument document = DocumentWithFontFaces({"Second"});
+  SVGStyleElement style = OnlyStylesheet(document);
+  auto& resources = document.registry().ctx().get<ResourceManagerContext>();
+  ParseWarningSink warnings;
+  const css::Stylesheet added = css::CSS::ParseStylesheet(LocalFontFace("First"), warnings);
+  resources.addFontFaces(added.fontFaces());
+  EXPECT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("First", "Second"));
+  style.setContents(LocalFontFace("First"));
+  EXPECT_THAT(ApplicableFontFamilies(document), testing::ElementsAre("First"));
 }
 
 TEST_F(StyleSystemTest, ComputeStylesForSubsetOnlyComputesRequestedEntities) {

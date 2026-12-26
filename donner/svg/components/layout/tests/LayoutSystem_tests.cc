@@ -26,6 +26,10 @@ namespace donner::svg::components {
 
 namespace {
 
+FontSourceVerdict AcceptAnyFont(const css::FontFaceSource& /*source*/) {
+  return FontSourceVerdict::Font;
+}
+
 constexpr std::string_view kTinyPngDataUrl =
     "data:image/png;base64,"
     "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mP4z8DwH4QZYAwAR8oH+"
@@ -888,7 +892,7 @@ TEST_F(LayoutSystemTest, ImageIntrinsicSizingBranches) {
 
   auto& registry = document.registry();
   ParseWarningSink warningSink;
-  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink);
+  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink, AcceptAnyFont);
   StyleSystem().computeAllStyles(registry, warningSink);
   layoutSystem.instantiateAllComputedComponents(registry, warningSink);
 
@@ -919,7 +923,7 @@ TEST_F(LayoutSystemTest, ImageCssWideDimensionKeepsIntrinsicAspectRatio) {
 
   auto& registry = document.registry();
   ParseWarningSink warningSink;
-  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink);
+  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink, AcceptAnyFont);
   StyleSystem().computeAllStyles(registry, warningSink);
   layoutSystem.instantiateAllComputedComponents(registry, warningSink);
 
@@ -1961,7 +1965,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   SVGDocument document = std::move(parsed).result();
   Registry& registry = document.registry();
 
-  registry.ctx().get<ResourceManagerContext>().loadResources(warnings);
+  registry.ctx().get<ResourceManagerContext>().loadResources(warnings, AcceptAnyFont);
   StyleSystem().computeAllStyles(registry, warnings);
   EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(registry),
               testing::Optional(Vector2Eq(80, 40)));
@@ -1996,7 +2000,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   ASSERT_THAT(parsedCascade, NoParseError());
   SVGDocument cascadeDocument = std::move(parsedCascade).result();
   Registry& cascadeRegistry = cascadeDocument.registry();
-  cascadeRegistry.ctx().get<ResourceManagerContext>().loadResources(cascadeWarnings);
+  cascadeRegistry.ctx().get<ResourceManagerContext>().loadResources(cascadeWarnings, AcceptAnyFont);
   StyleSystem().computeAllStyles(cascadeRegistry, cascadeWarnings);
   layoutSystem.instantiateAllComputedComponents(cascadeRegistry, cascadeWarnings);
   EXPECT_THAT(cascadeWarnings.warnings(), testing::IsEmpty());
@@ -2025,7 +2029,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   xmlAutoDoc.querySelector("#edited")->setAttribute("width", "auto");
   Registry& xmlAutoRegistry = xmlAutoDoc.registry();
   ParseWarningSink layoutWarnings;
-  xmlAutoRegistry.ctx().get<ResourceManagerContext>().loadResources(layoutWarnings);
+  xmlAutoRegistry.ctx().get<ResourceManagerContext>().loadResources(layoutWarnings, AcceptAnyFont);
   StyleSystem().computeAllStyles(xmlAutoRegistry, layoutWarnings);
   layoutSystem.instantiateAllComputedComponents(xmlAutoRegistry, layoutWarnings);
   EXPECT_THAT(layoutWarnings.warnings(), testing::IsEmpty());

@@ -20,8 +20,9 @@ namespace donner::css {
 FontFaceDescriptor IdentifyFontFaceDescriptor(std::string_view name) {
   using D = FontFaceDescriptor;
   static constexpr std::pair<std::string_view, D> kDescriptors[] = {
-      {"font-family", D::Family}, {"src", D::Source},         {"font-weight", D::Weight},
-      {"font-width", D::Width},   {"font-stretch", D::Width}, {"font-style", D::Style}};
+      {"font-family", D::Family},         {"src", D::Source},          {"font-weight", D::Weight},
+      {"font-width", D::Width},           {"font-stretch", D::Width},  {"font-style", D::Style},
+      {"unicode-range", D::UnicodeRange}, {"font-display", D::Display}};
   for (const auto& [key, descriptor] : kDescriptors) {
     if (StringUtils::EqualsLowercase(name, key)) {
       return descriptor;
@@ -81,6 +82,18 @@ std::pair<int, int> FontFace::normalizedFontWeightRange() const {
   return first <= last ? std::pair{first, last} : std::pair{last, first};
 }
 
+bool FontFace::coversCodepoint(uint32_t codepoint) const {
+  if (unicodeRange.empty()) {
+    return true;
+  }
+  for (const UnicodeRange& range : unicodeRange) {
+    if (range.contains(codepoint)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string FontFaceIdentityKey(const FontFace& face) {
   std::string key;
   appendField(key, StringUtils::ToLowerAscii(std::string_view(face.familyName)));
@@ -93,6 +106,12 @@ std::string FontFaceIdentityKey(const FontFace& face) {
   AppendPercentageField(key, maximumWidth);
   appendField(key, face.fontWeightDeclared ? "W" : "-");
   appendField(key, face.fontStretchDeclared ? "S" : "-");
+  appendField(key, std::to_string(static_cast<int>(face.fontDisplay)));
+  appendField(key, std::to_string(face.unicodeRange.size()));
+  for (const UnicodeRange& range : face.unicodeRange) {
+    appendField(key, std::to_string(range.start));
+    appendField(key, std::to_string(range.end));
+  }
   appendField(key, std::to_string(face.sources.size()));
 
   for (const FontFaceSource& source : face.sources) {

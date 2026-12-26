@@ -915,7 +915,7 @@ public:
    */
   void invalidateForInteractiveStateChange(EntityHandle handle);
 
-  /// Register document fonts and compute their active ordering when cascade layers apply.
+  /// Register the font faces of the stylesheets that apply, and their order of precedence.
   static void synchronizeDocumentFontFaces(Registry& registry);
 
   /**
