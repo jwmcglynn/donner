@@ -501,52 +501,44 @@ donner_cc_test(
         ["testdata/layer_thumbnails/*.png"],
         allow_empty = True,
     ),
-    defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     opens_gpu_device = True,
     # INVARIANT: Shard software-GPU cases so a single process stays within the target timeout.
     shard_count = 4,
     variants = ["geode"],
     deps = [
+        ":bitmap_golden_compare",
+        ":compositor_debug_panel_test_access",
+        ":frame_presentation_test_access",
+        "//donner/base:base_test_utils",
+        "//donner/base:stall_guard",
+        "//donner/editor:compositor_debug_panel",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:editor_shell",
+        "//donner/editor:editor_shell_presentation",
+        "//donner/editor:gl_texture_cache",
+        "//donner/editor:layers_panel",
+        "//donner/editor:pen_tool",
+        "//donner/editor:render_worker",
+        "//donner/editor:select_tool",
+        "//donner/editor:text_editor",
         "//donner/editor/gui:editor_window",
+        "//donner/editor/gui:imgui_runtime_renderer",
+        "//donner/editor/gui:ui_texture_registry",
+        "//donner/gpu",
+        "//donner/gpu:gpu_test_utils",
+        "//donner/gpu/vulkan:vulkan_device",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer:renderer_image_io",
+        "//donner/svg/renderer/geode:geode_device",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
+        "//donner/svg/renderer/tests:renderer_image_test_utils",
+        "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
-    ] + select({
-        "//donner/svg/renderer:renderer_backend_geode": [
-            ":bitmap_golden_compare",
-            ":compositor_debug_panel_test_access",
-            ":frame_presentation_test_access",
-            "//donner/base:base_test_utils",
-            "//donner/base:stall_guard",
-            "//donner/editor:render_worker",
-            "//donner/editor:compositor_debug_panel",
-            "//donner/editor:document_sync_controller",
-            "//donner/editor:editor_app",
-            "//donner/editor:editor_shell",
-            "//donner/editor:editor_shell_presentation",
-            "//donner/editor:gl_texture_cache",
-            "//donner/editor:layers_panel",
-            "//donner/editor:pen_tool",
-            "//donner/editor:select_tool",
-            "//donner/editor:text_editor",
-            "//donner/editor/gui:imgui_runtime_renderer",
-            "//donner/editor/gui:ui_texture_registry",
-            "//donner/gpu",
-            "//donner/gpu:gpu_test_utils",
-            "//donner/gpu/vulkan:vulkan_device",
-            "//donner/svg/parser",
-            "//donner/svg/renderer",
-            "//donner/svg/renderer:renderer_geode",
-            "//donner/svg/renderer:renderer_image_io",
-            "//donner/svg/renderer/geode:geode_device",
-            "//donner/svg/renderer/geode:shared_geode_test_device",
-            "//donner/svg/renderer/tests:renderer_image_test_utils",
-            "//donner/svg/renderer/tests:rgba_test_matchers",
-            "@glfw",
-        ],
-        "//conditions:default": [],
-    }),
+        "@glfw",
+    ],
 )
 
 # These tests run on the host that runs Bazel, whose loader may need its own library paths. The CI
@@ -597,16 +589,12 @@ sh_test(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-# INVARIANT: Select Geode to exercise surface-less WebGPU presentation. TinySkia
-# compiles out that path, and the native macOS window path always has a surface.
+# INVARIANT: Exercise surface-less WebGPU presentation on every platform. The native macOS
+# window path always has a surface, so the test forces the offscreen target directly.
 donner_cc_test(
     name = "editor_window_offscreen_target_tests",
     srcs = ["EditorWindowOffscreenTarget_tests.cc"],
-    defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
-    # INVARIANT: Pass automated-lane markers into the Bazel test environment so a missing OpenGL
+    # INVARIANT: Pass automated-lane markers into the Bazel test environment so a missing GPU
     # driver fails on CI instead of skipping.
     env_inherit = [
         "DONNER_AUTOMATED_LANE",
@@ -617,14 +605,10 @@ donner_cc_test(
     deps = [
         "//donner/base:base_test_utils",
         "//donner/editor/gui:editor_window",
+        "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
-    ] + select({
-        "//donner/svg/renderer:renderer_backend_geode": [
-            "//donner/svg/renderer:renderer_interface",
-            "//donner/svg/renderer/tests:rgba_test_matchers",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 donner_cc_test(
@@ -776,10 +760,6 @@ donner_cc_test(
 donner_cc_test(
     name = "document_presenter_tests",
     srcs = ["DocumentPresenter_tests.cc"],
-    defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     variants = ["geode"],
     deps = [
         ":frame_presentation_test_access",
@@ -810,12 +790,12 @@ donner_cc_test(
 donner_cc_test(
     name = "render_pane_presenter_visual_repro_tests",
     srcs = ["RenderPanePresenterVisualRepro_tests.cc"],
+    opens_gpu_device = True,
     deps = [
         ":bitmap_golden_compare",
         ":frame_presentation_test_access",
         "//donner/base",
         "//donner/base:base_test_utils",
-        "//donner/editor:document_presentation_compositor",
         "//donner/editor:document_presenter",
         "//donner/editor:editor_app",
         "//donner/editor:editor_shell_presentation",
@@ -1113,27 +1093,19 @@ donner_cc_test(
 donner_cc_test(
     name = "gl_texture_cache_tests",
     srcs = ["GlTextureCache_tests.cc"],
-    defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     opens_gpu_device = True,
     variants = ["geode"],
     deps = [
         "//donner/editor:editor_app",
         "//donner/editor:frame_presentation",
         "//donner/editor:gl_texture_cache",
+        "//donner/editor/gui:imgui_runtime_renderer",
+        "//donner/editor/gui:ui_texture_registry",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer/geode:geode_device",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
         "@com_google_gtest//:gtest_main",
-    ] + select({
-        "//donner/svg/renderer:renderer_backend_geode": [
-            "//donner/editor/gui:imgui_runtime_renderer",
-            "//donner/editor/gui:ui_texture_registry",
-            "//donner/svg/renderer:renderer_geode",
-            "//donner/svg/renderer/geode:geode_device",
-            "//donner/svg/renderer/geode:shared_geode_test_device",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 # INVARIANT: Select Geode because the runtime uploader does not exist in software
@@ -1714,10 +1686,6 @@ donner_cc_test(
         "//:donner_splash.svg",
         "//:geode_splash.svg",
     ],
-    defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GL_RNR_GEODE_BACKEND"],
-        "//conditions:default": [],
-    }),
     env = {"DONNER_TEST_TIMEOUT_SECONDS": "180"},
     opens_gpu_device = True,
     # INVARIANT: Retain parallelism for the software Vulkan lane. Reducing six shards
@@ -2102,10 +2070,6 @@ donner_cc_test(
     data = [
         "//:donner_splash.svg",
     ] + glob(["testdata/layer_thumbnails/*.png"]),
-    defines = select({
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     opens_gpu_device = True,
     # INVARIANT: Shard software Vulkan panel renders so the remote lane can run them in
     # parallel without relying on a physical GPU.

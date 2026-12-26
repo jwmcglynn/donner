@@ -1467,7 +1467,6 @@ TEST(EditorShellTest, HiddenWindowShellConstructsAndRunsFrames) {
   RunHiddenWindowShellConstructsAndRunsFrames(kTestContentScale);
 }
 
-#ifdef DONNER_EDITOR_WGPU
 #ifndef __EMSCRIPTEN__
 TEST(EditorShellTest, EmbeddedIconsStayGpuResidentThroughFirstFrame) {
   gui::EditorWindow window = MakeHiddenWindow();
@@ -1947,7 +1946,6 @@ TEST(EditorShellTest, NewShellInvalidatesPriorProducerPresentationAck) {
   window.pollIdleGpu();
   EXPECT_THAT(EditorShellTestAccess::ForegroundPresentationAcknowledged(second), testing::IsTrue());
 }
-#endif
 
 /// Drives one shell whose only artwork is `#target`, a magenta rectangle, and compares the
 /// presented document area with the same document before the rectangle was ever visible, or with

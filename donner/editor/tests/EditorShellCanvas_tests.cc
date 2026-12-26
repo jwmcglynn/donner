@@ -311,7 +311,6 @@ TEST(EditorShellTest, SecondShellReusesAtlasFontsWithoutRenaming) {
       << "The code font must keep its merged symbol range";
 }
 
-#ifdef DONNER_EDITOR_WGPU
 // INVARIANT: The constructor must not submit to the worker-owned device. UI-device submits
 // also come from icon rasterization, so they cannot identify cursor work alone.
 TEST(EditorShellTest, CursorRasterizationUsesOnlyTheUiDevice) {
@@ -348,9 +347,8 @@ TEST(EditorShellTest, CursorRasterizationUsesOnlyTheUiDevice) {
   EXPECT_EQ(window.geodeDevice()->runtimeDevice().lastSubmittedSerial(), primaryBefore)
       << "cursor setup rendered on the render worker's device from the UI thread";
 }
-#endif
 
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
 // The editor application asks for the filter programs ahead of the first filter: the window's
 // context has them once the shell exists, and the render worker's gets them while the worker is
 // idle. A shell that was not asked leaves both contexts without them.

@@ -468,7 +468,7 @@ TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
   RotateCursorSet& cursorSet = EditorShellTestAccess::CursorSet(shell);
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
   const tests::HangGuard guard;
   while (!cursorSet.valid() && guard.active()) {
     RunShellFrame(window, shell);

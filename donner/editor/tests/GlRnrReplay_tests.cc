@@ -37,11 +37,7 @@ namespace donner::editor {
 namespace {
 
 constexpr bool UsesGeodePresentation() {
-#if defined(DONNER_GL_RNR_GEODE_BACKEND)
   return true;
-#else
-  return false;
-#endif
 }
 
 // Runs a GL replay and, on failure, either GTEST_SKIP()s or FAIL()s. The skip

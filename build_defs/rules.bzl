@@ -1351,6 +1351,7 @@ def donner_cc_fuzzer(
         routing_manifest = None,
         routing_manifest_visibility = None,
         full_text_only = False,
+        renderer_backend = "inherit",
         extra_soak_tags = [],
         dictionary = None,
         data = [],
@@ -1446,7 +1447,7 @@ def donner_cc_fuzzer(
         donner_multi_transitioned_binary(
             name = name + "_bin",
             dep = ":" + binary_name,
-            renderer_backend = "inherit",
+            renderer_backend = renderer_backend,
             full_text_only = True,
             tags = common_target_tags,
             testonly = kwargs.get("testonly", False),
@@ -1514,7 +1515,7 @@ def donner_cc_fuzzer(
         donner_multi_transitioned_test(
             name = name,
             dep = ":" + corpus_test_name,
-            renderer_backend = "inherit",
+            renderer_backend = renderer_backend,
             full_text_only = True,
             file_args = [corpus_name],
             tags = corpus_tags,

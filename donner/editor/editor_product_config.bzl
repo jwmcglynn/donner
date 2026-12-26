@@ -31,8 +31,8 @@ editor_full_text_guard = rule(
     },
 )
 
-def editor_cc_binary(name, deps = [], tags = [], renderer_backend = "inherit", **kwargs):
-    """Create an editor executable that always enables both text feature flags."""
+def editor_cc_binary(name, deps = [], tags = [], renderer_backend = EDITOR_RENDERER_BACKEND, **kwargs):
+    """Create an editor executable that always enables both text feature flags and Geode by default."""
     implementation_kwargs = dict(kwargs)
     implementation_kwargs["visibility"] = ["//visibility:private"]
     donner_cc_binary(
@@ -52,8 +52,8 @@ def editor_cc_binary(name, deps = [], tags = [], renderer_backend = "inherit", *
         **{key: kwargs[key] for key in ["target_compatible_with", "visibility", "testonly"] if key in kwargs}
     )
 
-def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend = "inherit", opens_gpu_device = False, remote_parallel_ci = False, **kwargs):
-    """Keep each editor test and backend variant on the full-text product configuration."""
+def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend = EDITOR_RENDERER_BACKEND, opens_gpu_device = False, remote_parallel_ci = False, **kwargs):
+    """Keep each editor test and backend variant on the full-text product configuration and Geode by default."""
     implementation_kwargs = dict(kwargs)
     implementation_kwargs["visibility"] = ["//visibility:private"]
     donner_cc_test(
@@ -112,11 +112,12 @@ def editor_perf_cc_test(name, correctness_srcs, wallclock_srcs, srcs = [], tags 
         **kwargs
     )
 
-def editor_cc_fuzzer(name, deps = [], **kwargs):
-    """Keep editor corpus replay and mutation coverage on the full-text configuration."""
+def editor_cc_fuzzer(name, deps = [], renderer_backend = EDITOR_RENDERER_BACKEND, **kwargs):
+    """Keep editor corpus replay and mutation coverage on the full-text Geode configuration."""
     donner_cc_fuzzer(
         name = name,
         deps = deps + [_FULL_TEXT_GUARD],
         full_text_only = True,
+        renderer_backend = renderer_backend,
         **kwargs
     )

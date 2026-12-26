@@ -43,7 +43,6 @@
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
-#include "donner/editor/DocumentPresentationCompositor.h"
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
@@ -84,9 +83,7 @@
 #include "donner/editor/WholeAppWorkerBridge.h"
 #include "donner/editor/XmlAutocomplete.h"
 #include "donner/editor/gui/EditorWindow.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
-#endif
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
@@ -98,13 +95,11 @@
 #include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
-#include "donner/svg/renderer/RendererInterface.h"
-#ifdef DONNER_EDITOR_WGPU
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCheckerboardPipeline.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
-#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/resources/FontManager.h"
 #include "embed_resources/FiraCodeFont.h"
 #include "embed_resources/RobotoFont.h"
@@ -695,17 +690,13 @@ std::optional<SelectionChromeSnapshot::TextBoxDragPreview> TextBoxDragPreviewFro
 
 /// Device whose runtime state is owned by the presentation thread.
 std::shared_ptr<geode::GeodeDevice> UiGeodeDevice(gui::EditorWindow& window) {
-#ifdef DONNER_EDITOR_WGPU
   return window.geodeFramebufferDevice();
-#else
-  return window.geodeDevice();
-#endif
 }
 
 void ConfigureNativeGpuIdleMaintenance(RenderWorker& worker,
                                        std::shared_ptr<geode::GeodeDevice> context,
                                        bool warmFilterPrograms) {
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
   if (!context) {
     return;
   }
@@ -767,7 +758,6 @@ void EditorShell::installCatalogFonts() {
 }
 
 void EditorShell::initializePresentationRenderers() {
-#ifdef DONNER_EDITOR_WGPU
   const std::shared_ptr<geode::GeodeDevice> framebufferDevice = UiGeodeDevice(window_);
   if (framebufferDevice == nullptr) {
     return;
@@ -779,9 +769,6 @@ void EditorShell::initializePresentationRenderers() {
   // INVARIANT: Reuse the UI-owned renderer so prewarming does not open a headless device.
   // The destructor clears the borrowed renderer before its owner releases it.
   ConfigureEmbeddedSvgIconRenderer(*directOverlayRenderer_);
-#else
-  documentPresentationCompositor_ = std::make_unique<DocumentPresentationCompositor>();
-#endif
 }
 
 void EditorShell::initializeFontPreviewCache() {
@@ -945,9 +932,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   const bool workerStartedBeforeUiSetup =
       renderCoordinator_.renderWorker().workerStartedForTesting();
 #endif
-#ifdef DONNER_EDITOR_WGPU
   window_.clearLastFullyPresentedDocumentFrame();
-#endif
   configureClipboardCapability();
   layersPanel_.setToolSessionHooks({.isLive = [this] { return toolSessionOwnsKeyboard(); },
                                     .end = [this] { endLiveToolSession(); }});
@@ -1000,18 +985,13 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   textures_.initialize();
   initializePresentationRenderers();
   PrewarmEditorIcons();
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
   if (options_.prepareFilterPrograms) {
     (void)UiGeodeDevice(window_)->filterEngine();
   }
   // Native OS cursor objects require CPU pixels. Keep the standard platform cursor through the
   // first completed document presentation, then perform the one explicit cursor-atlas readback.
   nativeCursorInitializationPending_ = window_.rawHandle() != nullptr;
-#else
-  // INVARIANT: Rasterize UI cursors on the framebuffer device. The worker owns the primary device.
-  if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
-    std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
-  }
 #endif
 
   // INVARIANT: The sleeping host relies on a worker-result wake. The externally owned window
@@ -1203,7 +1183,7 @@ EditorShell::~EditorShell() {
   if (sessionRecordingStart_) {
     ImGui::GetStyle().AntiAliasedLinesUseTex = sessionSavedTexturedLines_;
   }
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
   if (const std::shared_ptr<geode::GeodeDevice> context = window_.geodeDevice()) {
     context->setIdleWakeCallback({});
   }
@@ -1222,19 +1202,15 @@ EditorShell::~EditorShell() {
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
   whole_app_worker::UninstallCatalogFonts(catalogFontSession_);
 #endif
-#ifdef DONNER_EDITOR_WGPU
   if (directOverlayRenderer_ != nullptr) {
     ResetEmbeddedSvgIconRenderer(*directOverlayRenderer_);
   }
-#endif
   // INVARIANT: Join the worker while its borrowed window and FontCatalog are still alive.
   renderCoordinator_.renderWorker().shutdown();
   if (svg::FontManager::DefaultFontProvider() == &fontCatalog_) {
     svg::FontManager::SetDefaultFontProvider(nullptr);
   }
-#ifdef DONNER_EDITOR_WGPU
   window_.setWgpuDirectRenderCallback({});
-#endif
 #ifndef __EMSCRIPTEN__
   if (reproRecorder_) {
     if (!reproRecorder_->flush()) {
@@ -1828,7 +1804,7 @@ void EditorShell::publishEyedropperTestStateIfEnabled() {
 #endif
 
 void EditorShell::initializeDeferredNativeCursors() {
-#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+#ifndef __EMSCRIPTEN__
   if (!nativeCursorInitializationPending_) {
     return;
   }
@@ -1863,7 +1839,6 @@ void EditorShell::publishEmbeddedIconFirstPresentationStats() {
 }
 
 void EditorShell::recordPresentationIdentity(const FramePresentation* frame) {
-#ifdef DONNER_EDITOR_WGPU
   const PresentationInputIdentity inputIdentity =
       renderCoordinator_.inputIdentityForPresentedFrame(frame);
   window_.setPresentationFrameIdentity(
@@ -1878,26 +1853,19 @@ void EditorShell::recordPresentationIdentity(const FramePresentation* frame) {
     window_.recordDrawnDragPosition(DrawnDragPositionDoc(frame));
   }
 #endif
-#endif
 }
 
 bool EditorShell::foregroundPresentationAcknowledged() const {
-#ifdef DONNER_EDITOR_WGPU
   if (!foregroundPresentationObligation_.has_value()) {
     return true;
   }
   return window_.lastFullyPresentedDocumentFrame() == foregroundPresentationObligation_;
-#else
-  return true;
-#endif
 }
 
 void EditorShell::requestForegroundPresentationWake() {
-#ifdef DONNER_EDITOR_WGPU
   if (foregroundPresentationObligation_.has_value()) {
     window_.requestWakeAfterPresentedDocument(*foregroundPresentationObligation_);
   }
-#endif
 }
 
 void EditorShell::noteSidebarPreviewDemand(bool foregroundAcknowledged, bool compactSheet,
@@ -1929,7 +1897,6 @@ void EditorShell::keepOwedSidebarRefreshScheduled(bool rendererBusy, bool intera
 
 void EditorShell::installFramePresentation(std::shared_ptr<const FramePresentation> frame) {
   immediateChromePlanProduced_ = frame != nullptr && frame->chromeEnabled();
-#ifdef DONNER_EDITOR_WGPU
   if (frame != nullptr) {
     foregroundPresentationObligation_ = gui::EditorWindow::PresentedDocumentFrameIdentity{
         .documentGeneration = frame->identity().documentGeneration,
@@ -1968,7 +1935,6 @@ void EditorShell::installFramePresentation(std::shared_ptr<const FramePresentati
               DrawImmediateChromeToFramebuffer(*directOverlayRenderer_, target, *frame);
         }
       });
-#endif
 }
 
 void EditorShell::renderRenderPanePresentation(
@@ -1988,19 +1954,7 @@ void EditorShell::renderRenderPanePresentation(
     SetImGuiOsCursorManagementEnabled(true);
   }
   updateToolLivePreviewTarget();
-#ifndef DONNER_EDITOR_WGPU
-  DocumentCompositeTextureView documentComposite;
-  const FramePresentationAdmission admit = [this,
-                                            &documentComposite](const FramePresentation& next) {
-    if (documentPresentationCompositor_ == nullptr) {
-      return false;
-    }
-    documentComposite = documentPresentationCompositor_->compose(next);
-    return documentComposite.texture != 0 || !next.documentClipRect().has_value();
-  };
-#else
   const FramePresentationAdmission admit;
-#endif
   const ImGuiIO& io = ImGui::GetIO();
   const PresentationInputIdentity inputIdentity{
       .pointerPosition = Vector2d(io.MousePos.x, io.MousePos.y),
@@ -2012,28 +1966,9 @@ void EditorShell::renderRenderPanePresentation(
                                              selectionChromeDetailForActiveTool(),
                                              showStandardCanvasChrome(), admit, inputIdentity);
   const auto chipGesturePreview = frame != nullptr ? activeGesturePreview : std::nullopt;
-#ifndef DONNER_EDITOR_WGPU
-  if (documentPresentationCompositor_ != nullptr && frame != nullptr) {
-    if (documentComposite.texture == 0) {
-      documentComposite = documentPresentationCompositor_->compose(*frame);
-    }
-  } else if (documentPresentationCompositor_ != nullptr) {
-    documentPresentationCompositor_->reset();
-  }
-  textures_.setDocumentCompositeBytes(documentPresentationCompositor_ != nullptr
-                                          ? documentPresentationCompositor_->retainedBytes()
-                                          : 0u);
-#else
-  const DocumentCompositeTextureView documentComposite;
   textures_.setDocumentCompositeBytes(0u);
-#endif
   const bool accepted = documentPresenter_->present(frame);
-#ifdef DONNER_EDITOR_WGPU
   const bool documentPresentedDirectly = accepted && frame != nullptr;
-#else
-  (void)accepted;
-  const bool documentPresentedDirectly = false;
-#endif
   interactionController_.frameHistory().setLatestMemorySample(
       MemorySampleFromPresentationResources(textures_.presentationResourceStats()));
   RenderPanePresenterState paneState{
@@ -2042,7 +1977,6 @@ void EditorShell::renderRenderPanePresentation(
       .presentation = frame,
       .contentRegion = Vector2d(contentRegion.x, contentRegion.y),
       .documentPresentedDirectly = documentPresentedDirectly,
-      .documentComposite = documentComposite,
       .compositorTileOverlay = !contentOnlyCaptureThisFrame_ && compositorTileOverlay_,
       .perfOverlayMode = contentOnlyCaptureThisFrame_ ? PerfOverlayMode::Off : perfOverlayMode_,
   };
@@ -4381,12 +4315,8 @@ void EditorShell::runFrame() {
   updateWindowTitle();
   markPhase(mainFrameCost.preparationMs);
 
-  std::optional<std::uint64_t> admissionSequence;
-  std::optional<std::uint64_t> producerGeneration;
-#ifdef DONNER_EDITOR_WGPU
-  admissionSequence = window_.presentationAdmissionSequence();
-  producerGeneration = window_.presentationProducerGeneration();
-#endif
+  std::optional<std::uint64_t> admissionSequence = window_.presentationAdmissionSequence();
+  std::optional<std::uint64_t> producerGeneration = window_.presentationProducerGeneration();
   renderCoordinator_.pollRenderResult(app_, interactionController_.viewport(), textures_,
                                       &interactionController_.frameHistory(), admissionSequence,
                                       producerGeneration);

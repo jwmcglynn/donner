@@ -26,7 +26,6 @@
 #include <thread>
 #include <vector>
 
-#if defined(DONNER_EDITOR_WGPU)
 // Resizing a window is the one thing these cases ask of the window library directly.
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -73,12 +72,10 @@
 #include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
-#endif
 
 namespace donner::editor::gui {
 namespace {
 
-#if defined(DONNER_EDITOR_WGPU)
 using svg::test::Near;
 using svg::test::Rgba;
 
@@ -565,7 +562,6 @@ void DrawCompositedTiles(const GlTextureCache& textures, const ImVec2& origin, d
     drawList->AddImage(tile.texture, topLeft, bottomRight);
   }
 }
-#endif
 
 TEST(EditorWindowTest, ComputeUiScaleConfigPrefersFramebufferRatio) {
   const UiScaleConfig config = ComputeUiScaleConfig(
@@ -594,7 +590,6 @@ TEST(EditorWindowTest, ComputeUiScaleConfigClampsToOne) {
   EXPECT_FLOAT_EQ(config.fontGlobalScale(), 1.0f);
 }
 
-#if defined(DONNER_EDITOR_WGPU)
 class EditorWindowEmulatedScaleTest : public testing::TestWithParam<double> {};
 
 // Editor tests and hidden replay choose their scale through `offscreenContentScale`. It must win
@@ -1428,7 +1423,6 @@ TEST_F(RuntimePresentationSurfaceTest, GivingUpTheSurfaceHandsBackTheFrameItHeld
   EXPECT_EQ(device_.destroySurfaceCalls, 1);
   EXPECT_THAT(useFrame(frame.texture), gpu::IsGpuError(gpu::GpuErrorType::InvalidHandle));
 }
-#endif
 
 TEST(EditorWindowTest, WasmSurfaceFailuresUseStatusAwareBoundedRetries) {
   using Failure = internal::WgpuSurfaceFailureKind;
@@ -1526,7 +1520,6 @@ TEST(EditorWindowTest, WasmDiagnosticReadbackCompletionAlwaysRechecksPendingRequ
       /*callbackAlive=*/false, transientFailure));
 }
 
-#if defined(DONNER_EDITOR_WGPU)
 TEST(EditorWindowTest, WgpuReuploadsPrebuiltFontAtlasWhenRuntimeTextureIsMissing) {
   EditorWindow window(EditorWindowOptions{
       .title = "Prebuilt Font Atlas Test",
@@ -3811,7 +3804,6 @@ TEST(EditorWindowTest, WgpuPresentsZoomedDonnerSplashFilteredLayerWithoutDarkeni
          "intensity. reference="
       << referenceEdgeLuma << " zoomed=" << zoomedEdgeLuma;
 }
-#endif
 
 }  // namespace
 TEST(EditorWindowPolicyTest, FirstSettledPresentationDeviceLossObservationIsImmutable) {
@@ -4054,7 +4046,6 @@ TEST(EditorWindowPolicyTest, AnOverdueFrameBehindADeviceStillMakingProgressIsNot
       << "a device that does not track progress gives the frame's age alone the deadline";
 }
 
-#ifdef DONNER_EDITOR_WGPU
 TEST(EditorWindowTest, KnownLossIsObservedBeforeTheUnusableFrameTargetReturns) {
   EditorWindow window(EditorWindowOptions{.title = "Early loss diagnostics",
                                           .initialWidth = 64,
@@ -4827,7 +4818,5 @@ TEST(EditorWindowTest, ReplayInputOverridePreservesWallClockTimeAndBoundedRepeat
   window.beginFrameWithInput(cleanupFrame);
   window.endFrame();
 }
-
-#endif
 
 }  // namespace donner::editor::gui

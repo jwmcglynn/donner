@@ -24,14 +24,7 @@
 #include "donner/editor/GlTextureCache.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/LayerInspectorDiagnostics.h"
-
-// The browser tier is Geode-only, so the OpenGL debug-texture path is desktop-only.
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
-#else
-#include "glad/glad.h"
-#endif
-
 #include "donner/svg/compositor/CompositorController.h"
 
 namespace donner::geode {
@@ -41,9 +34,8 @@ class GeodeDevice;
 namespace donner::editor {
 
 /// Stateful - owns one preview resource per active composite tile (keyed on
-/// `CompositeTileSnapshot::id`). OpenGL builds upload CPU thumbnail pixels into
-/// small GL textures. WebGPU builds keep backend texture snapshots alive and
-/// pass their texture views directly to ImGui, avoiding thumbnail readback.
+/// `CompositeTileSnapshot::id`). Keeps backend texture snapshots alive and
+/// passes their texture views directly to ImGui, avoiding thumbnail readback.
 /// Construct and destroy on the presentation thread.
 class CompositorDebugPanel {
 public:
@@ -102,18 +94,12 @@ private:
 
   CompositorTelemetryFileAccess telemetryFileAccess_;
 
-#ifdef DONNER_EDITOR_WGPU
   using ThumbnailTextureHandle = ImTextureID;
-#else
-  using ThumbnailTextureHandle = GLuint;
-#endif
 
   struct ThumbnailTexture {
     ThumbnailTextureHandle texture = 0;
     std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot;
-#ifdef DONNER_EDITOR_WGPU
     std::shared_ptr<svg::RendererGeodeTextureSnapshot> uploadedTexture;
-#endif
     std::uint64_t uploadedGeneration = 0;
     int width = 0;
     int height = 0;
@@ -158,7 +144,6 @@ private:
     std::string jsonLine;
   };
 
-#ifdef DONNER_EDITOR_WGPU
   struct RetiredSnapshot {
     ThumbnailTextureHandle texture = 0;
     std::shared_ptr<const svg::RendererTextureSnapshot> snapshot;
@@ -199,7 +184,6 @@ private:
 
   std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice_;
   std::unordered_map<ImTextureID, UiTextureBacking> registeredBackings_;
-#endif
 
   std::array<char, 4096> telemetryPathBuffer_{};
   std::string telemetryStatus_;
@@ -207,10 +191,8 @@ private:
   std::unordered_set<std::string> telemetryHistoryKeys_;
   std::uint64_t telemetrySequence_ = 0;
   std::unordered_map<std::string, ThumbnailTexture> textures_;
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch pendingRetiredSnapshots_;
   std::deque<RetiredSnapshotBatch> retiredSnapshotFrames_;
-#endif
 };
 
 }  // namespace donner::editor

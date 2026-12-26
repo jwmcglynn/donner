@@ -1,4 +1,4 @@
-"""Shared GLFW + ImGui + OpenGL host for the advanced Donner editor."""
+"""Shared GLFW + ImGui + Geode host for the advanced Donner editor."""
 
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
@@ -77,12 +77,10 @@ donner_cc_library(
     name = "editor_window",
     srcs = ["EditorWindow.cc"],
     hdrs = ["EditorWindow.h"],
-    defines = select({
-        "//donner/editor:wasm_geode_enabled": ["DONNER_EDITOR_WGPU"],
-        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
-        "//conditions:default": [],
-    }),
     deps = [
+        ":imgui_runtime_renderer",
+        ":ui_texture_registration",
+        ":ui_texture_registry",
         "//donner/base",
         "//donner/base:memory_attribution",
         "//donner/base:packaged_resource",
@@ -92,33 +90,21 @@ donner_cc_library(
         "//donner/editor:whole_app_worker_bridge",
         "//donner/gpu",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer/geode:geode_device",
+        "//donner/svg/renderer/geode:geode_gpu_wait",
         "@imgui",
     ] + select({
         "@platforms//os:macos": [":editor_metal_layer_macos"],
         "//conditions:default": [],
     }) + select({
         "//donner/editor:wasm_geode_enabled": [
-            ":imgui_runtime_renderer",
-            ":ui_texture_registration",
-            ":ui_texture_registry",
             "//donner/gpu/browser:emscripten_browser_bridge",
-            "//donner/svg/renderer/geode:geode_device",
-            "//donner/svg/renderer/geode:geode_gpu_wait",
             "//third_party/emscripten-glfw",
         ],
-        "//donner/svg/renderer:renderer_backend_geode": [
-            ":imgui_runtime_renderer",
-            ":ui_texture_registration",
-            ":ui_texture_registry",
+        "//conditions:default": [
             "//donner/gpu/vulkan:vulkan_device",
-            "//donner/svg/renderer/geode:geode_device",
-            "//donner/svg/renderer/geode:geode_gpu_wait",
             "@glfw",
             "@vulkan_headers",
-        ],
-        "//conditions:default": [
-            "//third_party/glad",
-            "@glfw",
         ],
     }),
 )

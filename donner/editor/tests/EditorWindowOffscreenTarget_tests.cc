@@ -4,18 +4,9 @@
 ///
 /// `EditorWindow::endFrameImpl` renders into one of two targets: the
 /// presentable window surface, or - when there is no surface - an offscreen
-/// texture. Only the second arm is reachable headlessly, and until now only on
-/// Linux, where `useNullPlatform` engages because GLFW is on its windowless
-/// "null" platform. macOS always builds a real (if hidden) Cocoa surface, and
-/// the default CI renderer backend is tiny_skia, which compiles the WebGPU path
-/// out entirely. That combination let a broken offscreen guard (for example
-/// checking only `!surface`, which bails out of every offscreen frame before
-/// anything is drawn) survive on every lane but one.
-///
-/// `EditorWindowOptions::forceOffscreenRenderTarget` makes the arm reachable on
-/// any platform, and this file lives in its own test target with a `geode`
-/// variant so `bazel test //...` executes it on both the macOS and Linux lanes
-/// without a `--config=` flag.
+/// surface, or - when there is no surface - an offscreen texture.
+/// `EditorWindowOptions::forceOffscreenRenderTarget` makes that arm reachable
+/// on every platform, so both the macOS and Linux lanes exercise it.
 
 #include <gtest/gtest.h>
 
@@ -26,15 +17,11 @@
 
 #include "donner/base/tests/EnvironmentCapabilityGate.h"
 #include "donner/editor/gui/EditorWindow.h"
-
-#if defined(DONNER_EDITOR_WGPU)
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
-#endif
 
 namespace donner::editor::gui {
 namespace {
 
-#if defined(DONNER_EDITOR_WGPU)
 using svg::test::Near;
 using svg::test::Rgba;
 
@@ -44,13 +31,11 @@ std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, in
   return {bitmap.pixels[offset], bitmap.pixels[offset + 1], bitmap.pixels[offset + 2],
           bitmap.pixels[offset + 3]};
 }
-#endif
 
 }  // namespace
 
-// Guards the default in non-WebGPU builds too, so the tiny_skia configuration
-// of this target still runs a case and the option cannot silently start
-// forcing offscreen rendering in the shipped editor.
+// Guards the default so the option cannot silently start forcing offscreen
+// rendering in the shipped editor.
 TEST(EditorWindowOffscreenTargetTest, ForceOffscreenRenderTargetDefaultsOff) {
   EXPECT_FALSE(EditorWindowOptions{}.forceOffscreenRenderTarget);
 }
@@ -90,12 +75,10 @@ TEST(EditorWindowOffscreenTargetTest, HiddenWindowsKeepTheirRequestedSize) {
   {
     EditorWindow first = openHidden(kFirstRequested);
 #if defined(__linux__)
-    // The TinySkia editor draws its windows with OpenGL, also hidden ones. A machine without a
-    // software OpenGL driver cannot open one; the Geode variant needs no OpenGL and still runs.
     DONNER_REQUIRE_ENVIRONMENT_CAPABILITY(
-        first.glUnavailable() ? std::string("the hidden editor window got no OpenGL context")
+        first.glUnavailable() ? std::string("the hidden editor window got no GPU context")
                               : std::string(),
-        "OpenGL");
+        "Vulkan");
     ASSERT_TRUE(first.valid());
 #else
     if (!first.valid()) {
@@ -110,8 +93,6 @@ TEST(EditorWindowOffscreenTargetTest, HiddenWindowsKeepTheirRequestedSize) {
   EXPECT_EQ(oversized.windowSize(), kOversizedRequested)
       << "the host constrained the hidden replay window to its display";
 }
-
-#if defined(DONNER_EDITOR_WGPU)
 
 TEST(EditorWindowOffscreenTargetTest, ForcedOffscreenTargetRendersAndReadsBackOnEveryPlatform) {
   EditorWindow window(EditorWindowOptions{
@@ -194,7 +175,5 @@ TEST(EditorWindowOffscreenTargetTest, ForcedOffscreenTargetKeepsRenderingAcrossF
   EXPECT_THAT(PixelAt(second, second.dimensions.x - 1, second.dimensions.y - 1),
               Rgba(testing::Le(3), Near(255, 3), testing::Le(3), testing::Eq(255)));
 }
-
-#endif  // defined(DONNER_EDITOR_WGPU)
 
 }  // namespace donner::editor::gui
