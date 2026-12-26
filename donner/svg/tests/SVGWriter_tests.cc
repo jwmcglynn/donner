@@ -5,6 +5,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -155,6 +156,43 @@ TEST(SVGWriterTests, AcceptsLexicalQualifiedAttributeNamesAndRefusesMalformedOne
     ASSERT_FALSE(badWritten.has_value());
     EXPECT_EQ(badWritten.error().type, xml::WriteErrorType::InvalidName);
   }
+}
+
+std::vector<std::string> AttachedPrologXmlStylesheets(const SVGDocument& document) {
+  std::vector<std::string> instructions;
+  const xml::XMLDocument xmlDoc = document.xmlDocument();
+  for (std::optional<xml::XMLNode> node = xmlDoc.root().firstChild(); node.has_value();
+       node = node->nextSibling()) {
+    if (node->type() == xml::XMLNode::Type::Element) {
+      break;
+    }
+    if (node->type() == xml::XMLNode::Type::ProcessingInstruction &&
+        node->tagName().name == "xml-stylesheet") {
+      instructions.emplace_back(node->value().value_or(RcString()).str());
+    }
+  }
+  return instructions;
+}
+
+TEST(SVGWriterTests, PreservesAttachedPrologXmlStylesheetInstructionsInOrder) {
+  constexpr std::string_view kSingle = R"(<?xml-stylesheet type="text/css" href="a.css"?>)"
+                                       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)";
+  const SVGDocument singleDoc = ParseOrFail(kSingle);
+  const auto singleWritten = WriteSvg(singleDoc);
+  ASSERT_TRUE(singleWritten.has_value()) << singleWritten.error();
+  EXPECT_EQ(singleWritten.value(), kSingle);
+
+  constexpr std::string_view kTwo =
+      R"(<?xml-stylesheet type="text/css" href="a.css"?>)"
+      R"(<?xml-stylesheet type="text/css" media="screen" href="b.css"?>)"
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)";
+  const SVGDocument twoDoc = ParseOrFail(kTwo);
+  const auto twoWritten = WriteSvg(twoDoc);
+  ASSERT_TRUE(twoWritten.has_value()) << twoWritten.error();
+  EXPECT_EQ(twoWritten.value(), kTwo);
+
+  const SVGDocument reparsed = ParseOrFail(twoWritten.value());
+  EXPECT_EQ(AttachedPrologXmlStylesheets(reparsed), AttachedPrologXmlStylesheets(twoDoc));
 }
 
 }  // namespace

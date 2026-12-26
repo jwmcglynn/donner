@@ -357,7 +357,10 @@ donner_cc_library(
     srcs = ["SVGWriter.cc"],
     hdrs = ["SVGWriter.h"],
     implementation_deps = [
+        "//donner/base/xml:xml_node_type",
         "//donner/base/xml:xml_writer_entity",
+        "//donner/base/xml/components",
+        "//donner/svg/components:components_core",
         "//donner/svg/components:element_type_component",
         "//donner/svg/components/shadow:components",
     ],
