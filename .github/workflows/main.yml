@@ -490,7 +490,7 @@ jobs:
           } | tee "$DIAG_DIR/manifest.txt"
           if [[ "${{ needs.determine-targets.outputs.fallback }}" == "true" ]]; then
             echo "//..." > "$DIAG_DIR/target-list.txt"
-          elif [[ "${{ needs.determine-targets.outputs.affected_overflow }}" == "true" ]]; then
+          elif [[ "${TARGETS_AFFECTED_OVERFLOW:-}" == "true" ]]; then
             cp "$RUNNER_TEMP/affected-targets/affected-targets.txt" "$DIAG_DIR/target-list.txt"
           else
             echo "${{ needs.determine-targets.outputs.affected }}" | tr ' ' '\n' > "$DIAG_DIR/target-list.txt"
@@ -553,13 +553,7 @@ jobs:
           : > "$ordinary"
           : > "$linux"
           requested=(//...)
-          if [[ "$TARGETS_FALLBACK" != true ]]; then
-            if [[ "${TARGETS_AFFECTED_OVERFLOW:-}" == true ]]; then
-              mapfile -t requested < "$RUNNER_TEMP/affected-targets/affected-targets.txt"
-            else
-              read -ra requested <<< "$TARGETS_AFFECTED"
-            fi
-          fi
+          if [[ "$TARGETS_FALLBACK" != true && "${TARGETS_AFFECTED_OVERFLOW:-}" == true ]]; then mapfile -t requested < "$RUNNER_TEMP/affected-targets/affected-targets.txt"; elif [[ "$TARGETS_FALLBACK" != true ]]; then read -ra requested <<< "$TARGETS_AFFECTED"; fi
           if [[ "$TARGETS_AFFECTED" != //tools/ci:no_affected_targets ]]; then
             python3 tools/ci/darwin_selection.py query > "$ordinary.query"
             bazelisk query --nokeep_going --output=streamed_jsonproto --proto:rule_inputs_and_outputs=false \
@@ -706,13 +700,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download large affected-target list
-        if: needs.determine-targets.outputs.affected_overflow == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: affected-targets
-          path: ${{ runner.temp }}/affected-targets
-
       # Every macOS lane selects an approved tuple from tools/ci_macos_xcode.txt.
       # Lanes selecting the same version/build share action keys and a remote
       # cache partition; different tuples remain isolated. Missing all approved
@@ -721,6 +708,13 @@ jobs:
         id: xcode
         shell: bash
         run: tools/ci_select_macos_xcode.sh
+
+      - name: Download large affected-target list
+        if: needs.determine-targets.outputs.affected_overflow == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: affected-targets
+          path: ${{ runner.temp }}/affected-targets
 
       # The xcode-27 image starts with far less free disk than a cold build of the tree needs.
       - name: Free hosted macOS disk
