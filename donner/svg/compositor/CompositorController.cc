@@ -2546,9 +2546,9 @@ bool QualifiesForRenderTargetHint(Registry& registry, Entity entity,
          !HasCompositingBreakingAncestor(registry, entity);
 }
 
-bool IsExclusiveLayerForEntity(const std::vector<CompositorLayer>& layers,
-                               const CompositorLayer& matchedLayer, Entity entity,
-                               const std::function<bool(const CompositorLayer&, Entity)>& contains) {
+bool IsExclusiveLayerForEntity(
+    const std::vector<CompositorLayer>& layers, const CompositorLayer& matchedLayer, Entity entity,
+    const std::function<bool(const CompositorLayer&, Entity)>& contains) {
   for (const auto& other : layers) {
     if (&other != &matchedLayer && contains(other, entity)) {
       return false;
