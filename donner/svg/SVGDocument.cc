@@ -134,6 +134,71 @@ std::optional<std::size_t> AttributePayloadBytes(const xml::XMLNode& node) {
                                                                          attributeCount);
 }
 
+bool AddAttributePayloadBytes(std::size_t& sourceBytes, std::size_t& attributeCount,
+                              const xml::XMLQualifiedNameRef& name, std::string_view value) {
+  if (!CheckedAddProjectionSize(sourceBytes, name.namespacePrefix.size()) ||
+      !CheckedAddProjectionSize(sourceBytes, name.name.size()) ||
+      !CheckedAddProjectionSize(sourceBytes, value.size())) {
+    return false;
+  }
+  ++attributeCount;
+  return true;
+}
+
+std::optional<std::size_t> ProspectiveAttributePayloadBytes(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
+    std::optional<std::string_view> newValue) {
+  std::size_t sourceBytes = 0;
+  std::size_t attributeCount = 0;
+  bool sawEdited = false;
+  for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
+    std::optional<RcString> existingValue;
+    std::optional<std::string_view> effectiveValue = newValue;
+    if (attr == editedName) {
+      sawEdited = true;
+    } else {
+      existingValue = element.getAttribute(attr);
+      if (!existingValue.has_value()) {
+        return std::nullopt;
+      }
+      effectiveValue = *existingValue;
+    }
+    if (effectiveValue.has_value() &&
+        !AddAttributePayloadBytes(sourceBytes, attributeCount, attr, *effectiveValue)) {
+      return std::nullopt;
+    }
+  }
+  if (!sawEdited && newValue.has_value() &&
+      !AddAttributePayloadBytes(sourceBytes, attributeCount, editedName, *newValue)) {
+    return std::nullopt;
+  }
+  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(sourceBytes,
+                                                                         attributeCount);
+}
+
+std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
+    const SVGElement& element, const xml::XMLQualifiedNameRef& name,
+    std::optional<std::string_view> newValue) {
+  const std::optional<std::size_t> currentBytes =
+      ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef(""), std::nullopt);
+  const std::optional<std::size_t> prospectiveBytes =
+      ProspectiveAttributePayloadBytes(element, name, newValue);
+  if (prospectiveBytes.has_value() && currentBytes.has_value() &&
+      *prospectiveBytes <= *currentBytes) {
+    return std::nullopt;
+  }
+  auto& budget =
+      element.entityHandle().registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  if (prospectiveBytes.has_value() &&
+      budget.canReserve(element.entityHandle().entity(), *prospectiveBytes,
+                        components::ParsedPayloadResourceBudget::Category::Attribute)) {
+    return std::nullopt;
+  }
+  budget.recordRejection();
+  return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
+                                FallbackRange());
+}
+
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
@@ -2364,6 +2429,14 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
     if (IsInSource(element.handle_)) {
+      if (std::optional<ParseDiagnostic> refusal =
+              CheckAttributePayloadBudget(element, name, value)) {
+        xml::ApplySourceEditResult result;
+        result.applied = false;
+        result.scope = xml::ReparseScope::ElementSubtree;
+        result.diagnostic = std::move(refusal);
+        return result;
+      }
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
       applyXMLMutations(result, /*sourceEdit=*/false, markSettledTransformPaint);
       return result;

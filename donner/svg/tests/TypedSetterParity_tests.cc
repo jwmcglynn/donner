@@ -368,7 +368,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
     EXPECT_FALSE(hasHref) << label;
     EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("href"))) << label;
     EXPECT_FALSE(element.hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"))) << label;
-    const std::string source = doc.source().str();
+    const std::string source(doc.source());
     EXPECT_EQ(source.find("xlink:href"), std::string::npos) << label << ": " << source;
     EXPECT_EQ(source.find(" href="), std::string::npos) << label << ": " << source;
     ExpectParity(doc, label);
@@ -378,16 +378,14 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
     Renderer renderer;
     renderer.draw(doc);
     const RendererBitmap bitmap = renderer.takeSnapshot();
-    const std::size_t idx =
-        (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
-        (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
+    const std::size_t idx = (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
+                            (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
     return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
                                        bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
   };
 
-  for (const std::string_view attrs :
-       {std::string_view(R"(xlink:href="#tmpl")"),
-        std::string_view(R"(href="#tmpl" xlink:href="#tmpl")")}) {
+  for (const std::string_view attrs : {std::string_view(R"(xlink:href="#tmpl")"),
+                                       std::string_view(R"(href="#tmpl" xlink:href="#tmpl")")}) {
     // Gradient: template provides the red stop.
     {
       const std::string svg =
@@ -395,7 +393,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(width="20" height="20"><defs><linearGradient id="tmpl">)"
           R"(<stop offset="0" stop-color="red"/></linearGradient><linearGradient id="g" )" +
           std::string(attrs) +
-          R"(/></defs><rect width="20" height="20" fill="url(#g)"/></svg>)";
+          R"svg(/></defs><rect width="20" height="20" fill="url(#g)"/></svg>)svg";
       SVGDocument doc = ParseOrFail(svg);
       const auto before = pixelAtCenter(doc);
       EXPECT_EQ(before[0], 255u) << attrs;
@@ -416,7 +414,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="red"/></pattern>)"
           R"(<pattern id="p" )" +
           std::string(attrs) +
-          R"(/></defs><rect width="20" height="20" fill="url(#p)"/></svg>)";
+          R"svg(/></defs><rect width="20" height="20" fill="url(#p)"/></svg>)svg";
       SVGDocument doc = ParseOrFail(svg);
       const auto before = pixelAtCenter(doc);
       EXPECT_EQ(before[0], 255u) << attrs;
@@ -436,7 +434,7 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
           R"(width="20" height="20"><defs><filter id="tmpl" x="0%" y="0%" width="100%" height="100%">)"
           R"(<feFlood flood-color="red"/></filter><filter id="f" )" +
           std::string(attrs) +
-          R"(/></defs><rect width="20" height="20" fill="blue" filter="url(#f)"/></svg>)";
+          R"svg(/></defs><rect width="20" height="20" fill="blue" filter="url(#f)"/></svg>)svg";
       SVGDocument doc = ParseOrFail(svg);
       auto fl = doc.querySelector("#f")->cast<SVGFilterElement>();
       ASSERT_EQ(fl.href(), "#tmpl") << attrs;
@@ -463,9 +461,9 @@ TEST(TypedSetterParityTests, SetHrefNulloptClearsHrefAndXlinkHref) {
 TEST(TypedSetterParityTests, ListAndPathSettersRejectOverLimitWithoutModifying) {
   // Polygon and Polyline: PointsListParser::kMaximumPoints.
   {
-    SVGDocument doc = ParseOrFail(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><polygon id="pg" points="1,2 3,4"/>)"
-        R"(<polyline id="pl" points="5,6 7,8"/></svg>)");
+    SVGDocument doc =
+        ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><polygon id="pg" points="1,2 3,4"/>)"
+                    R"(<polyline id="pl" points="5,6 7,8"/></svg>)");
     std::vector<Vector2d> atLimit;
     atLimit.reserve(parser::PointsListParser::kMaximumPoints);
     for (std::size_t i = 0; i < parser::PointsListParser::kMaximumPoints; ++i) {
@@ -499,9 +497,7 @@ TEST(TypedSetterParityTests, ListAndPathSettersRejectOverLimitWithoutModifying) 
     auto tx = doc.querySelector("#tx")->cast<SVGTextElement>();
 
     SmallVector<Lengthd, 1> lengthsAtLimit;
-    lengthsAtLimit.reserve(parser::ListParser::kMaximumItems);
     SmallVector<double, 1> rotatesAtLimit;
-    rotatesAtLimit.reserve(parser::ListParser::kMaximumItems);
     for (std::size_t i = 0; i < parser::ListParser::kMaximumItems; ++i) {
       lengthsAtLimit.push_back(Lengthd(static_cast<double>(i % 50), Lengthd::Unit::Px));
       rotatesAtLimit.push_back(static_cast<double>(i % 360));
@@ -559,21 +555,21 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValuesWithoutModifying
   const double kInf = std::numeric_limits<double>::infinity();
 
   SVGDocument doc = ParseOrFail(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)"
-      R"(<defs>)"
-      R"(<linearGradient id="lg" gradientTransform="translate(2 3)">)"
-      R"(<stop id="st" offset="0.25" stop-color="red" stop-opacity="0.5"/>)"
-      R"(</linearGradient>)"
-      R"(<pattern id="pt" patternTransform="scale(2 3)"/>)"
-      R"(<marker id="mk" orient="30"/>)"
-      R"(<filter id="fl"><feOffset id="fo" x="10%" y="10%" width="80%" height="80%"/></filter>)"
-      R"(</defs>)"
-      R"(<circle id="c" cx="10" cy="20" r="15"/>)"
-      R"(<polygon id="pg" points="0,0 10,0 10,10"/>)"
-      R"(<text id="tx" x="1 2 3" rotate="10 20 30">abc</text>)"
-      R"(<g id="grp" transform="translate(4 5)"/>)"
-      R"(<path id="p" d="M 0 0 L 10 10"/>)"
-      R"(</svg>)");
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)svg"
+      R"svg(<defs>)svg"
+      R"svg(<linearGradient id="lg" gradientTransform="translate(2 3)">)svg"
+      R"svg(<stop id="st" offset="0.25" stop-color="red" stop-opacity="0.5"/>)svg"
+      R"svg(</linearGradient>)svg"
+      R"svg(<pattern id="pt" patternTransform="scale(2 3)"/>)svg"
+      R"svg(<marker id="mk" orient="30"/>)svg"
+      R"svg(<filter id="fl"><feOffset id="fo" x="10%" y="10%" width="80%" height="80%"/></filter>)svg"
+      R"svg(</defs>)svg"
+      R"svg(<circle id="c" cx="10" cy="20" r="15"/>)svg"
+      R"svg(<polygon id="pg" points="0,0 10,0 10,10"/>)svg"
+      R"svg(<text id="tx" x="1 2 3" rotate="10 20 30">abc</text>)svg"
+      R"svg(<g id="grp" transform="translate(4 5)"/>)svg"
+      R"svg(<path id="p" d="M 0 0 L 10 10"/>)svg"
+      R"svg(</svg>)svg");
 
   auto root = doc.svgElement();
   const std::optional<Box2d> beforeViewBox = root.viewBox();
@@ -608,17 +604,17 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValuesWithoutModifying
   auto tx = doc.querySelector("#tx")->cast<SVGTextElement>();
   const SmallVector<double, 1> beforeRotate = tx.rotateList();
   tx.setRotateList({10.0, kNaN, 30.0});
-  EXPECT_EQ(tx.rotateList(), beforeRotate);
+  EXPECT_THAT(tx.rotateList(), testing::ElementsAreArray(beforeRotate));
   tx.setRotateList({10.0, kInf, 30.0});
-  EXPECT_EQ(tx.rotateList(), beforeRotate);
+  EXPECT_THAT(tx.rotateList(), testing::ElementsAreArray(beforeRotate));
 
   const SmallVector<Lengthd, 1> beforeX = tx.xList();
   tx.setXList({Lengthd(1, Lengthd::Unit::Px), Lengthd(kNaN, Lengthd::Unit::Px),
                Lengthd(3, Lengthd::Unit::Px)});
-  EXPECT_EQ(tx.xList(), beforeX);
+  EXPECT_THAT(tx.xList(), testing::ElementsAreArray(beforeX));
   tx.setXList({Lengthd(1, Lengthd::Unit::Px), Lengthd(kInf, Lengthd::Unit::Px),
                Lengthd(3, Lengthd::Unit::Px)});
-  EXPECT_EQ(tx.xList(), beforeX);
+  EXPECT_THAT(tx.xList(), testing::ElementsAreArray(beforeX));
 
   auto mk = doc.querySelector("#mk")->cast<SVGMarkerElement>();
   const MarkerOrient beforeOrient = mk.orient();
@@ -663,6 +659,83 @@ TEST(TypedSetterParityTests, NumericSettersRejectNonFiniteValuesWithoutModifying
   const RcString beforeD = p.d();
   p.setSpline(PathBuilder().moveTo(Vector2d(0, 0)).lineTo(Vector2d(kInf, 5)).build());
   EXPECT_EQ(p.d(), beforeD);
+}
+
+TEST(TypedSetterParityTests, AttributePayloadBudgetRejectsOversizedEditsBeforeMutation) {
+  // 1x1 semi-transparent red PNG as a data URL.
+  constexpr std::string_view kRedPixelDataUrl =
+      "data:image/png;base64,"
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJg"
+      "gg==";
+  SVGDocument doc = ParseOrFail(
+      std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">)") +
+      R"(<image id="im" width="10" height="10" href=")" + std::string(kRedPixelDataUrl) +
+      R"("/></svg>)");
+
+  auto pixelAtCenter = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    const RendererBitmap bitmap = renderer.takeSnapshot();
+    const std::size_t idx = (static_cast<std::size_t>(bitmap.dimensions.y / 2) * bitmap.rowBytes) +
+                            (static_cast<std::size_t>(bitmap.dimensions.x / 2) * 4u);
+    return std::array<std::uint8_t, 4>{bitmap.pixels[idx], bitmap.pixels[idx + 1],
+                                       bitmap.pixels[idx + 2], bitmap.pixels[idx + 3]};
+  };
+
+  auto image = doc.querySelector("#im")->cast<SVGImageElement>();
+  const RcString sourceBefore(doc.source());
+  const std::optional<RcString> attrBefore = image.getAttribute("href");
+  const RcString hrefBefore = image.href();
+  const auto pixelBefore = pixelAtCenter(doc);
+  EXPECT_EQ(pixelBefore[0], 255u);
+  EXPECT_GT(pixelBefore[3], 0u);
+
+  const std::string twoMiBDataUrl = "data:image/png;base64," + std::string(2u * 1024u * 1024u, 'A');
+  const Expected<void, DomError> err = image.setAttribute("href", twoMiBDataUrl);
+  ASSERT_FALSE(err.has_value());
+  EXPECT_EQ(err.error().type, DomErrorType::OperationError);
+  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(image.getAttribute("href"), attrBefore);
+  EXPECT_EQ(image.href(), hrefBefore);
+  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+
+  image.setHref(std::string_view(twoMiBDataUrl));
+  EXPECT_EQ(doc.source(), sourceBefore);
+  EXPECT_EQ(image.getAttribute("href"), attrBefore);
+  EXPECT_EQ(image.href(), hrefBefore);
+  EXPECT_EQ(pixelAtCenter(doc), pixelBefore);
+
+  // Find the exact maximum accepted `data-pad` size under the default 64 MiB payload budget.
+  std::size_t lo = 900u * 1024u;
+  std::size_t hi = 1048576u;
+  while (lo < hi) {
+    const std::size_t mid = lo + (hi - lo + 1u) / 2u;
+    const std::string candidate(mid, 'x');
+    if (image.setAttribute("data-pad", candidate).has_value()) {
+      lo = mid;
+    } else {
+      hi = mid - 1u;
+    }
+  }
+  const std::string maxAccepted(lo, 'x');
+  ASSERT_TRUE(image.setAttribute("data-pad", maxAccepted).has_value());
+  ASSERT_EQ(image.getAttribute("data-pad")->size(), lo);
+
+  // One byte above the limit must fail without changing the existing attribute.
+  const std::string oneOver(lo + 1u, 'y');
+  const Expected<void, DomError> overErr = image.setAttribute("data-pad", oneOver);
+  ASSERT_FALSE(overErr.has_value());
+  EXPECT_EQ(overErr.error().type, DomErrorType::OperationError);
+  EXPECT_EQ(image.getAttribute("data-pad")->size(), lo);
+
+  // Shrinking at the limit must succeed.
+  ASSERT_TRUE(image.setAttribute("data-pad", "small").has_value());
+  EXPECT_EQ(image.getAttribute("data-pad"), RcString("small"));
+
+  // Restoring to the exact limit and removing must succeed.
+  ASSERT_TRUE(image.setAttribute("data-pad", maxAccepted).has_value());
+  image.removeAttribute("data-pad");
+  EXPECT_FALSE(image.hasAttribute("data-pad"));
 }
 
 }  // namespace
