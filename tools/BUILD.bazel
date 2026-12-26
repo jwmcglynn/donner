@@ -526,7 +526,7 @@ py_test(
 py_test(
     name = "ci_macos_remote_shadow_tests",
     # The lane-run, starvation and budget cases run real stand-in processes for seconds each
-    # (about 30 s in all), so the small size's 60 s would leave too little room on a loaded host.
+    # (about 30 s total unsharded), so shard across 4 processes to shorten the CI tail.
     size = "medium",
     srcs = ["ci_macos_remote_shadow_tests.py"],
     data = [
@@ -544,8 +544,10 @@ py_test(
         "//tools/ci:verify_unified_tests.py",
         "testdata/macos_remote_shadow_build_events.json",
     ],
+    shard_count = 4,
     deps = [
         ":bazelrc_configs",
+        ":py_test_sharding",
         ":test_executable_fixtures",
         "//tools/ci:lanes",
         "//tools/ci:macos_remote_shadow",
@@ -578,6 +580,20 @@ py_test(
     size = "small",
     srcs = ["bazelrc_configs_tests.py"],
     deps = [":bazelrc_configs"],
+)
+
+py_library(
+    name = "py_test_sharding",
+    testonly = 1,
+    srcs = ["py_test_sharding.py"],
+    visibility = ["//tools:__subpackages__"],
+)
+
+py_test(
+    name = "py_test_sharding_tests",
+    size = "small",
+    srcs = ["py_test_sharding_tests.py"],
+    deps = [":py_test_sharding"],
 )
 
 py_library(

@@ -627,7 +627,9 @@ py_test(
         "//:MODULE.bazel",
         ":hosted_editor_selection_sources",
     ],
+    shard_count = 8,
     deps = [
+        "//tools:py_test_sharding",
         "//tools:test_executable_fixtures",
         "//tools:test_timing",
         "@rules_python//python/runfiles",

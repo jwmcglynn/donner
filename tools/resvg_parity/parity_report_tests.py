@@ -10,6 +10,7 @@ from collections import Counter
 
 import base64
 import contextlib
+import copy
 import gzip
 import hashlib
 import io
@@ -2056,6 +2057,17 @@ def _svg_contains_text(data: bytes, source: Path, resources: Path,
 
 
 class RealTreeParityReportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._repo_root = parity_report._default_repo_root()
+        cls._cached_report: dict | None = None
+
+    def _report(self) -> dict:
+        if RealTreeParityReportTests._cached_report is None:
+            RealTreeParityReportTests._cached_report = parity_report.generate_report(
+                self._repo_root)
+        return copy.deepcopy(RealTreeParityReportTests._cached_report)
+
     def test_text_inventory_rejects_nonliteral_xml_entities(self) -> None:
         for entity in (b'<!ENTITY % value "text">',
                        b'<!ENTITY value SYSTEM "https://example.invalid/text">',
@@ -2086,7 +2098,7 @@ class RealTreeParityReportTests(unittest.TestCase):
         root = parity_report._default_repo_root()
         self.assertTrue((root / parity_report.EXCEPTION_POLICIES).is_file())
         self.assertTrue((root / parity_report.FEATURE_GAP_DOC).is_file())
-        report = parity_report.generate_report(root)
+        report = self._report()
         text = (root / parity_report.FEATURE_GAP_DOC).read_text(encoding="utf-8")
         parity_report.check_inventory_doc(report, text)
         parity_report.check_renderer_contract(root)
@@ -2146,7 +2158,7 @@ class RealTreeParityReportTests(unittest.TestCase):
             "vendored resvg corpus is missing from the Bazel runfiles tree",
         )
 
-        report = parity_report.generate_report(repo_root)
+        report = self._report()
         cases = report["cases"]
         summary = report["summary"]
         vendored_paths = {path.relative_to(tests_root).as_posix()
@@ -2191,7 +2203,7 @@ class RealTreeParityReportTests(unittest.TestCase):
 
     def test_live_head_to_head_partitions_both_engines_passes(self) -> None:
         repo_root = parity_report._default_repo_root()
-        report = parity_report.generate_report(repo_root)
+        report = self._report()
 
         head_to_head = parity_report.generate_head_to_head(repo_root)
 
@@ -2233,7 +2245,7 @@ class RealTreeParityReportTests(unittest.TestCase):
         self.assertGreater(summary["engine_pass"], 1000)
 
     def test_live_render_only_rows_use_a_named_bucket(self) -> None:
-        report = parity_report.generate_report(parity_report._default_repo_root())
+        report = self._report()
 
         violations = parity_report.render_only_policy_violations(report)
 
@@ -2248,7 +2260,7 @@ class RealTreeParityReportTests(unittest.TestCase):
 
     def test_live_undefined_behavior_references_are_the_ub_marker_or_spec_ub(self) -> None:
         repo_root = parity_report._default_repo_root()
-        report = parity_report.generate_report(repo_root)
+        report = self._report()
 
         violations = parity_report.undefined_behavior_reference_violations(
             report,
@@ -2265,7 +2277,7 @@ class RealTreeParityReportTests(unittest.TestCase):
         )
 
     def test_live_deprecated_in_svg2_cases_name_a_removed_feature(self) -> None:
-        report = parity_report.generate_report(parity_report._default_repo_root())
+        report = self._report()
 
         violations = parity_report.deprecated_in_svg2_violations(report)
 
@@ -2278,7 +2290,7 @@ class RealTreeParityReportTests(unittest.TestCase):
 
     def test_live_registrations_follow_the_ratchets_and_document_goldens(self) -> None:
         repo_root = parity_report._default_repo_root()
-        report = parity_report.generate_report(repo_root)
+        report = self._report()
         guards = {
             "Every golden override needs a reason (WithGoldenOverride's third argument, "
             ".withReason or .withGeodeGoldenOverride's second argument)":
