@@ -1451,5 +1451,4 @@ void VulkanDevice::onDestroySurface(uint32_t slotIndex) {
   }
 }
 
-
 }  // namespace donner::gpu::vulkan

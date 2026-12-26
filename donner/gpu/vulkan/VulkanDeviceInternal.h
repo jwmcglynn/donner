@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -61,7 +62,6 @@ inline constexpr std::chrono::milliseconds kBusyBufferAccessStallTimeout{5000};
 /// How long device destruction waits for each outstanding fence while the queue it is on makes
 /// no progress, before it gives up proving the work complete.
 inline constexpr std::chrono::milliseconds kTeardownStallTimeout{5000};
-
 
 /// Only these submission errors guarantee that resources and synchronization are unchanged.
 bool SubmissionWasRejected(VkResult result);

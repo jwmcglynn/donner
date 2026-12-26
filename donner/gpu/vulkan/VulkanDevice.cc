@@ -765,5 +765,4 @@ std::string VulkanDevice::queueProgressDiagnosticForTest() const {
   return internal::DescribeQueueProgress(impl_->queueProgress->snapshot());
 }
 
-
 }  // namespace donner::gpu::vulkan

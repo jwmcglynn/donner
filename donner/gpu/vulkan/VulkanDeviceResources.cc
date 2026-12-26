@@ -843,5 +843,4 @@ void VulkanDevice::onDestroyResource(std::string_view resourceName, uint32_t slo
   impl.destroyResourceSlot(resourceName, slotIndex);
 }
 
-
 }  // namespace donner::gpu::vulkan

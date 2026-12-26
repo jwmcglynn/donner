@@ -31,6 +31,7 @@ donner_cc_library(
     srcs = [
         "VulkanBufferAllocator.cc",
         "VulkanDevice.cc",
+        "VulkanDeviceInternal.h",
         "VulkanDeviceResources.cc",
         "VulkanDeviceSelection.cc",
         "VulkanDeviceTransfers.cc",
@@ -41,7 +42,6 @@ donner_cc_library(
     hdrs = [
         "VulkanBufferAllocator.h",
         "VulkanDevice.h",
-        "VulkanDeviceInternal.h",
         "VulkanLoader.h",
         "VulkanQueueProgress.h",
         "VulkanSwapchain.h",

@@ -310,6 +310,17 @@ bool HasStableDamageNode(const components::RenderingInstanceComponent& instance)
          HasStableDamageMask(instance);
 }
 
+bool InstanceAllowsDamagePatching(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance) {
+  if (instance.resolvedFilter.has_value() || instance.markerStart.has_value() ||
+      instance.markerMid.has_value() || instance.markerEnd.has_value()) {
+    return false;
+  }
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  return style != nullptr && style->properties() &&
+         style->properties()->mixBlendMode.get().value() == MixBlendMode::Normal;
+}
+
 }  // namespace
 
 // World-from-entity transform the next render-tree preparation would stamp on @p entity's
@@ -345,15 +356,7 @@ bool OwnerSupportsDamagePatching(Registry& registry, const CompositorLayer& owne
   }
   while (!view.done()) {
     const Entity entity = view.currentEntity();
-    const auto& instance = view.get();
-    if (instance.resolvedFilter.has_value() || instance.markerStart.has_value() ||
-        instance.markerMid.has_value() || instance.markerEnd.has_value()) {
-      return false;
-    }
-    const auto* style =
-        instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
-    if (style == nullptr || !style->properties() ||
-        style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal) {
+    if (!InstanceAllowsDamagePatching(registry, view.get())) {
       return false;
     }
     if (entity == owner.lastEntity()) {
@@ -1513,7 +1516,6 @@ FallbackReason CompositorController::fallbackReasonsOf(Entity entity) const {
   const CompositorLayer* layer = findLayer(entity);
   return layer ? layer->fallbackReasons() : FallbackReason::None;
 }
-
 
 void CompositorController::warmFirstFrameCaches(const RenderViewport& viewport,
                                                 const Transform2d& surfaceFromCanvas) {

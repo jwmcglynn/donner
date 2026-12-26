@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -15,7 +16,6 @@
 #include <utility>
 #include <vector>
 
-#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -100,70 +100,213 @@ void BuildThumbnail(const RendererBitmap& bitmap, Vector2i* outDims,
   ScaleStraightAlphaOpacityInPlace(*outPixels, opacity);
 }
 
+void ApplySpanPlanToTile(const CompositorController::StaticSpanPlan& spanPlan,
+                         CompositorController::CompositeTileSnapshot& tile) {
+  tile.immediate = spanPlan.mode == StaticSpanMode::Immediate;
+  tile.staticHeuristicImmediate = spanPlan.staticHeuristicImmediate;
+  tile.dynamicHeuristicImmediate = spanPlan.dynamicHeuristicImmediate;
+  tile.demotedDynamicImmediate = spanPlan.demotedDynamicImmediate;
+  tile.immediateBudgetChargeMs = spanPlan.immediateBudgetChargeMs;
+  tile.immediateBudgetMs = spanPlan.immediateBudgetMs;
+  tile.estimatedDrawOps = spanPlan.estimatedDrawOps;
+  tile.estimatedPathVerbs = spanPlan.estimatedPathVerbs;
+  tile.hasExpensiveEffect = spanPlan.hasExpensiveEffect;
+  tile.visible = spanPlan.visible;
+  tile.boundsCanvas = spanPlan.boundsCanvas;
+  tile.estimatedRetainedBytes = spanPlan.estimatedRetainedBytes;
+  tile.estimatedRedrawCost = spanPlan.estimatedRedrawCost;
+  tile.estimatedCacheOverheadCost = spanPlan.estimatedCacheOverheadCost;
+  tile.spanRangeLabel = spanPlan.spanRangeLabel;
+}
+
+void ApplyLayerPlanToTile(const ImmediateLayerPlan& layerPlan,
+                          CompositorController::CompositeTileSnapshot& tile) {
+  tile.immediate = layerPlan.immediate;
+  tile.staticHeuristicImmediate = layerPlan.staticHeuristicImmediate;
+  tile.dynamicHeuristicImmediate = layerPlan.dynamicHeuristicImmediate;
+  tile.demotedDynamicImmediate = layerPlan.demotedDynamicImmediate;
+  tile.immediateBudgetChargeMs = layerPlan.immediateBudgetChargeMs;
+  tile.immediateBudgetMs = layerPlan.immediateBudgetMs;
+  tile.estimatedDrawOps = layerPlan.estimatedDrawOps;
+  tile.estimatedPathVerbs = layerPlan.estimatedPathVerbs;
+  tile.hasExpensiveEffect = layerPlan.hasExpensiveEffect;
+  tile.visible = layerPlan.visible;
+  tile.boundsCanvas = layerPlan.boundsCanvas;
+  tile.estimatedRetainedBytes = layerPlan.estimatedRetainedBytes;
+  tile.estimatedRedrawCost = layerPlan.estimatedRedrawCost;
+  tile.estimatedCacheOverheadCost = layerPlan.estimatedCacheOverheadCost;
+}
+
+CompositorController::CompositeTileSnapshot BuildCompositeTileSnapshot(
+    CompositorController::CompositeTileSnapshot::Kind kind, std::string id, std::string label,
+    const RendererBitmap* bitmap, const std::shared_ptr<const RendererTextureSnapshot>& texture,
+    uint64_t generation, double lastRasterizeMs, bool isDragTarget,
+    const CompositorController::StaticSpanPlan* spanPlan,
+    const ImmediateLayerPlan* layerPlan, double opacity,
+    bool includeThumbnails) {
+  CompositorController::CompositeTileSnapshot tile;
+  tile.kind = kind;
+  tile.id = std::move(id);
+  tile.label = std::move(label);
+  tile.generation = generation;
+  tile.lastRasterizeMs = lastRasterizeMs;
+  tile.isDragTarget = isDragTarget;
+  tile.opacity = std::clamp(opacity, 0.0, 1.0);
+  if (spanPlan != nullptr) {
+    ApplySpanPlanToTile(*spanPlan, tile);
+  } else if (layerPlan != nullptr) {
+    ApplyLayerPlanToTile(*layerPlan, tile);
+  }
+  tile.hasValidBitmap = (bitmap != nullptr && !bitmap->empty()) || texture != nullptr;
+  if (tile.hasValidBitmap) {
+    tile.bitmapDims = bitmap != nullptr ? bitmap->dimensions : texture->dimensions();
+    if (includeThumbnails && bitmap != nullptr) {
+      BuildThumbnail(*bitmap, &tile.thumbnailDims, &tile.thumbnailPixels, opacity);
+    }
+    tile.textureSnapshot = texture;
+  }
+  return tile;
+}
+
+bool RemapActiveHints(Registry& registry, const std::unordered_map<Entity, Entity>& remap,
+                      std::unordered_map<Entity, ScopedCompositorHint>& activeHints) {
+  std::unordered_map<Entity, ScopedCompositorHint> newActiveHints;
+  newActiveHints.reserve(activeHints.size());
+  for (auto& [oldEntity, hint] : activeHints) {
+    const auto it = remap.find(oldEntity);
+    if (it == remap.end()) {
+      return false;
+    }
+    hint.remapToNewEntity(registry, it->second);
+    newActiveHints.emplace(it->second, std::move(hint));
+  }
+  activeHints = std::move(newActiveHints);
+  return true;
+}
+
+void RemapPendingDemotions(const std::unordered_map<Entity, Entity>& remap,
+                           std::unordered_map<Entity, uint32_t>& pendingDemotions) {
+  std::unordered_map<Entity, uint32_t> newPendingDemotions;
+  newPendingDemotions.reserve(pendingDemotions.size());
+  for (const auto& [oldEntity, framesRemaining] : pendingDemotions) {
+    const auto it = remap.find(oldEntity);
+    if (it != remap.end()) {
+      newPendingDemotions.emplace(it->second, framesRemaining);
+    }
+  }
+  pendingDemotions = std::move(newPendingDemotions);
+}
+
+bool RemapLayerEntities(const std::unordered_map<Entity, Entity>& remap,
+                        std::vector<CompositorLayer>& layers) {
+  for (auto& layer : layers) {
+    const auto eIt = remap.find(layer.entity());
+    const auto firstIt = remap.find(layer.firstEntity());
+    const auto lastIt = remap.find(layer.lastEntity());
+    if (eIt == remap.end() || firstIt == remap.end() || lastIt == remap.end()) {
+      return false;
+    }
+    layer.remapEntities(eIt->second, firstIt->second, lastIt->second);
+  }
+  return true;
+}
+
+bool TryRevalidateInteractionLayerCache(RendererInterface& renderer, Registry& registry,
+                                        CompositorLayer& layer, const RenderViewport& viewport,
+                                        const Transform2d& surfaceFromCanvas) {
+  if (!layer.bitmapEntityFromWorldTransform().has_value() ||
+      !registry.all_of<components::RenderingInstanceComponent>(layer.entity())) {
+    return false;
+  }
+  const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
+  const Transform2d canvasFromBitmap = layer.bitmapEntityFromWorldTransform()->inverse() *
+                                       (instance.worldFromEntityTransform * surfaceFromCanvas);
+  Vector2d roundedTranslation;
+  if (!IsIntegerTranslation(canvasFromBitmap, &roundedTranslation)) {
+    return false;
+  }
+  const LayerRasterGeometry geometry =
+      ComputeLayerRasterGeometry(renderer, registry, layer.firstEntity(), layer.lastEntity(),
+                                 viewport, surfaceFromCanvas,
+                                 /*retainFullInteractionBounds=*/true);
+  const Vector2i expectedBitmapDims = BitmapDimensionsForViewport(geometry.viewport);
+  const Vector2d composedCanvasOffset = layer.canvasOffset() + roundedTranslation;
+  const bool cacheStillValid = LayerPayloadDimensions(layer) == expectedBitmapDims &&
+                               (!geometry.tight || composedCanvasOffset == geometry.canvasOffset);
+  if (cacheStillValid) {
+    layer.setCanvasFromBitmap(Transform2d::Translate(roundedTranslation));
+  }
+  return cacheStillValid;
+}
+
+void InvalidateStaleInteractionLayers(
+    RendererInterface& renderer, Registry& registry,
+    const std::unordered_map<Entity, ScopedCompositorHint>& activeHints,
+    std::vector<CompositorLayer>& layers, const RenderViewport& viewport,
+    const Transform2d& surfaceFromCanvas) {
+  for (auto& layer : layers) {
+    if (layer.isDirty() || !layer.hasRenderablePayload() || !activeHints.contains(layer.entity())) {
+      continue;
+    }
+    if (!TryRevalidateInteractionLayerCache(renderer, registry, layer, viewport,
+                                            surfaceFromCanvas)) {
+      layer.markDirty();
+    }
+  }
+}
+
+std::optional<CompositorController::CompositeTileSnapshot> BuildSegmentTileSnapshot(
+    size_t index, const std::vector<RendererBitmap>& staticSegments,
+    const std::vector<std::shared_ptr<const RendererTextureSnapshot>>& staticSegmentTextures,
+    const std::vector<uint64_t>& staticSegmentGeneration,
+    const std::vector<double>& staticSegmentLastRasterizeMs,
+    const std::vector<CompositorController::StaticSpanPlan>& staticSpanPlans,
+    bool includeThumbnails) {
+  const RendererBitmap* segmentBitmap =
+      (index < staticSegments.size() && HasPublicTileBitmap(staticSegments[index]))
+          ? &staticSegments[index]
+          : nullptr;
+  const std::shared_ptr<const RendererTextureSnapshot> segmentTexture =
+      index < staticSegmentTextures.size() ? staticSegmentTextures[index] : nullptr;
+  if (segmentBitmap == nullptr && segmentTexture == nullptr) {
+    return std::nullopt;
+  }
+  char label[32];
+  std::snprintf(label, sizeof(label), "segment %zu", index);
+  char id[32];
+  std::snprintf(id, sizeof(id), "seg:%zu", index);
+  const uint64_t segGen =
+      index < staticSegmentGeneration.size() ? staticSegmentGeneration[index] : 0u;
+  const double segMs =
+      index < staticSegmentLastRasterizeMs.size() ? staticSegmentLastRasterizeMs[index] : 0.0;
+  const CompositorController::StaticSpanPlan* spanPlan =
+      index < staticSpanPlans.size() ? &staticSpanPlans[index] : nullptr;
+  return BuildCompositeTileSnapshot(CompositorController::CompositeTileSnapshot::Kind::Segment, id,
+                                    label, segmentBitmap, segmentTexture, segGen, segMs,
+                                    /*isDragTarget=*/false, spanPlan, /*layerPlan=*/nullptr, 1.0,
+                                    includeThumbnails);
+}
+
+CompositorController::CompositeTileSnapshot BuildLayerTileSnapshot(const CompositorLayer& layer,
+                                                                    bool isDragTarget,
+                                                                    bool includeThumbnails) {
+  char label[64];
+  std::snprintf(label, sizeof(label), isDragTarget ? "layer #%u (drag)" : "layer #%u",
+                static_cast<unsigned>(layer.entity()));
+  char id[48];
+  std::snprintf(id, sizeof(id), "layer:%u", static_cast<unsigned>(layer.entity()));
+  return BuildCompositeTileSnapshot(
+      CompositorController::CompositeTileSnapshot::Kind::Layer, id, label, PublicLayerBitmap(layer),
+      layer.textureSnapshot(), layer.generation(), layer.lastRasterizeMs(), isDragTarget,
+      /*spanPlan=*/nullptr, &layer.immediatePlan(), layer.opacity(), includeThumbnails);
+}
+
 }  // namespace
 
 std::vector<CompositorController::CompositeTileSnapshot>
 CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) const {
   std::vector<CompositeTileSnapshot> tiles;
   const bool includeThumbnails = thumbnails == SnapshotThumbnails::Include;
-
-  const auto pushPayloadTile = [&tiles, includeThumbnails](
-                                   CompositeTileSnapshot::Kind kind, std::string id,
-                                   std::string label, const RendererBitmap* bitmap,
-                                   const std::shared_ptr<const RendererTextureSnapshot>& texture,
-                                   uint64_t generation, double lastRasterizeMs, bool isDragTarget,
-                                   const StaticSpanPlan* spanPlan,
-                                   const ImmediateLayerPlan* layerPlan, double opacity) {
-    CompositeTileSnapshot tile;
-    tile.kind = kind;
-    tile.id = std::move(id);
-    tile.label = std::move(label);
-    tile.generation = generation;
-    tile.lastRasterizeMs = lastRasterizeMs;
-    tile.isDragTarget = isDragTarget;
-    tile.opacity = std::clamp(opacity, 0.0, 1.0);
-    if (spanPlan != nullptr) {
-      tile.immediate = spanPlan->mode == StaticSpanMode::Immediate;
-      tile.staticHeuristicImmediate = spanPlan->staticHeuristicImmediate;
-      tile.dynamicHeuristicImmediate = spanPlan->dynamicHeuristicImmediate;
-      tile.demotedDynamicImmediate = spanPlan->demotedDynamicImmediate;
-      tile.immediateBudgetChargeMs = spanPlan->immediateBudgetChargeMs;
-      tile.immediateBudgetMs = spanPlan->immediateBudgetMs;
-      tile.estimatedDrawOps = spanPlan->estimatedDrawOps;
-      tile.estimatedPathVerbs = spanPlan->estimatedPathVerbs;
-      tile.hasExpensiveEffect = spanPlan->hasExpensiveEffect;
-      tile.visible = spanPlan->visible;
-      tile.boundsCanvas = spanPlan->boundsCanvas;
-      tile.estimatedRetainedBytes = spanPlan->estimatedRetainedBytes;
-      tile.estimatedRedrawCost = spanPlan->estimatedRedrawCost;
-      tile.estimatedCacheOverheadCost = spanPlan->estimatedCacheOverheadCost;
-      tile.spanRangeLabel = spanPlan->spanRangeLabel;
-    } else if (layerPlan != nullptr) {
-      tile.immediate = layerPlan->immediate;
-      tile.staticHeuristicImmediate = layerPlan->staticHeuristicImmediate;
-      tile.dynamicHeuristicImmediate = layerPlan->dynamicHeuristicImmediate;
-      tile.demotedDynamicImmediate = layerPlan->demotedDynamicImmediate;
-      tile.immediateBudgetChargeMs = layerPlan->immediateBudgetChargeMs;
-      tile.immediateBudgetMs = layerPlan->immediateBudgetMs;
-      tile.estimatedDrawOps = layerPlan->estimatedDrawOps;
-      tile.estimatedPathVerbs = layerPlan->estimatedPathVerbs;
-      tile.hasExpensiveEffect = layerPlan->hasExpensiveEffect;
-      tile.visible = layerPlan->visible;
-      tile.boundsCanvas = layerPlan->boundsCanvas;
-      tile.estimatedRetainedBytes = layerPlan->estimatedRetainedBytes;
-      tile.estimatedRedrawCost = layerPlan->estimatedRedrawCost;
-      tile.estimatedCacheOverheadCost = layerPlan->estimatedCacheOverheadCost;
-    }
-    tile.hasValidBitmap = (bitmap != nullptr && !bitmap->empty()) || texture != nullptr;
-    if (tile.hasValidBitmap) {
-      tile.bitmapDims = bitmap != nullptr ? bitmap->dimensions : texture->dimensions();
-      if (includeThumbnails && bitmap != nullptr) {
-        BuildThumbnail(*bitmap, &tile.thumbnailDims, &tile.thumbnailPixels, opacity);
-      }
-      tile.textureSnapshot = texture;
-    }
-    tiles.push_back(std::move(tile));
-  };
 
   // Always emit the full segments+layers paint-order breakdown - even
   // when the editor's split-bitmap optimization is active. User
@@ -175,43 +318,17 @@ CompositorController::snapshotCompositeTiles(SnapshotThumbnails thumbnails) cons
   // bg/fg below as auxiliary views.
   const size_t layerCount = layers_.size();
   for (size_t i = 0; i <= layerCount; ++i) {
-    const RendererBitmap* segmentBitmap =
-        (i < staticSegments_.size() && HasPublicTileBitmap(staticSegments_[i]))
-            ? &staticSegments_[i]
-            : nullptr;
-    const std::shared_ptr<const RendererTextureSnapshot> segmentTexture =
-        i < staticSegmentTextures_.size() ? staticSegmentTextures_[i] : nullptr;
-    if (segmentBitmap != nullptr || segmentTexture != nullptr) {
-      char label[32];
-      std::snprintf(label, sizeof(label), "segment %zu", i);
-      char id[32];
-      std::snprintf(id, sizeof(id), "seg:%zu", i);
-      const uint64_t segGen =
-          i < staticSegmentGeneration_.size() ? staticSegmentGeneration_[i] : 0u;
-      const double segMs =
-          i < staticSegmentLastRasterizeMs_.size() ? staticSegmentLastRasterizeMs_[i] : 0.0;
-      const StaticSpanPlan* spanPlan = i < staticSpanPlans_.size() ? &staticSpanPlans_[i] : nullptr;
-      pushPayloadTile(CompositeTileSnapshot::Kind::Segment, id, label, segmentBitmap,
-                      segmentTexture, segGen, segMs, /*isDragTarget=*/false, spanPlan,
-                      /*layerPlan=*/nullptr, 1.0);
+    if (std::optional<CompositeTileSnapshot> segmentTile = BuildSegmentTileSnapshot(
+            i, staticSegments_, staticSegmentTextures_, staticSegmentGeneration_,
+            staticSegmentLastRasterizeMs_, staticSpanPlans_, includeThumbnails);
+        segmentTile.has_value()) {
+      tiles.push_back(std::move(*segmentTile));
     }
     if (i < layerCount) {
       const CompositorLayer& layer = layers_[i];
       const bool isDragTarget =
           layer.entity() == splitStaticLayersEntity_ || isActiveDragTarget(layer.entity());
-      char label[64];
-      if (isDragTarget) {
-        std::snprintf(label, sizeof(label), "layer #%u (drag)",
-                      static_cast<unsigned>(layer.entity()));
-      } else {
-        std::snprintf(label, sizeof(label), "layer #%u", static_cast<unsigned>(layer.entity()));
-      }
-      char id[48];
-      std::snprintf(id, sizeof(id), "layer:%u", static_cast<unsigned>(layer.entity()));
-      const RendererBitmap* layerBitmap = PublicLayerBitmap(layer);
-      pushPayloadTile(CompositeTileSnapshot::Kind::Layer, id, label, layerBitmap,
-                      layer.textureSnapshot(), layer.generation(), layer.lastRasterizeMs(),
-                      isDragTarget, /*spanPlan=*/nullptr, &layer.immediatePlan(), layer.opacity());
+      tiles.push_back(BuildLayerTileSnapshot(layer, isDragTarget, includeThumbnails));
     }
   }
 
@@ -471,31 +588,15 @@ bool CompositorController::remapAfterStructuralReplace(
   // valid (same storage address), but its `entity_` id is from the
   // old entity space; `remapToNewEntity` re-emplaces the hint on the
   // new entity without touching the stale old id.
-  std::unordered_map<Entity, ScopedCompositorHint> newActiveHints;
-  newActiveHints.reserve(activeHints_.size());
-  for (auto& [oldEntity, hint] : activeHints_) {
-    const auto it = remap.find(oldEntity);
-    if (it == remap.end()) {
-      return false;
-    }
-    hint.remapToNewEntity(registry, it->second);
-    newActiveHints.emplace(it->second, std::move(hint));
+  if (!RemapActiveHints(registry, remap, activeHints_)) {
+    return false;
   }
-  activeHints_ = std::move(newActiveHints);
 
   // Remap the hysteresis queue alongside `activeHints_`. Entries
   // whose entity id doesn't survive the remap are dropped - the layer
   // they were guarding is already gone from the new entity space, so
   // there's nothing left to demote later.
-  std::unordered_map<Entity, uint32_t> newPendingDemotions;
-  newPendingDemotions.reserve(pendingDemotions_.size());
-  for (const auto& [oldEntity, framesRemaining] : pendingDemotions_) {
-    const auto it = remap.find(oldEntity);
-    if (it != remap.end()) {
-      newPendingDemotions.emplace(it->second, framesRemaining);
-    }
-  }
-  pendingDemotions_ = std::move(newPendingDemotions);
+  RemapPendingDemotions(remap, pendingDemotions_);
 
   // Step 2: rebuild the auto-promotion detectors against the new
   // registry. `prepareDocumentForRendering` above populated RICs, so
@@ -514,14 +615,8 @@ bool CompositorController::remapAfterStructuralReplace(
   // reconcile refreshes assignments, the validation pass below dirties
   // interaction layers whose preserved bitmap is no longer pixel-exact
   // for the reparsed DOM.
-  for (auto& layer : layers_) {
-    const auto eIt = remap.find(layer.entity());
-    const auto firstIt = remap.find(layer.firstEntity());
-    const auto lastIt = remap.find(layer.lastEntity());
-    if (eIt == remap.end() || firstIt == remap.end() || lastIt == remap.end()) {
-      return false;
-    }
-    layer.remapEntities(eIt->second, firstIt->second, lastIt->second);
+  if (!RemapLayerEntities(remap, layers_)) {
+    return false;
   }
 
   // Step 4: remap transient selection and split-cache references.
@@ -542,8 +637,7 @@ bool CompositorController::remapAfterStructuralReplace(
   };
   resolveLayerAssignments(registry, resolveOptions);
   reconcileLayers(registry);
-  const bool droppedUnsafeHints = dropUnsafeInteractionHints(registry);
-  if (droppedUnsafeHints) {
+  if (dropUnsafeInteractionHints(registry)) {
     resolveLayerAssignments(registry, resolveOptions);
     reconcileLayers(registry);
     markAllSegmentsDirty();
@@ -577,42 +671,8 @@ bool CompositorController::remapAfterStructuralReplace(
                                            /*firstViewport=*/true, /*surfaceChanged=*/false,
                                            /*viewportSizeChanged=*/false, {}, {},
                                            /*allowAffineDragPreview=*/false);
-  for (auto& layer : layers_) {
-    if (layer.isDirty() || !layer.hasRenderablePayload()) {
-      continue;
-    }
-    if (!activeHints_.contains(layer.entity())) {
-      continue;
-    }
-
-    bool cacheStillValid = false;
-    if (layer.bitmapEntityFromWorldTransform().has_value() &&
-        registry.all_of<components::RenderingInstanceComponent>(layer.entity())) {
-      const auto& instance = registry.get<components::RenderingInstanceComponent>(layer.entity());
-      const Transform2d canvasFromBitmap = layer.bitmapEntityFromWorldTransform()->inverse() *
-                                           (instance.worldFromEntityTransform * surfaceFromCanvas);
-
-      Vector2d roundedTranslation;
-      if (IsIntegerTranslation(canvasFromBitmap, &roundedTranslation)) {
-        const LayerRasterGeometry geometry =
-            ComputeLayerRasterGeometry(renderer(), registry, layer.firstEntity(),
-                                       layer.lastEntity(), viewport, surfaceFromCanvas,
-                                       /*retainFullInteractionBounds=*/true);
-        const Vector2i expectedBitmapDims = BitmapDimensionsForViewport(geometry.viewport);
-        const Vector2d composedCanvasOffset = layer.canvasOffset() + roundedTranslation;
-        cacheStillValid = LayerPayloadDimensions(layer) == expectedBitmapDims &&
-                          (!geometry.tight || composedCanvasOffset == geometry.canvasOffset);
-
-        if (cacheStillValid) {
-          layer.setCanvasFromBitmap(Transform2d::Translate(roundedTranslation));
-        }
-      }
-    }
-
-    if (!cacheStillValid) {
-      layer.markDirty();
-    }
-  }
+  InvalidateStaleInteractionLayers(renderer(), registry, activeHints_, layers_, viewport,
+                                   surfaceFromCanvas);
 
   refreshLayerMetadata();
 

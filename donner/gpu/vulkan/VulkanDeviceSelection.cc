@@ -65,7 +65,6 @@ std::string DescribeQueueProgress(const VulkanQueueProgressSnapshot& progress) {
       DescribeMarker(progress.lastLossRetired), progress.pendingCount, progress.lossRetiredCount);
 }
 
-
 VkFormat ToVkFormat(TextureFormat format) {
   switch (format) {
     case TextureFormat::RGBA8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
@@ -283,7 +282,6 @@ VkImageSubresourceRange FullColorRange() {
   range.layerCount = 1;
   return range;
 }
-
 
 /// Debug-utils messenger callback: latches validation ERROR-severity messages into the device
 /// error state, so tests observe validation findings as red assertions instead of log lines.
@@ -768,7 +766,6 @@ Status LoadDeviceEntryPoints(VulkanLoader& loader, VkDevice device, bool enableP
   return loader.loadPresentationDevice(device);
 }
 
-
 /// Best-effort: creates a debug-utils messenger that latches validation ERROR messages into the
 /// device error state. On any failure the messenger stays null and validation output remains
 /// log-only.
@@ -906,7 +903,6 @@ std::vector<VkPipelineColorBlendAttachmentState> BuildBlendAttachments(
   }
   return blendAttachments;
 }
-
 
 /// Returns the surface extensions presentation needs, or an empty list when the loader does not
 /// offer the complete maintenance1 dependency closure. VK_EXT_headless_surface is optional and lets
@@ -1053,16 +1049,15 @@ InstanceSetup CreateInstance(bool withPresentation,
   return setup;
 }
 
-
 }  // namespace internal
 
 std::vector<const char*> SelectPresentationExtensionsForTest(
     std::span<const char* const> offeredExtensions,
     std::span<const char* const> requiredExtensions) {
   const auto offers = [offeredExtensions](const char* name) {
-    return ContainsExtension(offeredExtensions, name);
+    return internal::ContainsExtension(offeredExtensions, name);
   };
-  if (!HasPresentationDependencyClosure(offeredExtensions)) {
+  if (!internal::HasPresentationDependencyClosure(offeredExtensions)) {
     return {};
   }
   std::vector<const char*> enabledExtensions = {VK_KHR_SURFACE_EXTENSION_NAME,
@@ -1088,7 +1083,6 @@ std::vector<const char*> SelectPresentationExtensionsForTest(
   }
   return enabledExtensions;
 }
-
 
 VulkanPresentationProbe::VulkanPresentationProbe(std::unique_ptr<Impl> impl)
     : impl_(std::move(impl)) {}

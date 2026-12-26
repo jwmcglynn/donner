@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/MathUtils.h"
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
@@ -37,20 +38,15 @@ namespace donner::svg::compositor {
 
 namespace {
 
-// Encode a segment's boundary pair into a stable 64-bit tileId. Two
-// 32-bit entity ids pack into the low 63 bits; the high bit (bit 63)
-// stays 0 to distinguish from layer tiles.
-}  // namespace
-
-size_t CompositorController::findSegmentForEntity(Entity entity) const {
-  Registry& registry = document().registry();
+size_t FindSegmentIndexForEntity(Registry& registry, const std::vector<CompositorLayer>& layers,
+                                 Entity entity) {
   if (!registry.valid(entity) || !registry.all_of<components::RenderingInstanceComponent>(entity)) {
-    return layers_.size();
+    return layers.size();
   }
   const int entityDrawOrder =
       registry.get<components::RenderingInstanceComponent>(entity).drawOrder;
-  for (size_t i = 0; i < layers_.size(); ++i) {
-    const Entity layerFirst = layers_[i].firstEntity();
+  for (size_t i = 0; i < layers.size(); ++i) {
+    const Entity layerFirst = layers[i].firstEntity();
     if (!registry.valid(layerFirst) ||
         !registry.all_of<components::RenderingInstanceComponent>(layerFirst)) {
       continue;
@@ -61,7 +57,13 @@ size_t CompositorController::findSegmentForEntity(Entity entity) const {
       return i;
     }
   }
-  return layers_.size();
+  return layers.size();
+}
+
+}  // namespace
+
+size_t CompositorController::findSegmentForEntity(Entity entity) const {
+  return FindSegmentIndexForEntity(document().registry(), layers_, entity);
 }
 
 bool CompositorController::consumeIdEdits(Registry& registry) {
@@ -168,12 +170,73 @@ void MarkExternalShadowCopySegmentsDirty(Registry& registry,
   }
 }
 
+void PushTreeChildren(Registry& registry, Entity entity, std::vector<Entity>& stack) {
+  using TreeComponent = donner::components::TreeComponent;
+  const auto* tree = registry.try_get<TreeComponent>(entity);
+  if (tree == nullptr) {
+    return;
+  }
+  for (Entity child = tree->firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    stack.push_back(child);
+  }
+}
+
+void MarkStaticSegmentForEntity(Registry& registry, const std::vector<CompositorLayer>& layers,
+                                Entity entity, std::vector<bool>& staticSegmentDirty) {
+  if (!registry.all_of<components::RenderingInstanceComponent>(entity)) {
+    return;
+  }
+  const size_t segIdx = FindSegmentIndexForEntity(registry, layers, entity);
+  if (segIdx < staticSegmentDirty.size()) {
+    staticSegmentDirty[segIdx] = true;
+  }
+}
+
+void DropUnassignedLayers(Registry& registry, std::vector<CompositorLayer>& layers) {
+  const auto removeIt =
+      std::remove_if(layers.begin(), layers.end(), [&registry](const CompositorLayer& layer) {
+        if (!registry.valid(layer.entity())) {
+          return true;
+        }
+        const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(layer.entity());
+        return assignment == nullptr || assignment->layerId == 0;
+      });
+  if (removeIt != layers.end()) {
+    layers.erase(removeIt, layers.end());
+  }
+}
+
+void SortLayersByDrawOrder(Registry& registry, std::vector<CompositorLayer>& layers) {
+  std::stable_sort(layers.begin(), layers.end(),
+                   [&registry](const CompositorLayer& a, const CompositorLayer& b) {
+                     const auto* aInstance =
+                         registry.try_get<components::RenderingInstanceComponent>(a.entity());
+                     const auto* bInstance =
+                         registry.try_get<components::RenderingInstanceComponent>(b.entity());
+                     const int aDrawOrder = aInstance != nullptr ? aInstance->drawOrder : 0;
+                     const int bDrawOrder = bInstance != nullptr ? bInstance->drawOrder : 0;
+                     return aDrawOrder < bDrawOrder;
+                   });
+}
+
+bool HasNonNormalOrUnknownBlendMode(Registry& registry,
+                                    const components::RenderingInstanceComponent& instance) {
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  return style == nullptr || !style->properties() ||
+         style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal;
+}
+
+bool HasExternalPaintReference(const components::RenderingInstanceComponent& instance) {
+  return std::holds_alternative<components::PaintResolvedReference>(instance.resolvedFill) ||
+         std::holds_alternative<components::PaintResolvedReference>(instance.resolvedStroke);
+}
+
 }  // namespace
 
 void CompositorController::cascadeTransformDirtyToDescendantSegments(
     const std::vector<Entity>& transformDirtyEntities) {
   Registry& registry = document().registry();
-  using TreeComponent = donner::components::TreeComponent;
   for (const Entity entity : transformDirtyEntities) {
     MarkExternalShadowCopySegmentsDirty(registry, layers_, entity, staticSegmentDirty_);
     // Any entity inside a promoted layer's subtree or paint-order range (either the
@@ -184,19 +247,9 @@ void CompositorController::cascadeTransformDirtyToDescendantSegments(
     if (IsEntityInsidePromotedLayer(registry, layers_, entity)) {
       continue;
     }
-    if (registry.all_of<components::RenderingInstanceComponent>(entity)) {
-      const size_t selfSegIdx = findSegmentForEntity(entity);
-      if (selfSegIdx < staticSegmentDirty_.size()) {
-        staticSegmentDirty_[selfSegIdx] = true;
-      }
-    }
+    MarkStaticSegmentForEntity(registry, layers_, entity, staticSegmentDirty_);
     std::vector<Entity> stack;
-    if (const auto* tree = registry.try_get<TreeComponent>(entity)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        stack.push_back(child);
-      }
-    }
+    PushTreeChildren(registry, entity, stack);
     while (!stack.empty()) {
       const Entity descendant = stack.back();
       stack.pop_back();
@@ -204,18 +257,8 @@ void CompositorController::cascadeTransformDirtyToDescendantSegments(
       if (assignment != nullptr && assignment->layerId != 0) {
         continue;  // sub-layer: handled by its own canvasFromBitmap.
       }
-      if (registry.all_of<components::RenderingInstanceComponent>(descendant)) {
-        const size_t segIdx = findSegmentForEntity(descendant);
-        if (segIdx < staticSegmentDirty_.size()) {
-          staticSegmentDirty_[segIdx] = true;
-        }
-      }
-      if (const auto* dtree = registry.try_get<TreeComponent>(descendant)) {
-        for (Entity grandchild = dtree->firstChild(); grandchild != entt::null;
-             grandchild = registry.get<TreeComponent>(grandchild).nextSibling()) {
-          stack.push_back(grandchild);
-        }
-      }
+      MarkStaticSegmentForEntity(registry, layers_, descendant, staticSegmentDirty_);
+      PushTreeChildren(registry, descendant, stack);
     }
   }
 }
@@ -449,20 +492,7 @@ void CompositorController::recoverFailedExclusivePromotion() {
 
 void CompositorController::reconcileLayers(Registry& registry) {
   // Step 1: drop layers whose entity no longer has a non-zero assignment.
-  const auto removeIt =
-      std::remove_if(layers_.begin(), layers_.end(), [&registry](const CompositorLayer& layer) {
-        if (!registry.valid(layer.entity())) {
-          return true;
-        }
-        const auto* assignment = registry.try_get<ComputedLayerAssignmentComponent>(layer.entity());
-        if (assignment == nullptr || assignment->layerId == 0) {
-          return true;
-        }
-        return false;
-      });
-  if (removeIt != layers_.end()) {
-    layers_.erase(removeIt, layers_.end());
-  }
+  DropUnassignedLayers(registry, layers_);
 
   // Step 2: add or refresh layers for entities whose assignment is non-zero.
   auto view = registry.view<ComputedLayerAssignmentComponent>();
@@ -502,16 +532,7 @@ void CompositorController::reconcileLayers(Registry& registry) {
   // insertion order for entities with identical `drawOrder` (shouldn't happen
   // in well-instantiated documents, but we don't want to introduce
   // nondeterminism if it does).
-  std::stable_sort(layers_.begin(), layers_.end(),
-                   [&registry](const CompositorLayer& a, const CompositorLayer& b) {
-                     const auto* aInstance =
-                         registry.try_get<components::RenderingInstanceComponent>(a.entity());
-                     const auto* bInstance =
-                         registry.try_get<components::RenderingInstanceComponent>(b.entity());
-                     const int aDrawOrder = aInstance != nullptr ? aInstance->drawOrder : 0;
-                     const int bDrawOrder = bInstance != nullptr ? bInstance->drawOrder : 0;
-                     return aDrawOrder < bDrawOrder;
-                   });
+  SortLayersByDrawOrder(registry, layers_);
 }
 
 bool CompositorController::layerContainsEntity(const CompositorLayer& layer, Entity entity) const {
@@ -1033,9 +1054,7 @@ FallbackReason CompositorController::detectFallbackReasons(
   // prepare. Fail closed in that window - claim the blend bit so an unknown
   // style direct-composes; refreshLayerMetadata re-derives the reasons from
   // the fresh style immediately after the prepare in the same frame.
-  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
-  if (style == nullptr || !style->properties() ||
-      style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal) {
+  if (HasNonNormalOrUnknownBlendMode(registry, instance)) {
     reasons |= FallbackReason::BlendMode;
   }
 
@@ -1063,8 +1082,7 @@ FallbackReason CompositorController::detectFallbackReasons(
   }
 
   // Paint servers with resolved references (gradients/patterns) may reference external elements.
-  if (std::holds_alternative<components::PaintResolvedReference>(instance.resolvedFill) ||
-      std::holds_alternative<components::PaintResolvedReference>(instance.resolvedStroke)) {
+  if (HasExternalPaintReference(instance)) {
     reasons |= FallbackReason::ExternalPaint;
   }
 
