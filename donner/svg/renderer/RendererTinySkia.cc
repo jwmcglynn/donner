@@ -464,9 +464,8 @@ void DrawTinyColrLayers(tiny_skia::MutablePixmapView& pixmap, std::span<const Ti
       FillTinyTextRun(pixmap, onePath, layerPaint, fillTransform, mask, drawBudget);
     } else if (fillPaint) {
       tiny_skia::Paint layerPaint = *fillPaint;
-      if (auto* solid = std::get_if<tiny_skia::Color>(&layerPaint.shader)) {
-        solid->applyOpacity(NarrowToFloat(std::clamp(layer.foregroundAlpha, 0.0, 1.0)));
-      }
+      tiny_skia::applyShaderOpacity(layerPaint.shader,
+                                    NarrowToFloat(std::clamp(layer.foregroundAlpha, 0.0, 1.0)));
       FillTinyTextRun(pixmap, onePath, layerPaint, fillTransform, mask, drawBudget);
     }
   }

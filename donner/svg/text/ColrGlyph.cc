@@ -31,8 +31,8 @@ std::optional<std::size_t> CheckedMul(std::size_t lhs, std::size_t rhs) {
              : std::nullopt;
 }
 
-bool IsFiniteTransform(const Transform2d& transform) {
-  for (const double value : transform.data) {
+bool IsFiniteTransform(const Transform2d& destFromSource) {
+  for (const double value : destFromSource.data) {
     if (!std::isfinite(value)) {
       return false;
     }
@@ -481,7 +481,9 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV1(const Reader& colr, const
                                                        std::uint16_t numGlyphs) {
   const auto baseGlyphListOffset = colr.u32(14);
   const auto layerListOffset = colr.u32(18);
-  if (!baseGlyphListOffset || !layerListOffset || *baseGlyphListOffset == 0u) {
+  const auto clipListOffset = colr.u32(22);
+  if (!baseGlyphListOffset || !layerListOffset || !clipListOffset || *baseGlyphListOffset == 0u ||
+      *clipListOffset != 0u) {
     return std::nullopt;
   }
   ColrV1Context ctx{colr, cpal, *baseGlyphListOffset, *layerListOffset, numGlyphs, {}, {}, 0};

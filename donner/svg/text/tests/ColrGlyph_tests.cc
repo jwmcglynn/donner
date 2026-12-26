@@ -483,5 +483,33 @@ TEST(ColrGlyphTest, RejectsTransformInsidePaintGlyph) {
   EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
 }
 
+TEST(ColrGlyphTest, RejectsNonZeroClipListOffset) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  // Set clipListOffset (byte 22) to a non-zero offset.
+  colr[22u] = 0u;
+  colr[23u] = 0u;
+  colr[24u] = 0u;
+  colr[25u] = 44u;
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  colr.push_back(10u);
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  colr.push_back(2u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe16(colr, 0x4000u);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
 }  // namespace
 }  // namespace donner::svg
