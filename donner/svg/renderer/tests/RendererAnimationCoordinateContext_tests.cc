@@ -1029,8 +1029,11 @@ TEST(RendererAnimationCoordinateContext, AnimatedResourceFontMetricUnitsUseFaceM
   const auto* animated =
       animatedMask.registry().try_get<components::AnimatedMaskComponent>(maskEntity);
   ASSERT_NE(animated, nullptr);
-  ASSERT_TRUE(animated->width.has_value());
-  EXPECT_NEAR(animated->width->value, resolvedMetrics.chUnitInEm * 40.0, 1e-3);
+  EXPECT_THAT(animated->width,
+              testing::Optional(testing::AllOf(
+                  testing::Field(&Lengthd::unit, Lengthd::Unit::None),
+                  testing::Field(&Lengthd::value,
+                                 testing::DoubleNear(resolvedMetrics.chUnitInEm * 40.0, 1e-3)))));
 
   // Animated symbol refX in `ch` must match static symbol refX in `ch`.
   auto expectedSymbol = instantiateSubtree(
