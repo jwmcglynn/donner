@@ -14,6 +14,7 @@
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
@@ -84,7 +85,7 @@ std::optional<std::string> MotionPathSource(Registry& registry, Entity entity,
       }
     }
     if (!authoredHref && attributes) {
-      authoredHref = attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+      authoredHref = xml::components::FindXLinkAttribute(registry, child, *attributes, "href");
     }
     const std::string_view href =
         authoredHref ? std::string_view(*authoredHref)

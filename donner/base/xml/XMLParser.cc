@@ -27,6 +27,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/EntityDeclarationsContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 
 namespace donner::xml {
 
@@ -453,10 +454,14 @@ private:
   uint64_t entityDeclarationCount_ = 0;
   uint64_t entityDeclarationBytes_ = 0;
   int nestingDepth_ = 0;
+  bool sawRootElement_ = false;
+  bool sawDoctype_ = false;
+  ParseWarningSink* warningSink_ = nullptr;
 
 public:
   explicit XMLParserImpl(std::string_view text, const XMLParser::Options& options,
-                         DetectedInputEncoding detectedEncoding = DetectedInputEncoding::Utf8)
+                         DetectedInputEncoding detectedEncoding = DetectedInputEncoding::Utf8,
+                         ParseWarningSink* warningSink = nullptr)
       : entityCtx_(document_.registry().ctx().emplace<components::EntityDeclarationsContext>()),
         str_(text),
         remaining_(text),
@@ -470,7 +475,8 @@ public:
         maxTotalAttributes_(options.maxTotalAttributes),
         maxEntityDeclarations_(options.maxEntityDeclarations),
         maxEntityDeclarationBytes_(options.maxEntityDeclarationBytes),
-        maxNestingDepth_(options.maxNestingDepth) {
+        maxNestingDepth_(options.maxNestingDepth),
+        warningSink_(warningSink) {
     document_.setSource(std::string(text), options.maximumInputSize);
     auto& documentContext = document_.registry().ctx().get<components::XMLDocumentContext>();
     documentContext.maximumSourceEditTreeNodes = options.maxElements;
@@ -536,6 +542,108 @@ public:
     }
   }
 
+  static constexpr size_t kMaxWarningEchoBytes = 128;
+
+  static std::string TruncateForWarning(std::string_view text) {
+    if (text.size() <= kMaxWarningEchoBytes) {
+      return std::string(text);
+    }
+    std::string truncated(text.substr(0, kMaxWarningEchoBytes));
+    truncated += "...";
+    return truncated;
+  }
+
+  void addWarning(std::string_view reason, const FileOffset& offset) {
+    if (warningSink_ != nullptr) {
+      warningSink_->add(
+          [&] { return ParseDiagnostic::Warning(RcString(reason), resolveLineInfo(offset)); });
+    }
+  }
+
+  template <typename Factory>
+  void addWarningLazy(Factory&& buildMessage, const FileOffset& offset) {
+    if (warningSink_ != nullptr) {
+      warningSink_->add([&] {
+        return ParseDiagnostic::Warning(RcString(buildMessage()), resolveLineInfo(offset));
+      });
+    }
+  }
+
+  void addWarning(std::string_view reason) { addWarning(reason, currentOffset(remaining_)); }
+
+  bool warningsActive() const {
+    return warningSink_ != nullptr && warningSink_->isEnabled() &&
+           !warningSink_->resourceLimitExceeded();
+  }
+
+  void checkPrefixedNamespaceDeclarationWarning(const ParsedAttribute& attribute) {
+    const std::string_view name = attribute.name.name;
+    const std::string_view value = attribute.value;
+    if (value.empty()) {
+      addWarningLazy(
+          [&] {
+            return "Prefixed namespace declaration '" +
+                   TruncateForWarning(attribute.name.toString()) + "' cannot have an empty URI";
+          },
+          attribute.fullRange.start);
+    } else if (name == "xml" && value != components::kXmlNamespaceUri) {
+      addWarningLazy(
+          [&] {
+            return "Reserved prefix 'xml' cannot be bound to '" + TruncateForWarning(value) + "'";
+          },
+          attribute.fullRange.start);
+    } else if (name == "xmlns") {
+      addWarning("Reserved prefix 'xmlns' cannot be declared", attribute.fullRange.start);
+    } else if (name != "xml" && value == components::kXmlNamespaceUri) {
+      addWarningLazy(
+          [&] {
+            return "Prefix '" + TruncateForWarning(name) +
+                   "' cannot be bound to the reserved 'xml' URI";
+          },
+          attribute.fullRange.start);
+    } else if (value == components::kXmlnsNamespaceUri) {
+      addWarningLazy(
+          [&] {
+            return "Prefix '" + TruncateForWarning(name) +
+                   "' cannot be bound to the reserved 'xmlns' URI";
+          },
+          attribute.fullRange.start);
+    }
+  }
+
+  void checkNamespaceDeclarationWarning(const ParsedAttribute& attribute) {
+    if (!warningsActive()) {
+      return;
+    }
+    const std::string_view prefix = attribute.name.namespacePrefix;
+    if (prefix.empty() && attribute.name.name == "xmlns") {
+      const std::string_view value = attribute.value;
+      if (value == components::kXmlNamespaceUri || value == components::kXmlnsNamespaceUri) {
+        addWarning("Default namespace cannot be bound to a reserved XML namespace URI",
+                   attribute.fullRange.start);
+      }
+      return;
+    }
+    if (prefix == "xmlns") {
+      checkPrefixedNamespaceDeclarationWarning(attribute);
+    }
+  }
+
+  std::optional<ParseDiagnostic> parseTopLevelNode(const FileOffset& startOffset,
+                                                   bool allowXmlDeclaration) {
+    auto maybeNode = parseNode(startOffset, allowXmlDeclaration);
+    if (maybeNode.hasError()) {
+      return std::move(maybeNode.error());
+    }
+    if (maybeNode.result().has_value()) {
+      if (maybeNode.result()->type() == XMLNode::Type::Element) {
+        sawRootElement_ = true;
+      }
+      document_.root().appendChild(maybeNode.result().value());
+    }
+    return std::nullopt;
+  }
+
   ParseResult<XMLDocument> parse() {
     if (str_.empty()) {
       return document_;
@@ -558,13 +666,10 @@ public:
       const FileOffset startOffset = currentOffset(remaining_);
 
       if (tryConsume(remaining_, "<")) {
-        auto maybeNode = parseNode(startOffset, allowXmlDeclaration);
+        auto err = parseTopLevelNode(startOffset, allowXmlDeclaration);
         allowXmlDeclaration = false;
-        if (maybeNode.hasError()) {
-          return std::move(maybeNode.error());
-        }
-        if (maybeNode.result().has_value()) {
-          document_.root().appendChild(maybeNode.result().value());
+        if (err) {
+          return std::move(*err);
         }
       } else {
         // Try to parse PCData, but only accept if the first result is a node.
@@ -1167,6 +1272,9 @@ private:
     const std::optional<size_t> maybeEnd = findCustomEntityEnd(sourceString);
     if (!maybeEnd) {
       // Not well-formed => treat '&' or '%' literally
+      addWarning(entityPrefix == "&" ? "Malformed entity reference starting with '&'"
+                                     : "Malformed parameter entity reference starting with '%'",
+                 entityOffset);
       sourceString.remove_prefix(1);
       state.consumeVerbatim(1);
       decodedText.append(entityPrefix);
@@ -1176,8 +1284,25 @@ private:
     const size_t entPos = *maybeEnd;
     const RcString entityNameStr = sourceString.substr(1, entPos - 1).toSingleRcString();
     auto decl = entityCtx_.getEntityDeclaration(type, entityNameStr);
-    if (!decl || decl->second) {
-      // Unknown or external entity => not supported => literal
+    if (!decl) {
+      // Unknown entity => not supported => literal
+      addWarningLazy(
+          [&] {
+            return "Undeclared entity reference '" + std::string(entityPrefix) +
+                   TruncateForWarning(entityNameStr) + ";'";
+          },
+          entityOffset);
+      emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
+      return std::nullopt;
+    }
+    if (decl->second) {
+      // External entity => never fetched => literal
+      addWarningLazy(
+          [&] {
+            return "External entity reference '" + std::string(entityPrefix) +
+                   TruncateForWarning(entityNameStr) + ";' is not fetched";
+          },
+          entityOffset);
       emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
       return std::nullopt;
     }
@@ -1190,6 +1315,12 @@ private:
     }
 
     if (newDepth >= maxEntityDepth_) {
+      addWarningLazy(
+          [&] {
+            return "Entity expansion depth limit exceeded for '" + std::string(entityPrefix) +
+                   TruncateForWarning(entityNameStr) + ";'";
+          },
+          entityOffset);
       emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
       return std::nullopt;
     }
@@ -1201,6 +1332,12 @@ private:
     state.depth = newDepth;
     if (state.exceedsResolutionLimit(entPos + 1, decl->first.size())) {
       // Detect too long => literal
+      addWarningLazy(
+          [&] {
+            return "Entity expansion size limit exceeded for '" + std::string(entityPrefix) +
+                   TruncateForWarning(entityNameStr) + ";'";
+          },
+          entityOffset);
       emitLiteralEntity(sourceString, decodedText, entPos + 1, state);
       return std::nullopt;
     }
@@ -1369,6 +1506,21 @@ private:
     return declaration;
   }
 
+  RcString materializeCommentBody(const ChunkedString& commentStr) const {
+    return (warningsActive() || options_.parseComments) ? commentStr.toSingleRcString()
+                                                        : RcString();
+  }
+
+  void warnIfCommentContainsDoubleHyphen(std::string_view commentView,
+                                         const FileOffset& startOffset) {
+    if (!warningsActive()) {
+      return;
+    }
+    if (commentView.find("--") != std::string_view::npos || commentView.ends_with('-')) {
+      addWarning("Comment contains '--'", startOffset);
+    }
+  }
+
   // Parse XML comment (<!--...)
   ParseResult<std::optional<XMLNode>> parseComment(FileOffset startOffset) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
@@ -1377,14 +1529,15 @@ private:
       return createParseError("Comment node does not end with '-->'");
     }
 
-    const ChunkedString commentStr = maybeComment.value();
+    const RcString commentBody = materializeCommentBody(maybeComment.value());
+    warnIfCommentContainsDoubleHyphen(commentBody, startOffset);
 
     // If Comment nodes are enabled
     if (options_.parseComments) {
       if (auto maybeError = countTreeNode(startOffset)) {
         return std::move(maybeError.value());
       }
-      XMLNode commentNode = XMLNode::CreateCommentNode(document_, commentStr.toSingleRcString());
+      XMLNode commentNode = XMLNode::CreateCommentNode(document_, commentBody);
       commentNode.setSourceStartOffset(startOffset);
       const FileOffset endOffset = currentOffset(remaining_);
       commentNode.setSourceEndOffset(endOffset);
@@ -1611,6 +1764,10 @@ private:
       }
 
       const RcString dataStrAllocated = dataStr.toSingleRcString();
+      if (warningsActive() &&
+          std::string_view(dataStrAllocated).find("]]>") != std::string_view::npos) {
+        addWarning("Character data contains ']]>'", startOffset);
+      }
 
       // Create new data node
       XMLNode data = XMLNode::CreateDataNode(document_, dataStrAllocated);
@@ -1879,6 +2036,15 @@ private:
     return next == '?' && source.size() >= 5 && source[4] == '>';
   }
 
+  void recordDoctypePlacement(const FileOffset& startOffset) {
+    if (nestingDepth_ > 0 || sawRootElement_) {
+      addWarning("DOCTYPE declaration is only allowed in the prolog", startOffset);
+    } else if (sawDoctype_) {
+      addWarning("Duplicate DOCTYPE declaration", startOffset);
+    }
+    sawDoctype_ = true;
+  }
+
   /**
    * Parse a node, dispatch on what comes after `<`
    */
@@ -1921,6 +2087,7 @@ private:
           });
         } else if (tryConsume(remaining_, "!DOCTYPE")) {
           // '<!DOCTYPE' - DOCTYPE
+          recordDoctypePlacement(startOffset);
 
           if (!isWhitespace(peek(remaining_).value_or('\0'))) {
             return createParseError("Expected whitespace after '<!DOCTYPE'");
@@ -2117,6 +2284,8 @@ private:
    */
   [[nodiscard]] std::optional<ParseDiagnostic> parseNodeAttributes(XMLNode& node) {
     uint64_t attributeCount = 0;
+    bool requireWhitespaceBeforeNext = false;
+    bool hadWhitespaceBeforeCurrent = true;
     // For all attributes
     while (true) {
       const FileOffset beforeAttribute = currentOffset(remaining_);
@@ -2125,9 +2294,14 @@ private:
         return std::move(maybeAttribute.error());
       }
 
+      const size_t sizeBeforeWhitespace = remaining_.size();
       skipWhitespace(remaining_);
+      const bool hadTrailingWhitespace = remaining_.size() != sizeBeforeWhitespace;
 
       if (maybeAttribute.result().has_value()) {
+        if (requireWhitespaceBeforeNext && !hadWhitespaceBeforeCurrent) {
+          addWarning("Expected whitespace between attributes", beforeAttribute);
+        }
         if (attributeCount >= maxAttributesPerElement_) {
           return createParseError("Maximum attributes-per-element count exceeded", beforeAttribute);
         }
@@ -2137,9 +2311,30 @@ private:
         ++attributeCount;
         ++totalAttributeCount_;
         const ParsedAttribute& attribute = maybeAttribute.result().value();
+        if (warningsActive()) {
+          if (node.hasAttribute(attribute.name)) {
+            addWarningLazy(
+                [&] {
+                  return "Duplicate attribute '" + TruncateForWarning(attribute.name.toString()) +
+                         "'";
+                },
+                attribute.fullRange.start);
+          }
+          if (std::string_view(attribute.value).find('<') != std::string_view::npos) {
+            addWarningLazy(
+                [&] {
+                  return "Attribute value for '" + TruncateForWarning(attribute.name.toString()) +
+                         "' contains '<'";
+                },
+                attribute.valueRange.start);
+          }
+          checkNamespaceDeclarationWarning(attribute);
+        }
         node.setAttribute(attribute.name, attribute.value);
         node.setAttributeSourceLocation(attribute.name, attribute.fullRange, attribute.valueRange,
                                         attribute.quote);
+        requireWhitespaceBeforeNext = true;
+        hadWhitespaceBeforeCurrent = hadTrailingWhitespace;
       } else {
         break;
       }
@@ -2175,6 +2370,12 @@ void SkipWhitespace(std::string_view& text) {
 }  // namespace
 
 ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, const Options& options) {
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  return Parse(str, disabledSink, options);
+}
+
+ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, ParseWarningSink& warningSink,
+                                          const Options& options) {
   gPublicParseInvocations.fetch_add(1, std::memory_order_relaxed);
   if (str.size() > options.maximumInputSize) {
     return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
@@ -2194,7 +2395,7 @@ ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, const Options& o
     return std::move(*diagnostic);
   }
 
-  XMLParserImpl parser(utf8Source, options, detectedEncoding);
+  XMLParserImpl parser(utf8Source, options, detectedEncoding, &warningSink);
   return parser.parse();
 }
 

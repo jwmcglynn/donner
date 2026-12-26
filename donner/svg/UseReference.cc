@@ -4,6 +4,7 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -74,7 +75,8 @@ void RetargetUseFromAttributes(EntityHandle handle) {
   if (attributes != nullptr) {
     href = attributes->getAttribute(xml::XMLQualifiedNameRef("href"));
     if (!href) {
-      href = attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+      href = xml::components::FindXLinkAttribute(*handle.registry(), handle.entity(), *attributes,
+                                                 "href");
     }
   }
   const bool inPlace = CanRetargetInPlace(handle, href);

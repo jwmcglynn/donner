@@ -278,7 +278,7 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
   }
   auto href = attributes->getAttribute("href");
   if (!href) {
-    href = attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    href = xml::components::FindXLinkAttribute(registry, entity, *attributes, "href");
   }
   if (!href) {
     return resolveTargetByHrefOrParent(registry, entity, std::nullopt, budget);

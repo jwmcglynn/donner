@@ -23,6 +23,7 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTextPathElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -342,28 +343,6 @@ TEST(SVGParser, UnsupportedNamespacesWarnAndContinueInsideSvg) {
                   testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
                   ParseErrorIs("Retaining element <other:rect> with an unsupported namespace as "
                                "unknown. Expected '', found 'other'"))));
-}
-
-TEST(SVGParser, XLinkAttributeUnderAnotherPrefixWarnsThatItIsNotInterpreted) {
-  const std::string_view source(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">
-           <rect id="a" width="4" height="4"/>
-           <use xl:href="#a"/>
-         </svg>)");
-
-  ParseWarningSink warnings;
-  auto documentResult = SVGParser::ParseSVG(source, warnings);
-  ASSERT_THAT(documentResult, NoParseError());
-
-  EXPECT_THAT(warnings.warnings(),
-              ElementsAre(AllOf(
-                  ParseErrorPos(3, 16),
-                  testing::Field(&ParseDiagnostic::severity, DiagnosticSeverity::Warning),
-                  ParseErrorIs("Retaining XLink attribute 'xl:href' without interpretation; only "
-                               "the 'xlink' prefix is interpreted"))));
-  const SVGElement use = documentResult.result().querySelector("use").value();
-  EXPECT_THAT(use.getAttribute(xml::XMLQualifiedNameRef("xl", "href")),
-              testing::Optional(RcString("#a")));
 }
 
 TEST(SVGParser, DeclaredForeignNamespaceAttributesAreRetainedWithoutDiagnostics) {
@@ -1742,6 +1721,113 @@ TEST(SVGParser, ParseXMLDocumentRejectsFloodOfDiscardedNonElementNodes) {
   ParseWarningSink warnings;
   EXPECT_THAT(SVGParser::ParseXMLDocument(std::move(xmlDocument), warnings, options),
               ParseErrorIs(testing::HasSubstr("tree-node count")));
+}
+
+TEST(SVGParser, XLinkHrefMatchesByNamespaceUri) {
+  {
+    const std::string_view source(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">
+             <rect id="a" width="4" height="4"/>
+             <use xl:href="#a"/>
+           </svg>)");
+    ParseWarningSink warnings;
+    auto documentResult = SVGParser::ParseSVG(source, warnings);
+    ASSERT_THAT(documentResult, NoParseError());
+    EXPECT_THAT(warnings.warnings(), ElementsAre());
+
+    const SVGElement use = documentResult.result().querySelector("use").value();
+    EXPECT_THAT(use.getAttribute(xml::XMLQualifiedNameRef("xl", "href")),
+                testing::Optional(RcString("#a")));
+    EXPECT_EQ(use.cast<SVGUseElement>().href(), RcString("#a"));
+  }
+
+  {
+    const std::string_view unbound(
+        R"(<svg xmlns="http://www.w3.org/2000/svg">
+             <rect id="a" width="4" height="4"/>
+             <use xlink:href="#a"/>
+           </svg>)");
+    ParseWarningSink warnings;
+    auto documentResult = SVGParser::ParseSVG(unbound, warnings);
+    ASSERT_THAT(documentResult, NoParseError());
+    EXPECT_THAT(warnings.warnings(),
+                testing::Contains(ParseErrorIs(testing::HasSubstr("undeclared namespace prefix"))));
+
+    const SVGElement use = documentResult.result().querySelector("use").value();
+    EXPECT_EQ(use.cast<SVGUseElement>().href(), RcString());
+  }
+
+  {
+    const std::string_view wrongUri(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="urn:example:not-xlink">
+             <rect id="a" width="4" height="4"/>
+             <use xlink:href="#a"/>
+           </svg>)");
+    ParseWarningSink warnings;
+    auto documentResult = SVGParser::ParseSVG(wrongUri, warnings);
+    ASSERT_THAT(documentResult, NoParseError());
+    EXPECT_THAT(warnings.warnings(), ElementsAre());
+
+    const SVGElement use = documentResult.result().querySelector("use").value();
+    EXPECT_EQ(use.cast<SVGUseElement>().href(), RcString());
+  }
+
+  {
+    const std::string_view precedence(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">
+             <rect id="a" width="4" height="4"/>
+             <rect id="b" width="4" height="4"/>
+             <use id="u1" xl:href="#a" href="#b"/>
+             <use id="u2" href="#b" xl:href="#a"/>
+           </svg>)");
+    ParseWarningSink warnings;
+    auto documentResult = SVGParser::ParseSVG(precedence, warnings);
+    ASSERT_THAT(documentResult, NoParseError());
+    EXPECT_THAT(warnings.warnings(), ElementsAre());
+
+    for (const char* id : {"#u1", "#u2"}) {
+      const SVGElement use = documentResult.result().querySelector(id).value();
+      EXPECT_EQ(use.cast<SVGUseElement>().href(), RcString("#b"));
+    }
+  }
+}
+
+TEST(SVGParser, WellFormednessErrorsEmitWarnings) {
+  const auto warningsFor = [](std::string_view source) {
+    ParseWarningSink warnings;
+    const auto result = SVGParser::ParseSVG(source, warnings);
+    EXPECT_THAT(result, NoParseError()) << source;
+    return warnings.warnings();
+  };
+
+  EXPECT_THAT(
+      warningsFor(
+          R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red" fill="blue"/></svg>)"),
+      testing::Contains(ParseErrorIs(testing::HasSubstr("Duplicate attribute"))));
+  EXPECT_THAT(
+      warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>&unknown;</text></svg>)"),
+      testing::Contains(ParseErrorIs(testing::HasSubstr("Undeclared entity"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>AT&T</text></svg>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Malformed entity"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect data-x="a<b"/></svg>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("contains '<'"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><!-- a -- b --></svg>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("contains '--'"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a ]]> b</text></svg>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("contains ']]>'"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect x="1"y="2"/></svg>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("whitespace between attributes"))));
+  EXPECT_THAT(
+      warningsFor(R"(<!DOCTYPE svg><!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>)"),
+      testing::Contains(ParseErrorIs(testing::HasSubstr("Duplicate DOCTYPE"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg"><!DOCTYPE svg></svg>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("DOCTYPE"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xml="urn:wrong"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("xml"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xmlns="urn:wrong"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("xmlns"))));
+  EXPECT_THAT(warningsFor(R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:p=""/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("empty"))));
 }
 
 }  // namespace

@@ -1578,4 +1578,49 @@ TEST(StylesheetParser, TryReparseTextEditFallsBackOnNestedRules) {
             std::nullopt);
 }
 
+TEST(StylesheetParser, TryReparseTextEditFallsBackOnNamespaceRules) {
+  const std::string before = "@namespace svg url(http://www.w3.org/2000/svg); rect { fill: red; }";
+  const std::string after = "@namespace svg url(http://www.w3.org/2000/svg); rect { fill: blue; }";
+  ParseWarningSink warnings;
+  const Stylesheet original = StylesheetParser::Parse(before, warnings);
+  EXPECT_TRUE(original.securityStats().hasNamespaceRule);
+  const std::size_t offset = before.find("red");
+  EXPECT_EQ(StylesheetParser::TryReparseTextEdit(original, before, after, {offset, 3, 4}),
+            std::nullopt);
+}
+
+TEST(StylesheetParser, NamespaceOrderingAndForgivingSelectorFiltering) {
+  StylesheetParserOptions options;
+  options.supportsDeclaration = [](const Declaration&) { return true; };
+
+  // @namespace after a style rule or nested in block at-rules is rejected and warns.
+  for (const std::string_view source : {
+           "rect { fill: red; } @namespace p url(urn:a); p|rect { fill: blue; }",
+           "@media all { @namespace p url(urn:a); p|rect { fill: blue; } }",
+           "@supports (fill: red) { @namespace p url(urn:a); p|rect { fill: blue; } }",
+           "@layer base { @namespace p url(urn:a); p|rect { fill: blue; } }",
+       }) {
+    SCOPED_TRACE(source);
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(source, warnings, options);
+    EXPECT_TRUE(sheet.securityStats().hasNamespaceRule);
+    EXPECT_THAT(warnings.warnings(),
+                testing::Contains(ParseErrorIs(testing::HasSubstr("undeclared namespace"))));
+  }
+
+  // :is() and :where() drop only members with undeclared prefixes; :not() drops the whole rule.
+  {
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(
+        "@namespace ok url(urn:ok);"
+        ":is(ok|rect, bad|circle) { fill: green; }"
+        ":where(bad|circle, ok|rect) { opacity: 0.5; }"
+        ":not(bad|circle) { stroke: red; }",
+        warnings);
+    ASSERT_EQ(sheet.rules().size(), 2u);
+    EXPECT_THAT(warnings.warnings(),
+                testing::Contains(ParseErrorIs(testing::HasSubstr("undeclared namespace"))));
+  }
+}
+
 }  // namespace donner::css::parser

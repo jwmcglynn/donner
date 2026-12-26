@@ -19,6 +19,8 @@
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/css/VariableSubstitution.h"
 #include "donner/css/parser/ConditionParser.h"
 #include "donner/css/parser/ValueParser.h"
@@ -74,11 +76,19 @@ bool IsAlwaysGenericAttribute(const XMLQualifiedNameRef& name) {
          name == XMLQualifiedNameRef("style");
 }
 
-/// Per SVG 2 section 16.1.3, when both `href` and `xlink:href` are specified on an element,
-/// `href` takes precedence and `xlink:href` is ignored.
+bool IsXLinkHrefAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  return xml::components::IsXLinkAttribute(*element.entityHandle().registry(),
+                                           element.entityHandle().entity(), name, "href");
+}
+
+bool IsPlainOrXLinkHref(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  return name == XMLQualifiedNameRef("href") || IsXLinkHrefAttribute(element, name);
+}
+
+/// Per SVG 2 section 16.1.3, when both `href` and XLink `href` are specified on an element,
+/// `href` takes precedence and XLink `href` is ignored.
 bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef& name) {
-  return name == XMLQualifiedNameRef("xlink", "href") &&
-         element.hasAttribute(XMLQualifiedNameRef("href"));
+  return IsXLinkHrefAttribute(element, name) && element.hasAttribute(XMLQualifiedNameRef("href"));
 }
 
 std::optional<double> ParseNumberNoSuffix(std::string_view str) {
@@ -583,16 +593,9 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
   return ParseCommonAttribute(context, static_cast<SVGElement&>(element), name, value);
 }
 
-/// SVG 2 sections 14.1.1 / 16.1.3: `href` takes precedence over `xlink:href` regardless of
-/// attribute order.
-bool IsSupersededXlinkHref(const SVGElement& element, const XMLQualifiedNameRef& name) {
-  return name == XMLQualifiedNameRef("xlink", "href") &&
-         element.getAttribute(XMLQualifiedNameRef("href")).has_value();
-}
-
 void ApplyGradientHref(SVGGradientElement& element, const XMLQualifiedNameRef& name,
                        std::string_view value) {
-  if (!IsSupersededXlinkHref(element, name)) {
+  if (!IsOverriddenXLinkHref(element, name)) {
     element.setHref(value.empty() ? std::nullopt : std::optional<RcString>(RcString(value)));
   }
 }
@@ -625,7 +628,7 @@ std::optional<ParseDiagnostic> ParseGradientCommonAttribute(SVGParserContext& co
       context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
       element.setSpreadMethod(GradientSpreadMethod::Default);
     }
-  } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+  } else if (IsPlainOrXLinkHref(element, name)) {
     ApplyGradientHref(element, name, value);
   } else {
     return ParseCommonAttribute(context, element, name, value);
@@ -742,7 +745,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFilterElement>(SVGParserContext
     } else if (IsKeyword(value, "linearRGB")) {
       filter.colorInterpolationFilters = ColorInterpolationFilters::LinearRGB;
     }
-  } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+  } else if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
       auto& filter = element.entityHandle().get<components::FilterComponent>();
       filter.href =
@@ -989,7 +992,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEImageElement>(SVGParserContex
     return std::nullopt;
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
-  } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+  } else if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
       auto& comp = element.entityHandle().get<components::FEImageComponent>();
       comp.href = RcString(value);
@@ -1183,7 +1186,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGImageElement>(SVGParserContext&
                                                                SVGImageElement element,
                                                                const XMLQualifiedNameRef& name,
                                                                std::string_view value) {
-  if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+  if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
       element.setHref(value);
     }
@@ -1279,8 +1282,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPatternElement>(SVGParserContex
       context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
       element.setPatternContentUnits(PatternContentUnits::Default);
     }
-  } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    if (IsSupersededXlinkHref(element, name)) {
+  } else if (IsPlainOrXLinkHref(element, name)) {
+    if (IsOverriddenXLinkHref(element, name)) {
       return std::nullopt;
     }
     if (value.empty()) {
@@ -1488,8 +1491,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGUseElement>(SVGParserContext& c
   } else if (ParseWidthHeight(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
-  } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
-    // The shared attribute write resolves `href` over `xlink:href` regardless of attribute order,
+  } else if (IsPlainOrXLinkHref(element, name)) {
+    // The shared attribute write resolves `href` over XLink `href` regardless of attribute order,
     // as DOM mutations and incremental reparses do. That write is the generic attribute a runtime
     // edit already stored, so re-deriving typed state skips it.
     if (context.typedAttributesOnly()) {
@@ -1692,7 +1695,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGAElement>(SVGParserContext& con
                                                            SVGAElement element,
                                                            const XMLQualifiedNameRef& name,
                                                            std::string_view value) {
-  if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+  if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
       element.setHref(RcString(value));
     }
@@ -1772,7 +1775,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
                                                                   SVGTextPathElement element,
                                                                   const XMLQualifiedNameRef& name,
                                                                   std::string_view value) {
-  if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
+  if (IsPlainOrXLinkHref(element, name)) {
     if (!IsOverriddenXLinkHref(element, name)) {
       element.setHref(RcStringOrRef(value));
     }
@@ -1918,23 +1921,31 @@ void AttributeParser::RemoveParsedAttribute(SVGElement& element, const XMLQualif
 
 namespace {
 
-bool IsHrefAttribute(const XMLQualifiedNameRef& name) {
-  return name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href");
+bool IsHrefAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
+  return IsPlainOrXLinkHref(element, name);
 }
 
-/// After an edit of \p editedName, one of `href` and `xlink:href`, reapplies the link that takes
-/// effect: `href` when present, since it takes precedence, otherwise `xlink:href`. Both set the
+/// After an edit of \p editedName, one of `href` and XLink `href`, reapplies the link that takes
+/// effect: `href` when present, since it takes precedence, otherwise XLink `href`. Both set the
 /// same state.
 void ReapplyRemainingLink(SVGParserContext& context, SVGElement& element,
                           const XMLQualifiedNameRef& editedName) {
   const XMLQualifiedNameRef plain("href");
-  const XMLQualifiedNameRef xlink("xlink", "href");
   const std::optional<RcString> plainValue = element.getAttribute(plain);
-  const std::optional<RcString> xlinkValue = element.getAttribute(xlink);
+  std::optional<xml::XMLQualifiedName> xlinkName;
+  std::optional<RcString> xlinkValue;
+  if (const auto* attributes =
+          element.entityHandle().try_get<donner::components::AttributesComponent>()) {
+    xlinkName = xml::components::FindXLinkAttributeName(
+        *element.entityHandle().registry(), element.entityHandle().entity(), *attributes, "href");
+    if (xlinkName) {
+      xlinkValue = attributes->getAttribute(*xlinkName);
+    }
+  }
   if (plainValue && editedName != plain) {
     (void)AttributeParser::ParseAndSetAttribute(context, element, plain, *plainValue);
-  } else if (!plainValue && xlinkValue && editedName != xlink) {
-    (void)AttributeParser::ParseAndSetAttribute(context, element, xlink, *xlinkValue);
+  } else if (!plainValue && xlinkName && xlinkValue && editedName != *xlinkName) {
+    (void)AttributeParser::ParseAndSetAttribute(context, element, *xlinkName, *xlinkValue);
   }
   (void)context.takeCommonAttributeFallThrough();
 }
@@ -2042,7 +2053,7 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   }
   // Warnings past this point come from reapplying the other link, not from the edited value.
   const std::size_t editedWarningsEnd = context.warnings().size();
-  if (typed && IsHrefAttribute(editedName)) {
+  if (typed && IsHrefAttribute(element, editedName)) {
     ReapplyRemainingLink(context, element, editedName);
   }
   context.setTypedAttributesOnly(wasTypedOnly);

@@ -138,9 +138,9 @@ TEST(SelectorParser, TypeSelectorToString) {
   EXPECT_THAT(SelectorParser::Parse("*|name"),
               ParseResultIs(
                   ToStringIs("Selector(ComplexSelector(CompoundSelector(TypeSelector(*|name))))")));
-  EXPECT_THAT(
-      SelectorParser::Parse("|name"),
-      ParseResultIs(ToStringIs("Selector(ComplexSelector(CompoundSelector(TypeSelector(name))))")));
+  EXPECT_THAT(SelectorParser::Parse("|name"),
+              ParseResultIs(
+                  ToStringIs("Selector(ComplexSelector(CompoundSelector(TypeSelector(|name))))")));
   EXPECT_THAT(
       SelectorParser::Parse("ns|*"),
       ParseResultIs(ToStringIs("Selector(ComplexSelector(CompoundSelector(TypeSelector(ns|*))))")));

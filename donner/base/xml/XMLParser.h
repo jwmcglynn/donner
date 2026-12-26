@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 
@@ -171,6 +172,20 @@ public:
    * @return ParseResult containing the parsed XMLDocument, or an error if parsing failed.
    */
   static ParseResult<XMLDocument> Parse(std::string_view str, const Options& options = Options());
+
+  /**
+   * Parse an XML string with the given options, collecting warnings for accepted well-formedness
+   * issues (such as duplicate attributes, undeclared or malformed entities, `<` in attribute
+   * values, `--` in comments, `]]>` in text, missing whitespace between attributes, misplaced or
+   * duplicate DOCTYPE declarations, and invalid `xml`/`xmlns` namespace declarations).
+   *
+   * @param str XML data to parse. Will not be modified.
+   * @param warningSink Sink that receives non-fatal well-formedness warnings.
+   * @param options Options to modify the parsing behavior.
+   * @return ParseResult containing the parsed XMLDocument, or an error if parsing failed.
+   */
+  static ParseResult<XMLDocument> Parse(std::string_view str, ParseWarningSink& warningSink,
+                                        const Options& options = Options());
 
   /// Original source parser policy with any subsequently tightened document ceilings.
   /// Returns nullopt after source replacement or when the original policy is unavailable.

@@ -3197,7 +3197,7 @@ selectors_cascade	feat:selectors-4/universal-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/ns-prefix-type-selector	divergent	low	M	yes
 selectors_cascade	feat:selectors-4/ns-any-type-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/ns-none-type-selector	divergent	low	M	yes
-selectors_cascade	feat:selectors-4/default-namespace-unprefixed-type-selector	divergent	medium	M	yes
+selectors_cascade	feat:selectors-4/default-namespace-unprefixed-type-selector	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/ns-universal-selector	partial	low	M	yes
 selectors_cascade	feat:selectors-4/defined	divergent	low	S	yes
 selectors_cascade	feat:selectors-4/attr-presence	conformant	-	-	yes
@@ -4066,7 +4066,7 @@ xml_data_formats	feat:xml/limit-entity-declarations	conformant	-	-	yes
 xml_data_formats	feat:xml/limit-tree-nodes	divergent	low	S	yes
 xml_data_formats	feat:xml/limit-structural-other	conformant	-	-	yes
 xml_data_formats	feat:xml/error-fatal-stop	conformant	-	-	yes
-xml_data_formats	feat:xml/error-recovery-policy	divergent	medium	M	yes
+xml_data_formats	feat:xml/error-recovery-policy	partial	low	M	yes
 xml_data_formats	feat:xml-names/prefix-declaration-and-scope	conformant	-	-	yes
 xml_data_formats	feat:xml-names/default-namespace	conformant	-	-	yes
 xml_data_formats	feat:xml-names/default-namespace-undeclare	conformant-untested	-	-	no
@@ -4080,7 +4080,7 @@ xml_data_formats	feat:xml-names/unprefixed-attributes-no-namespace	conformant	-	
 xml_data_formats	feat:xml-names/foreign-attributes	conformant	-	-	yes
 xml_data_formats	feat:xml-names/svg-element-matching	conformant	-	-	yes
 xml_data_formats	feat:xml-names/foreign-elements	conformant	-	-	yes
-xml_data_formats	feat:xml-names/xlink-namespace-matching	divergent	medium	S	yes
+xml_data_formats	feat:xml-names/xlink-namespace-matching	conformant	-	-	yes
 xml_data_formats	feat:xml-names/namespace-name-comparison	conformant	-	-	yes
 xml_data_formats	feat:xml-stylesheet/pi-recognition	conformant	-	-	yes
 xml_data_formats	feat:xml-stylesheet/pseudo-attribute-parsing	missing	medium	S	no

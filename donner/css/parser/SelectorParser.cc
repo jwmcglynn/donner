@@ -468,6 +468,38 @@ private:
     return std::nullopt;
   }
 
+  static TypeNamespaceMatch ResolveTypeNamespaceMatch(bool hasExplicitEmptyPrefix,
+                                                      std::string_view namespacePrefix) {
+    return hasExplicitEmptyPrefix ? TypeNamespaceMatch::None
+                                  : TypeSelector::DeriveNamespaceMatch(namespacePrefix);
+  }
+
+  std::optional<TypeSelector> handleTypeSelectorWithPrefix(const Token& token,
+                                                           size_t prefixLength) {
+    // To disambiguate between <wq-name> and <ns-prefix>, we need to look ahead for a '*' after
+    // the <ns-prefix>.
+    if (!nextTokenIs<Token::Whitespace>(1) && nextDelimIs('*', prefixLength)) {
+      auto maybeNsPrefix = handleNsPrefix();
+      if (maybeNsPrefix.has_value()) {
+        expectAndConsumeDelim('*');
+        const TypeNamespaceMatch namespaceMatch =
+            ResolveTypeNamespaceMatch(maybeNsPrefix->empty(), *maybeNsPrefix);
+        return TypeSelector{xml::XMLQualifiedName(maybeNsPrefix.value(), "*"), namespaceMatch};
+      }
+      return std::nullopt;
+    }
+
+    const bool hasExplicitEmptyPrefix =
+        token.is<Token::Delim>() && token.get<Token::Delim>().value == '|';
+    auto maybeWqName = handleWqName();
+    if (maybeWqName.has_value()) {
+      const TypeNamespaceMatch namespaceMatch =
+          ResolveTypeNamespaceMatch(hasExplicitEmptyPrefix, maybeWqName->name.namespacePrefix);
+      return TypeSelector{std::move(maybeWqName->name), namespaceMatch};
+    }
+    return std::nullopt;
+  }
+
   std::optional<TypeSelector> handleTypeSelector() {
     // <type-selector> = <wq-name> | <ns-prefix>? '*'
     /* Use the following mapping to predict what rule is next:
@@ -497,21 +529,7 @@ private:
       }
 
       if (prefixLength > 0) {
-        // To disambiguate between <wq-name> and <ns-prefix>, we need to look ahead for a '*' after
-        // the <ns-prefix>.
-        if (!nextTokenIs<Token::Whitespace>(1) && nextDelimIs('*', prefixLength)) {
-          auto maybeNsPrefix = handleNsPrefix();
-          if (maybeNsPrefix.has_value()) {
-            expectAndConsumeDelim('*');
-            return TypeSelector{xml::XMLQualifiedName(maybeNsPrefix.value(), "*")};
-          }
-        } else {
-          // Just a <wq-name>.
-          auto maybeWqName = handleWqName();
-          if (maybeWqName.has_value()) {
-            return TypeSelector{std::move(maybeWqName->name)};
-          }
-        }
+        return handleTypeSelectorWithPrefix(*token, prefixLength);
       }
     }
 

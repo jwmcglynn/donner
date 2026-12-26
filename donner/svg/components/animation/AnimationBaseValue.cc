@@ -15,6 +15,7 @@
 #include "donner/base/FormatNumber.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -973,7 +974,7 @@ std::optional<RcString> AnimationReferenceValue(Registry& registry, Entity entit
       if (auto href = attributes->getAttribute("href")) {
         return href;
       }
-      return attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+      return xml::components::FindXLinkAttribute(registry, entity, *attributes, "href");
     }
   }
 }

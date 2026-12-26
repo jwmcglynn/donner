@@ -161,6 +161,8 @@ public:
     bool hasConditionalRule = false;
     /// A nested style rule or nested at-rule appeared inside a style rule block.
     bool hasNestedRule = false;
+    /// A `@namespace` rule appeared, including a rejected one.
+    bool hasNamespaceRule = false;
     /// Raw top-level entries charged by RuleParser, including ignored rules.
     std::size_t rawRules = 0;
   };

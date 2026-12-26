@@ -4897,4 +4897,88 @@ TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringF
   }
 }
 
+TEST_F(StyleSystemTest, UnprefixedTypeSelectorMatchesPrefixedSvgWithoutDefaultNamespace) {
+  auto document = ParseSVG(R"(
+    <svg:svg xmlns:svg="http://www.w3.org/2000/svg"
+             xmlns:f="urn:example:foreign">
+      <svg:style>
+        rect { fill: green; }
+        |rect { stroke: red; }
+      </svg:style>
+      <svg:rect id="r" width="10" height="10"/>
+      <f:rect id="foreign"/>
+    </svg:svg>
+  )");
+
+  const auto rect = document.querySelector("#r");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  EXPECT_EQ(rect->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_EQ(rect->getComputedStyle().stroke.get(), PaintServer(PaintServer::None()));
+
+  const auto foreign = document.querySelector("#foreign");
+  ASSERT_THAT(foreign, testing::Optional(testing::_));
+  EXPECT_EQ(foreign->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_EQ(foreign->getComputedStyle().stroke.get(), PaintServer(PaintServer::None()));
+}
+
+TEST_F(StyleSystemTest, NamespaceAtRuleMatchesTypeAndAttributeSelectorsByUri) {
+  auto document = ParseSVG(R"(
+    <s:svg xmlns:s="http://www.w3.org/2000/svg"
+           xmlns:f="urn:example:foreign"
+           xmlns:app="urn:example:app">
+      <s:style>
+        @namespace url(http://www.w3.org/2000/svg);
+        @namespace x url(urn:example:app);
+        @namespace foreign url(urn:example:foreign);
+        rect { fill: green; }
+        foreign|rect { fill: blue; }
+        rect[x|role="hit"] { opacity: 0.5; }
+        missing|rect { opacity: 0.1; }
+      </s:style>
+      <s:rect id="svg-rect" app:role="hit" width="10" height="10"/>
+      <f:rect id="foreign-rect"/>
+      <s:symbol id="sym"/>
+    </s:svg>
+  )");
+
+  const auto svgRect = document.querySelector("#svg-rect");
+  ASSERT_THAT(svgRect, testing::Optional(testing::_));
+  EXPECT_EQ(svgRect->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_THAT(svgRect->getComputedStyle().opacity.get(), testing::Optional(testing::DoubleEq(0.5)));
+
+  const auto foreignRect = document.querySelector("#foreign-rect");
+  ASSERT_THAT(foreignRect, testing::Optional(testing::_));
+  EXPECT_EQ(foreignRect->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+  EXPECT_THAT(foreignRect->getComputedStyle().opacity.get(),
+              testing::Optional(testing::DoubleEq(1.0)));
+
+  const auto symbol = document.querySelector("#sym");
+  ASSERT_THAT(symbol, testing::Optional(testing::_));
+  EXPECT_EQ(symbol->getComputedStyle().overflow.get(), Overflow::Hidden);
+
+  // Empty prefixed @namespace matches unprefixed attributes (no namespace).
+  auto emptyAttrDoc = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:app="urn:example:app">
+      <style>
+        @namespace none "";
+        rect[none|data-k="v"] { fill: green; }
+      </style>
+      <rect id="plain" data-k="v"/>
+      <rect id="prefixed" app:data-k="v"/>
+    </svg>
+  )");
+  const auto plain = emptyAttrDoc.querySelector("#plain");
+  const auto prefixed = emptyAttrDoc.querySelector("#prefixed");
+  ASSERT_THAT(plain, testing::Optional(testing::_));
+  ASSERT_THAT(prefixed, testing::Optional(testing::_));
+  EXPECT_EQ(plain->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+  EXPECT_EQ(prefixed->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)))));
+}
+
 }  // namespace donner::svg::components

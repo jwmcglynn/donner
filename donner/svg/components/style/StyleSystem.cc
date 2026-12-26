@@ -28,6 +28,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
@@ -844,6 +845,26 @@ struct ShadowedElementAdapter {
 
   xml::XMLQualifiedName tagName() const {
     return registry_.get().get<donner::components::TreeComponent>(treeEntity_).tagName();
+  }
+
+  std::optional<RcString> namespaceUri() const {
+    const auto* nsCtx = registry_.get().ctx().find<xml::components::XMLNamespaceContext>();
+    if (!nsCtx) {
+      return std::nullopt;
+    }
+    const xml::XMLQualifiedName name = tagName();
+    return nsCtx->getNamespaceUri(registry_.get(), dataEntity_, name.namespacePrefix);
+  }
+
+  std::optional<RcString> attributeNamespaceUri(const xml::XMLQualifiedNameRef& name) const {
+    if (name.namespacePrefix.empty()) {
+      return std::nullopt;
+    }
+    const auto* nsCtx = registry_.get().ctx().find<xml::components::XMLNamespaceContext>();
+    if (!nsCtx) {
+      return std::nullopt;
+    }
+    return nsCtx->getNamespaceUri(registry_.get(), dataEntity_, RcString(name.namespacePrefix));
   }
 
   bool isEmptyForSelector(css::SelectorTraversalBudget* budget) const {

@@ -7,6 +7,7 @@
 
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
 #include "donner/svg/components/animation/AnimateTransformComponent.h"
 #include "donner/svg/components/animation/AnimateValueComponent.h"
@@ -40,7 +41,7 @@ bool ParseAnimationHref(EntityHandle handle, Href& href, const XMLQualifiedNameR
     href = std::string(value);
     return true;
   }
-  if (name != XMLQualifiedNameRef("xlink", "href")) {
+  if (!xml::components::IsXLinkAttribute(*handle.registry(), handle.entity(), name, "href")) {
     return false;
   }
   const auto* attributes = handle.try_get<donner::components::AttributesComponent>();
