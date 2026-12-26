@@ -216,11 +216,31 @@ WASM_CHECKS = {
 
 
 _VARIANT_SUFFIXES = ("_tiny", "_text_full", "_geode", "_basic", "_full", "_none")
+_VARIANT_FUZZER_TAGS = frozenset({"fuzz_geode", "fuzz_text_full"})
 
 
 def _base_label(label):
     package, name = label.split(":", 1)
     return f"{package}:{name.removeprefix('ci_darwin_')}"
+
+
+def _wrapper_candidates(label):
+    package, name = label.split(":", 1)
+    candidates = [label]
+    if name.endswith("_impl"):
+        candidates.append(f"{package}:{name.removesuffix('_impl')}")
+    elif "_impl_" in name:
+        candidates.append(f"{package}:{name.replace('_impl_', '_', 1)}")
+    return candidates
+
+
+def _has_built_variant(label, by_base_built):
+    for candidate in _wrapper_candidates(label):
+        if candidate != label and candidate in by_base_built:
+            return True
+        if any(f"{candidate}{suffix}" in by_base_built for suffix in _VARIANT_SUFFIXES):
+            return True
+    return False
 
 
 def _ordinary_built(evidence, selected):
@@ -240,7 +260,10 @@ def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built):
         return False
     if label not in evidence.test_rules and darwin not in evidence.test_rules:
         return False
-    return not any(f"{label}{suffix}" in by_base_built for suffix in _VARIANT_SUFFIXES)
+    tags = evidence.tags.get(label, set()) | evidence.tags.get(darwin, set())
+    if tags & _VARIANT_FUZZER_TAGS:
+        return False
+    return not _has_built_variant(label, by_base_built)
 
 
 def _check_no_paired_skips(evidence, ordinary, linux, built):
@@ -296,7 +319,6 @@ def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=F
     fresh.update(selected & {ARCHIVE})
     _qualification_runs(evidence)
     linux_built = _ordinary_built(evidence, set(linux))
-    _check_no_paired_skips(evidence, selected, set(linux), compatible | linux_built)
     hardware = {label for label in linux if ":ci_linux_gpu_" in label}
     mandatory.update(hardware)
     fresh.update(hardware)
@@ -313,6 +335,7 @@ def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=F
     if summary_labels != expected or cached_required or unpassed:
         raise ValueError(f"Test label mismatch {sorted(expected ^ summary_labels)}, "
                          f"incomplete remote shards {sorted(cached_required | unpassed)}")
+    _check_no_paired_skips(evidence, selected, set(linux), summary_labels)
     if output_root is not None:
         _verify_declared_logs(evidence, compatible, output_root)
     print(f"{len(expected)} native tests passed across {len(evidence.passed['remote'])} uncached "
