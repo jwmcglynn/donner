@@ -13998,6 +13998,81 @@ TEST_F(RendererRegressionTests, CssMaskEdgeSizesZeroHugeAndCalc) {
   ExpectVisibleBitmap(calcMask, "css_mask_calc_visible");
 }
 
+TEST_F(RendererRegressionTests, CssMaskCurrentColorInLinearAndRadialGradients) {
+  // Linear gradient with `currentColor` resolves against the masked element's computed `color`.
+  const RendererBitmap linearCurrentWhite = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="color: white; mask-mode: luminance;
+                   mask-image: linear-gradient(to right, currentColor 50%, transparent 50%)"/>
+    </svg>
+  )svg");
+  const RendererBitmap linearExplicitWhite = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-mode: luminance;
+                   mask-image: linear-gradient(to right, white 50%, transparent 50%)"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(linearExplicitWhite, "css_mask_linear_currentcolor_visible");
+  editor::tests::CompareBitmapToBitmap(linearCurrentWhite, linearExplicitWhite,
+                                       "css_mask_linear_currentcolor_white",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // With `color: black` in luminance mode, `currentColor` masks out the element completely.
+  const RendererBitmap linearCurrentBlack = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="color: black; mask-mode: luminance;
+                   mask-image: linear-gradient(to right, currentColor, currentColor)"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedEmpty = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(linearCurrentBlack, expectedEmpty,
+                                       "css_mask_linear_currentcolor_black",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Radial gradient with `currentColor` in both luminance and alpha modes.
+  const RendererBitmap radialCurrentWhite = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="color: white; mask-mode: luminance;
+                   mask-image: radial-gradient(circle, currentColor 50%, transparent 50%)"/>
+    </svg>
+  )svg");
+  const RendererBitmap radialExplicitWhite = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-mode: luminance;
+                   mask-image: radial-gradient(circle, white 50%, transparent 50%)"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(radialExplicitWhite, "css_mask_radial_currentcolor_visible");
+  editor::tests::CompareBitmapToBitmap(radialCurrentWhite, radialExplicitWhite,
+                                       "css_mask_radial_currentcolor_white",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap radialCurrentHalfAlpha = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="color: rgba(255, 255, 255, 0.5); mask-mode: alpha;
+                   mask-image: radial-gradient(currentColor, currentColor)"/>
+    </svg>
+  )svg");
+  const RendererBitmap radialExplicitHalfAlpha = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-mode: alpha;
+                   mask-image: radial-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.5))"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(radialCurrentHalfAlpha, radialExplicitHalfAlpha,
+                                       "css_mask_radial_currentcolor_alpha",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathCloses) {
   for (const std::string_view shape :
        {R"(<circle cx="32" cy="32" r="1")", R"(<ellipse cx="32" cy="32" rx="1" ry="0.5")"}) {

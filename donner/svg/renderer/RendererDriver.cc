@@ -6239,8 +6239,9 @@ struct ResolvedStop {
 };
 
 ResolvedStop ConvertCssGradientStop(const CssGradientStop& stop, double gradientLengthPx,
-                                    const Box2d& refBox, const FontMetrics& fontMetrics) {
-  const css::RGBA rgba = stop.color.asRGBA();
+                                    const Box2d& refBox, const FontMetrics& fontMetrics,
+                                    css::RGBA currentColor) {
+  const css::RGBA rgba = stop.color.resolve(currentColor, 1.0f);
   ResolvedStop rs;
   rs.r = static_cast<double>(rgba.r) / 255.0;
   rs.g = static_cast<double>(rgba.g) / 255.0;
@@ -6292,11 +6293,13 @@ void InterpolateMissingStopPositions(std::vector<ResolvedStop>& resolved) {
 
 std::vector<ResolvedStop> ResolveGradientStops(const std::vector<CssGradientStop>& stops,
                                                double gradientLengthPx, const Box2d& refBox,
-                                               const FontMetrics& fontMetrics) {
+                                               const FontMetrics& fontMetrics,
+                                               css::RGBA currentColor) {
   std::vector<ResolvedStop> resolved;
   resolved.reserve(stops.size());
   for (const CssGradientStop& stop : stops) {
-    resolved.push_back(ConvertCssGradientStop(stop, gradientLengthPx, refBox, fontMetrics));
+    resolved.push_back(
+        ConvertCssGradientStop(stop, gradientLengthPx, refBox, fontMetrics, currentColor));
   }
   if (resolved.empty()) {
     return resolved;
@@ -6435,7 +6438,8 @@ Vector2d ResolveRadialGradientRadii(const CssRadialGradient& rad, double cx, dou
 
 PreparedCssGradient PrepareLinearCssGradient(const CssLinearGradient& lin, double tileW,
                                              double tileH, const Box2d& tileBox,
-                                             const FontMetrics& fontMetrics) {
+                                             const FontMetrics& fontMetrics,
+                                             css::RGBA currentColor) {
   PreparedCssGradient prepared;
   const Vector2d dir = ResolveLinearGradientDirection(lin, tileW, tileH);
   const double gradLen = std::abs(tileW * dir.x) + std::abs(tileH * dir.y);
@@ -6446,13 +6450,14 @@ PreparedCssGradient PrepareLinearCssGradient(const CssLinearGradient& lin, doubl
   prepared.repeating = lin.repeating;
   prepared.dir = dir;
   prepared.gradLen = gradLen;
-  prepared.stops = ResolveGradientStops(lin.stops, gradLen, tileBox, fontMetrics);
+  prepared.stops = ResolveGradientStops(lin.stops, gradLen, tileBox, fontMetrics, currentColor);
   return prepared;
 }
 
 PreparedCssGradient PrepareRadialCssGradient(const CssRadialGradient& rad, double tileW,
                                              double tileH, const Box2d& tileBox,
-                                             const FontMetrics& fontMetrics) {
+                                             const FontMetrics& fontMetrics,
+                                             css::RGBA currentColor) {
   PreparedCssGradient prepared;
   const double cx =
       ResolveCenterAxis(rad.center.x, tileW, tileBox, fontMetrics, Lengthd::Extent::X);
@@ -6471,22 +6476,22 @@ PreparedCssGradient PrepareRadialCssGradient(const CssRadialGradient& rad, doubl
   prepared.cx = cx;
   prepared.cy = cy;
   prepared.radii = radii;
-  prepared.stops = ResolveGradientStops(rad.stops, radii.x, tileBox, fontMetrics);
+  prepared.stops = ResolveGradientStops(rad.stops, radii.x, tileBox, fontMetrics, currentColor);
   return prepared;
 }
 
 PreparedCssGradient PrepareCssGradient(
     const std::variant<std::monostate, CssLinearGradient, CssRadialGradient>& cssImage,
-    double tileW, double tileH, const FontMetrics& fontMetrics) {
+    double tileW, double tileH, const FontMetrics& fontMetrics, css::RGBA currentColor) {
   if (!std::isfinite(tileW) || !(tileW > 0.0) || !std::isfinite(tileH) || !(tileH > 0.0)) {
     return {};
   }
   const Box2d tileBox = Box2d::FromXYWH(0.0, 0.0, tileW, tileH);
   if (const auto* lin = std::get_if<CssLinearGradient>(&cssImage)) {
-    return PrepareLinearCssGradient(*lin, tileW, tileH, tileBox, fontMetrics);
+    return PrepareLinearCssGradient(*lin, tileW, tileH, tileBox, fontMetrics, currentColor);
   }
   if (const auto* rad = std::get_if<CssRadialGradient>(&cssImage)) {
-    return PrepareRadialCssGradient(*rad, tileW, tileH, tileBox, fontMetrics);
+    return PrepareRadialCssGradient(*rad, tileW, tileH, tileBox, fontMetrics, currentColor);
   }
   return {};
 }
@@ -6650,10 +6655,12 @@ double SampleMaskLayerAtLocalPoint(const components::ResolvedMaskLayer& layer,
 void RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
                                  const MaskLayerTileLayout& layout, const Box2d& outLocalRect,
                                  int pixelW, int pixelH, const FontMetrics& fontMetrics,
-                                 bool isBottom, std::vector<double>& accum) {
+                                 css::RGBA currentColor, bool isBottom,
+                                 std::vector<double>& accum) {
   const PreparedCssGradient prepared =
       (!layer.isNone && layer.isCssImage() && HasFinitePositiveTile(layout))
-          ? PrepareCssGradient(layer.cssImage, layout.tileW, layout.tileH, fontMetrics)
+          ? PrepareCssGradient(layer.cssImage, layout.tileW, layout.tileH, fontMetrics,
+                               currentColor)
           : PreparedCssGradient{};
   const double stepX = outLocalRect.width() / static_cast<double>(pixelW);
   const double stepY = outLocalRect.height() / static_cast<double>(pixelH);
@@ -6696,6 +6703,13 @@ ImageResource BuildAlphaMaskImageResource(int pixelW, int pixelH,
   return img;
 }
 
+css::RGBA MaskElementCurrentColor(Registry& registry,
+                                  const components::RenderingInstanceComponent& instance) {
+  const auto* style = instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
+  return (style && style->properties()) ? ResolvedCurrentColor(*style->properties())
+                                        : css::RGBA::RGB(0, 0, 0);
+}
+
 ImageResource RasterizeCssMaskLayers(Registry& registry,
                                      const components::RenderingInstanceComponent& instance,
                                      std::span<const components::ResolvedMaskLayer> layers,
@@ -6704,6 +6718,7 @@ ImageResource RasterizeCssMaskLayers(Registry& registry,
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
   const FontMetrics fontMetrics = components::LayoutSystem::resolveFontMetrics(
       registry, instance.styleHandle(registry).entity(), viewBox);
+  const css::RGBA currentColor = MaskElementCurrentColor(registry, instance);
 
   const auto totalBounds =
       ComputeTotalMaskBounds(registry, instance, layers, viewBox, fillBox, strokeBox);
@@ -6729,7 +6744,7 @@ ImageResource RasterizeCssMaskLayers(Registry& registry,
     const auto layout = ResolveMaskLayerTileLayout(registry, instance, layers[idx], fillBox,
                                                    strokeBox, fontMetrics);
     RasterizeSingleCssMaskLayer(layers[idx], layout, outLocalRect, pixelW, pixelH, fontMetrics,
-                                idx + 1 == layers.size(), accum);
+                                currentColor, idx + 1 == layers.size(), accum);
   }
   return BuildAlphaMaskImageResource(pixelW, pixelH, accum);
 }
