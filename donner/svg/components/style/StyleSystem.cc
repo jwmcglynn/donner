@@ -5394,6 +5394,48 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
                                            inheritedProperties);
 }
 
+std::vector<CustomPropertyMap::Change> CollectContainerCustomPropertyOverrides(
+    const std::shared_ptr<const CustomPropertyMap>& baseMap,
+    const std::shared_ptr<const CustomPropertyMap>& containerMap) {
+  std::vector<CustomPropertyMap::Change> changes;
+  if (containerMap) {
+    for (const CustomPropertyMap::Entry& entry : containerMap->entries()) {
+      const TokenSequence* baseValue = baseMap ? baseMap->find(entry.name) : nullptr;
+      if (baseValue != entry.value.get()) {
+        changes.push_back({entry.name, CustomPropertyMap::Action::Set, entry.value});
+      }
+    }
+  }
+  if (baseMap) {
+    for (const CustomPropertyMap::Entry& entry : baseMap->entries()) {
+      if (!containerMap || containerMap->find(entry.name) == nullptr) {
+        changes.push_back({entry.name, CustomPropertyMap::Action::Initial, nullptr});
+      }
+    }
+  }
+  return changes;
+}
+
+std::shared_ptr<const CustomPropertyMap> BuildFirstLetterCustomProperties(
+    Registry& registry, const std::shared_ptr<const CustomPropertyMap>& baseMap,
+    const std::shared_ptr<const CustomPropertyMap>& firstLineMap,
+    const std::shared_ptr<const CustomPropertyMap>& containerMap) {
+  if (firstLineMap == baseMap) {
+    return containerMap;
+  }
+  if (containerMap == baseMap) {
+    return firstLineMap;
+  }
+  const std::vector<CustomPropertyMap::Change> changes =
+      CollectContainerCustomPropertyOverrides(baseMap, containerMap);
+  if (changes.empty()) {
+    return firstLineMap;
+  }
+  const auto overlaid = CustomPropertyMap::Overlay(
+      GetStyleResourceBudget(registry).retainedStyleBytes(), firstLineMap, changes);
+  return overlaid ? *overlaid : firstLineMap;
+}
+
 void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entity,
                                                 const DocumentLayerOrder* layers,
                                                 ParseWarningSink& warningSink) {
@@ -5419,9 +5461,12 @@ void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entit
   }
   const PropertyRegistry& firstLetterBase =
       firstLetterBaseStorage ? *firstLetterBaseStorage : *effectiveContainerStyle.properties();
-  const auto& firstLetterCustomProperties = containerEntity == entity
-                                                ? firstLineCustomProperties
-                                                : effectiveContainerStyle.style->customProperties;
+  const std::shared_ptr<const CustomPropertyMap> firstLetterCustomProperties =
+      containerEntity == entity
+          ? firstLineCustomProperties
+          : BuildFirstLetterCustomProperties(registry, baseStyle->style->customProperties,
+                                             firstLineCustomProperties,
+                                             effectiveContainerStyle.style->customProperties);
   auto firstLetter = ComputePseudoElementProperties(
       registry, entity, containerEntity, css::PseudoElementKind::FirstLetter, firstLetterBase,
       firstLetterCustomProperties, layers, warningSink);

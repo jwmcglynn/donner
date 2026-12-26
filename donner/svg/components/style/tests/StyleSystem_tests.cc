@@ -5047,6 +5047,39 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsConditionallyHiddenLeadingSpan
   }
 }
 
+TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsFirstLineCustomPropertiesThroughTspan) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text::first-line { --accent: red; }
+        text::first-letter { fill: var(--accent, blue); }
+      </style>
+      <text id="plain"><tspan>Hello</tspan></text>
+      <text id="override"><tspan style="--accent: green">Hello</tspan></text>
+      <text id="unrelated" style="--accent: blue"><tspan style="--other: 10px">Hello</tspan></text>
+      <text id="nested-inherit" style="--accent: blue"><tspan style="--a: 1px"><tspan style="--b: 2px">Hello</tspan></tspan></text>
+      <text id="nested-override" style="--accent: blue"><tspan style="--accent: green"><tspan style="--b: 2px">Hello</tspan></tspan></text>
+    </svg>
+  )");
+
+  auto expectFirstLetterFill = [&](const char* id, const css::RGBA& expected) {
+    SCOPED_TRACE(id);
+    const auto text = document.querySelector(id);
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(pseudo, NotNull());
+    ASSERT_THAT(pseudo->firstLetter, NotNull());
+    EXPECT_THAT(pseudo->firstLetter->fill.get(),
+                testing::Optional(PaintServer(PaintServer::Solid(css::Color(expected)))));
+  };
+
+  expectFirstLetterFill("#plain", css::RGBA(255, 0, 0, 255));
+  expectFirstLetterFill("#override", css::RGBA(0, 128, 0, 255));
+  expectFirstLetterFill("#unrelated", css::RGBA(255, 0, 0, 255));
+  expectFirstLetterFill("#nested-inherit", css::RGBA(255, 0, 0, 255));
+  expectFirstLetterFill("#nested-override", css::RGBA(0, 128, 0, 255));
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(
