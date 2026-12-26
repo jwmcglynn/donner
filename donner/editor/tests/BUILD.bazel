@@ -1,7 +1,7 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
-load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load(
@@ -136,7 +136,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_coordinator_test_access",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     testonly = 1,
     hdrs = ["RenderCoordinatorTestAccess.h"],
@@ -293,7 +293,7 @@ _EDITOR_SHELL_TEST_DEPS = [
 
 donner_cc_library(
     name = "editor_shell_test_fixture",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     testonly = 1,
     srcs = ["EditorShellTestFixture.cc"],
@@ -303,7 +303,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "editor_shell_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     # INVARIANT: Held-drag rendering at 2x content scale can exceed the small-test timeout
     # under AddressSanitizer while still making progress. AsyncTestPolling.h guards each wait.
@@ -324,7 +324,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_document_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellDocument_tests.cc"],
@@ -339,7 +339,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_tools_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellTools_tests.cc"],
@@ -354,7 +354,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_canvas_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellCanvas_tests.cc"],
@@ -369,7 +369,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_panels_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellPanels_tests.cc"],
@@ -384,7 +384,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_paint_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellPaint_tests.cc"],
@@ -399,7 +399,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_presentation_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellPresentation_tests.cc"],
@@ -468,7 +468,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "sample_picker_presenter_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["SamplePickerPresenter_tests.cc"],
     opens_gpu_device = True,
@@ -519,7 +519,7 @@ donner_cc_test(
 donner_cc_test(
     name = "editor_window_tests",
     srcs = ["EditorWindow_tests.cc"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     data = [
         "//:donner_splash.svg",
@@ -805,7 +805,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_pane_presenter_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["RenderPanePresenter_tests.cc"],
     deps = [
@@ -822,7 +822,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_pane_presenter_visual_repro_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["RenderPanePresenterVisualRepro_tests.cc"],
     opens_gpu_device = True,
@@ -859,7 +859,7 @@ donner_cc_test(
 
 donner_cc_library(
     name = "frame_presentation_test_access",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     testonly = True,
     hdrs = ["FramePresentationTestAccess.h"],
@@ -868,7 +868,7 @@ donner_cc_library(
 
 donner_cc_test(
     name = "frame_presentation_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["FramePresentation_tests.cc"],
     deps = [
@@ -884,7 +884,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "composited_presentation_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["CompositedPresentation_tests.cc"],
     deps = [
@@ -897,7 +897,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "presentation_render_scheduler_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["PresentationRenderScheduler_tests.cc"],
     deps = [
@@ -1014,14 +1014,32 @@ donner_cc_test(
     ],
 )
 
+# Suppresses false-positive TSan reports from the uninstrumented Mesa llvmpipe ICD on Linux.
+# `alwayslink` is required because nothing references `__tsan_default_suppressions` directly;
+# the sanitizer runtime's weak default wins unless this object is force-linked into the binary.
+cc_library(
+    name = "llvmpipe_tsan_suppressions",
+    testonly = True,
+    srcs = ["LlvmpipeTsanSuppressions.cc"],
+    linkstatic = True,
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    alwayslink = True,
+)
+
 donner_cc_library(
     name = "render_worker_test_utils",
-    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
     variant_neutral = False,
     testonly = 1,
     srcs = ["RenderWorkerTestMain.cc"],
     hdrs = ["RenderWorkerTestUtils.h"],
-    deps = _RENDER_WORKER_TEST_DEPS,
+    deps = _RENDER_WORKER_TEST_DEPS + select({
+        "@platforms//os:linux": [":llvmpipe_tsan_suppressions"],
+        "//conditions:default": [],
+    }),
 )
 
 donner_cc_test(
@@ -1139,7 +1157,7 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_wallclock_tests",
-    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    # Sees Geode-only editor deps through _RENDER_WORKER_TEST_DEPS.
     variant_neutral = False,
     srcs = [
         "RenderWorkerCoordinator_tests.cc",
@@ -1872,7 +1890,7 @@ donner_cc_test(
 # INVARIANT: Keep every composite-tile row reachable by the panel scrollbar at any size.
 donner_cc_test(
     name = "compositor_debug_panel_tests",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["CompositorDebugPanel_tests.cc"],
     deps = [
@@ -1888,7 +1906,7 @@ donner_cc_test(
 # preview state.
 donner_cc_library(
     name = "compositor_debug_panel_test_access",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     testonly = 1,
     hdrs = ["CompositorDebugPanelTestAccess.h"],
@@ -2165,7 +2183,7 @@ donner_cc_test(
 donner_cc_test(
     name = "layers_panel_tests",
     srcs = ["LayersPanel_tests.cc"],
-    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     data = [
         "//:donner_splash.svg",

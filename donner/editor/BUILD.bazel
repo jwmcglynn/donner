@@ -670,7 +670,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "frame_presentation",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["FramePresentation.cc"],
     hdrs = ["FramePresentation.h"],
@@ -784,7 +784,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "editor_input_bridge",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["EditorInputBridge.cc"],
     hdrs = ["EditorInputBridge.h"],
@@ -1192,7 +1192,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_pane_presenter",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["RenderPanePresenter.cc"],
     hdrs = ["RenderPanePresenter.h"],
@@ -1255,7 +1255,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "presentation_render_scheduler",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["PresentationRenderScheduler.cc"],
     hdrs = ["PresentationRenderScheduler.h"],
@@ -1270,7 +1270,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_coordinator",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     srcs = ["RenderCoordinator.cc"],
     hdrs = ["RenderCoordinator.h"],
@@ -1552,7 +1552,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "composited_presentation",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     hdrs = ["CompositedPresentation.h"],
     deps = [
@@ -1853,7 +1853,7 @@ donner_cc_library(
 
 donner_cc_library(
     name = "editor_notice_inputs",
-    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    # Depends on Geode-only editor libraries.
     variant_neutral = False,
     target_compatible_with = select({
         "@platforms//os:macos": [],
