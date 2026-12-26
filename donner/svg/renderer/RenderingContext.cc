@@ -2293,7 +2293,7 @@ public:
       return std::nullopt;
     }
     LayoutSystem layout;
-    const Box2d viewport = layout.getViewBox(dataHandle);
+    const Box2d viewport = layout.getViewBoxAround(markerHandle);
     const Box2d referenceViewport =
         layout.overridesViewBox(markerHandle) ? layout.getViewBox(markerHandle) : viewport;
     const auto& marker = markerHandle.get<MarkerComponent>();

@@ -32,7 +32,7 @@ concurrency:
 jobs:
   validate:
     if: >-
-      github.repository == 'jwmcglynn/donner' &&
+      github.repository_id == '161747980' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     permissions:
@@ -276,5 +276,5 @@ jobs:
           echo "Prepared fork branch: jwmcglynn/bazel-central-registry:donner-${TAG}" >> "$GITHUB_STEP_SUMMARY"
           echo 'Review the exact fork diff, then seek separate approval for an upstream PR.' >> "$GITHUB_STEP_SUMMARY"
           echo "Compare: https://github.com/bazelbuild/bazel-central-registry/compare/main...jwmcglynn:bazel-central-registry:donner-${TAG}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Suggested title: Publish donner@${VERSION}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Suggested body: Release: https://github.com/jwmcglynn/donner/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Suggested title: Publish donner-svg@${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Suggested body: Release: https://github.com/jwmcglynn/donner-svg/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"

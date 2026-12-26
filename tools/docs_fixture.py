@@ -6,6 +6,10 @@ from pathlib import Path
 import tarfile
 import tempfile
 from tools import docs_site as site
+from tools import repository_identity
+
+# The browser tests read this path from the fixture. It does not depend on the environment.
+BASE = repository_identity.site_base({})
 
 
 def source(root: Path, channel: str) -> tuple[Path, dict]:
@@ -43,9 +47,10 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        site.compose({"0.8.0": source(root, "release"), "main": source(root, "main")}, "0.8.0", root / "site")
+        site.compose({"0.8.0": source(root, "release"), "main": source(root, "main")}, "0.8.0",
+                     root / "site", base=BASE)
         values = {name: (root / "site" / name).read_text() for name in site.inventory(root / "site")}
-        args.output.write_bytes(site.canonical({"files": values}))
+        args.output.write_bytes(site.canonical({"base": BASE, "files": values}))
 
 
 if __name__ == "__main__":

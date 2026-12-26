@@ -28,8 +28,8 @@ if [[ "$cxx_version" != *"g++"* && "$cxx_version" != *"GCC"* && "$cxx_version" !
 fi
 
 cd "$CONSUMER_DIR"
-bazelisk test --override_module=donner=../.. "$@" //:all
-bazelisk build --override_module=donner=../.. "$@" \
+bazelisk test --override_module=donner-svg=../.. "$@" //:all
+bazelisk build --override_module=donner-svg=../.. "$@" \
   @donner//donner/base:base \
   @donner//donner/css:css \
   @donner//donner/svg:svg \

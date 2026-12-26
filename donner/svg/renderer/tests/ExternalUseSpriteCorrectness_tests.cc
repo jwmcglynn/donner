@@ -2290,6 +2290,39 @@ TEST(ExternalUseWarningReplayTest, NewWarningDroppedByADeliveredTruncationIsNotH
   EXPECT_EQ(restyles.restyles(), 0u);
 }
 
+// A still scene that draws an externally referenced <g> in viewports of the same size must not
+// restyle or rebuild the external file on subsequent frames.
+TEST(ExternalUseSpriteCorrectnessTest, ExternalUseGroupStillSceneDoesNotRePrepare) {
+  constexpr std::string_view kSheet = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+      <g id="a"><rect width="50%" height="25%" fill="blue"/></g>
+    </svg>
+  )svg";
+  constexpr std::string_view kHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="sprites.svg#a"/>
+      <svg y="32" width="64" height="64"><use href="sprites.svg#a"/></svg>
+    </svg>
+  )svg";
+  std::optional<ExternalUseDocument> host =
+      MakeExternalUseDocument(std::string(kHost), std::string(kSheet));
+  ASSERT_THAT(host, testing::Optional(testing::_));
+
+  Renderer renderer;
+  renderer.draw(host->document);
+  const RendererBitmap firstFrame = renderer.takeSnapshot();
+  ASSERT_THAT(*host->resource, testing::NotNull());
+
+  RestyleCounter restyles(SpriteSheetOf(*host));
+  InstanceBuildCounter instanceBuilds(SpriteSheetOf(*host));
+  renderer.draw(host->document);
+  EXPECT_EQ(restyles.restyles(), 0u);
+  EXPECT_EQ(instanceBuilds.constructions(), 0u);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), firstFrame,
+                                       "ext_use_group_still_scene",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 /// Expects the external document of \p host to have an element `#present` and none `#missing`.
 void ExpectPresentAndMissingIds(const ExternalUseDocument& host) {
   ASSERT_THAT(*host.resource, testing::NotNull());
