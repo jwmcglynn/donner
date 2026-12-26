@@ -1,8 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
-load("//build_defs:rules.bzl", "donner_cc_fuzzer")
 load("@rules_python//python:defs.bzl", "py_test")
-load("//donner/editor:editor_product_config.bzl", "EDITOR_RENDERER_BACKEND", "editor_cc_binary", donner_cc_test = "editor_cc_test")
+load("//donner/editor:editor_product_config.bzl", "EDITOR_RENDERER_BACKEND", "editor_cc_binary", "editor_cc_fuzzer", donner_cc_test = "editor_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -105,10 +104,11 @@ editor_cc_binary(
     ],
 )
 
-donner_cc_fuzzer(
+editor_cc_fuzzer(
     name = "editor_control_mcp_fuzzer",
     srcs = ["EditorControlMcp_fuzzer.cc"],
     corpus = "fuzz_corpus",
+    renderer_backend = EDITOR_RENDERER_BACKEND,
     deps = [
         ":editor_control_mcp_protocol",
         ":editor_control_session",
@@ -122,6 +122,7 @@ donner_cc_test(
     data = [
         "//:donner_splash.svg",
     ],
+    opens_gpu_device = True,
     target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
     deps = [
         ":editor_control_mcp_protocol",

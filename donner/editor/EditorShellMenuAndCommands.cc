@@ -46,7 +46,6 @@
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
-#include "donner/editor/DocumentPresentationCompositor.h"
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
@@ -87,9 +86,7 @@
 #include "donner/editor/WholeAppWorkerBridge.h"
 #include "donner/editor/XmlAutocomplete.h"
 #include "donner/editor/gui/EditorWindow.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
-#endif
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
@@ -102,13 +99,11 @@
 #include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
-#include "donner/svg/renderer/RendererInterface.h"
-#ifdef DONNER_EDITOR_WGPU
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCheckerboardPipeline.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
-#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/resources/FontManager.h"
 #include "embed_resources/FiraCodeFont.h"
 #include "embed_resources/RobotoFont.h"

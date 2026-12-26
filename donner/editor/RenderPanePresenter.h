@@ -9,7 +9,6 @@
 #include "donner/base/Box.h"
 #include "donner/base/Path.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/DocumentCompositeTexture.h"
 #include "donner/editor/FramePresentation.h"
 #include "donner/editor/GlTextureCache.h"
 #include "donner/editor/MenuBarPresenter.h"
@@ -39,8 +38,6 @@ struct RenderPanePresenterState {
   Vector2d contentRegion = Vector2d::Zero();
   /// Whether the document was already drawn into the host framebuffer.
   bool documentPresentedDirectly = false;
-  /// Composite texture used when the document is presented as a single image.
-  DocumentCompositeTextureView documentComposite;
   /// Whether to draw tile boundaries and identities.
   bool compositorTileOverlay = false;
   /// Performance overlay selected by the View menu.

@@ -1394,6 +1394,7 @@ def donner_cc_fuzzer(
         routing_manifest = None,
         routing_manifest_visibility = None,
         full_text_only = False,
+        renderer_backend = "inherit",
         extra_soak_tags = [],
         dictionary = None,
         data = [],
@@ -1421,6 +1422,8 @@ def donner_cc_fuzzer(
         gets a longer test timeout, so that a hang still fits it.
       tags: Additional Bazel tags used to select configuration-specific corpus and soak lanes.
       full_text_only: Keep the corpus, raw binary, and soak on the full-text configuration.
+      renderer_backend: "tiny_skia", "geode", or "inherit" to preserve the caller backend
+        when full_text_only is True.
       extra_soak_tags: Tags applied only to the generated soak test.
       routing_manifest: Optional target name for a dependency-free manifest of the exact tags
         assigned to each generated fuzzer target.
@@ -1490,7 +1493,7 @@ def donner_cc_fuzzer(
         donner_multi_transitioned_binary(
             name = name + "_bin",
             dep = ":" + binary_name,
-            renderer_backend = "inherit",
+            renderer_backend = renderer_backend,
             full_text_only = True,
             tags = common_target_tags,
             testonly = kwargs.get("testonly", False),
@@ -1559,7 +1562,7 @@ def donner_cc_fuzzer(
         donner_multi_transitioned_test(
             name = name,
             dep = ":" + corpus_test_name,
-            renderer_backend = "inherit",
+            renderer_backend = renderer_backend,
             full_text_only = True,
             file_args = [corpus_name],
             tags = corpus_tags,

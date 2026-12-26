@@ -6,15 +6,13 @@
 
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/FramePresentation.h"
-#include "donner/svg/renderer/RendererInterface.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
 #include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
-#endif
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -319,7 +317,6 @@ TEST(GlTextureCacheTest, EmptyThumbnailAndRetainOnEmptyDoNotAllocate) {
   EXPECT_EQ(cache.presentationResourceStats().totalTrackedBytes, 0u);
 }
 
-#ifdef DONNER_EDITOR_WGPU
 std::shared_ptr<geode::GeodeDevice> SharedGeodeDevice() {
   return geode::AcquireSharedGeodeTestDevice();
 }
@@ -1040,10 +1037,8 @@ TEST(GlTextureCacheTest, OverviewUploadDoesNotReplaceActiveBoundedTiles) {
   EXPECT_EQ(boundedDestructionCount, 0);
   EXPECT_EQ(overviewDestructionCount, 0);
 }
-#endif
 
 }  // namespace
-#ifdef DONNER_EDITOR_WGPU
 TEST(GlTextureCacheTest, OverviewMetadataCanBorrowExactActivePayload) {
   auto device = SharedGeodeDevice();
   ASSERT_NE(device, nullptr);
@@ -1077,6 +1072,5 @@ TEST(GlTextureCacheTest, PromotedOverviewMetadataReusesItsRetainedPayloadAtomica
   EXPECT_EQ(cache.tiles().front().textureSnapshot, snapshot);
   EXPECT_EQ(cache.overviewTiles().front().textureSnapshot, snapshot);
 }
-#endif
 
 }  // namespace donner::editor
