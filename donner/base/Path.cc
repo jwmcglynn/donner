@@ -3086,7 +3086,7 @@ bool IsUsableDashArray(const std::vector<double>& rawDashes) {
     }
     sum += v;
   }
-  return sum > 0.0 && rawDashes.size() <= StrokeStyle::kMaxDashEntries;
+  return sum > 0.0 && std::isfinite(sum) && rawDashes.size() <= StrokeStyle::kMaxDashEntries;
 }
 
 /// Resolve the effective (repeat-doubled) dash pattern and the normalized
@@ -3140,7 +3140,7 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
   for (double v : result.lengths) {
     result.totalLength += v;
   }
-  if (result.totalLength <= 0.0) {
+  if (result.totalLength <= 0.0 || !std::isfinite(result.totalLength)) {
     return std::nullopt;
   }
 
@@ -4020,7 +4020,7 @@ PathBuilder& PathBuilder::addRoundedRect(const Box2d& rect, double rx, double ry
   curveTo(Vector2d(x0, y0 + ry - ky), Vector2d(x0 + rx - kx, y0), Vector2d(x0 + rx, y0));
   // Like a circle, a rounded rect has two vertices at its start point (SVG 2 sections 10.1 and
   // 13.7.2). The end of the last corner is not one of its own.
-  if (!path_.commands_.empty()) {
+  if (!exceededMaximumPoints_ && !path_.commands_.empty()) {
     path_.commands_.back().isInternal = true;
   }
   closePath();
@@ -4046,7 +4046,7 @@ PathBuilder& PathBuilder::addEllipse(const Box2d& bounds) {
           Vector2d(center.x + r.x, center.y));
   // A circle or an ellipse has two vertices at its start point, the first and the last, although
   // its equivalent path ends with a zero-length closing line (SVG 2 sections 10.1 and 13.7.2).
-  if (!path_.commands_.empty()) {
+  if (!exceededMaximumPoints_ && !path_.commands_.empty()) {
     path_.commands_.back().isInternal = true;
   }
   closePath();

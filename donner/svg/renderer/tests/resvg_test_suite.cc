@@ -21,12 +21,6 @@ using Params = ImageComparisonParams;
 
 namespace {
 
-ImageComparisonParams WithMaxPixels(int maxMismatchedPixels, std::string_view reason) {
-  ImageComparisonParams params;
-  params.withMaxPixelsDifferent(maxMismatchedPixels).withReason(reason);
-  return params;
-}
-
 ImageComparisonParams categoryFeatureRequirements(std::string_view category) {
   ImageComparisonParams params;
   if (category.rfind("filters/", 0) == 0) {

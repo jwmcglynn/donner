@@ -332,8 +332,11 @@ bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) 
   // The point is on an edge, which can belong to a line without area. Look for area in a small
   // square around the point, scaled up to a size for which the search is made.
   const double searchDistance = 2.0 * tolerance;
-  const Transform2d squareFromPath =
-      Transform2d::Translate(-point) * Transform2d::Scale(1.0 / searchDistance);
+  const double scale = 1.0 / searchDistance;
+  if (!std::isfinite(scale)) {
+    return false;
+  }
+  const Transform2d squareFromPath = Transform2d::Translate(-point) * Transform2d::Scale(scale);
   const Box2d square({-1, -1}, {1, 1});
   if (SampledEdgeHasFill(path, fillRule, squareFromPath, square, RectSide::Inside)) {
     return true;
