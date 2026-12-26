@@ -230,8 +230,12 @@ std::unordered_map<Entity, std::vector<Entity>> ClipAndMaskUsers(Registry& regis
         addUser(*reference, entity);
       }
     }
-    if (const std::optional<Reference> mask = style.properties()->mask.get()) {
-      addUser(*mask, entity);
+    if (const auto* maskImages = style.properties()->maskImage.getStoredValue()) {
+      for (const MaskImageSource& source : *maskImages) {
+        if (const auto* reference = std::get_if<Reference>(&source.value)) {
+          addUser(*reference, entity);
+        }
+      }
     }
   }
   return users;
@@ -883,6 +887,21 @@ bool FilterListReferencesChangedId(const std::optional<std::vector<FilterEffect>
   });
 }
 
+bool MaskImageReferencesChangedId(const PropertyRegistry& properties,
+                                  const std::unordered_set<RcString>& changedIds) {
+  const auto* maskImages = properties.maskImage.getStoredValue();
+  if (!maskImages) {
+    return false;
+  }
+  for (const MaskImageSource& source : *maskImages) {
+    if (const auto* reference = std::get_if<Reference>(&source.value);
+        reference != nullptr && ReferencesChangedId(*reference, changedIds)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool StyleReferencesChangedId(const PropertyRegistry& properties,
                               const std::unordered_set<RcString>& changedIds) {
   if (PaintServerReferencesChangedId(properties.fill.get(), changedIds) ||
@@ -895,7 +914,7 @@ bool StyleReferencesChangedId(const PropertyRegistry& properties,
       return true;
     }
   }
-  return OptionalReferencesChangedId(properties.mask.get(), changedIds) ||
+  return MaskImageReferencesChangedId(properties, changedIds) ||
          FilterListReferencesChangedId(properties.filter.get(), changedIds) ||
          OptionalReferencesChangedId(properties.markerStart.get(), changedIds) ||
          OptionalReferencesChangedId(properties.markerMid.get(), changedIds) ||

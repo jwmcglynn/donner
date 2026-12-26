@@ -676,8 +676,7 @@ TEST_F(RendererRegressionTests, RootSvgFilterUserSpaceFloodOnEmptyDocument) {
   EXPECT_THAT(PixelAt(actual, 4, 4), testing::ElementsAre(0, 0, 0, 0));
 
   SVGDocument expectedDocument = instantiateSubtree(
-      R"svg(<rect x="10" y="10" width="40" height="40" fill="#2e8b57"/>)svg", {},
-      Vector2i(64, 64));
+      R"svg(<rect x="10" y="10" width="40" height="40" fill="#2e8b57"/>)svg", {}, Vector2i(64, 64));
   const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
   editor::tests::CompareBitmapToBitmap(actual, expected, "root_svg_filter_user_space_flood",
                                        editor::tests::PixelmatchIdentityParams());
@@ -753,12 +752,13 @@ TEST_F(RendererRegressionTests, ClipRuleOnReferencingElementIsIgnored) {
   const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
   ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
 
-  for (const auto& [name, content] : std::vector<std::pair<std::string, std::string>>{
-           {"direct_attr",
-            R"svg(<rect width="64" height="64" fill="#008000" clip-path="url(#c)" clip-rule="evenodd"/>)svg"},
-           {"inherited_from_group",
-            R"svg(<g clip-rule="evenodd"><rect width="64" height="64" fill="#008000" clip-path="url(#c)"/></g>)svg"},
-       }) {
+  for (
+      const auto& [name, content] : std::vector<std::pair<std::string, std::string>>{
+          {"direct_attr",
+           R"svg(<rect width="64" height="64" fill="#008000" clip-path="url(#c)" clip-rule="evenodd"/>)svg"},
+          {"inherited_from_group",
+           R"svg(<g clip-rule="evenodd"><rect width="64" height="64" fill="#008000" clip-path="url(#c)"/></g>)svg"},
+      }) {
     SCOPED_TRACE(name);
     SVGDocument actualDoc =
         instantiateSubtree(std::string(kClipDef) + content, {}, Vector2i(64, 64));
@@ -784,9 +784,9 @@ TEST_F(RendererRegressionTests, ClipPathObjectBoundingBoxChildTransformAppliesBe
     EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 0, 0, 0));
     EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 128, 0, 255));
 
-    SVGDocument expectedDoc = instantiateSubtree(
-        R"svg(<rect x="32" y="0" width="32" height="64" fill="#008000"/>)svg", {},
-        Vector2i(64, 64));
+    SVGDocument expectedDoc =
+        instantiateSubtree(R"svg(<rect x="32" y="0" width="32" height="64" fill="#008000"/>)svg",
+                           {}, Vector2i(64, 64));
     const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
     editor::tests::CompareBitmapToBitmap(actual, expected, "clip_obb_child_translate",
                                          editor::tests::PixelmatchIdentityParams());
@@ -806,9 +806,9 @@ TEST_F(RendererRegressionTests, ClipPathObjectBoundingBoxChildTransformAppliesBe
     EXPECT_THAT(PixelAt(actual, 30, 30), testing::ElementsAre(0, 128, 0, 255));
     EXPECT_THAT(PixelAt(actual, 50, 50), testing::ElementsAre(0, 0, 0, 0));
 
-    SVGDocument expectedDoc = instantiateSubtree(
-        R"svg(<rect x="20" y="20" width="20" height="20" fill="#008000"/>)svg", {},
-        Vector2i(64, 64));
+    SVGDocument expectedDoc =
+        instantiateSubtree(R"svg(<rect x="20" y="20" width="20" height="20" fill="#008000"/>)svg",
+                           {}, Vector2i(64, 64));
     const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
     editor::tests::CompareBitmapToBitmap(actual, expected, "clip_obb_child_scale",
                                          editor::tests::PixelmatchIdentityParams());
@@ -829,9 +829,9 @@ TEST_F(RendererRegressionTests, ClipPathObjectBoundingBoxChildTransformAppliesBe
     EXPECT_THAT(PixelAt(actual, 40, 32), testing::ElementsAre(0, 128, 0, 255));
     EXPECT_THAT(PixelAt(actual, 60, 32), testing::ElementsAre(0, 0, 0, 0));
 
-    SVGDocument expectedDoc = instantiateSubtree(
-        R"svg(<rect x="24" y="0" width="32" height="64" fill="#008000"/>)svg", {},
-        Vector2i(64, 64));
+    SVGDocument expectedDoc =
+        instantiateSubtree(R"svg(<rect x="24" y="0" width="32" height="64" fill="#008000"/>)svg",
+                           {}, Vector2i(64, 64));
     const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
     editor::tests::CompareBitmapToBitmap(actual, expected, "clip_obb_both_transforms",
                                          editor::tests::PixelmatchIdentityParams());
@@ -858,11 +858,11 @@ TEST_F(RendererRegressionTests, MaskElementIgnoresDisplayOpacityAndFilter) {
            {"filter_blur", R"attr(filter="url(#blur)")attr"},
        }) {
     SCOPED_TRACE(name);
-    SVGDocument actualDoc = instantiateSubtree(
-        std::string(kFilterDef) + R"svg(<mask id="m" )svg" + maskAttrs +
-            R"svg(><rect x="8" y="8" width="48" height="48" fill="white"/></mask>
+    SVGDocument actualDoc =
+        instantiateSubtree(std::string(kFilterDef) + R"svg(<mask id="m" )svg" + maskAttrs +
+                               R"svg(><rect x="8" y="8" width="48" height="48" fill="white"/></mask>
             <rect width="64" height="64" fill="#008000" mask="url(#m)"/>)svg",
-        {}, Vector2i(64, 64));
+                           {}, Vector2i(64, 64));
     const auto actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
     editor::tests::CompareBitmapToBitmap(actual, expected, "mask_ignores_" + name,
                                          editor::tests::PixelmatchIdentityParams());
@@ -902,12 +902,139 @@ TEST_F(RendererRegressionTests, ClipPathGeometryBoxAlone) {
     EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
     EXPECT_THAT(PixelAt(actual, 52, 32), testing::ElementsAre(0, 0, 0, 0));
 
-    SVGDocument expectedDoc = instantiateSubtree(
-        R"svg(<rect x="16" y="16" width="32" height="32" fill="#008000"/>)svg", {},
-        Vector2i(64, 64));
+    SVGDocument expectedDoc =
+        instantiateSubtree(R"svg(<rect x="16" y="16" width="32" height="32" fill="#008000"/>)svg",
+                           {}, Vector2i(64, 64));
     const auto expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
     editor::tests::CompareBitmapToBitmap(actual, expected, "clip_path_view_box_alone",
                                          editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, CssMaskImageAndModeLonghands) {
+  // A black opaque shape inside `<mask>` has luminance 0 (hides element) but alpha 1 (shows it).
+  constexpr std::string_view kMaskDef = R"svg(<defs>
+      <mask id="m"><rect x="8" y="8" width="48" height="48" fill="black"/></mask>
+    </defs>)svg";
+
+  {
+    SCOPED_TRACE("mask_image_and_mode_alpha");
+    SVGDocument doc = instantiateSubtree(std::string(kMaskDef) +
+                                             R"svg(<rect width="64" height="64" fill="#008000"
+                        style="mask-image: url(#m); mask-mode: alpha"/>)svg",
+                                         {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+  }
+  {
+    SCOPED_TRACE("mask_shorthand_alpha");
+    SVGDocument doc = instantiateSubtree(std::string(kMaskDef) +
+                                             R"svg(<rect width="64" height="64" fill="#008000"
+                        style="mask: url(#m) alpha"/>)svg",
+                                         {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+  }
+  {
+    SCOPED_TRACE("mask_mode_luminance_overrides_mask_type_alpha");
+    SVGDocument doc = instantiateSubtree(
+        R"svg(<defs>
+          <mask id="m" mask-type="alpha">
+            <rect x="8" y="8" width="48" height="48" fill="black"/>
+          </mask>
+        </defs>
+        <rect width="64" height="64" fill="#008000"
+              style="mask-image: url(#m); mask-mode: luminance"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+TEST_F(RendererRegressionTests, CssMaskMultipleLayersAndComposite) {
+  // Left mask covers x=[0, 44), right mask covers x=[20, 64); overlap is [20, 44).
+  constexpr std::string_view kMaskDefs = R"svg(<defs>
+      <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect x="0" y="0" width="44" height="64" fill="white"/>
+      </mask>
+      <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect x="20" y="0" width="44" height="64" fill="white"/>
+      </mask>
+    </defs>)svg";
+
+  struct Case {
+    const char* name;
+    const char* style;
+    bool leftVisible;
+    bool middleVisible;
+    bool rightVisible;
+  };
+  for (const Case& c : {
+           Case{"add", "mask-image: url(#left), url(#right); mask-composite: add", true, true,
+                true},
+           Case{"intersect", "mask: url(#left) intersect, url(#right)", false, true, false},
+           Case{"subtract", "mask: url(#left) subtract, url(#right)", true, false, false},
+           Case{"exclude", "mask: url(#left) exclude, url(#right)", true, false, true},
+       }) {
+    SCOPED_TRACE(c.name);
+    SVGDocument doc = instantiateSubtree(
+        std::string(kMaskDefs) + R"svg(<rect width="64" height="64" fill="#008000" style=")svg" +
+            c.style + R"svg("/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    const auto expectedPixel = [](bool visible) -> std::array<std::uint8_t, 4> {
+      return visible ? std::array<std::uint8_t, 4>{0, 128, 0, 255}
+                     : std::array<std::uint8_t, 4>{0, 0, 0, 0};
+    };
+    EXPECT_THAT(PixelAt(actual, 10, 32), testing::ElementsAreArray(expectedPixel(c.leftVisible)));
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAreArray(expectedPixel(c.middleVisible)));
+    EXPECT_THAT(PixelAt(actual, 54, 32), testing::ElementsAreArray(expectedPixel(c.rightVisible)));
+  }
+}
+
+TEST_F(RendererRegressionTests, CssMaskLinearAndRadialGradients) {
+  {
+    SCOPED_TRACE("linear_gradient_alpha_default");
+    SVGDocument doc = instantiateSubtree(
+        R"svg(<rect width="64" height="64" fill="#008000"
+                    style="mask-image: linear-gradient(to right, black 0%, black 49%, transparent 51%, transparent 100%)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+  {
+    SCOPED_TRACE("linear_gradient_luminance_mode");
+    SVGDocument doc = instantiateSubtree(
+        R"svg(<rect width="64" height="64" fill="#008000"
+                    style="mask-image: linear-gradient(to right, white 0%, white 49%, black 51%, black 100%); mask-mode: luminance"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+  {
+    SCOPED_TRACE("radial_gradient_circle");
+    SVGDocument doc = instantiateSubtree(
+        R"svg(<rect width="64" height="64" fill="#008000"
+                    style="mask-image: radial-gradient(circle, white 0%, white 35%, transparent 36%)"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+  }
+  {
+    SCOPED_TRACE("mask_size_position_no_repeat");
+    SVGDocument doc = instantiateSubtree(
+        R"svg(<rect width="64" height="64" fill="#008000"
+                    style="mask-image: linear-gradient(white, white); mask-size: 32px 32px;
+                           mask-repeat: no-repeat; mask-position: right bottom"/>)svg",
+        {}, Vector2i(64, 64));
+    const auto actual = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    EXPECT_THAT(PixelAt(actual, 16, 16), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 48, 48), testing::ElementsAre(0, 128, 0, 255));
   }
 }
 

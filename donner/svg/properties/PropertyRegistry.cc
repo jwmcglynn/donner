@@ -1426,120 +1426,40 @@ ParseResult<std::optional<Reference>> ParseReferenceOrNone(
   return err;
 }
 
-/// Whether \p component is a keyword of one of the `mask` longhands, which may follow the image of
-/// a CSS Masking 1 `<mask-layer>`.
-bool IsMaskLayerKeyword(const css::ComponentValue& component) {
-  static constexpr std::array<std::string_view, 29> kKeywords = {
-      "repeat-x",  "repeat-y",   "repeat",      "space",       "round",       "no-repeat",
-      "left",      "center",     "right",       "top",         "bottom",      "auto",
-      "cover",     "contain",    "content-box", "padding-box", "border-box",  "margin-box",
-      "fill-box",  "stroke-box", "view-box",    "no-clip",     "add",         "subtract",
-      "intersect", "exclude",    "alpha",       "luminance",   "match-source"};
-  const auto* ident = component.tryGetToken<css::Token::Ident>();
-  return ident != nullptr &&
-         std::any_of(kKeywords.begin(), kKeywords.end(), [ident](std::string_view keyword) {
-           return ident->value.equalsLowercase(keyword);
-         });
-}
-
-/// How a component after the first `<mask-reference>` fits a `<mask-layer>#` value.
-enum class MaskLayerPart {
-  Ignored,    //!< Whitespace between components.
-  Separator,  //!< The comma that starts the next layer.
-  Image,      //!< A layer's image: `none`, a URL or a function.
-  Component,  //!< A longhand keyword, number, length, percentage or the `/` before a size.
-  Invalid,    //!< A component no mask layer can contain.
-};
-
-/// Whether \p component is the image of a `<mask-layer>`: `none`, a URL or a function.
-bool IsMaskLayerImage(const css::ComponentValue& component) {
-  if (component.isToken<css::Token::Url>() || component.is<css::Function>()) {
-    return true;
-  }
-  const auto* ident = component.tryGetToken<css::Token::Ident>();
-  return ident != nullptr && ident->value.equalsLowercase("none");
-}
-
-/// Whether \p component is a numeric value of a `<mask-layer>` position or size, or the `/`
-/// between them.
-bool IsMaskLayerNumericOrSlash(const css::ComponentValue& component) {
-  if (component.isToken<css::Token::Number>() || component.isToken<css::Token::Percentage>() ||
-      component.isToken<css::Token::Dimension>()) {
-    return true;
-  }
-  const auto* delim = component.tryGetToken<css::Token::Delim>();
-  return delim != nullptr && delim->value == '/';
-}
-
-/// Classifies \p component, which follows the first `<mask-reference>` of a `mask` value.
-MaskLayerPart ClassifyMaskLayerPart(const css::ComponentValue& component) {
-  if (component.isToken<css::Token::Whitespace>()) {
-    return MaskLayerPart::Ignored;
-  }
-  if (component.isToken<css::Token::Comma>()) {
-    return MaskLayerPart::Separator;
-  }
-  if (IsMaskLayerImage(component)) {
-    return MaskLayerPart::Image;
-  }
-  if (IsMaskLayerKeyword(component) || IsMaskLayerNumericOrSlash(component)) {
-    return MaskLayerPart::Component;
-  }
-  return MaskLayerPart::Invalid;
-}
-
-/**
- * Whether \p components, which follow the first `<mask-reference>` of a `mask` value, can belong
- * to a valid CSS Masking 1 `<mask-layer>#`. Each layer is a `||` combination, so its components
- * may come in any order and any may be omitted, but a layer holds at most one image (`none`, a URL
- * or a function) and cannot be empty. The other components accepted are the longhand keywords,
- * numbers, lengths, percentages and the `/` between position and size. This is a superset check:
- * it does not reject repeated or conflicting components, and it does not recognize math functions
- * in a position or size.
- */
-bool IsMaskLayerTail(std::span<const css::ComponentValue> components) {
-  // The first layer already holds the first reference, which is its image.
-  bool layerHasComponent = true;
-  bool layerHasImage = true;
-  for (const css::ComponentValue& component : components) {
-    switch (ClassifyMaskLayerPart(component)) {
-      case MaskLayerPart::Ignored: break;
-      case MaskLayerPart::Separator:
-        if (!layerHasComponent) {
-          return false;
-        }
-        layerHasComponent = false;
-        layerHasImage = false;
-        break;
-      case MaskLayerPart::Image:
-        if (layerHasImage) {
-          return false;
-        }
-        layerHasImage = true;
-        layerHasComponent = true;
-        break;
-      case MaskLayerPart::Component: layerHasComponent = true; break;
-      case MaskLayerPart::Invalid: return false;
+std::optional<ParseDiagnostic> ApplyMaskShorthand(PropertyRegistry& registry,
+                                                  const parser::PropertyParseFnParams& params) {
+  std::optional<std::vector<MaskImageSource>> images;
+  std::optional<std::vector<MaskMode>> modes;
+  std::optional<std::vector<MaskRepeat>> repeats;
+  std::optional<std::vector<MaskPosition>> positions;
+  std::optional<std::vector<MaskGeometryBox>> clips;
+  std::optional<std::vector<MaskGeometryBox>> origins;
+  std::optional<std::vector<MaskSize>> sizes;
+  std::optional<std::vector<MaskComposite>> composites;
+  if (params.explicitState == PropertyState::NotSet) {
+    auto parsed = ParseMaskShorthand(params.components());
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
     }
+    auto& value = parsed.result();
+    images = std::move(value.images);
+    modes = std::move(value.modes);
+    repeats = std::move(value.repeats);
+    positions = std::move(value.positions);
+    clips = std::move(value.clips);
+    origins = std::move(value.origins);
+    sizes = std::move(value.sizes);
+    composites = std::move(value.composites);
   }
-  return layerHasComponent;
-}
-
-/**
- * Parses `mask` as the first `<mask-reference>` of its value: `none` or a `<url>`, as
- * \ref ParseReferenceOrNone accepts. Donner supports that single reference. The rest of a valid
- * CSS Masking 1 `<mask-layer>#` value (longhand keywords, position and size, and later layers) is
- * accepted and not rendered, while a component that no mask layer can contain makes the
- * declaration invalid.
- *
- * @param components Trimmed component values of the declaration.
- */
-ParseResult<std::optional<Reference>> ParseMaskReference(
-    std::span<const css::ComponentValue> components) {
-  if (components.size() > 1 && IsMaskLayerTail(components.subspan(1))) {
-    return ParseReferenceOrNone("mask", components.first(1));
-  }
-  return ParseReferenceOrNone("mask", components);
+  ApplyShorthandLonghand(registry.maskImage, params, std::move(images));
+  ApplyShorthandLonghand(registry.maskMode, params, std::move(modes));
+  ApplyShorthandLonghand(registry.maskRepeat, params, std::move(repeats));
+  ApplyShorthandLonghand(registry.maskPosition, params, std::move(positions));
+  ApplyShorthandLonghand(registry.maskClip, params, std::move(clips));
+  ApplyShorthandLonghand(registry.maskOrigin, params, std::move(origins));
+  ApplyShorthandLonghand(registry.maskSize, params, std::move(sizes));
+  ApplyShorthandLonghand(registry.maskComposite, params, std::move(composites));
+  return std::nullopt;
 }
 
 std::optional<ParseDiagnostic> ApplyMarkerShorthand(PropertyRegistry& registry,
@@ -3466,12 +3386,79 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                  }},  //
                 {"mask",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return ApplyMaskShorthand(registry, params);
+                 }},  //
+                {"mask-image",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParseMaskReference(params.components());
+                         return ParseMaskImageList(params.components());
                        },
-                       &registry.mask);
+                       &registry.maskImage);
+                 }},  //
+                {"mask-mode",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskModeList(params.components());
+                       },
+                       &registry.maskMode);
+                 }},  //
+                {"mask-repeat",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskRepeatList(params.components());
+                       },
+                       &registry.maskRepeat);
+                 }},  //
+                {"mask-position",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskPositionList(params.components());
+                       },
+                       &registry.maskPosition);
+                 }},  //
+                {"mask-clip",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskClipList(params.components());
+                       },
+                       &registry.maskClip);
+                 }},  //
+                {"mask-origin",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskOriginList(params.components());
+                       },
+                       &registry.maskOrigin);
+                 }},  //
+                {"mask-size",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskSizeList(params.components());
+                       },
+                       &registry.maskSize);
+                 }},  //
+                {"mask-composite",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseMaskCompositeList(params.components());
+                       },
+                       &registry.maskComposite);
                  }},  //
                 {"mask-type",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {

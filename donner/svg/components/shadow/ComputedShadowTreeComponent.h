@@ -69,6 +69,17 @@ struct ComputedShadowTreeComponent {
     return std::nullopt;
   }
 
+  /// Find the offscreen shadow tree matching both \p branchType and \p lightTarget.
+  std::optional<size_t> findOffscreenShadow(ShadowBranchType branchType, Entity lightTarget) const {
+    for (size_t i = 0; i < offscreenShadowCount(); ++i) {
+      if (branches[i].branchType == branchType && branches[i].lightTarget == lightTarget) {
+        return i;
+      }
+    }
+
+    return std::nullopt;
+  }
+
   /// Storage for a single shadow tree.
   struct BranchStorage {
     /// Which branch this storage belongs to, there may be only one instance of each type.

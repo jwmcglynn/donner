@@ -492,7 +492,7 @@ struct LocalResourceStates {
       : markerStart(local.markerStart.state),
         markerMid(local.markerMid.state),
         markerEnd(local.markerEnd.state),
-        mask(local.mask.state),
+        mask(local.maskImage.state),
         clipPath(local.clipPath.state),
         filter(local.filter.state),
         cursor(local.cursor.state) {}
@@ -531,11 +531,31 @@ bool BlockExternalClipPath(PropertyRegistry& properties, PropertyState local) {
   return true;
 }
 
+bool BlockExternalMaskImage(PropertyRegistry& properties, PropertyState local) {
+  if (local != PropertyState::Inherit) {
+    return false;
+  }
+  const auto* images = properties.maskImage.getStoredValue();
+  if (!images) {
+    return false;
+  }
+  const bool hasExternal =
+      std::any_of(images->begin(), images->end(), [](const MaskImageSource& s) {
+        const auto* ref = std::get_if<Reference>(&s.value);
+        return ref != nullptr && !ref->href.empty();
+      });
+  if (!hasExternal) {
+    return false;
+  }
+  properties.maskImage.set(PropertyState::ExplicitInitial, css::Specificity());
+  return true;
+}
+
 bool BlockExternalResources(PropertyRegistry& properties, const LocalResourceStates& local) {
   bool rejected = BlockExternalReference(properties.markerStart, local.markerStart);
   rejected |= BlockExternalReference(properties.markerMid, local.markerMid);
   rejected |= BlockExternalReference(properties.markerEnd, local.markerEnd);
-  rejected |= BlockExternalReference(properties.mask, local.mask);
+  rejected |= BlockExternalMaskImage(properties, local.mask);
   rejected |= BlockExternalClipPath(properties, local.clipPath);
   if (local.filter == PropertyState::Inherit) {
     const auto* effects = properties.filter.getStoredValue();
@@ -5278,7 +5298,7 @@ bool HasLocalStylePaint(const PropertyRegistry& style) {
 }
 
 bool HasStyleResourceEffects(const PropertyRegistry& style) {
-  return style.clipPath.get() || style.mask.get() || style.markerStart.get() ||
+  return style.clipPath.get() || style.hasMaskLayers() || style.markerStart.get() ||
          style.markerMid.get() || style.markerEnd.get() ||
          (style.filter.value && !style.filter.value->empty());
 }

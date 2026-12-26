@@ -467,11 +467,19 @@ bool FilterIsOutside(Registry& registry, Entity root,
          });
 }
 
+bool MaskIsOutside(Registry& registry, Entity root,
+                   const std::optional<std::vector<MaskImageSource>>& images) {
+  return images && std::any_of(images->begin(), images->end(), [&](const MaskImageSource& src) {
+           const auto* reference = std::get_if<Reference>(&src.value);
+           return reference && IsOutside(registry, root, *reference);
+         });
+}
+
 bool StyleReadsOutside(Registry& registry, Entity root, const PropertyRegistry& style) {
   return IsOutside(registry, root, PaintReference(style.fill.get())) ||
          IsOutside(registry, root, PaintReference(style.stroke.get())) ||
          IsOutside(registry, root, ClipReference(style.clipPath.get())) ||
-         IsOutside(registry, root, style.mask.get()) ||
+         MaskIsOutside(registry, root, style.maskImage.get()) ||
          IsOutside(registry, root, style.markerStart.get()) ||
          IsOutside(registry, root, style.markerMid.get()) ||
          IsOutside(registry, root, style.markerEnd.get()) ||

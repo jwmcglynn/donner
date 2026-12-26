@@ -14,6 +14,7 @@
 #include "donner/svg/core/ClipPathUnits.h"
 #include "donner/svg/core/MarkerUnits.h"
 #include "donner/svg/core/MaskUnits.h"
+#include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/properties/PaintServer.h"
 
 namespace donner::svg::components {
@@ -100,27 +101,58 @@ struct ResolvedClipPath {
   bool valid() const { return reference.valid(); }
 };
 
+/// A single resolved CSS mask layer (`<mask>` reference, CSS gradient `<image>`, or `none`).
+struct ResolvedMaskLayer {
+  /// Reference to a \ref xml_mask element when this layer is a `<mask-source>`.
+  ResolvedReference reference;
+  /// Offscreen subtree info for the \ref xml_mask element.
+  std::optional<SubtreeInfo> subtreeInfo;
+  /// The mask content units for a \ref xml_mask element.
+  MaskContentUnits contentUnits = MaskContentUnits::Default;
+  /// CSS gradient image when this layer is a CSS `<image>` source.
+  std::variant<std::monostate, CssLinearGradient, CssRadialGradient> cssImage;
+  /// True when this layer represents `none` (transparent black) inside a multi-layer stack.
+  bool isNone = false;
+  /// Resolved per-layer `mask-mode`.
+  MaskMode mode = MaskMode::MatchSource;
+  /// Resolved per-layer `mask-repeat`.
+  MaskRepeat repeat;
+  /// Resolved per-layer `mask-position`.
+  MaskPosition position;
+  /// Resolved per-layer `mask-clip`.
+  MaskGeometryBox clip = MaskGeometryBox::BorderBox;
+  /// Resolved per-layer `mask-origin`.
+  MaskGeometryBox origin = MaskGeometryBox::BorderBox;
+  /// Resolved per-layer `mask-size`.
+  MaskSize size;
+  /// Resolved per-layer `mask-composite`.
+  MaskComposite composite = MaskComposite::Add;
+
+  /// True when this layer references a valid `<mask>` element.
+  bool isMaskElement() const { return reference.valid(); }
+  /// True when this layer is a CSS gradient image.
+  bool isCssImage() const { return !std::holds_alternative<std::monostate>(cssImage); }
+};
+
 /**
- * Contains resolved information about the `mask` property, such as which element it is
- * pointing to.
+ * Contains resolved information about the `mask` / `mask-image` properties, including single-mask
+ * fast-path fields and the full ordered CSS mask layer stack.
  */
 struct ResolvedMask {
-  /// Reference to a \ref xml_mask element.
+  /// Reference to a \ref xml_mask element (populated for single-`<mask>` fast path).
   ResolvedReference reference;
   /// Contains subtree info to inform the renderer how to render the mask.
   std::optional<SubtreeInfo> subtreeInfo;
   /// The mask content units to use for this mask.
-  MaskContentUnits contentUnits;
+  MaskContentUnits contentUnits = MaskContentUnits::Default;
+  /// Ordered CSS mask layers (front-to-back, matching CSS Masking 1).
+  std::vector<ResolvedMaskLayer> layers;
 
-  /// Returns true if the reference is valid, or false if this the \ref xml_mask did not
-  /// properly resolve.
-  bool valid() const { return reference.valid(); }
+  /// Returns true if a single `<mask>` reference or any mask layer is present.
+  bool valid() const { return reference.valid() || !layers.empty(); }
 
   /// Deep copy.
-  ResolvedMask deepCopy() const {
-    ResolvedMask copy{reference, subtreeInfo, contentUnits};
-    return copy;
-  }
+  ResolvedMask deepCopy() const { return *this; }
 };
 
 /// Animated marker lengths resolved once against the referencing rendering instance.

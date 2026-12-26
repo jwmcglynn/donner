@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -5216,6 +5217,9 @@ std::vector<ReplayedContent> CollectReplayedContent(Registry& registry) {
        std::as_const(registry).view<const components::RenderingInstanceComponent>().each()) {
     if (instance.mask) {
       add(instance.drawOrder, instance.mask->subtreeInfo);
+      for (const auto& layer : instance.mask->layers) {
+        add(instance.drawOrder, layer.subtreeInfo);
+      }
     }
     for (const auto* marker : {&instance.markerStart, &instance.markerMid, &instance.markerEnd}) {
       if (marker->has_value()) {
@@ -5429,6 +5433,27 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
   MarkFilterSpaceVectorCaptures(registry, surfaceFromCanvasTransform_, preparedFilterGraphs_);
 }
 
+/// Returns the effective group opacity for \p instance. `<mask>` elements ignore `opacity` per
+/// CSS Masking 1 section 7.1, and unresolved filters hide the element.
+double EffectiveEntityOpacity(Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ComputedStyleComponent& style,
+                              bool filterHidesElement) {
+  if (instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
+      ElementType::Mask) {
+    return 1.0;
+  }
+  return filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
+}
+
+bool IsSingleDefaultMaskLayer(const components::ResolvedMask& mask) {
+  if (mask.layers.size() > 1) {
+    return false;
+  }
+  return mask.layers.empty() ||
+         (!mask.layers[0].isCssImage() && mask.layers[0].mode == MaskMode::MatchSource);
+}
+
 void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
   while (!view.done()) {
     const components::RenderingInstanceComponent& instance = view.get();
@@ -5457,11 +5482,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const bool isMaskElement =
-        instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
-        ElementType::Mask;
-    const double opacity =
-        isMaskElement ? 1.0 : (filterHidesElement ? 0.0 : style.properties()->opacity.get().value());
+    const double opacity = EffectiveEntityOpacity(registry, instance, style, filterHidesElement);
     const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
     const Isolation isolation = style.properties()->isolation.get().value();
     const bool hasIsolatedLayer =
@@ -5625,11 +5646,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     const std::size_t filterLayerCount = filterStages ? filterStages->size() : 0;
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
-    const bool isMaskElement =
-        instance.dataHandle(registry).get<components::ElementTypeComponent>().type() ==
-        ElementType::Mask;
-    const double opacity =
-        isMaskElement ? 1.0 : (filterHidesElement ? 0.0 : style.properties()->opacity.get().value());
+    const double opacity = EffectiveEntityOpacity(registry, instance, style, filterHidesElement);
     const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
     const Isolation isolation = style.properties()->isolation.get().value();
     const bool hasIsolatedLayer =
@@ -6146,7 +6163,7 @@ int RendererDriver::renderRangeMask(RenderingInstanceView& view, Registry& regis
 bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry& registry,
                                           const components::RenderingInstanceComponent& instance) {
   const auto& mask = *instance.mask;
-  if (!mask.subtreeInfo || view.done() ||
+  if (!IsSingleDefaultMaskLayer(mask) || !mask.subtreeInfo || view.done() ||
       view.currentEntity() != mask.subtreeInfo->firstRenderedEntity ||
       externalUseStyleWork_->rejected()) {
     return false;
@@ -6210,66 +6227,729 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
   }
 }
 
-int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
-                               const components::RenderingInstanceComponent& instance,
-                               const components::ResolvedMask& mask) {
-  const EntityHandle maskHandle = mask.reference.handle;
-  if (!maskHandle.valid()) {
-    return 0;
-  }
+namespace {
 
+struct ResolvedStop {
+  double pos = 0.0;
+  double r = 0.0;
+  double g = 0.0;
+  double b = 0.0;
+  double a = 0.0;
+};
+
+ResolvedStop ConvertCssGradientStop(const CssGradientStop& stop, double gradientLengthPx,
+                                    const Box2d& refBox, const FontMetrics& fontMetrics) {
+  const css::RGBA rgba = stop.color.asRGBA();
+  ResolvedStop rs;
+  rs.r = static_cast<double>(rgba.r) / 255.0;
+  rs.g = static_cast<double>(rgba.g) / 255.0;
+  rs.b = static_cast<double>(rgba.b) / 255.0;
+  rs.a = static_cast<double>(rgba.a) / 255.0;
+  if (!stop.position.has_value()) {
+    rs.pos = std::numeric_limits<double>::quiet_NaN();
+  } else if (stop.position->unit == Lengthd::Unit::Percent) {
+    rs.pos = stop.position->value / 100.0;
+  } else {
+    rs.pos = gradientLengthPx > 0.0
+                 ? stop.position->toPixels(refBox, fontMetrics) / gradientLengthPx
+                 : 0.0;
+  }
+  return rs;
+}
+
+void ClampStopPositionsMonotonic(std::vector<ResolvedStop>& resolved) {
+  double maxSoFar = resolved.front().pos;
+  for (std::size_t i = 1; i < resolved.size(); ++i) {
+    if (!std::isnan(resolved[i].pos)) {
+      resolved[i].pos = std::max(resolved[i].pos, maxSoFar);
+      maxSoFar = resolved[i].pos;
+    }
+  }
+}
+
+void InterpolateMissingStopPositions(std::vector<ResolvedStop>& resolved) {
+  std::size_t i = 0;
+  while (i < resolved.size()) {
+    if (!std::isnan(resolved[i].pos)) {
+      ++i;
+      continue;
+    }
+    const std::size_t runStart = i;
+    while (i < resolved.size() && std::isnan(resolved[i].pos)) {
+      ++i;
+    }
+    const double startPos = resolved[runStart - 1].pos;
+    const double endPos = resolved[i].pos;
+    const std::size_t count = i - runStart + 1;
+    for (std::size_t k = 0; k < i - runStart; ++k) {
+      resolved[runStart + k].pos = startPos + (endPos - startPos) * (static_cast<double>(k + 1) /
+                                                                     static_cast<double>(count));
+    }
+  }
+}
+
+std::vector<ResolvedStop> ResolveGradientStops(const std::vector<CssGradientStop>& stops,
+                                               double gradientLengthPx, const Box2d& refBox,
+                                               const FontMetrics& fontMetrics) {
+  std::vector<ResolvedStop> resolved;
+  resolved.reserve(stops.size());
+  for (const CssGradientStop& stop : stops) {
+    resolved.push_back(ConvertCssGradientStop(stop, gradientLengthPx, refBox, fontMetrics));
+  }
+  if (resolved.empty()) {
+    return resolved;
+  }
+  if (std::isnan(resolved.front().pos)) {
+    resolved.front().pos = 0.0;
+  }
+  if (std::isnan(resolved.back().pos)) {
+    resolved.back().pos = 1.0;
+  }
+  ClampStopPositionsMonotonic(resolved);
+  InterpolateMissingStopPositions(resolved);
+  return resolved;
+}
+
+std::array<double, 4> SampleResolvedStops(const std::vector<ResolvedStop>& stops, double t,
+                                          bool repeating) {
+  if (stops.empty()) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  const double first = stops.front().pos;
+  const double last = stops.back().pos;
+  if (repeating && last > first) {
+    const double span = last - first;
+    t = first + std::fmod(std::fmod(t - first, span) + span, span);
+  }
+  if (t <= first) {
+    return {stops.front().r, stops.front().g, stops.front().b, stops.front().a};
+  }
+  if (t >= last) {
+    return {stops.back().r, stops.back().g, stops.back().b, stops.back().a};
+  }
+  for (std::size_t i = 1; i < stops.size(); ++i) {
+    if (t <= stops[i].pos) {
+      const ResolvedStop& a = stops[i - 1];
+      const ResolvedStop& b = stops[i];
+      const double denom = b.pos - a.pos;
+      const double u = denom > 0.0 ? (t - a.pos) / denom : 1.0;
+      // Interpolate in premultiplied alpha space per CSS Images 4.
+      const double pa = a.a + (b.a - a.a) * u;
+      if (pa <= 0.0) {
+        return {0.0, 0.0, 0.0, 0.0};
+      }
+      const double pr = (a.r * a.a) + (b.r * b.a - a.r * a.a) * u;
+      const double pg = (a.g * a.a) + (b.g * b.a - a.g * a.a) * u;
+      const double pb = (a.b * a.a) + (b.b * b.a - a.b * a.a) * u;
+      return {std::clamp(pr / pa, 0.0, 1.0), std::clamp(pg / pa, 0.0, 1.0),
+              std::clamp(pb / pa, 0.0, 1.0), std::clamp(pa, 0.0, 1.0)};
+    }
+  }
+  return {stops.back().r, stops.back().g, stops.back().b, stops.back().a};
+}
+
+double MaskCoverageFromRgba(const std::array<double, 4>& rgba, MaskMode mode) {
+  if (mode == MaskMode::Luminance) {
+    const double lum = 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2];
+    return std::clamp(lum * rgba[3], 0.0, 1.0);
+  }
+  return std::clamp(rgba[3], 0.0, 1.0);
+}
+
+double ResolvePositionAxis(const RadialClipPath::Position& pos, double containerSize,
+                           double tileSize, const Box2d& refBox, const FontMetrics& fontMetrics,
+                           Lengthd::Extent extent) {
+  double offset = 0.0;
+  if (pos.offset.unit == Lengthd::Unit::Percent) {
+    offset = (containerSize - tileSize) * (pos.offset.value / 100.0);
+  } else {
+    offset = pos.offset.toPixels(refBox, fontMetrics, extent);
+  }
+  return pos.fromFarEdge ? (containerSize - tileSize - offset) : offset;
+}
+
+double ResolveCenterAxis(const RadialClipPath::Position& pos, double size, const Box2d& refBox,
+                         const FontMetrics& fontMetrics, Lengthd::Extent extent) {
+  const double offset = pos.offset.unit == Lengthd::Unit::Percent
+                            ? size * (pos.offset.value / 100.0)
+                            : pos.offset.toPixels(refBox, fontMetrics, extent);
+  return pos.fromFarEdge ? (size - offset) : offset;
+}
+
+Vector2d ResolveLinearGradientDirection(const CssLinearGradient& lin, double tileW, double tileH) {
+  if (lin.directionKind == CssLinearGradient::DirectionKind::ToSideOrCorner) {
+    const double vx = static_cast<double>(lin.toX) * tileH;
+    const double vy = static_cast<double>(lin.toY) * tileW;
+    const double len = std::hypot(vx, vy);
+    return len > 0.0 ? Vector2d(vx / len, vy / len) : Vector2d(0.0, 1.0);
+  }
+  const double rad = lin.angleDeg * (std::numbers::pi / 180.0);
+  return Vector2d(std::sin(rad), -std::cos(rad));
+}
+
+std::array<double, 4> SampleLinearGradientAtTilePoint(const CssLinearGradient& lin, double tx,
+                                                      double ty, double tileW, double tileH,
+                                                      const Box2d& tileBox,
+                                                      const FontMetrics& fontMetrics) {
+  const Vector2d dir = ResolveLinearGradientDirection(lin, tileW, tileH);
+  const double gradLen = std::abs(tileW * dir.x) + std::abs(tileH * dir.y);
+  if (gradLen <= 0.0) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  const auto stops = ResolveGradientStops(lin.stops, gradLen, tileBox, fontMetrics);
+  const double d = (tx - tileW * 0.5) * dir.x + (ty - tileH * 0.5) * dir.y;
+  const double t = (d + gradLen * 0.5) / gradLen;
+  return SampleResolvedStops(stops, t, lin.repeating);
+}
+
+Vector2d ResolveExplicitRadialRadii(const CssRadialGradient& rad, const Box2d& tileBox,
+                                    const FontMetrics& fontMetrics) {
+  const double rx =
+      rad.radiusX ? rad.radiusX->toPixels(tileBox, fontMetrics, Lengthd::Extent::X) : 0.0;
+  const double ry =
+      rad.radiusY ? rad.radiusY->toPixels(tileBox, fontMetrics, Lengthd::Extent::Y) : rx;
+  return Vector2d(rx, ry);
+}
+
+Vector2d ResolveRadialGradientRadii(const CssRadialGradient& rad, double cx, double cy,
+                                    double tileW, double tileH, const Box2d& tileBox,
+                                    const FontMetrics& fontMetrics) {
+  if (rad.extent == CssRadialGradient::Extent::Explicit) {
+    return ResolveExplicitRadialRadii(rad, tileBox, fontMetrics);
+  }
+  const bool useFar = rad.extent == CssRadialGradient::Extent::FarthestSide ||
+                      rad.extent == CssRadialGradient::Extent::FarthestCorner;
+  const bool useCorner = rad.extent == CssRadialGradient::Extent::ClosestCorner ||
+                         rad.extent == CssRadialGradient::Extent::FarthestCorner;
+  const double dx = useFar ? std::max(std::abs(cx), std::abs(tileW - cx))
+                           : std::min(std::abs(cx), std::abs(tileW - cx));
+  const double dy = useFar ? std::max(std::abs(cy), std::abs(tileH - cy))
+                           : std::min(std::abs(cy), std::abs(tileH - cy));
+  if (rad.shape == CssRadialGradient::Shape::Circle) {
+    const double r =
+        useCorner ? std::hypot(dx, dy) : (useFar ? std::max(dx, dy) : std::min(dx, dy));
+    return Vector2d(r, r);
+  }
+  const double factor = useCorner ? std::numbers::sqrt2 : 1.0;
+  return Vector2d(dx * factor, dy * factor);
+}
+
+std::array<double, 4> SampleRadialGradientAtTilePoint(const CssRadialGradient& rad, double tx,
+                                                      double ty, double tileW, double tileH,
+                                                      const Box2d& tileBox,
+                                                      const FontMetrics& fontMetrics) {
+  const double cx =
+      ResolveCenterAxis(rad.center.x, tileW, tileBox, fontMetrics, Lengthd::Extent::X);
+  const double cy =
+      ResolveCenterAxis(rad.center.y, tileH, tileBox, fontMetrics, Lengthd::Extent::Y);
+  const Vector2d radii =
+      ResolveRadialGradientRadii(rad, cx, cy, tileW, tileH, tileBox, fontMetrics);
+  if (radii.x <= 0.0 || radii.y <= 0.0) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  const auto stops = ResolveGradientStops(rad.stops, radii.x, tileBox, fontMetrics);
+  const double t = std::hypot((tx - cx) / radii.x, (ty - cy) / radii.y);
+  return SampleResolvedStops(stops, t, rad.repeating);
+}
+
+std::array<double, 4> SampleCssGradientAtTilePoint(
+    const std::variant<std::monostate, CssLinearGradient, CssRadialGradient>& cssImage, double tx,
+    double ty, double tileW, double tileH, const FontMetrics& fontMetrics) {
+  const Box2d tileBox = Box2d::FromXYWH(0.0, 0.0, tileW, tileH);
+  if (const auto* lin = std::get_if<CssLinearGradient>(&cssImage)) {
+    return SampleLinearGradientAtTilePoint(*lin, tx, ty, tileW, tileH, tileBox, fontMetrics);
+  }
+  if (const auto* rad = std::get_if<CssRadialGradient>(&cssImage)) {
+    return SampleRadialGradientAtTilePoint(*rad, tx, ty, tileW, tileH, tileBox, fontMetrics);
+  }
+  return {0.0, 0.0, 0.0, 0.0};
+}
+
+Box2d ResolveMaskGeometryBox(Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             MaskGeometryBox box, const Box2d& fillBox, const Box2d& strokeBox) {
+  switch (box) {
+    case MaskGeometryBox::FillBox:
+    case MaskGeometryBox::PaddingBox:
+    case MaskGeometryBox::ContentBox: return fillBox;
+    case MaskGeometryBox::StrokeBox:
+    case MaskGeometryBox::BorderBox:
+    case MaskGeometryBox::NoClip: return strokeBox.isEmpty() ? fillBox : strokeBox;
+    case MaskGeometryBox::ViewBox:
+      return components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  }
+  return fillBox;
+}
+
+double CompositeMaskAlpha(double src, double dst, MaskComposite op) {
+  switch (op) {
+    case MaskComposite::Add: return std::clamp(src + dst * (1.0 - src), 0.0, 1.0);
+    case MaskComposite::Subtract: return std::clamp(src * (1.0 - dst), 0.0, 1.0);
+    case MaskComposite::Intersect: return std::clamp(src * dst, 0.0, 1.0);
+    case MaskComposite::Exclude: return std::clamp(src * (1.0 - dst) + dst * (1.0 - src), 0.0, 1.0);
+  }
+  return src;
+}
+
+void ExpandOptionalBox(std::optional<Box2d>& target, const Box2d& box) {
+  if (box.isEmpty()) {
+    return;
+  }
+  if (target) {
+    target->addBox(box);
+  } else {
+    target = box;
+  }
+}
+
+std::optional<Box2d> ComputeTotalMaskBounds(Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            std::span<const components::ResolvedMaskLayer> layers,
+                                            const Box2d& viewBox, const Box2d& fillBox,
+                                            const Box2d& strokeBox) {
+  std::optional<Box2d> totalBounds;
+  for (const auto& layer : layers) {
+    if (layer.clip == MaskGeometryBox::NoClip) {
+      ExpandOptionalBox(totalBounds, viewBox);
+      ExpandOptionalBox(totalBounds, strokeBox.isEmpty() ? fillBox : strokeBox);
+    } else {
+      ExpandOptionalBox(totalBounds,
+                        ResolveMaskGeometryBox(registry, instance, layer.clip, fillBox, strokeBox));
+    }
+  }
+  return totalBounds;
+}
+
+bool WrapRepeatCoord(double& coord, double tileSize, MaskRepeatKeyword repeat) {
+  if (repeat == MaskRepeatKeyword::NoRepeat) {
+    return coord >= 0.0 && coord < tileSize;
+  }
+  coord = std::fmod(std::fmod(coord, tileSize) + tileSize, tileSize);
+  return true;
+}
+
+struct MaskLayerTileLayout {
+  std::optional<Box2d> clipBox;
+  double posX = 0.0;
+  double posY = 0.0;
+  double tileW = 0.0;
+  double tileH = 0.0;
+};
+
+MaskLayerTileLayout ResolveMaskLayerTileLayout(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    const components::ResolvedMaskLayer& layer, const Box2d& fillBox, const Box2d& strokeBox,
+    const FontMetrics& fontMetrics) {
+  MaskLayerTileLayout layout;
+  const Box2d originBox =
+      ResolveMaskGeometryBox(registry, instance, layer.origin, fillBox, strokeBox);
+  if (layer.clip != MaskGeometryBox::NoClip) {
+    layout.clipBox = ResolveMaskGeometryBox(registry, instance, layer.clip, fillBox, strokeBox);
+  }
+  layout.tileW = originBox.width();
+  layout.tileH = originBox.height();
+  if (layer.size.mode == MaskSize::Mode::Lengths) {
+    if (layer.size.width.has_value()) {
+      layout.tileW = layer.size.width->toPixels(originBox, fontMetrics, Lengthd::Extent::X);
+    }
+    if (layer.size.height.has_value()) {
+      layout.tileH = layer.size.height->toPixels(originBox, fontMetrics, Lengthd::Extent::Y);
+    }
+  }
+  layout.posX =
+      originBox.topLeft.x + ResolvePositionAxis(layer.position.x, originBox.width(), layout.tileW,
+                                                originBox, fontMetrics, Lengthd::Extent::X);
+  layout.posY =
+      originBox.topLeft.y + ResolvePositionAxis(layer.position.y, originBox.height(), layout.tileH,
+                                                originBox, fontMetrics, Lengthd::Extent::Y);
+  return layout;
+}
+
+double SampleMaskLayerAtLocalPoint(const components::ResolvedMaskLayer& layer,
+                                   const MaskLayerTileLayout& layout, double localX, double localY,
+                                   const FontMetrics& fontMetrics) {
+  if (layer.isNone || !layer.isCssImage() || layout.tileW <= 0.0 || layout.tileH <= 0.0) {
+    return 0.0;
+  }
+  if (layout.clipBox.has_value() && !layout.clipBox->contains(Vector2d(localX, localY))) {
+    return 0.0;
+  }
+  double tx = localX - layout.posX;
+  double ty = localY - layout.posY;
+  if (!WrapRepeatCoord(tx, layout.tileW, layer.repeat.x) ||
+      !WrapRepeatCoord(ty, layout.tileH, layer.repeat.y)) {
+    return 0.0;
+  }
+  const auto rgba =
+      SampleCssGradientAtTilePoint(layer.cssImage, tx, ty, layout.tileW, layout.tileH, fontMetrics);
+  return MaskCoverageFromRgba(rgba, layer.mode);
+}
+
+void RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
+                                 const MaskLayerTileLayout& layout, const Box2d& outLocalRect,
+                                 int pixelW, int pixelH, const FontMetrics& fontMetrics,
+                                 bool isBottom, std::vector<double>& accum) {
+  const double stepX = outLocalRect.width() / static_cast<double>(pixelW);
+  const double stepY = outLocalRect.height() / static_cast<double>(pixelH);
+  for (int py = 0; py < pixelH; ++py) {
+    const double localY = outLocalRect.topLeft.y + (static_cast<double>(py) + 0.5) * stepY;
+    for (int px = 0; px < pixelW; ++px) {
+      const double localX = outLocalRect.topLeft.x + (static_cast<double>(px) + 0.5) * stepX;
+      const double srcAlpha =
+          SampleMaskLayerAtLocalPoint(layer, layout, localX, localY, fontMetrics);
+      const std::size_t off = static_cast<std::size_t>(py) * static_cast<std::size_t>(pixelW) +
+                              static_cast<std::size_t>(px);
+      accum[off] = isBottom ? srcAlpha : CompositeMaskAlpha(srcAlpha, accum[off], layer.composite);
+    }
+  }
+}
+
+ImageResource BuildAlphaMaskImageResource(int pixelW, int pixelH,
+                                          const std::vector<double>& accum) {
+  ImageResource img;
+  img.width = pixelW;
+  img.height = pixelH;
+  img.data.resize(static_cast<std::size_t>(pixelW) * static_cast<std::size_t>(pixelH) * 4u);
+  for (std::size_t i = 0; i < accum.size(); ++i) {
+    const std::uint8_t a =
+        static_cast<std::uint8_t>(std::clamp(std::lround(accum[i] * 255.0), 0l, 255l));
+    img.data[i * 4 + 0] = 255;
+    img.data[i * 4 + 1] = 255;
+    img.data[i * 4 + 2] = 255;
+    img.data[i * 4 + 3] = a;
+  }
+  return img;
+}
+
+ImageResource RasterizeCssMaskLayers(Registry& registry,
+                                     const components::RenderingInstanceComponent& instance,
+                                     std::span<const components::ResolvedMaskLayer> layers,
+                                     const Box2d& fillBox, const Box2d& strokeBox,
+                                     const Transform2d& surfaceFromEntity, Box2d& outLocalRect) {
+  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  const FontMetrics fontMetrics = components::LayoutSystem::resolveFontMetrics(
+      registry, instance.styleHandle(registry).entity(), viewBox);
+
+  const auto totalBounds =
+      ComputeTotalMaskBounds(registry, instance, layers, viewBox, fillBox, strokeBox);
+  if (!totalBounds || totalBounds->isEmpty()) {
+    outLocalRect = Box2d();
+    return {};
+  }
+  outLocalRect = *totalBounds;
+
+  const double scaleX = std::hypot(surfaceFromEntity.data[0], surfaceFromEntity.data[1]);
+  const double scaleY = std::hypot(surfaceFromEntity.data[2], surfaceFromEntity.data[3]);
+  constexpr int kMaxMaskRasterDim = 1024;
+  const int pixelW =
+      std::clamp(static_cast<int>(std::ceil(outLocalRect.width() * std::max(scaleX, 1.0))), 1,
+                 kMaxMaskRasterDim);
+  const int pixelH =
+      std::clamp(static_cast<int>(std::ceil(outLocalRect.height() * std::max(scaleY, 1.0))), 1,
+                 kMaxMaskRasterDim);
+
+  std::vector<double> accum(static_cast<std::size_t>(pixelW) * static_cast<std::size_t>(pixelH),
+                            0.0);
+  for (std::size_t idx = layers.size(); idx-- > 0;) {
+    const auto layout = ResolveMaskLayerTileLayout(registry, instance, layers[idx], fillBox,
+                                                   strokeBox, fontMetrics);
+    RasterizeSingleCssMaskLayer(layers[idx], layout, outLocalRect, pixelW, pixelH, fontMetrics,
+                                idx + 1 == layers.size(), accum);
+  }
+  return BuildAlphaMaskImageResource(pixelW, pixelH, accum);
+}
+
+MaskType ApplyMaskModeOverride(MaskType baseType, MaskMode mode) {
+  if (mode == MaskMode::Alpha) {
+    return MaskType::Alpha;
+  }
+  if (mode == MaskMode::Luminance) {
+    return MaskType::Luminance;
+  }
+  return baseType;
+}
+
+components::FilterGraph MakeInvertAlphaFilterGraph() {
+  components::FilterGraph graph;
+  components::FilterNode node;
+  components::filter_primitive::ColorMatrix cm;
+  cm.type = components::filter_primitive::ColorMatrix::Type::Matrix;
+  cm.values = {0.0, 0.0, 0.0, 0.0,  1.0,   // R' = 1
+               0.0, 0.0, 0.0, 0.0,  1.0,   // G' = 1
+               0.0, 0.0, 0.0, 0.0,  1.0,   // B' = 1
+               0.0, 0.0, 0.0, -1.0, 1.0};  // A' = 1 - A
+  node.primitive = std::move(cm);
+  node.colorInterpolationFilters = ColorInterpolationFilters::SRGB;
+  graph.nodes.push_back(std::move(node));
+  return graph;
+}
+
+}  // namespace
+
+int RendererDriver::renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
+                                            const components::RenderingInstanceComponent& instance,
+                                            const components::ResolvedMask& mask) {
+  const EntityHandle maskHandle =
+      mask.layers.empty() ? mask.reference.handle : mask.layers[0].reference.handle;
   const auto maskComponent =
       components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
   if (!maskComponent) {
     return 0;
   }
 
-  // Currently only a single mask is supported (no parentMask chain).
-  SmallVector<const components::ResolvedMask*, 3> chain;
-  chain.push_back(&mask);
-
-  // Text geometry is not a computed path, so ask for the element's object bounding box rather than
-  // the shape bounds, which would be empty for a text element or a text span.
   const Box2d shapeLocalBounds = maskObjectBounds(registry, instance, *maskComponent);
-
-  for (const auto* m : chain) {
-    const auto mc = m->reference.handle.valid()
-                        ? components::PresentedMaskComponent(*m->reference.handle.registry(),
-                                                             m->reference.handle.entity())
-                        : std::nullopt;
-    if (!mc) {
-      continue;
-    }
-
-    const std::optional<Box2d> maskBounds =
-        MaskRegionBounds(instance.dataHandle(registry), *mc, shapeLocalBounds);
-    const auto [maskType, colorInterpolation] = MaskPaintOptions(m->reference.handle);
-
-    if (verbose_) {
-      LogVerboseMaskStep(chain.size(), maskBounds, surfaceFromCanvasTransform_,
-                         instance.worldFromEntityTransform, mc->maskContentUnits);
-    }
-    PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
-
-    const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
-    surfaceFromCanvasTransform_ = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
-
-    if (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
-      const Transform2d userSpaceFromMaskContent = Transform2d::Scale(shapeLocalBounds.size()) *
-                                                   Transform2d::Translate(shapeLocalBounds.topLeft);
-      surfaceFromCanvasTransform_ = userSpaceFromMaskContent * surfaceFromCanvasTransform_;
-    }
-
-    if (m->subtreeInfo.has_value()) {
-      renderMaskContents(view, registry, instance, *m, shapeLocalBounds);
-    }
-
-    surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
-    renderer_.transitionMaskToContent();
+  const std::optional<Box2d> maskBounds =
+      MaskRegionBounds(instance.dataHandle(registry), *maskComponent, shapeLocalBounds);
+  auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
+  if (!mask.layers.empty()) {
+    maskType = ApplyMaskModeOverride(maskType, mask.layers[0].mode);
   }
 
+  if (verbose_) {
+    LogVerboseMaskStep(1, maskBounds, surfaceFromCanvasTransform_,
+                       instance.worldFromEntityTransform, maskComponent->maskContentUnits);
+  }
+  PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
+
+  const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
+  surfaceFromCanvasTransform_ = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  if (maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
+    const Transform2d userSpaceFromMaskContent = Transform2d::Scale(shapeLocalBounds.size()) *
+                                                 Transform2d::Translate(shapeLocalBounds.topLeft);
+    surfaceFromCanvasTransform_ = userSpaceFromMaskContent * surfaceFromCanvasTransform_;
+  }
+  if (mask.subtreeInfo.has_value()) {
+    renderMaskContents(view, registry, instance, mask, shapeLocalBounds);
+  }
+
+  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+  renderer_.transitionMaskToContent();
   renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-  return static_cast<int>(chain.size());
+  return 1;
+}
+
+int RendererDriver::renderCssImageMask(Registry& registry,
+                                       const components::RenderingInstanceComponent& instance,
+                                       std::span<const components::ResolvedMaskLayer> layers,
+                                       const Box2d& fillBox, const Box2d& strokeBox,
+                                       const Transform2d& surfaceFromEntity) {
+  Box2d localRect;
+  const ImageResource image = RasterizeCssMaskLayers(registry, instance, layers, fillBox, strokeBox,
+                                                     surfaceFromEntity, localRect);
+  PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
+  if (!localRect.isEmpty() && image.width > 0 && image.height > 0) {
+    renderer_.setTransform(surfaceFromEntity);
+    ImageParams params;
+    params.targetRect = localRect;
+    params.opacity = 1.0;
+    renderer_.drawImage(image, params);
+  }
+  renderer_.transitionMaskToContent();
+  renderer_.setTransform(surfaceFromEntity);
+  return 1;
+}
+
+void RendererDriver::replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
+                                       const components::SubtreeInfo& subtree,
+                                       const Box2d& bounds) {
+  if (bounds.isEmpty()) {
+    return;
+  }
+  RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
+  const RenderingInstanceView::SavedState savedPosition = view.save();
+  if (view.isFullSnapshot() && view.seek(subtree.firstRenderedEntity)) {
+    traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
+    view.restore(savedPosition);
+  } else {
+    RenderingInstanceView replay(registry);
+    traverseRange(replay, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
+  }
+}
+
+bool RendererDriver::pushResolvedMaskLayer(RenderingInstanceView& view, Registry& registry,
+                                           const components::RenderingInstanceComponent& instance,
+                                           const components::ResolvedMaskLayer& layer,
+                                           const Box2d& fillBox, const Box2d& strokeBox,
+                                           const Transform2d& surfaceFromEntity) {
+  if (layer.isNone) {
+    PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
+    renderer_.transitionMaskToContent();
+    return true;
+  }
+  if (layer.isCssImage()) {
+    const std::span<const components::ResolvedMaskLayer> singleSpan(&layer, 1);
+    renderCssImageMask(registry, instance, singleSpan, fillBox, strokeBox, surfaceFromEntity);
+    return true;
+  }
+  if (!layer.isMaskElement()) {
+    return false;
+  }
+
+  const EntityHandle maskHandle = layer.reference.handle;
+  const auto mc = components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
+  if (!mc) {
+    return false;
+  }
+  const Box2d shapeBounds = maskObjectBounds(registry, instance, *mc);
+  const std::optional<Box2d> maskBounds =
+      MaskRegionBounds(instance.dataHandle(registry), *mc, shapeBounds);
+  auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
+  maskType = ApplyMaskModeOverride(maskType, layer.mode);
+
+  renderer_.setTransform(surfaceFromEntity);
+  PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
+  const Transform2d savedSurface = surfaceFromCanvasTransform_;
+  surfaceFromCanvasTransform_ = surfaceFromEntity;
+  if (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
+    const Transform2d userFromMask =
+        Transform2d::Scale(shapeBounds.size()) * Transform2d::Translate(shapeBounds.topLeft);
+    surfaceFromCanvasTransform_ = userFromMask * surfaceFromCanvasTransform_;
+  }
+  if (layer.subtreeInfo.has_value()) {
+    replayMaskSubtree(view, registry, *layer.subtreeInfo, shapeBounds);
+  }
+  surfaceFromCanvasTransform_ = savedSurface;
+  renderer_.transitionMaskToContent();
+  return true;
+}
+
+void RendererDriver::drawMaskLayerAsAlpha(RenderingInstanceView& view, Registry& registry,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const components::ResolvedMaskLayer& layer,
+                                          const Box2d& fillBox, const Box2d& strokeBox,
+                                          const Box2d& coverRect,
+                                          const Transform2d& surfaceFromEntity) {
+  if (!pushResolvedMaskLayer(view, registry, instance, layer, fillBox, strokeBox,
+                             surfaceFromEntity)) {
+    return;
+  }
+  renderer_.setTransform(surfaceFromEntity);
+  PaintParams whitePaint;
+  whitePaint.fill = PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
+  whitePaint.stroke = PaintServer::None();
+  whitePaint.opacity = 1.0;
+  whitePaint.fillOpacity = 1.0;
+  renderer_.setPaint(whitePaint);
+  renderer_.drawRect(coverRect, StrokeParams{});
+  renderer_.popMask();
+}
+
+void RendererDriver::renderMaskLayerComposite(
+    RenderingInstanceView& view, Registry& registry,
+    const components::RenderingInstanceComponent& instance, const components::ResolvedMask& mask,
+    std::size_t idx, const Box2d& fillBox, const Box2d& strokeBox, const Box2d& coverRect,
+    const Transform2d& surfaceFromEntity, const components::FilterGraph& invertAlpha) {
+  const auto& layer = mask.layers[idx];
+  if (idx + 1 == mask.layers.size()) {
+    drawMaskLayerAsAlpha(view, registry, instance, layer, fillBox, strokeBox, coverRect,
+                         surfaceFromEntity);
+    return;
+  }
+  if (layer.composite == MaskComposite::Add) {
+    renderMaskLayerComposite(view, registry, instance, mask, idx + 1, fillBox, strokeBox, coverRect,
+                             surfaceFromEntity, invertAlpha);
+    drawMaskLayerAsAlpha(view, registry, instance, layer, fillBox, strokeBox, coverRect,
+                         surfaceFromEntity);
+    return;
+  }
+  if (layer.composite == MaskComposite::Intersect) {
+    if (pushResolvedMaskLayer(view, registry, instance, layer, fillBox, strokeBox,
+                              surfaceFromEntity)) {
+      renderMaskLayerComposite(view, registry, instance, mask, idx + 1, fillBox, strokeBox,
+                               coverRect, surfaceFromEntity, invertAlpha);
+      renderer_.popMask();
+    }
+    return;
+  }
+  // Subtract and Exclude both need src * (1 - dst).
+  if (pushResolvedMaskLayer(view, registry, instance, layer, fillBox, strokeBox,
+                            surfaceFromEntity)) {
+    renderer_.setTransform(surfaceFromEntity);
+    renderer_.pushFilterLayer(invertAlpha, coverRect);
+    renderMaskLayerComposite(view, registry, instance, mask, idx + 1, fillBox, strokeBox, coverRect,
+                             surfaceFromEntity, invertAlpha);
+    renderer_.popFilterLayer();
+    renderer_.popMask();
+  }
+  if (layer.composite == MaskComposite::Exclude) {
+    // Plus dst * (1 - src): render dst masked by inverted src.
+    PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
+    renderer_.setTransform(surfaceFromEntity);
+    renderer_.pushFilterLayer(invertAlpha, coverRect);
+    drawMaskLayerAsAlpha(view, registry, instance, layer, fillBox, strokeBox, coverRect,
+                         surfaceFromEntity);
+    renderer_.popFilterLayer();
+    renderer_.transitionMaskToContent();
+    renderMaskLayerComposite(view, registry, instance, mask, idx + 1, fillBox, strokeBox, coverRect,
+                             surfaceFromEntity, invertAlpha);
+    renderer_.popMask();
+  }
+}
+
+void RendererDriver::skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
+                                           const components::RenderingInstanceComponent& instance,
+                                           const components::ResolvedMask& mask) {
+  std::vector<components::SubtreeInfo> aheadSubtrees;
+  for (const auto& layer : mask.layers) {
+    if (layer.subtreeInfo.has_value() &&
+        registry.get<components::RenderingInstanceComponent>(layer.subtreeInfo->firstRenderedEntity)
+                .drawOrder > instance.drawOrder) {
+      aheadSubtrees.push_back(*layer.subtreeInfo);
+    }
+  }
+  std::sort(aheadSubtrees.begin(), aheadSubtrees.end(),
+            [&](const components::SubtreeInfo& a, const components::SubtreeInfo& b) {
+              return registry.get<components::RenderingInstanceComponent>(a.firstRenderedEntity)
+                         .drawOrder <
+                     registry.get<components::RenderingInstanceComponent>(b.firstRenderedEntity)
+                         .drawOrder;
+            });
+  for (const auto& subtree : aheadSubtrees) {
+    if (!view.done() && view.currentEntity() == subtree.firstRenderedEntity) {
+      skipDrawnContent(view, registry, subtree);
+    }
+  }
+}
+
+int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
+                               const components::RenderingInstanceComponent& instance,
+                               const components::ResolvedMask& mask) {
+  const bool isSingleMaskElement = (mask.layers.empty() && mask.reference.valid()) ||
+                                   (mask.layers.size() == 1 && mask.layers[0].isMaskElement());
+  if (isSingleMaskElement) {
+    return renderSingleMaskElement(view, registry, instance, mask);
+  }
+  if (mask.layers.empty()) {
+    return 0;
+  }
+
+  const Box2d fillBox =
+      RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
+  const Box2d strokeBox = fillBox;
+  const Transform2d surfaceFromEntity =
+      instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  const bool hasMaskElement =
+      std::any_of(mask.layers.begin(), mask.layers.end(),
+                  [](const components::ResolvedMaskLayer& layer) { return layer.isMaskElement(); });
+  if (!hasMaskElement) {
+    return renderCssImageMask(registry, instance, mask.layers, fillBox, strokeBox,
+                              surfaceFromEntity);
+  }
+
+  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  Box2d coverRect = viewBox.isEmpty() ? fillBox : viewBox;
+  if (!viewBox.isEmpty() && !fillBox.isEmpty()) {
+    coverRect.addBox(fillBox);
+  }
+
+  const components::FilterGraph invertAlpha = MakeInvertAlphaFilterGraph();
+  PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
+  renderMaskLayerComposite(view, registry, instance, mask, 0, fillBox, strokeBox, coverRect,
+                           surfaceFromEntity, invertAlpha);
+  renderer_.transitionMaskToContent();
+  skipAheadMaskSubtrees(view, registry, instance, mask);
+  renderer_.setTransform(surfaceFromEntity);
+  return 1;
 }
 
 void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Registry& registry,

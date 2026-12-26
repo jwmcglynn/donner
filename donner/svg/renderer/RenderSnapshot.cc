@@ -449,6 +449,10 @@ private:
   components::ResolvedMask mapMask(components::ResolvedMask mask) {
     mask.reference = mapReference(mask.reference);
     mask.subtreeInfo.reset();
+    for (auto& layer : mask.layers) {
+      layer.reference = mapReference(layer.reference);
+      layer.subtreeInfo.reset();
+    }
     return mask;
   }
 
@@ -492,7 +496,11 @@ std::size_t CountReferenceToRegistry(const PaintParams& paint, const Registry& r
 
 std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
                                      const Registry& registry) {
-  return CountReferenceToRegistry(mask.reference, registry);
+  std::size_t count = CountReferenceToRegistry(mask.reference, registry);
+  for (const auto& layer : mask.layers) {
+    count += CountReferenceToRegistry(layer.reference, registry);
+  }
+  return count;
 }
 
 std::size_t CountReferenceToRegistry(const ResolvedClip& clip, const Registry& registry) {

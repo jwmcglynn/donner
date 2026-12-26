@@ -2411,15 +2411,12 @@ void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::*
 }
 
 TEST(PropertyRegistry, ReferencePropertiesAcceptNoneAndQuotedUrls) {
-  ExpectReferenceGrammar("mask", &PropertyRegistry::mask);
   ExpectReferenceGrammar("marker-start", &PropertyRegistry::markerStart);
   ExpectReferenceGrammar("marker-mid", &PropertyRegistry::markerMid);
   ExpectReferenceGrammar("marker-end", &PropertyRegistry::markerEnd);
 }
 
-// A valid CSS Masking 1 `<mask-layer>#` value keeps its first reference, the part Donner renders,
-// while a component that no mask layer can contain still makes the declaration invalid.
-TEST(PropertyRegistry, MaskKeepsTheFirstReferenceOfAValidLayerList) {
+TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
   for (const std::string value :
        {"url(#m) alpha", "url(#m) no-repeat border-box", "url('#m') center / contain",
         "url(#m) 10px 20% / auto", "url(#m), url(#n)", "url(#m) luminance, none",
@@ -2428,14 +2425,70 @@ TEST(PropertyRegistry, MaskKeepsTheFirstReferenceOfAValidLayerList) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: " + value);
-    EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(registry.maskImage.get()->front().value,
+                testing::VariantWith<Reference>(Reference("#m")));
   }
   for (const std::string value : {"url(#n) url(#o)", "url(#n) alpha junk", "url(#n),", "url(#n), ,",
                                   "url(#n), url(#o) url(#p)", "url(#n) none"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("mask: url(#m); mask: " + value);
-    EXPECT_THAT(registry.mask.get(), Optional(Reference("#m")));
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskImage.get()->front().value,
+                testing::VariantWith<Reference>(Reference("#m")));
+  }
+
+  // Verify shorthand sets all eight longhands per layer.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "mask: url(#a) alpha no-repeat left 10px top 20px / 50% 25% fill-box view-box intersect, "
+        "linear-gradient(to right, white, transparent) luminance repeat-x no-clip exclude");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
+    EXPECT_THAT((*registry.maskImage.get())[0].value,
+                testing::VariantWith<Reference>(Reference("#a")));
+    EXPECT_THAT((*registry.maskImage.get())[1].value,
+                testing::VariantWith<CssLinearGradient>(testing::_));
+    EXPECT_THAT(registry.maskMode.get(),
+                Optional(testing::ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
+    EXPECT_THAT(registry.maskRepeat.get(),
+                Optional(testing::ElementsAre(
+                    MaskRepeat{MaskRepeatKeyword::NoRepeat, MaskRepeatKeyword::NoRepeat},
+                    MaskRepeat{MaskRepeatKeyword::Repeat, MaskRepeatKeyword::NoRepeat})));
+    EXPECT_THAT(
+        registry.maskOrigin.get(),
+        Optional(testing::ElementsAre(MaskGeometryBox::FillBox, MaskGeometryBox::BorderBox)));
+    EXPECT_THAT(registry.maskClip.get(),
+                Optional(testing::ElementsAre(MaskGeometryBox::ViewBox, MaskGeometryBox::NoClip)));
+    EXPECT_THAT(registry.maskComposite.get(),
+                Optional(testing::ElementsAre(MaskComposite::Intersect, MaskComposite::Exclude)));
+  }
+
+  // Verify longhands parse independently and `mask-origin` rejects `no-clip`.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "mask-image: url(#m), radial-gradient(circle, white, transparent); "
+        "mask-mode: alpha, luminance; "
+        "mask-repeat: no-repeat, repeat-y; "
+        "mask-position: left top, right bottom; "
+        "mask-clip: fill-box, no-clip; "
+        "mask-origin: view-box, fill-box; "
+        "mask-size: 32px 16px, cover; "
+        "mask-composite: subtract, add");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
+    EXPECT_THAT(registry.maskMode.get(),
+                Optional(testing::ElementsAre(MaskMode::Alpha, MaskMode::Luminance)));
+    EXPECT_THAT(registry.maskComposite.get(),
+                Optional(testing::ElementsAre(MaskComposite::Subtract, MaskComposite::Add)));
+
+    const css::Declaration badOrigin = css::CSS::ParseStyleAttribute("mask-origin: no-clip").at(0);
+    EXPECT_TRUE(registry.parseProperty(badOrigin, Specificity::Override()).has_value());
   }
 }
 
@@ -4542,12 +4595,13 @@ TEST(PropertyRegistry, BackdropFilterIsRejectedAsUnknownProperty) {
   const css::Declaration declaration =
       css::CSS::ParseStyleAttribute("backdrop-filter: blur(4px)").at(0);
   const auto error = registry.parseProperty(declaration, Specificity());
-  EXPECT_THAT(error, testing::Optional(testing::Field(
-                         &ParseDiagnostic::reason, testing::HasSubstr("backdrop-filter"))));
+  EXPECT_THAT(error, testing::Optional(testing::Field(&ParseDiagnostic::reason,
+                                                      testing::HasSubstr("backdrop-filter"))));
 }
 
 TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) {
-  for (const auto& [keyword, expectedBox] : std::vector<std::pair<std::string_view, RadialClipPath::Box>>{
+  for (const auto& [keyword, expectedBox] :
+       std::vector<std::pair<std::string_view, RadialClipPath::Box>>{
            {"fill-box", RadialClipPath::Box::Fill},
            {"padding-box", RadialClipPath::Box::Fill},
            {"content-box", RadialClipPath::Box::Fill},
@@ -4560,9 +4614,8 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
     PropertyRegistry registry;
     registry.parseStyle(std::string("clip-path: ") + std::string(keyword));
     EXPECT_THAT(registry.clipPath.get(),
-                Optional(testing::Field(&ClipPath::value,
-                                        testing::VariantWith<GeometryBoxClipPath>(
-                                            GeometryBoxClipPath{expectedBox}))));
+                Optional(testing::Field(&ClipPath::value, testing::VariantWith<GeometryBoxClipPath>(
+                                                              GeometryBoxClipPath{expectedBox}))));
   }
 
   {
@@ -4570,7 +4623,7 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
     registry.parseStyle("clip-path: fill-box");
     const css::Declaration dup =
         css::CSS::ParseStyleAttribute("clip-path: fill-box stroke-box").at(0);
-    EXPECT_TRUE(registry.parseProperty(dup, Specificity()).has_value());
+    EXPECT_TRUE(registry.parseProperty(dup, Specificity::Override()).has_value());
     EXPECT_THAT(registry.clipPath.get(),
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(

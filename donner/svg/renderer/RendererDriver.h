@@ -614,6 +614,33 @@ private:
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);
+  int renderSingleMaskElement(RenderingInstanceView& view, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              const components::ResolvedMask& mask);
+  int renderCssImageMask(Registry& registry, const components::RenderingInstanceComponent& instance,
+                         std::span<const components::ResolvedMaskLayer> layers,
+                         const Box2d& fillBox, const Box2d& strokeBox,
+                         const Transform2d& surfaceFromEntity);
+  void replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
+                         const components::SubtreeInfo& subtree, const Box2d& bounds);
+  bool pushResolvedMaskLayer(RenderingInstanceView& view, Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
+                             const Box2d& strokeBox, const Transform2d& surfaceFromEntity);
+  void drawMaskLayerAsAlpha(RenderingInstanceView& view, Registry& registry,
+                            const components::RenderingInstanceComponent& instance,
+                            const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
+                            const Box2d& strokeBox, const Box2d& coverRect,
+                            const Transform2d& surfaceFromEntity);
+  void renderMaskLayerComposite(RenderingInstanceView& view, Registry& registry,
+                                const components::RenderingInstanceComponent& instance,
+                                const components::ResolvedMask& mask, std::size_t idx,
+                                const Box2d& fillBox, const Box2d& strokeBox,
+                                const Box2d& coverRect, const Transform2d& surfaceFromEntity,
+                                const components::FilterGraph& invertAlpha);
+  void skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
+                             const components::RenderingInstanceComponent& instance,
+                             const components::ResolvedMask& mask);
   /// Render a pattern tile's content subtree with \p pattern on the active chain.
   void renderPatternTileContents(RenderingInstanceView& view, Registry& registry, Entity pattern,
                                  const components::SubtreeInfo& subtree, bool subtreeAhead);

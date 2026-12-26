@@ -791,16 +791,16 @@ clipping_masking	val:clip-path/content-box	conformant	-	-	yes
 clipping_masking	prop:clip-rule	conformant	-	-	yes
 clipping_masking	val:clip-rule/nonzero	conformant	-	-	yes
 clipping_masking	val:clip-rule/evenodd	conformant	-	-	yes
-clipping_masking	prop:mask	partial	medium	L	yes
+clipping_masking	prop:mask	conformant	-	-	yes
 clipping_masking	val:mask/none	conformant	-	-	yes
 clipping_masking	val:mask/<mask-source> url()	conformant	-	-	yes
-clipping_masking	val:mask/<mask-layer> full grammar	missing	medium	L	yes
+clipping_masking	val:mask/<mask-layer> full grammar	conformant	-	-	yes
 clipping_masking	val:mask/resets mask-border	not-applicable	-	-	no
-clipping_masking	prop:mask-image	missing	medium	XL	no
-clipping_masking	val:mask-image/none	missing	low	S	no
-clipping_masking	val:mask-image/<image>	missing	medium	XL	no
-clipping_masking	val:mask-image/<mask-source>	missing	medium	M	no
-clipping_masking	val:mask-image/comma-separated list	missing	low	L	no
+clipping_masking	prop:mask-image	conformant	-	-	no
+clipping_masking	val:mask-image/none	conformant	-	-	no
+clipping_masking	val:mask-image/<image>	partial	low	M	no
+clipping_masking	val:mask-image/<mask-source>	conformant	-	-	no
+clipping_masking	val:mask-image/comma-separated list	conformant	-	-	no
 clipping_masking	prop:mask-mode	missing	low	M	no
 clipping_masking	val:mask-mode/alpha	missing	low	S	no
 clipping_masking	val:mask-mode/luminance	missing	low	S	no
@@ -911,7 +911,7 @@ clipping_masking	feat:css-masking-1/mask-transform-ignored	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/invalid-mask-reference	divergent	low	S	yes
 clipping_masking	feat:css-masking-1/effect-order	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/multiple-mask-layers	missing	low	L	no
-clipping_masking	feat:css-masking-1/mask-image-css-images	missing	medium	XL	no
+clipping_masking	feat:css-masking-1/mask-image-css-images	partial	low	M	no
 clipping_masking	feat:css-masking-1/mask-stacking-context-isolated-group	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/mask-no-geometry-or-hit-effect	conformant-untested	-	-	no
 clipping_masking	feat:css-masking-1/security-fetch-and-timing	not-applicable	-	-	no
