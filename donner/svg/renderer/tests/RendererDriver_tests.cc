@@ -872,6 +872,59 @@ TEST_F(RendererDriverTest, FirstLineAndFirstLetterKeepSeparateDecorationOrigins)
   driver.draw(document);
 }
 
+TEST_F(RendererDriverTest, FirstLineDecorationPreservedAcrossNestedTspan) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text { fill: black; font-size: 12px; }
+      text::first-line { fill: blue; font-size: 20px; text-decoration: underline; }
+      text::first-letter { fill: red; font-size: 36px; text-decoration: overline; }
+    </style>
+    <text x="10" y="50"><tspan fill="green">Abc</tspan></text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  auto expectSolidColor = [](const components::ResolvedPaintServer& paint,
+                             const css::RGBA& expected) {
+    const auto* solid = std::get_if<PaintServer::Solid>(&paint);
+    ASSERT_THAT(solid, testing::NotNull());
+    EXPECT_THAT(solid->color.resolve(css::RGBA(0, 0, 0, 255), 1.0f), Eq(expected));
+  };
+
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+        const auto firstIt =
+            std::find_if(text.spans.begin(), text.spans.end(), [](const auto& span) {
+              return std::string_view(span.text).substr(span.start, span.end - span.start) == "A";
+            });
+        const auto restIt =
+            std::find_if(text.spans.begin(), text.spans.end(), [](const auto& span) {
+              return std::string_view(span.text).substr(span.start, span.end - span.start) == "bc";
+            });
+        ASSERT_NE(firstIt, text.spans.end());
+        ASSERT_NE(restIt, text.spans.end());
+
+        EXPECT_THAT(firstIt->textDecoration,
+                    Eq(TextDecoration::Underline | TextDecoration::Overline));
+        ASSERT_THAT(firstIt->decorations, testing::NotNull());
+        ASSERT_THAT(firstIt->decorations->origins(), SizeIs(2));
+        expectSolidColor(firstIt->decorations->origins()[0].fill, css::RGBA(0, 0, 255, 255));
+        expectSolidColor(firstIt->decorations->origins()[1].fill, css::RGBA(255, 0, 0, 255));
+
+        EXPECT_THAT(restIt->textDecoration, Eq(TextDecoration::Underline));
+        ASSERT_THAT(restIt->decorations, testing::NotNull());
+        ASSERT_THAT(restIt->decorations->origins(), SizeIs(1));
+        EXPECT_THAT(restIt->decorations->origins()[0].lines, Eq(TextDecoration::Underline));
+        expectSolidColor(restIt->decorations->origins()[0].fill, css::RGBA(0, 0, 255, 255));
+      });
+
+  driver.draw(document);
+}
+
 TEST_F(RendererDriverTest, FirstLetterPseudoPatternStagesPatternSlot) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(

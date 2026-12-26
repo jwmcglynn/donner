@@ -210,6 +210,8 @@ struct ComputedTextComponent {
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
     /// Optional opacity declared directly on `::first-line` / `::first-letter`.
     std::optional<double> pseudoOpacity;
+    /// Optional resolved `line-height` in pixels from `::first-line` / `::first-letter`.
+    std::optional<double> pseudoLineHeightPx;
     /// Separate decoration origin styles for `::first-line` and `::first-letter` when declared.
     PseudoDecorationStyle firstLineDecorationStyle;
     PseudoDecorationStyle firstLetterDecorationStyle;

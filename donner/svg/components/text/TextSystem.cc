@@ -1200,6 +1200,18 @@ private:
     }
   }
 
+  ComputedTextComponent::TextSpan::PseudoDecorationStyle buildFirstLineDecorationStyle(
+      const PropertyRegistry& firstLineProps) const {
+    if (!firstLineProps.textDecoration.isSpecified() ||
+        firstLineProps.textDecoration.get().value() == TextDecoration::None) {
+      return {};
+    }
+    ComputedTextComponent::TextSpan rootSpan;
+    rootSpan.sourceEntity = rootHandle_.entity();
+    auto merged = mergeSpanPseudoStyle(rootSpan, firstLineProps, /*isFirstLine=*/true);
+    return {std::move(merged), rootSpan.pseudoOverridesFill, rootSpan.pseudoOverridesStroke};
+  }
+
   void applyPseudoStyleToSpan(ComputedTextComponent::TextSpan& span,
                               const PropertyRegistry& pseudoProps, bool isFirstLine) const {
     span.pseudoStyle = mergeSpanPseudoStyle(span, pseudoProps, isFirstLine);
@@ -1213,14 +1225,15 @@ private:
       const double pseudoAlpha = pseudoProps.opacity.get().value();
       span.pseudoOpacity = span.pseudoOpacity ? (*span.pseudoOpacity * pseudoAlpha) : pseudoAlpha;
     }
-    if (pseudoProps.textDecoration.isSpecified() &&
+    if (!isFirstLine && pseudoProps.textDecoration.isSpecified() &&
         pseudoProps.textDecoration.get().value() != TextDecoration::None) {
-      auto& target = isFirstLine ? span.firstLineDecorationStyle : span.firstLetterDecorationStyle;
-      target = {span.pseudoStyle, span.pseudoOverridesFill, span.pseudoOverridesStroke};
+      span.firstLetterDecorationStyle = {span.pseudoStyle, span.pseudoOverridesFill,
+                                         span.pseudoOverridesStroke};
     }
   }
 
   void applyFirstLinePseudoStyle(const PropertyRegistry& firstLineProps) {
+    const auto firstLineDecoration = buildFirstLineDecorationStyle(firstLineProps);
     for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
       if (computed_.spans[i].hidden) {
         continue;
@@ -1231,10 +1244,12 @@ private:
         if (newlinePos > 0) {
           splitSpanAtByte(i, newlinePos);
           applyPseudoStyleToSpan(computed_.spans[i], firstLineProps, /*isFirstLine=*/true);
+          computed_.spans[i].firstLineDecorationStyle = firstLineDecoration;
         }
         return;
       }
       applyPseudoStyleToSpan(computed_.spans[i], firstLineProps, /*isFirstLine=*/true);
+      computed_.spans[i].firstLineDecorationStyle = firstLineDecoration;
     }
   }
 

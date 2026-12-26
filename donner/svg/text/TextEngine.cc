@@ -1231,6 +1231,26 @@ void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent
   span.lengthAdjust = components::PresentedLengthAdjust(registry, span.sourceEntity);
 }
 
+void ResolvePseudoSpanLineHeight(const PropertyRegistry& properties, const Box2d& viewBox,
+                                 FontMetrics& fm,
+                                 components::ComputedTextComponent::TextSpan& span) {
+  span.pseudoLineHeightPx.reset();
+  const LineHeight lh = properties.lineHeight.get().value();
+  if (lh.isLength()) {
+    const double px = lh.length.toPixels(viewBox, fm, Lengthd::Extent::Y);
+    if (std::isfinite(px) && px >= 0.0) {
+      span.pseudoLineHeightPx = px;
+      fm.lhPx = px;
+    }
+  } else if (lh.isNumber()) {
+    const double mult = lh.number.evaluate(viewBox, fm, LengthExtent::Y);
+    if (std::isfinite(mult) && mult >= 0.0) {
+      span.pseudoLineHeightPx = mult * fm.fontSize;
+      fm.lhPx = *span.pseudoLineHeightPx;
+    }
+  }
+}
+
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                            Entity styleEntity, const PropertyRegistry& properties,
                            const Box2d& viewBox, SpanFontFamilyLists& fontFamilyLists,
@@ -1254,10 +1274,12 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
     FontMetrics fm = *metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
     fm.fontSize = span.fontSize.toPixels(viewBox, fm, Lengthd::Extent::Mixed);
     span.fontSize = Lengthd(fm.fontSize, Lengthd::Unit::Px);
+    ResolvePseudoSpanLineHeight(properties, viewBox, fm, span);
     span.fontMetrics = std::make_shared<const FontMetrics>(fm);
     span.fontFamilies =
         std::make_shared<const SmallVector<RcString, 1>>(properties.fontFamily.get().value());
   } else {
+    span.pseudoLineHeightPx.reset();
     span.fontMetrics = metrics.get(styleEntity, SpanNeedsMeasuredFont(span, properties));
     span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
   }
@@ -3878,9 +3900,21 @@ std::vector<double> WrappingAnchorShifts(std::vector<WrappingGlyph>& flat,
   return shifts;
 }
 
+double WrappedLineOffset(const WrappingGlyph& item, size_t firstBlock, double lineHeightPx,
+                         double firstLineHeightPx) {
+  if (item.lineOffset == 0) {
+    return 0.0;
+  }
+  if (item.block == firstBlock) {
+    return firstLineHeightPx + static_cast<double>(item.lineOffset - 1) * lineHeightPx;
+  }
+  return static_cast<double>(item.lineOffset) * lineHeightPx;
+}
+
 void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLayoutParams& params,
-                       double shift, double lineHeightPx) {
-  const double lineOffset = static_cast<double>(item.lineOffset) * lineHeightPx;
+                       double shift, size_t firstBlock, double lineHeightPx,
+                       double firstLineHeightPx) {
+  const double lineOffset = WrappedLineOffset(item, firstBlock, lineHeightPx, firstLineHeightPx);
   if (isVertical(params.writingMode)) {
     glyph.yPosition = item.origin + item.x + shift +
                       glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -3897,11 +3931,14 @@ void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLa
 std::vector<bool> FiniteWrappingGroups(const std::vector<TextRun>& runs,
                                        const std::vector<WrappingGlyph>& flat,
                                        const TextLayoutParams& params,
-                                       const std::vector<double>& shifts, double lineHeightPx) {
+                                       const std::vector<double>& shifts, double lineHeightPx,
+                                       double firstLineHeightPx) {
+  const size_t firstBlock = flat.empty() ? 0 : flat.front().block;
   std::vector<bool> finite(shifts.size(), true);
   for (const auto& item : flat) {
     auto translated = runs[item.run].glyphs[item.glyph];
-    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineHeightPx);
+    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], firstBlock, lineHeightPx,
+                      firstLineHeightPx);
     finite[item.anchorGroup] = finite[item.anchorGroup] && HasFiniteFlatGlyphGeometry(translated);
   }
   return finite;
@@ -3954,13 +3991,16 @@ bool HasWrappingLines(const std::vector<WrappingGlyph>& flat) {
 /// Preflights anchored groups before committing positions and compacting rejected geometry.
 void ApplyWrappingPositions(std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
                             const TextLayoutParams& params, const std::vector<double>& shifts,
-                            double lineHeightPx, bool wrapped) {
-  const auto finite = wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineHeightPx)
-                              : std::vector<bool>(shifts.size(), true);
+                            double lineHeightPx, double firstLineHeightPx, bool wrapped) {
+  const size_t firstBlock = flat.empty() ? 0 : flat.front().block;
+  const auto finite =
+      wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineHeightPx, firstLineHeightPx)
+              : std::vector<bool>(shifts.size(), true);
   for (const auto& item : flat) {
     if (finite[item.anchorGroup]) {
       PlaceWrappedGlyph(runs[item.run].glyphs[item.glyph], item, params,
-                        wrapped ? shifts[item.anchorGroup] : 0.0, lineHeightPx);
+                        wrapped ? shifts[item.anchorGroup] : 0.0, firstBlock, lineHeightPx,
+                        firstLineHeightPx);
     }
   }
   if (wrapped) {
@@ -3996,7 +4036,8 @@ bool applyInlineSizeWrapWithFirstBreak(
     const TextLayoutParams& params, double measurePx, double lineHeightPx,
     TextBackend::VariationWork& variationWork, const TextBackend* backend,
     std::span<const ChunkBoundary> chunks, std::span<const InlineDisplacement> displacements,
-    AnchorExclusions* exclusions, std::optional<FirstWrapBreak>* firstWrapBreak) {
+    AnchorExclusions* exclusions, std::optional<FirstWrapBreak>* firstWrapBreak,
+    std::optional<double> firstLineHeightPx = std::nullopt) {
   auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks,
                                     variationWork);
   if (flat.empty()) {
@@ -4018,7 +4059,8 @@ bool applyInlineSizeWrapWithFirstBreak(
     return false;
   }
   const auto shifts = WrappingAnchorShifts(flat, excluded, indent);
-  ApplyWrappingPositions(runs, flat, params, shifts, lineHeightPx, wrapped);
+  ApplyWrappingPositions(runs, flat, params, shifts, lineHeightPx,
+                         firstLineHeightPx.value_or(lineHeightPx), wrapped);
   return wrapped;
 }
 
@@ -4656,6 +4698,7 @@ bool ClearFirstLinePseudoStylesFrom(components::ComputedTextComponent& text,
     if (target.hasFirstLinePseudoStyle && !target.hasFirstLetterPseudoStyle) {
       target.pseudoStyle.reset();
       target.pseudoOpacity.reset();
+      target.pseudoLineHeightPx.reset();
       target.firstLineDecorationStyle = {};
       target.firstLetterDecorationStyle = {};
       target.pseudoOverridesFill = false;
@@ -9212,6 +9255,35 @@ private:
     }
   }
 
+  double computeNormalLineHeight(FontHandle font, float fontSizePx) const {
+    const FontVMetrics metrics = backend_.fontVMetrics(font);
+    const float pixelHeightScale = backend_.scaleForPixelHeight(font, fontSizePx);
+    const double lineHeight =
+        static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
+        static_cast<double>(pixelHeightScale);
+    return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
+  }
+
+  double resolveFirstLineHeight(double baseLineHeight) const {
+    std::optional<double> explicitHeight;
+    double maxNormalHeight = baseLineHeight;
+    for (size_t ri = 0; ri < runs_.size() && ri < text_.spans.size(); ++ri) {
+      const TextSpan& span = text_.spans[ri];
+      if (!span.hasFirstLinePseudoStyle) {
+        continue;
+      }
+      if (span.pseudoLineHeightPx.has_value()) {
+        explicitHeight = explicitHeight ? std::max(*explicitHeight, *span.pseudoLineHeightPx)
+                                        : *span.pseudoLineHeightPx;
+      } else if (runs_[ri].usedFontSizePx > baseFontSizePx_) {
+        const FontHandle runFont = runs_[ri].font ? runs_[ri].font : baseFont_;
+        maxNormalHeight =
+            std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
+      }
+    }
+    return explicitHeight.has_value() ? std::max(0.0, *explicitHeight) : maxNormalHeight;
+  }
+
   void applyInlineWrap() {
     if (runs_.empty()) {
       return;
@@ -9224,22 +9296,15 @@ private:
         })) {
       return;
     }
-    double lineHeight = 0.0;
-    if (params_.lineHeightPx.has_value()) {
-      lineHeight = std::max(0.0, *params_.lineHeightPx);
-    } else {
-      const FontVMetrics metrics = backend_.fontVMetrics(baseFont_);
-      const float pixelHeightScale = backend_.scaleForPixelHeight(baseFont_, baseFontSizePx_);
-      lineHeight = static_cast<double>(metrics.ascent - metrics.descent + metrics.lineGap) *
-                   static_cast<double>(pixelHeightScale);
-      if (!(lineHeight > 0.0)) {
-        lineHeight = static_cast<double>(baseFontSizePx_) * 1.2;
-      }
-    }
+    const double lineHeight = params_.lineHeightPx.has_value()
+                                  ? std::max(0.0, *params_.lineHeightPx)
+                                  : computeNormalLineHeight(baseFont_, baseFontSizePx_);
+    const double firstLineHeight = resolveFirstLineHeight(lineHeight);
     const auto before = flatGlyphExtents();
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
         runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,
-        chunkBoundaries_, inlineDisplacements_, &anchorExclusions_, firstWrapBreak_);
+        chunkBoundaries_, inlineDisplacements_, &anchorExclusions_, firstWrapBreak_,
+        firstLineHeight);
     if (!wrapped_) {
       updateControlOnlyExtents(before);
     }
