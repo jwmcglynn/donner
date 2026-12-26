@@ -2053,4 +2053,34 @@ TEST_F(TextSystemTest, FirstLetterOnTextPathDoesNotStartNewChunkOnSplitSpan) {
   EXPECT_FALSE(computed.spans[2].startsNewChunk);
 }
 
+TEST_F(TextSystemTest, FirstLetterCoversUnicodePsPePiPfPoPunctuationCategories) {
+  auto firstLetterSpanText = [this](std::string_view content) -> std::string {
+    std::string svg =
+        "<svg xmlns='http://www.w3.org/2000/svg'><style>"
+        "text::first-letter { fill: red; }</style><text id='t'>";
+    svg.append(content);
+    svg.append("</text></svg>");
+    auto document = ParseAndCompute(svg);
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    const auto& computed = document.registry().get<ComputedTextComponent>(text);
+    EXPECT_FALSE(computed.spans.empty());
+    if (computed.spans.empty()) {
+      return {};
+    }
+    EXPECT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
+    return std::string(computed.spans[0].text);
+  };
+
+  // Fullwidth exclamation mark (U+FF01, Po) precedes 'H' -> attaches to 'H'.
+  EXPECT_EQ(firstLetterSpanText("\xEF\xBC\x81Hello"), "\xEF\xBC\x81H");
+  // Fullwidth question mark (U+FF1F, Po) follows 'A' -> attaches to 'A'.
+  EXPECT_EQ(firstLetterSpanText("A\xEF\xBC\x9F"), "A\xEF\xBC\x9F");
+  // Arabic question mark (U+061F, Po) precedes 'H' -> attaches to 'H'.
+  EXPECT_EQ(firstLetterSpanText("\xD8\x9FHello"), "\xD8\x9FH");
+  // Non-Ps/Pe/Pi/Pf/Po categories (Pd '-', Pc '_', Sc '$') are NOT attached punctuation.
+  EXPECT_EQ(firstLetterSpanText("-Hello"), "-");
+  EXPECT_EQ(firstLetterSpanText("_Hello"), "_");
+  EXPECT_EQ(firstLetterSpanText("$Hello"), "$");
+}
+
 }  // namespace donner::svg::components
