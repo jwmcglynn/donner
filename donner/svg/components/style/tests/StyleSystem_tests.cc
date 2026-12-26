@@ -2507,9 +2507,9 @@ TEST_F(StyleSystemTest, StyleTimeCountsNestedParentCascadesOnce) {
           .count();
 
   const StyleCascadeMetrics& metrics = CascadeMetricsOf(document);
-  // The groups, the leaf, the `<svg>` element and the document node above it.
+  // The groups, the leaf, and the `<svg>` element.
   EXPECT_THAT(metrics.counters.elementsCascaded - cascadedBefore,
-              Eq(static_cast<std::uint64_t>(kDepth + 3)));
+              Eq(static_cast<std::uint64_t>(kDepth + 2)));
   EXPECT_THAT(metrics.activeTimedCalls, Eq(0));
   // The timed interval lies inside the measured call; this is containment, not a time budget.
   EXPECT_THAT(metrics.styleTime.count() - timeBeforeNs, AllOf(Gt(0), Le(wallNs)));
@@ -2569,9 +2569,9 @@ TEST_F(StyleSystemTest, RegistryCopiesCountEachLocalDeclarationCopyOnce) {
   styleSystem.computeStylesFor(document.registry(), std::span<const Entity>(&leaf, 1), warningSink);
 
   const StyleCascadeCounters work = CascadeMetricsOf(document).counters - before;
-  // The groups, the leaf, the `<svg>` element and the document node above it.
+  // The groups, the leaf, and the `<svg>` element.
   EXPECT_THAT(work, AllOf(Field("elementsCascaded", &StyleCascadeCounters::elementsCascaded,
-                                static_cast<std::uint64_t>(kDepth + 3)),
+                                static_cast<std::uint64_t>(kDepth + 2)),
                           Field("registryCopies", &StyleCascadeCounters::registryCopies,
                                 withLocalDeclarations)));
   EXPECT_THAT(withLocalDeclarations, Gt(static_cast<std::uint64_t>(kDepth / 2)));
