@@ -4883,8 +4883,89 @@ void CopyAllowedPseudoProperty(const Prop& src, const Prop& base, Prop& dst, boo
   anySet = anySet || resolved.isSpecified();
 }
 
+/// Resolves relative font properties (`font-size`, `line-height`, `font-weight`, `font-stretch`)
+/// declared on a text pseudo-element against its originating element's computed font.
+void ResolvePseudoRelativeFontProperties(const Registry& registry, Entity entity,
+                                         const PropertyRegistry& base, PropertyRegistry& filtered) {
+  const bool hadFontSize = filtered.fontSize.isSpecified();
+  const bool hadLineHeight = filtered.lineHeight.isSpecified();
+  if (hadFontSize || hadLineHeight) {
+    const auto* document = registry.ctx().find<SVGDocumentContext>();
+    const RootFontEvalContext rootCtx =
+        BuildRootFontEvalContext(registry, document, entity, filtered);
+    const std::optional<FontMetrics> resolvedParentMetrics =
+        TryResolveFontMetricParentContext(registry, document, entity, entity, filtered, rootCtx);
+    const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
+    const double parentFontSizePx = base.fontSize.get().value().value;
+    const auto parentLineHeightPx =
+        ComputeEntityLineHeightPx(registry, entity, rootCtx.viewportBox, rootCtx.rootFontSizePx,
+                                  rootCtx.rootLineHeightPx, rootCtx.rootVertical);
+    if (!hadFontSize) {
+      filtered.fontSize.value = base.fontSize.get().value();
+    }
+    filtered.resolveFontSize(parentFontSizePx, rootCtx.rootFontSizePx, rootCtx.viewportBox,
+                             /*isRootElement=*/false, parentLineHeightPx, rootCtx.rootLineHeightPx,
+                             rootCtx.rootVertical, resolvedPtr);
+    if (!hadFontSize) {
+      filtered.fontSize.value.reset();
+    }
+    if (!hadLineHeight) {
+      filtered.lineHeight.value.reset();
+    }
+    filtered.textIndent.value.reset();
+  }
+  if (filtered.fontWeight.isSpecified()) {
+    filtered.resolveFontWeight(base.fontWeight.get().value());
+  }
+  if (filtered.fontStretch.isSpecified()) {
+    filtered.resolveFontStretch(base.fontStretch.get().value());
+  }
+}
+
+void ResolvePseudoPendingVariables(ComputedStyle& rawRecord, StyleSystem::CascadePass& pass,
+                                   ParseWarningSink& warningSink) {
+  if (!rawRecord.properties.hasPendingVariableDeclarations()) {
+    return;
+  }
+  const auto exhaustedAt = rawRecord.properties.resolveVariableDeclarations(
+      [&](std::string_view name) -> std::optional<std::span<const css::ComponentValue>> {
+        const auto* sequence =
+            rawRecord.customProperties ? rawRecord.customProperties->find(name) : nullptr;
+        return sequence ? std::optional(sequence->tokens()) : std::nullopt;
+      },
+      [&](std::size_t count, std::size_t bytes) {
+        return pass.budget.reserveGeneratedDeclarationWork(count, bytes);
+      });
+  if (exhaustedAt && pass.budget.reportVariableLimitWarning()) {
+    warningSink.add(ParseDiagnostic::Warning("CSS variable expansion exceeds the style work limit",
+                                             *exhaustedAt));
+  }
+}
+
+bool ResolvePseudoVariables(ComputedStyle& rawRecord, StyleResourceBudget& styleBudget,
+                            StyleCascadeMetrics& metrics, const DocumentLayerOrder* layers,
+                            ParseWarningSink& warningSink) {
+  if (rawRecord.properties.unparsedProperties.empty() &&
+      !rawRecord.properties.hasPendingVariableDeclarations()) {
+    return true;
+  }
+  MatchedPropertiesCache tempCache;
+  StyleSystem::CascadePass pass{
+      .budget = styleBudget,
+      .counters = metrics.counters,
+      .cache = tempCache,
+      .layers = layers,
+  };
+  if (HasLocalCustomProperties(rawRecord.properties)) {
+    ResolveCustomProperties(rawRecord, pass, warningSink);
+  }
+  ResolvePseudoPendingVariables(rawRecord, pass, warningSink);
+  return !styleBudget.rejected();
+}
+
 std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
-    const PropertyRegistry& raw, const PropertyRegistry& base) {
+    const Registry& registry, Entity entity, const PropertyRegistry& raw,
+    const PropertyRegistry& base) {
   PropertyRegistry filtered;
   bool anySet = false;
   auto copy = [&](const auto& src, const auto& baseProp, auto& dst) {
@@ -4937,6 +5018,7 @@ std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
   if (!anySet) {
     return nullptr;
   }
+  ResolvePseudoRelativeFontProperties(registry, entity, base, filtered);
   return std::make_shared<const PropertyRegistry>(std::move(filtered));
 }
 
@@ -5026,19 +5108,12 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   if (budgetExhausted || styleBudget.rejected() || !anyMatched) {
     return nullptr;
   }
-
-  if (!rawRecord.properties.unparsedProperties.empty()) {
-    MatchedPropertiesCache tempCache;
-    StyleSystem::CascadePass pass{
-        .budget = styleBudget,
-        .counters = metrics.counters,
-        .cache = tempCache,
-        .layers = layers,
-    };
-    ResolveCustomProperties(rawRecord, pass, warningSink);
+  if (!ResolvePseudoVariables(rawRecord, styleBudget, metrics, layers, warningSink)) {
+    return nullptr;
   }
 
-  return FilterAllowedTextPseudoProperties(rawRecord.properties, *baseStyle.properties());
+  return FilterAllowedTextPseudoProperties(registry, entity, rawRecord.properties,
+                                           *baseStyle.properties());
 }
 
 void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entity,

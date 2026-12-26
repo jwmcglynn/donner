@@ -4815,4 +4815,50 @@ TEST_F(StyleSystemTest, InlineStyleSourceMapLookupsDoNotGrowWithAncestorDepth) {
   }
 }
 
+TEST_F(StyleSystemTest, TextPseudoElementsResolveVarDeclarations) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { --accent: red; }
+        text::first-letter { fill: var(--accent); }
+        text::first-line { --line-color: blue; fill: var(--line-color); }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  EXPECT_EQ(pseudo->firstLetter->fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
+  EXPECT_EQ(pseudo->firstLine->fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoElementsResolveRelativeFontSizeAgainstInheritedFont) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+      <style>
+        text { font-size: 12px; }
+        text::first-letter { font-size: 200%; }
+        text::first-line { font-size: 1.5em; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_TRUE(text.has_value());
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  EXPECT_EQ(pseudo->firstLetter->fontSize.get(), Lengthd(24.0, Lengthd::Unit::Px));
+  EXPECT_EQ(pseudo->firstLine->fontSize.get(), Lengthd(18.0, Lengthd::Unit::Px));
+}
+
 }  // namespace donner::svg::components

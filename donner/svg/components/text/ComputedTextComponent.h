@@ -203,6 +203,10 @@ struct ComputedTextComponent {
     std::optional<double> pseudoOpacity;
     /// True when `::first-line` / `::first-letter` directly declared `text-decoration`.
     bool hasPseudoTextDecoration = false;
+    /// True when this span currently carries `::first-line` pseudo-element styling.
+    bool hasFirstLinePseudoStyle = false;
+    /// True when this span currently carries `::first-letter` pseudo-element styling.
+    bool hasFirstLetterPseudoStyle = false;
 
     /// The text content element whose rendering instance paints this span, or `entt::null` when
     /// the text root's own instance paints it. Set when an ancestor-or-self span declares
@@ -497,6 +501,9 @@ struct ComputedTextComponent {
   /// Ancestor steps taken while resolving \ref TextSpan::boundaryWhiteSpace. Diagnostic, not a
   /// stable API: the count stays proportional to the ancestors of each adjacent span pair.
   std::size_t boundaryAncestorSteps = 0;
+  /// True when `::first-line` styling was applied before `inline-size` soft wrapping and must
+  /// be trimmed to the first formatted line once layout computes wrap breaks.
+  bool needsWrappedFirstLineTrim = false;
 };
 
 }  // namespace donner::svg::components

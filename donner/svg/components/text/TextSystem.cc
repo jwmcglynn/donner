@@ -1185,6 +1185,11 @@ private:
   void applyPseudoStyleToSpan(ComputedTextComponent::TextSpan& span,
                               const PropertyRegistry& pseudoProps, bool isFirstLine) const {
     span.pseudoStyle = mergeSpanPseudoStyle(span, pseudoProps, isFirstLine);
+    if (isFirstLine) {
+      span.hasFirstLinePseudoStyle = true;
+    } else {
+      span.hasFirstLetterPseudoStyle = true;
+    }
     if (pseudoProps.opacity.isSpecified() &&
         (!isFirstLine || span.sourceEntity == rootHandle_.entity())) {
       const double pseudoAlpha = pseudoProps.opacity.get().value();
@@ -1322,12 +1327,19 @@ private:
   }
 
   void applyTextPseudoElementStyles() {
+    computed_.needsWrappedFirstLineTrim = false;
     const auto* pseudoStyles = rootHandle_.try_get<ComputedTextPseudoStylesComponent>();
     if (!pseudoStyles) {
       return;
     }
     if (pseudoStyles->firstLine) {
       applyFirstLinePseudoStyle(*pseudoStyles->firstLine);
+      const auto* rootStyle = rootHandle_.try_get<ComputedStyleComponent>();
+      if (rootStyle && rootStyle->properties() &&
+          rootStyle->properties()->inlineSize.isSpecified() &&
+          rootStyle->properties()->inlineSize.get().value().value > 0.0) {
+        computed_.needsWrappedFirstLineTrim = true;
+      }
     }
     if (pseudoStyles->firstLetter) {
       applyFirstLetterPseudoStyle(*pseudoStyles->firstLetter);
