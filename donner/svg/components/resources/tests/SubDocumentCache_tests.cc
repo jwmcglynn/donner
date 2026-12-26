@@ -18,6 +18,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -2490,10 +2491,9 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesPerResponseAndCumulative
   ASSERT_EQ(fetched.size(), 2u);
   EXPECT_EQ(fetched[0].first, requested[0]);
   EXPECT_EQ(fetched[1].first, requested[1]);
-  ASSERT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
-  EXPECT_EQ(std::get<std::vector<uint8_t>>(fetched[0].second).size(), 6u);
-  ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(fetched[1].second));
-  EXPECT_EQ(std::get<ResourceLoaderError>(fetched[1].second), ResourceLoaderError::TooLarge);
+  EXPECT_THAT(fetched[0].second, testing::VariantWith<std::vector<uint8_t>>(testing::SizeIs(6)));
+  EXPECT_THAT(fetched[1].second,
+              testing::VariantWith<ResourceLoaderError>(ResourceLoaderError::TooLarge));
 
   resourceManager_->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
                                                    std::move(fetched));
@@ -2519,8 +2519,8 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesPerResponseAndCumulative
   const auto capped = ResourceManagerContext::fetchPendingExternalResources(singleCap);
   EXPECT_THAT(requested, testing::ElementsAre("big.png"));
   ASSERT_EQ(capped.size(), 1u);
-  ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(capped[0].second));
-  EXPECT_EQ(std::get<ResourceLoaderError>(capped[0].second), ResourceLoaderError::TooLarge);
+  EXPECT_THAT(capped[0].second,
+              testing::VariantWith<ResourceLoaderError>(ResourceLoaderError::TooLarge));
 }
 
 TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesAttemptBudget) {
@@ -2539,9 +2539,9 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesAttemptBudget) {
 
   const auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
   ASSERT_EQ(fetched.size(), 2u);
-  EXPECT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
-  ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(fetched[1].second));
-  EXPECT_EQ(std::get<ResourceLoaderError>(fetched[1].second), ResourceLoaderError::TooLarge);
+  EXPECT_THAT(fetched[0].second, testing::VariantWith<std::vector<uint8_t>>(testing::_));
+  EXPECT_THAT(fetched[1].second,
+              testing::VariantWith<ResourceLoaderError>(ResourceLoaderError::TooLarge));
 }
 
 TEST_F(ResourceManagerContextTest, BatchPrefetchRejectsStaleCacheGenerationAndKeepsLoaderAlive) {
@@ -2559,7 +2559,7 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchRejectsStaleCacheGenerationAndKe
   setResourceLoader(nullptr);
   auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
   ASSERT_EQ(fetched.size(), 1u);
-  ASSERT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
+  ASSERT_THAT(fetched[0].second, testing::VariantWith<std::vector<uint8_t>>(testing::_));
 
   resourceManager_->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
                                                    std::move(fetched));
@@ -2583,7 +2583,7 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchCrossKindUrlChargesOnce) {
   auto parsed = parser::SVGParser::ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(shared.css);</style><rect/></svg>)",
       warnings);
-  ASSERT_FALSE(parsed.hasError());
+  ASSERT_THAT(parsed, NoParseError());
   auto& doc = parsed.result();
   auto& rm = doc.registry().ctx().get<ResourceManagerContext>();
   auto loader = std::make_unique<TestResourceLoader>();

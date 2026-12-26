@@ -1738,7 +1738,7 @@ TEST(SVGDocumentConcurrencyTests, TextGettersLoadExternalFontOutsideWriteAccess)
   EXPECT_DOUBLE_EQ(text.getComputedTextLength(), expectedLength)
       << "ConcurrentDom text getter must load and apply external.ttf";
   EXPECT_EQ(text.getNumberOfChars(), 4);
-  EXPECT_TRUE(text.getSubStringLength(0, 2).has_value());
+  EXPECT_THAT(text.getSubStringLength(0, 2), HoldsValue(testing::_));
   EXPECT_FALSE(text.inkBoundingBox().isEmpty());
   EXPECT_TRUE(sawFontFetch.load(std::memory_order_relaxed))
       << "Expected external.ttf fetch during ConcurrentDom text getter";

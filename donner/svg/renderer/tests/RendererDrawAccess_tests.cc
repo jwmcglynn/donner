@@ -433,7 +433,7 @@ std::vector<uint8_t> LoadAhemBytes() {
 
 std::vector<uint8_t> LoadTinyPngBytes() {
   auto decoded = DecodeBase64Data(kTinyPngBase64);
-  EXPECT_FALSE(decoded.hasError());
+  EXPECT_THAT(decoded, NoParseError());
   return decoded.hasResult() ? std::move(decoded.result()) : std::vector<uint8_t>{};
 }
 

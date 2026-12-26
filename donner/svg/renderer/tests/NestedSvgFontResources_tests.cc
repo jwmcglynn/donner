@@ -894,7 +894,7 @@ void ExpectTspanPatternReportsAndRefreshesFont(std::string_view paintAttribute) 
   ScopedDefaultProvider defaults(catalog);
   const std::string source = TspanPatternSvg(paintAttribute);
   auto parsed = ParseDocument(source);
-  ASSERT_TRUE(parsed.has_value());
+  ASSERT_THAT(parsed, testing::Optional(testing::_));
   auto& document = *parsed;
 
   const auto host = *document.querySelector("#host");
@@ -935,7 +935,7 @@ void ExpectOuterImageReportsTspanPatternFont(std::string_view paintAttribute) {
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70"><image id="outer" width="160" height="70" href=")" +
       EncodeSvgDataUri(TspanPatternSvg(paintAttribute)) + R"("/></svg>)";
   auto parsed = ParseDocument(source);
-  ASSERT_TRUE(parsed.has_value());
+  ASSERT_THAT(parsed, testing::Optional(testing::_));
   auto& document = *parsed;
   const auto outer = *document.querySelector("#outer");
 
