@@ -2208,9 +2208,9 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleA
   EXPECT_EQ(rect->getAttribute("transform"), std::nullopt);
   EXPECT_EQ(rect->getAttribute("style"),
             std::optional<RcString>("opacity: 0.8; transform: translate(25px, 30px)"));
-  const Transform2d moved = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(moved.data[4], 25.0, 1e-6);
-  EXPECT_NEAR(moved.data[5], 30.0, 1e-6);
+  const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterMove.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterMove.data[5], 30.0, 1e-6);
   EXPECT_EQ(textEditor_.getText(), app_.document().document().source());
 
   app_.undo();
@@ -2221,9 +2221,9 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleA
   ASSERT_TRUE(rect.has_value());
   EXPECT_EQ(rect->getAttribute("transform"), std::nullopt);
   EXPECT_EQ(rect->getAttribute("style"), std::optional<RcString>("opacity: 0.8"));
-  const Transform2d undone = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(undone.data[4], 10.0, 1e-6);
-  EXPECT_NEAR(undone.data[5], 20.0, 1e-6);
+  const Transform2d parentFromEntityAfterUndo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
   EXPECT_EQ(textEditor_.getText(), kSvg);
 
   app_.redo();
@@ -2234,9 +2234,9 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformUpdatesInlineStyleA
   ASSERT_TRUE(rect.has_value());
   EXPECT_EQ(rect->getAttribute("style"),
             std::optional<RcString>("opacity: 0.8; transform: translate(25px, 30px)"));
-  const Transform2d redone = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(redone.data[4], 25.0, 1e-6);
-  EXPECT_NEAR(redone.data[5], 30.0, 1e-6);
+  const Transform2d parentFromEntityAfterRedo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterRedo.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterRedo.data[5], 30.0, 1e-6);
 }
 
 TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformWithoutInlineStyleRemovesOnUndo) {
@@ -2261,9 +2261,9 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformWithoutInlineStyleR
   ASSERT_TRUE(rect.has_value());
   EXPECT_EQ(rect->getAttribute("transform"), std::nullopt);
   EXPECT_EQ(rect->getAttribute("style"), std::optional<RcString>("transform: none"));
-  const Transform2d moved = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(moved.data[4], 0.0, 1e-6);
-  EXPECT_NEAR(moved.data[5], 0.0, 1e-6);
+  const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterMove.data[4], 0.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterMove.data[5], 0.0, 1e-6);
 
   app_.undo();
   ASSERT_TRUE(app_.flushFrame());
@@ -2272,9 +2272,9 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformWithoutInlineStyleR
   rect = app_.document().document().querySelector("#r");
   ASSERT_TRUE(rect.has_value());
   EXPECT_EQ(rect->getAttribute("style"), std::nullopt);
-  const Transform2d undone = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(undone.data[4], 10.0, 1e-6);
-  EXPECT_NEAR(undone.data[5], 20.0, 1e-6);
+  const Transform2d parentFromEntityAfterUndo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
   EXPECT_EQ(textEditor_.getText(), kSvg);
 }
 
@@ -2303,9 +2303,9 @@ TEST_F(DocumentSyncControllerTest,
   EXPECT_THAT(
       rect->getAttribute("style"),
       testing::Optional(RcString("opacity: 0.8; transform: translate(25px, 30px) !important")));
-  const Transform2d moved = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(moved.data[4], 25.0, 1e-6);
-  EXPECT_NEAR(moved.data[5], 30.0, 1e-6);
+  const Transform2d parentFromEntityAfterMove = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterMove.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterMove.data[5], 30.0, 1e-6);
   EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().document().source()));
 
   app_.undo();
@@ -2315,9 +2315,9 @@ TEST_F(DocumentSyncControllerTest,
   rect = app_.document().document().querySelector("#r");
   ASSERT_TRUE(rect.has_value());
   EXPECT_THAT(rect->getAttribute("style"), testing::Optional(RcString("opacity: 0.8")));
-  const Transform2d undone = rect->cast<svg::SVGGraphicsElement>().transform();
-  EXPECT_NEAR(undone.data[4], 10.0, 1e-6);
-  EXPECT_NEAR(undone.data[5], 20.0, 1e-6);
+  const Transform2d parentFromEntityAfterUndo = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(parentFromEntityAfterUndo.data[5], 20.0, 1e-6);
   EXPECT_THAT(textEditor_.getText(), testing::Eq(kSvg));
 }
 
