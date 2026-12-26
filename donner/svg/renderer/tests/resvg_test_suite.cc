@@ -181,6 +181,17 @@ ImageComparisonParams ColorMatrixIdentityGolden() {
       "Reference disagreement: identity output; the reference stores linearRGB in 8 bits");
 }
 
+/// Params for the feConvolveMatrix pass-through rows (see testdata/golden/README.md). Filter
+/// Effects 1 section 9.9 passes the input through unchanged when `kernelMatrix` has the wrong
+/// entry count or `order` is non-positive.
+ImageComparisonParams ConvolveMatrixPassthroughGolden() {
+  return Params::WithGoldenOverride(
+      "donner/svg/renderer/testdata/golden/donner-feConvolveMatrix-passthrough.png",
+      kDefaultThreshold,
+      "Reference disagreement: Filter Effects 1 section 9.9 passes input through for "
+      "mismatched kernelMatrix counts and non-positive order");
+}
+
 /// Params for a blurred-text row (see testdata/golden/README.md). The CPU lanes compare against the
 /// Donner golden at \p path: the row's PNG draws every glyph edge outside the outline, and the blur
 /// spreads that extra ink into the glyph interiors, where the comparison counts it. The Geode lanes
@@ -379,6 +390,13 @@ INSTANTIATE_TEST_SUITE_P(
                      UbMarker("Filter Effects 1 section 9.9 defines edgeMode=wrap only as "
                               "extending the input with the opposite edge, which leaves a kernel "
                               "larger than the input undefined")},
+                    {"empty-kernelMatrix.svg", ConvolveMatrixPassthroughGolden()},
+                    {"kernelMatrix-with-not-enough-values.svg", ConvolveMatrixPassthroughGolden()},
+                    {"kernelMatrix-with-too-many-values.svg", ConvolveMatrixPassthroughGolden()},
+                    {"no-kernelMatrix.svg", ConvolveMatrixPassthroughGolden()},
+                    {"order-with-a-negative-value-1.svg", ConvolveMatrixPassthroughGolden()},
+                    {"order-with-a-negative-value-2.svg", ConvolveMatrixPassthroughGolden()},
+                    {"order=0.svg", ConvolveMatrixPassthroughGolden()},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
