@@ -3,6 +3,7 @@
 #include "donner/base/SmallVector.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -75,15 +76,49 @@ public:
 
   const xml::XMLQualifiedName& tagName() const { return tree(entity_).tagName(); }
 
+  std::optional<RcString> namespaceUri() const {
+    const xml::XMLQualifiedName& name = tagName();
+    if (const auto* nsCtx = registry_->ctx().find<xml::components::XMLNamespaceContext>()) {
+      if (auto uri = nsCtx->getNamespaceUri(*registry_, entity_, name.namespacePrefix)) {
+        return uri;
+      }
+    }
+    if (name.namespacePrefix.empty()) {
+      if (const auto* type = registry_->try_get<components::ElementTypeComponent>(entity_);
+          type != nullptr && type->inSvgNamespace()) {
+        return RcString(xml::components::kSvgNamespaceUri);
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::optional<RcString> attributeNamespaceUri(const xml::XMLQualifiedNameRef& name) const {
+    if (name.namespacePrefix.empty()) {
+      return std::nullopt;
+    }
+    const auto* nsCtx = registry_->ctx().find<xml::components::XMLNamespaceContext>();
+    if (!nsCtx) {
+      return std::nullopt;
+    }
+    return nsCtx->getNamespaceUri(*registry_, entity_, RcString(name.namespacePrefix));
+  }
+
   bool isKnownType() const {
     const auto* type = registry_->try_get<components::ElementTypeComponent>(entity_);
     return type != nullptr && type->type() != ElementType::Unknown;
   }
 
   bool isLink() const {
-    return tagName().name.equalsLowercase("a") &&
-           (getAttribute(xml::XMLQualifiedNameRef("href")).has_value() ||
-            getAttribute(xml::XMLQualifiedNameRef("xlink", "href")).has_value());
+    if (!tagName().name.equalsLowercase("a")) {
+      return false;
+    }
+    if (getAttribute(xml::XMLQualifiedNameRef("href")).has_value()) {
+      return true;
+    }
+    const auto* attributes = this->attributes();
+    return attributes != nullptr &&
+           xml::components::FindXLinkAttributeName(*registry_, entity_, *attributes, "href")
+               .has_value();
   }
 
   bool isVisited() const {

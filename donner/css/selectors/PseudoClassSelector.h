@@ -270,15 +270,35 @@ private:
   }
 
   template <ElementLike T>
-  static bool isFirstOfType(const T& element, const xml::XMLQualifiedNameRef& type,
-                            SelectorTraversalBudget* traversalBudget) {
+  static bool matchesSameTypeSibling(const T& element, const T& sibling) {
+    const xml::XMLQualifiedNameRef elementTag = element.tagName();
+    const xml::XMLQualifiedNameRef siblingTag = sibling.tagName();
+    if (elementTag.name != siblingTag.name) {
+      return false;
+    }
+    if constexpr (HasElementNamespaceUri<T>) {
+      return element.namespaceUri().value_or(RcString("")) ==
+             sibling.namespaceUri().value_or(RcString(""));
+    } else {
+      return elementTag.namespacePrefix == siblingTag.namespacePrefix;
+    }
+  }
+
+  template <ElementLike T>
+  struct SameTypeSiblingMatcher {
+    const T& element;
+    bool matches(const T& candidate) const { return matchesSameTypeSibling(element, candidate); }
+  };
+
+  template <ElementLike T>
+  static bool isFirstOfType(const T& element, SelectorTraversalBudget* traversalBudget) {
     const SelectorTraversalNavigation<T> navigation(traversalBudget);
     for (std::optional<T> child = navigation.previousSibling(element); child;
          child = navigation.previousSibling(*child)) {
       if (traversalBudget != nullptr && !traversalBudget->consume()) {
         return false;
       }
-      if (child.value().tagName() == type) {
+      if (matchesSameTypeSibling(element, *child)) {
         return false;
       }
     }
@@ -287,15 +307,14 @@ private:
   }
 
   template <ElementLike T>
-  static bool isLastOfType(const T& element, const xml::XMLQualifiedNameRef& type,
-                           SelectorTraversalBudget* traversalBudget) {
+  static bool isLastOfType(const T& element, SelectorTraversalBudget* traversalBudget) {
     const SelectorTraversalNavigation<T> navigation(traversalBudget);
     for (std::optional<T> child = navigation.nextSibling(element); child;
          child = navigation.nextSibling(*child)) {
       if (traversalBudget != nullptr && !traversalBudget->consume()) {
         return false;
       }
-      if (child.value().tagName() == type) {
+      if (matchesSameTypeSibling(element, *child)) {
         return false;
       }
     }

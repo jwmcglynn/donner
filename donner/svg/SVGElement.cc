@@ -19,6 +19,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
@@ -135,7 +136,7 @@ bool IsUseHrefAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& nam
   const auto* type = handle.try_get<components::ElementTypeComponent>();
   return type && type->type() == ElementType::Use &&
          (name == xml::XMLQualifiedNameRef("href") ||
-          name == xml::XMLQualifiedNameRef("xlink", "href"));
+          xml::components::IsXLinkAttribute(*handle.registry(), handle.entity(), name, "href"));
 }
 
 /// The `<use>` attributes that place its instance and size the viewport it establishes.

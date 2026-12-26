@@ -44,12 +44,14 @@
 #include "donner/svg/SVGFEConvolveMatrixElement.h"
 #include "donner/svg/SVGFEFuncRElement.h"
 #include "donner/svg/SVGFEGaussianBlurElement.h"
+#include "donner/svg/SVGFEImageElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGLineElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
+#include "donner/svg/SVGMPathElement.h"
 #include "donner/svg/SVGMarkerElement.h"
 #include "donner/svg/SVGMaskElement.h"
 #include "donner/svg/SVGPathElement.h"
@@ -1664,6 +1666,35 @@ TEST(SVGDocumentConcurrencyTests, ReaderNeverSeesAnInsertedXmlElementBeforeItIsB
   ASSERT_TRUE(reader.joinable());
   reader.join();
   EXPECT_TRUE(isBuiltFuture.get());
+}
+
+TEST(SVGDocumentConcurrencyTests, XLinkHrefAccessorsHoldReadGuardWithoutOuterAccess) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  SVGDocument document = parser::SVGParser::ParseSVG(
+                             R"(<svg xmlns="http://www.w3.org/2000/svg"
+                                     xmlns:xl="http://www.w3.org/1999/xlink">
+                                  <filter id="f">
+                                    <feImage id="fe-xlink" xl:href="#a"/>
+                                    <feImage id="fe-empty"/>
+                                  </filter>
+                                  <animateMotion>
+                                    <mpath id="mp-xlink" xl:href="#p"/>
+                                    <mpath id="mp-empty"/>
+                                  </animateMotion>
+                                </svg>)",
+                             sink)
+                             .result();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  const auto feXlink = document.querySelector("#fe-xlink")->cast<SVGFEImageElement>();
+  const auto feEmpty = document.querySelector("#fe-empty")->cast<SVGFEImageElement>();
+  const auto mpXlink = document.querySelector("#mp-xlink")->cast<SVGMPathElement>();
+  const auto mpEmpty = document.querySelector("#mp-empty")->cast<SVGMPathElement>();
+
+  EXPECT_EQ(feXlink.href(), "#a");
+  EXPECT_EQ(feEmpty.href(), "");
+  EXPECT_EQ(mpXlink.href(), std::optional<RcString>("#p"));
+  EXPECT_EQ(mpEmpty.href(), std::nullopt);
 }
 
 TEST(SVGDocumentConcurrencyTests, TextGettersLoadExternalFontOutsideWriteAccess) {

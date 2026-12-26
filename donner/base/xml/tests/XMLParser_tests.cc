@@ -4000,6 +4000,105 @@ TEST(XMLParserAttribute, GetAttributeValueLocationFindsTheValue) {
               Eq(std::nullopt));
 }
 
+TEST_F(XMLParserTests, WellFormednessWarningsAndAdversarialSafety) {
+  const auto warningsFor = [](std::string_view source,
+                              const XMLParser::Options& options = XMLParser::Options::ParseAll()) {
+    ParseWarningSink warnings;
+    auto result = XMLParser::Parse(source, warnings, options);
+    EXPECT_THAT(result, NoParseError()) << source;
+    return warnings.warnings();
+  };
+
+  EXPECT_THAT(warningsFor(R"(<root a="1" a="2"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Duplicate attribute 'a'"))));
+  EXPECT_THAT(warningsFor(R"(<root>&undeclared;</root>)"),
+              testing::Contains(
+                  ParseErrorIs(testing::HasSubstr("Undeclared entity reference '&undeclared;'"))));
+  EXPECT_THAT(warningsFor(R"(<root>AT&T</root>)"),
+              testing::Contains(ParseErrorIs(
+                  testing::HasSubstr("Malformed entity reference starting with '&'"))));
+  EXPECT_THAT(
+      warningsFor(R"(<!DOCTYPE root [<!ENTITY ext SYSTEM "secret.xml">]><root>&ext;</root>)"),
+      testing::Contains(ParseErrorIs(testing::HasSubstr("External entity reference '&ext;'"))));
+  EXPECT_THAT(
+      warningsFor(R"(<!DOCTYPE root [<!ENTITY loop "&loop;">]><root>&loop;</root>)"),
+      testing::Contains(ParseErrorIs(testing::HasSubstr("Entity expansion depth limit exceeded"))));
+  EXPECT_THAT(warningsFor(R"(<root a="x<y"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("contains '<'"))));
+  EXPECT_THAT(warningsFor(R"(<root a="&lt;"/>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root a="&#60;"/>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root a="&#x3C;"/>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<!-- bad -- comment --><root/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Comment contains '--'"))));
+  EXPECT_THAT(warningsFor(R"(<!-- trailing dash ---><root/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Comment contains '--'"))));
+  EXPECT_THAT(warningsFor(R"(<root>a ]]> b</root>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Character data contains ']]>'"))));
+  EXPECT_THAT(warningsFor(R"(<root>]]&gt;</root>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root>]]&#62;</root>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root>]]&#x3E;</root>)"), ElementsAre());
+  {
+    ParseWarningSink warnings;
+    auto parsed = XMLParser::Parse(R"(<root a="&lt;">]]&gt;</root>)", warnings);
+    ASSERT_TRUE(parsed.hasResult());
+    EXPECT_THAT(warnings.warnings(), ElementsAre());
+    const auto root = parsed.result().root().firstChild();
+    ASSERT_TRUE(root.has_value());
+    EXPECT_EQ(root->getAttribute("a"), "<");
+    EXPECT_EQ(root->value(), "]]>");
+  }
+  EXPECT_THAT(warningsFor(R"(<root a="1"b="2"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("whitespace between attributes"))));
+  EXPECT_THAT(warningsFor(R"(<!DOCTYPE root><!DOCTYPE root><root/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Duplicate DOCTYPE"))));
+  EXPECT_THAT(warningsFor(R"(<root><!DOCTYPE root></root>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("only allowed in the prolog"))));
+  EXPECT_THAT(warningsFor(R"(<root xmlns:xml="urn:wrong"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Reserved prefix 'xml'"))));
+  EXPECT_THAT(warningsFor(R"(<root xmlns:xmlns="http://www.w3.org/2000/xmlns/"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("Reserved prefix 'xmlns'"))));
+  EXPECT_THAT(warningsFor(R"(<root xmlns:other="http://www.w3.org/XML/1998/namespace"/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("reserved 'xml' URI"))));
+  EXPECT_THAT(warningsFor(R"(<root xmlns:p=""/>)"),
+              testing::Contains(ParseErrorIs(testing::HasSubstr("cannot have an empty URI"))));
+  // Valid reserved xml binding emits no warning.
+  EXPECT_THAT(warningsFor(R"(<root xmlns:xml="http://www.w3.org/XML/1998/namespace"/>)"),
+              ElementsAre());
+
+  // Long echoed values in warnings are bounded.
+  {
+    const std::string longUri(512, 'x');
+    const std::string doc = "<root xmlns:xml=\"" + longUri + "\"/>";
+    const auto warnings = warningsFor(doc);
+    ASSERT_FALSE(warnings.empty());
+    EXPECT_LT(warnings.front().reason.size(), 200u);
+    EXPECT_THAT(warnings.front().reason, testing::HasSubstr("..."));
+  }
+
+  // Malformed UTF-8 stays fatal even when warnings are collected.
+  {
+    ParseWarningSink warnings;
+    EXPECT_THAT(XMLParser::Parse("<root>\xFF\xFE</root>", warnings),
+                ParseErrorIs(testing::HasSubstr("UTF-8")));
+  }
+
+  // Deep element nesting stays fatal at the configured bound.
+  {
+    XMLParser::Options options;
+    options.maxNestingDepth = 8;
+    std::string nested;
+    for (int i = 0; i < 16; ++i) {
+      nested += "<a>";
+    }
+    for (int i = 0; i < 16; ++i) {
+      nested += "</a>";
+    }
+    ParseWarningSink warnings;
+    EXPECT_THAT(XMLParser::Parse(nested, warnings, options),
+                ParseErrorIs(testing::HasSubstr("nesting depth")));
+  }
+}
+
 TEST(XMLParserAttribute, ParsePseudoAttributesValidatesAndBounds) {
   const auto parsed = XMLParser::ParsePseudoAttributes(
       R"(  type="text/css" href='a&amp;b&#x2e;css' media="screen"  )");

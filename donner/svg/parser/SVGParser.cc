@@ -15,6 +15,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
@@ -554,22 +555,17 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
   for (const XMLQualifiedNameRef& attributeName : node.attributes()) {
     const RcString value = node.getAttribute(attributeName).value();
 
-    if (!attributeName.namespacePrefix.empty() && attributeName.namespacePrefix != "xmlns" &&
-        attributeName.namespacePrefix != "xlink") {
+    if (!attributeName.namespacePrefix.empty() && attributeName.namespacePrefix != "xmlns") {
       const std::optional<RcString> namespaceUri =
           node.getNamespaceUri(attributeName.namespacePrefix);
-      if (namespaceUri != "http://www.w3.org/2000/svg") {
+      const bool isXLinkHref =
+          namespaceUri == xml::components::kXLinkNamespaceUri && attributeName.name == "href";
+      if (namespaceUri != xml::components::kSvgNamespaceUri && !isXLinkHref) {
         if (!context.warningsEnabled()) {
           continue;
         }
 
-        if (namespaceUri == "http://www.w3.org/1999/xlink") {
-          // XLink attributes are interpreted by their literal `xlink` prefix.
-          WarnRetainedAttribute(
-              context, element, attributeName,
-              "Retaining XLink attribute '" + attributeName.toString() +
-                  "' without interpretation; only the 'xlink' prefix is interpreted");
-        } else if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
+        if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
           // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
           std::string message = "Retaining attribute '";
           message += attributeName.toString();
@@ -1130,6 +1126,7 @@ void ForgetParsedIdEdits(Registry& registry) {
 }
 
 ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
+                                               ParseWarningSink& warningSink,
                                                const SVGParser::Options& options) {
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseCustomEntities = true;
@@ -1151,7 +1148,7 @@ ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
         std::string_view(reinterpret_cast<char*>(decompressedData.data()), decompressedData.size());
   }
 
-  auto maybeDocument = xml::XMLParser::Parse(source, xmlOptions);
+  auto maybeDocument = xml::XMLParser::Parse(source, warningSink, xmlOptions);
   if (maybeDocument.hasError()) {
     return std::move(maybeDocument.error());
   }
@@ -1171,7 +1168,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
 
   const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
-  auto maybeXmlDocument = ParseXmlDocument(source, options);
+  auto maybeXmlDocument = ParseXmlDocument(source, warningSink, options);
   if (maybeXmlDocument.hasError()) {
     return std::move(maybeXmlDocument.error());
   }

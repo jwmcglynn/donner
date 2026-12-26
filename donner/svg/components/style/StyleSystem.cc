@@ -28,6 +28,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
@@ -135,6 +136,22 @@ bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent&
   // The built-in sheet has an SVG default namespace; authored namespace handling is separate.
   const auto* type = registry.try_get<ElementTypeComponent>(dataEntity);
   return type && type->inSvgNamespace();
+}
+
+std::optional<RcString> ResolveElementNamespaceUri(const Registry& registry, Entity entity,
+                                                   const xml::XMLQualifiedName& tagName) {
+  if (const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>()) {
+    if (auto uri = nsCtx->getNamespaceUri(registry, entity, tagName.namespacePrefix)) {
+      return uri;
+    }
+  }
+  if (tagName.namespacePrefix.empty()) {
+    if (const auto* type = registry.try_get<ElementTypeComponent>(entity);
+        type != nullptr && type->inSvgNamespace()) {
+      return RcString(xml::components::kSvgNamespaceUri);
+    }
+  }
+  return std::nullopt;
 }
 
 template <typename Visitor>
@@ -838,6 +855,22 @@ struct ShadowedElementAdapter {
     return registry_.get().get<donner::components::TreeComponent>(treeEntity_).tagName();
   }
 
+  std::optional<RcString> namespaceUri() const {
+    return ResolveElementNamespaceUri(registry_.get(), dataEntity_, tagName());
+  }
+
+  std::optional<RcString> attributeNamespaceUri(const xml::XMLQualifiedNameRef& name) const {
+    observeOtherKey();
+    if (name.namespacePrefix.empty()) {
+      return std::nullopt;
+    }
+    const auto* nsCtx = registry_.get().ctx().find<xml::components::XMLNamespaceContext>();
+    if (!nsCtx) {
+      return std::nullopt;
+    }
+    return nsCtx->getNamespaceUri(registry_.get(), dataEntity_, RcString(name.namespacePrefix));
+  }
+
   bool isEmptyForSelector(css::SelectorTraversalBudget* budget) const {
     observeOccurrence();
     return IsSelectorEmpty(registry_.get(), dataEntity_, budget);
@@ -854,8 +887,14 @@ struct ShadowedElementAdapter {
     if (!tagName().name.equalsLowercase("a")) {
       return false;
     }
-    return hasAttribute(xml::XMLQualifiedNameRef("href")) ||
-           hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    if (hasAttribute(xml::XMLQualifiedNameRef("href"))) {
+      return true;
+    }
+    const auto* attributes =
+        registry_.get().try_get<donner::components::AttributesComponent>(dataEntity_);
+    return attributes != nullptr && xml::components::FindXLinkAttributeName(
+                                        registry_.get(), dataEntity_, *attributes, "href")
+                                        .has_value();
   }
 
   bool isVisited() const {
@@ -1932,6 +1971,7 @@ struct StyleSystem::RuleTrace {
   bool tagOnly = false;
   const RuleTrace* tagWitness = nullptr;
   const xml::XMLQualifiedName* tag = nullptr;
+  std::optional<RcString> tagNamespaceUri;
   ElementType tagElementType = ElementType::Unknown;
   bool svgNamespace = false;
   bool defaultTagStyle = false;
@@ -2204,13 +2244,17 @@ private:
     if (!type) {
       return;
     }
-    trace.tag = &registry.get<donner::components::TreeComponent>(entity).tagName();
+    const xml::XMLQualifiedName& tag =
+        registry.get<donner::components::TreeComponent>(entity).tagName();
+    trace.tag = &tag;
+    trace.tagNamespaceUri = ResolveElementNamespaceUri(registry, entity, tag);
     trace.tagElementType = type->type();
     trace.svgNamespace = type->inSvgNamespace();
     trace.tagOnly = true;
     const auto* candidate = tagWitnesses_[tagBucket(*trace.tag)];
     if (candidate && candidate->tagElementType == trace.tagElementType &&
-        candidate->svgNamespace == trace.svgNamespace && *candidate->tag == *trace.tag) {
+        candidate->svgNamespace == trace.svgNamespace && *candidate->tag == *trace.tag &&
+        candidate->tagNamespaceUri == trace.tagNamespaceUri) {
       trace.tagWitness = candidate;
     }
   }

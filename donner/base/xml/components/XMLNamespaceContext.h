@@ -25,6 +25,15 @@
 
 namespace donner::xml::components {
 
+/// Standard XML namespace URI bound to the reserved `xml` prefix.
+inline constexpr std::string_view kXmlNamespaceUri = "http://www.w3.org/XML/1998/namespace";
+/// Standard XML Namespaces URI reserved for the `xmlns` prefix.
+inline constexpr std::string_view kXmlnsNamespaceUri = "http://www.w3.org/2000/xmlns/";
+/// Standard XLink namespace URI.
+inline constexpr std::string_view kXLinkNamespaceUri = "http://www.w3.org/1999/xlink";
+/// Standard SVG namespace URI.
+inline constexpr std::string_view kSvgNamespaceUri = "http://www.w3.org/2000/svg";
+
 /**
  * Manages XML namespace state for a document.
  *
@@ -112,18 +121,22 @@ public:
    *
    * Resolved scopes are cached, so the first lookup below an element pays for the ancestor walk
    * and later ones are a map lookup. Safe to call from several threads that share read access to
-   * the document.
+   * the document. The reserved `xml` prefix resolves implicitly to
+   * `http://www.w3.org/XML/1998/namespace` when no override is declared.
    *
    * @param registry Registry to use for the lookup.
    * @param entity Entity to get the namespace URI for.
    * @param prefix Namespace prefix to get the URI for.
    * @return The URI for the given namespace prefix, or \c std::nullopt if the prefix is not found.
    */
-  std::optional<RcString> getNamespaceUri(Registry& registry, Entity entity,
+  std::optional<RcString> getNamespaceUri(const Registry& registry, Entity entity,
                                           const RcString& prefix) const {
     const LockGuard lock(mutex_);
     if (scopeCacheRejected_) {
-      return resolveNamespaceUriUncached(registry, entity, prefix);
+      if (auto uri = resolveNamespaceUriUncached(registry, entity, prefix)) {
+        return uri;
+      }
+      return prefix == "xml" ? std::make_optional(RcString(kXmlNamespaceUri)) : std::nullopt;
     }
 
     const ScopeMap& scope = resolveScope(registry, entity)->bindings;
@@ -131,11 +144,18 @@ public:
     // Cache admission can fail while resolving this lookup. Falling back to a direct ancestor
     // walk preserves namespace semantics without retaining another amplified scope map.
     if (scopeCacheRejected_) {
-      return resolveNamespaceUriUncached(registry, entity, prefix);
+      if (auto uri = resolveNamespaceUriUncached(registry, entity, prefix)) {
+        return uri;
+      }
+      return prefix == "xml" ? std::make_optional(RcString(kXmlNamespaceUri)) : std::nullopt;
     }
 
     if (const auto* match = scope.find(prefix); match != scope.end()) {
       return match->second;
+    }
+
+    if (prefix == "xml") {
+      return RcString(kXmlNamespaceUri);
     }
 
     return std::nullopt;
@@ -226,7 +246,7 @@ private:
   }
 
   /** Resolve one prefix without materializing an in-scope namespace map. */
-  std::optional<RcString> resolveNamespaceUriUncached(Registry& registry, Entity entity,
+  std::optional<RcString> resolveNamespaceUriUncached(const Registry& registry, Entity entity,
                                                       const RcString& prefix) const
       DONNER_REQUIRES(mutex_) {
     std::uint64_t maximumNodes = XMLDocumentContext::kDefaultMaximumSourceEditTreeNodes;
@@ -265,7 +285,7 @@ private:
    * @param entity Entity to resolve the scope for.
    * @return Reference into this object's scope cache, valid until the cache next changes.
    */
-  const std::shared_ptr<CachedScope>& resolveScope(Registry& registry,
+  const std::shared_ptr<CachedScope>& resolveScope(const Registry& registry,
                                                    Entity entity) const UTILS_LIFETIME_BOUND
       DONNER_REQUIRES(mutex_) {
     if (entity == entt::null || scopeCacheRejected_) {
@@ -408,7 +428,7 @@ private:
    * @param entity Entity whose declarations are applied.
    * @param parentScope Scope inherited from the entity's ancestors.
    */
-  std::shared_ptr<CachedScope> extendScope(Registry& registry, Entity entity,
+  std::shared_ptr<CachedScope> extendScope(const Registry& registry, Entity entity,
                                            std::shared_ptr<CachedScope> parentScope) const
       DONNER_REQUIRES(mutex_) {
     const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
@@ -522,5 +542,54 @@ private:
   /// Counts scope-cache entries and binding records examined during scope invalidation/destruction.
   mutable std::uint64_t scopeMaintenanceWork_ DONNER_GUARDED_BY(mutex_) = 0;
 };
+
+/// Returns true if \p name is an attribute named \p localName bound to the XLink namespace URI
+/// (`http://www.w3.org/1999/xlink`) on \p entity.
+inline bool IsXLinkAttribute(const Registry& registry, Entity entity,
+                             const XMLQualifiedNameRef& name, std::string_view localName) {
+  if (name.namespacePrefix.empty() || name.namespacePrefix == "xmlns" || name.name != localName) {
+    return false;
+  }
+  const auto* nsCtx = registry.ctx().find<XMLNamespaceContext>();
+  return nsCtx != nullptr &&
+         nsCtx->getNamespaceUri(registry, entity, RcString(name.namespacePrefix)) ==
+             kXLinkNamespaceUri;
+}
+
+/// Returns the qualified name of the attribute named \p localName bound to the XLink namespace URI
+/// on \p entity, regardless of its prefix, or `std::nullopt` if none is present.
+inline std::optional<XMLQualifiedName> FindXLinkAttributeName(
+    const Registry& registry, Entity entity,
+    const donner::components::AttributesComponent& attributes, std::string_view localName) {
+  const auto* nsCtx = registry.ctx().find<XMLNamespaceContext>();
+  if (!nsCtx) {
+    return std::nullopt;
+  }
+  const XMLQualifiedNameRef canonical("xlink", localName);
+  if (attributes.hasAttribute(canonical) &&
+      nsCtx->getNamespaceUri(registry, entity, RcString("xlink")) == kXLinkNamespaceUri) {
+    return XMLQualifiedName(RcString("xlink"), RcString(localName));
+  }
+  for (const XMLQualifiedNameRef& attrName : attributes.attributes()) {
+    if (attrName.name == localName && !attrName.namespacePrefix.empty() &&
+        attrName.namespacePrefix != "xmlns" && attrName != canonical &&
+        nsCtx->getNamespaceUri(registry, entity, RcString(attrName.namespacePrefix)) ==
+            kXLinkNamespaceUri) {
+      return XMLQualifiedName(RcString(attrName.namespacePrefix), RcString(attrName.name));
+    }
+  }
+  return std::nullopt;
+}
+
+/// Returns the value of an attribute named \p localName bound to the XLink namespace URI on
+/// \p entity, regardless of its prefix, or `std::nullopt` if none is present.
+inline std::optional<RcString> FindXLinkAttribute(
+    const Registry& registry, Entity entity,
+    const donner::components::AttributesComponent& attributes, std::string_view localName) {
+  if (const auto name = FindXLinkAttributeName(registry, entity, attributes, localName)) {
+    return attributes.getAttribute(*name);
+  }
+  return std::nullopt;
+}
 
 }  // namespace donner::xml::components

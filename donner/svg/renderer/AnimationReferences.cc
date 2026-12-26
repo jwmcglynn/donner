@@ -10,6 +10,7 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/EvaluatedReferenceComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
@@ -181,7 +182,7 @@ std::optional<RcString> AuthoredHref(Registry& registry, Entity entity) {
     return href;
   }
   const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
-  return attributes ? attributes->getAttribute(xml::XMLQualifiedNameRef("xlink", "href"))
+  return attributes ? xml::components::FindXLinkAttribute(registry, entity, *attributes, "href")
                     : std::nullopt;
 }
 

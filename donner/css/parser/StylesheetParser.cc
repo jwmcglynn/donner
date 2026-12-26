@@ -1110,8 +1110,11 @@ struct StylesheetParseState {
   StylesheetLayers layers;
   VectorMap<std::pair<LayerId, RcString>, LayerId> namedLayers;
   Stylesheet::SecurityStats securityStats;
+  std::optional<RcString> defaultNamespace;
+  VectorMap<RcString, RcString> namespacePrefixes;
   std::size_t nestedRulesRemaining = 0;
   bool importsAllowed = true;
+  bool namespacesAllowed = true;
   bool sawImport = false;
 };
 
@@ -1362,6 +1365,9 @@ void HandleLayerRule(std::string_view source, AtRule& rule, StylesheetParseState
   if (rule.block || state.sawImport) {
     state.importsAllowed = false;
   }
+  if (rule.block) {
+    state.namespacesAllowed = false;
+  }
   const auto ids = AddLayerDeclaration(state, context.layer, *names);
   if (!ids) {
     WarnLayerLimit(rule, warningSink);
@@ -1383,6 +1389,7 @@ void HandleMediaRule(std::string_view source, AtRule& rule, StylesheetParseState
     return;
   }
   state.importsAllowed = false;
+  state.namespacesAllowed = false;
   context.condition = AddCondition(rule, rule.prelude, context.condition, state, warningSink);
   HandleNestedRules(source, *rule.block, state, warningSink, context);
 }
@@ -1399,6 +1406,7 @@ void HandleSupportsRule(std::string_view source, AtRule& rule, StylesheetParseSt
     return;
   }
   state.importsAllowed = false;
+  state.namespacesAllowed = false;
   if (*supported) {
     HandleNestedRules(source, *rule.block, state, warningSink, context);
   }
@@ -1416,13 +1424,231 @@ void HandleFontFaceRule(AtRule& rule, StylesheetParseState& state, RuleContext c
   }
   state.fontFaces.push_back(std::move(*fontFace));
   state.fontFaceConditions.push_back(context.condition);
+  state.namespacesAllowed = false;
   ++state.securityStats.rules;
+}
+
+void SkipWhitespaceComponents(std::span<const ComponentValue> values, std::size_t& index) {
+  while (index < values.size() && IsWhitespaceComponent(values[index])) {
+    ++index;
+  }
+}
+
+std::optional<RcString> ExtractUrlFunctionString(const Function& fn) {
+  std::size_t index = 0;
+  SkipWhitespaceComponents(fn.values, index);
+  if (index >= fn.values.size() || !fn.values[index].isToken<Token::String>()) {
+    return std::nullopt;
+  }
+  const RcString uri = fn.values[index].get<Token>().get<Token::String>().value;
+  ++index;
+  SkipWhitespaceComponents(fn.values, index);
+  return index == fn.values.size() ? std::optional<RcString>(uri) : std::nullopt;
+}
+
+std::optional<RcString> ExtractNamespaceUri(const ComponentValue& value) {
+  if (value.isToken<Token::String>()) {
+    return value.get<Token>().get<Token::String>().value;
+  }
+  if (value.isToken<Token::Url>()) {
+    return value.get<Token>().get<Token::Url>().value;
+  }
+  if (const auto* fn = std::get_if<Function>(&value.value); fn && fn->name.equalsLowercase("url")) {
+    return ExtractUrlFunctionString(*fn);
+  }
+  return std::nullopt;
+}
+
+struct ParsedNamespacePrelude {
+  std::optional<RcString> prefix;
+  RcString uri;
+};
+
+std::optional<ParsedNamespacePrelude> ParseNamespacePrelude(const AtRule& atRule,
+                                                            ParseWarningSink& warningSink) {
+  std::size_t index = 0;
+  SkipWhitespaceComponents(atRule.prelude, index);
+  if (index >= atRule.prelude.size()) {
+    WarnAt(atRule, warningSink, "Invalid CSS @namespace rule; missing namespace URI");
+    return std::nullopt;
+  }
+  std::optional<RcString> prefix;
+  if (atRule.prelude[index].isToken<Token::Ident>()) {
+    prefix = atRule.prelude[index].get<Token>().get<Token::Ident>().value;
+    ++index;
+    SkipWhitespaceComponents(atRule.prelude, index);
+    if (index >= atRule.prelude.size()) {
+      WarnAt(atRule, warningSink, "Invalid CSS @namespace rule; missing namespace URI");
+      return std::nullopt;
+    }
+  }
+  std::optional<RcString> uri = ExtractNamespaceUri(atRule.prelude[index]);
+  if (!uri.has_value()) {
+    WarnAt(atRule, warningSink, "Invalid CSS @namespace rule; expected string or url()");
+    return std::nullopt;
+  }
+  ++index;
+  SkipWhitespaceComponents(atRule.prelude, index);
+  if (index != atRule.prelude.size()) {
+    WarnAt(atRule, warningSink, "Invalid CSS @namespace rule; unexpected trailing tokens");
+    return std::nullopt;
+  }
+  return ParsedNamespacePrelude{std::move(prefix), std::move(*uri)};
+}
+
+void StoreNamespaceDeclaration(const AtRule& atRule, ParsedNamespacePrelude prelude,
+                               StylesheetParseState& state, ParseWarningSink& warningSink) {
+  constexpr std::size_t kMaximumNamespaceDeclarations = 256;
+  if (!prelude.prefix.has_value()) {
+    state.defaultNamespace = std::move(prelude.uri);
+    return;
+  }
+  if (state.namespacePrefixes.size() >= kMaximumNamespaceDeclarations &&
+      state.namespacePrefixes.find(*prelude.prefix) == state.namespacePrefixes.end()) {
+    WarnAt(atRule, warningSink, "CSS @namespace declaration limit exceeded");
+    return;
+  }
+  state.namespacePrefixes.insertOrAssign(*prelude.prefix, std::move(prelude.uri));
+}
+
+void HandleNamespaceRule(AtRule& atRule, StylesheetParseState& state,
+                         ParseWarningSink& warningSink) {
+  state.securityStats.hasNamespaceRule = true;
+  if (atRule.block.has_value()) {
+    WarnAt(atRule, warningSink, "Invalid CSS @namespace rule; unexpected block");
+    return;
+  }
+  state.importsAllowed = false;
+  if (!state.namespacesAllowed) {
+    WarnAt(atRule, warningSink, "CSS @namespace rule must precede style rules");
+    return;
+  }
+  if (auto prelude = ParseNamespacePrelude(atRule, warningSink)) {
+    StoreNamespaceDeclaration(atRule, std::move(*prelude), state, warningSink);
+  }
+}
+
+bool HasTypeOrNestingSelector(const CompoundSelector& compound) {
+  for (const CompoundSelector::Entry& simple : compound.entries) {
+    if (std::holds_alternative<TypeSelector>(simple) ||
+        std::holds_alternative<NestingSelector>(simple)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsSubjectNamespaceExemptPseudo(const PseudoClassSelector& pseudo) {
+  return pseudo.ident.equalsLowercase("is") || pseudo.ident.equalsLowercase("where") ||
+         pseudo.ident.equalsLowercase("not");
+}
+
+bool ResolveComplexSelectorNamespaces(ComplexSelector& complex, const StylesheetParseState& state,
+                                      bool exemptSubjectDefaultNamespace = false);
+
+bool ResolveSelectorNamespaces(Selector& selector, const StylesheetParseState& state,
+                               bool exemptSubjectDefaultNamespace = false) {
+  for (ComplexSelector& complex : selector.entries) {
+    if (!ResolveComplexSelectorNamespaces(complex, state, exemptSubjectDefaultNamespace)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ResolveTypeSelectorNamespace(TypeSelector& type, const StylesheetParseState& state) {
+  switch (type.namespaceMatch) {
+    case TypeNamespaceMatch::Unprefixed:
+      if (state.defaultNamespace.has_value()) {
+        type.namespaceUri = *state.defaultNamespace;
+      }
+      return true;
+    case TypeNamespaceMatch::None: type.namespaceUri = RcString(""); return true;
+    case TypeNamespaceMatch::Any: return true;
+    case TypeNamespaceMatch::Prefixed: {
+      if (const auto* found = state.namespacePrefixes.find(type.matcher.namespacePrefix);
+          found != state.namespacePrefixes.end()) {
+        type.namespaceUri = found->second;
+        return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+bool ResolveAttributeSelectorNamespace(AttributeSelector& attribute,
+                                       const StylesheetParseState& state) {
+  const RcString& prefix = attribute.name.name.namespacePrefix;
+  if (prefix.empty() || prefix == "*") {
+    return true;
+  }
+  if (const auto* found = state.namespacePrefixes.find(prefix);
+      found != state.namespacePrefixes.end()) {
+    attribute.namespaceUri = found->second;
+    return true;
+  }
+  return false;
+}
+
+bool ResolvePseudoClassSelectorNamespace(PseudoClassSelector& pseudo,
+                                         const StylesheetParseState& state) {
+  if (!pseudo.selector) {
+    return true;
+  }
+  const bool exemptSubject = IsSubjectNamespaceExemptPseudo(pseudo);
+  const bool isForgiving =
+      pseudo.ident.equalsLowercase("is") || pseudo.ident.equalsLowercase("where");
+  if (isForgiving) {
+    std::erase_if(pseudo.selector->entries, [&](ComplexSelector& nested) {
+      return !ResolveComplexSelectorNamespaces(nested, state, exemptSubject);
+    });
+    return true;
+  }
+  return ResolveSelectorNamespaces(*pseudo.selector, state, exemptSubject);
+}
+
+bool ResolveSimpleSelectorNamespaces(CompoundSelector::Entry& simple,
+                                     const StylesheetParseState& state) {
+  if (auto* type = std::get_if<TypeSelector>(&simple)) {
+    return ResolveTypeSelectorNamespace(*type, state);
+  }
+  if (auto* attribute = std::get_if<AttributeSelector>(&simple)) {
+    return ResolveAttributeSelectorNamespace(*attribute, state);
+  }
+  if (auto* pseudo = std::get_if<PseudoClassSelector>(&simple)) {
+    return ResolvePseudoClassSelectorNamespace(*pseudo, state);
+  }
+  return true;
+}
+
+bool ResolveComplexSelectorNamespaces(ComplexSelector& complex, const StylesheetParseState& state,
+                                      bool exemptSubjectDefaultNamespace) {
+  for (std::size_t i = 0; i < complex.entries.size(); ++i) {
+    CompoundSelector& compound = complex.entries[i].compoundSelector;
+    for (CompoundSelector::Entry& simple : compound.entries) {
+      if (!ResolveSimpleSelectorNamespaces(simple, state)) {
+        return false;
+      }
+    }
+    const bool isSubject = i + 1 == complex.entries.size();
+    if (state.defaultNamespace.has_value() && !(exemptSubjectDefaultNamespace && isSubject) &&
+        !HasTypeOrNestingSelector(compound)) {
+      TypeSelector implicitUniversal(xml::XMLQualifiedName(RcString(""), RcString("*")),
+                                     TypeNamespaceMatch::Unprefixed);
+      implicitUniversal.namespaceUri = *state.defaultNamespace;
+      compound.entries.insert(compound.entries.begin(), std::move(implicitUniversal));
+    }
+  }
+  return true;
 }
 
 void HandleAtRule(std::string_view source, AtRule& atRule, StylesheetParseState& state,
                   ParseWarningSink& warningSink, RuleContext context) {
   if (atRule.name.equalsLowercase("import")) {
     HandleImportRule(atRule, state, warningSink);
+  } else if (atRule.name.equalsLowercase("namespace")) {
+    HandleNamespaceRule(atRule, state, warningSink);
   } else if (atRule.name.equalsLowercase("layer")) {
     HandleLayerRule(source, atRule, state, warningSink, context);
   } else if (atRule.name.equalsLowercase("media")) {
@@ -1579,6 +1805,15 @@ void HandleNestedQualifiedRule(std::string_view source, const Selector& parentSe
     warningSink.add(std::move(nestedSelector.error()));
     return;
   }
+  if (!ResolveSelectorNamespaces(nestedSelector.result(), state)) {
+    const FileOffset offset = nestedQualified.prelude.empty()
+                                  ? nestedQualified.block.sourceOffset
+                                  : nestedQualified.prelude.front().sourceOffset();
+    warningSink.add([&] {
+      return ParseDiagnostic::Warning("Invalid selector: undeclared namespace prefix", offset);
+    });
+    return;
+  }
   auto resolved = ResolveNestedSelector(nestedSelector.result(), parentSelector);
   if (!resolved) {
     state.securityStats.rejected = true;
@@ -1647,7 +1882,17 @@ void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state
       warningSink.add(std::move(selectorResult.error()));
       return;
     }
+    if (!ResolveSelectorNamespaces(selectorResult.result(), state)) {
+      const FileOffset offset = qualified->prelude.empty()
+                                    ? qualified->block.sourceOffset
+                                    : qualified->prelude.front().sourceOffset();
+      warningSink.add([&] {
+        return ParseDiagnostic::Warning("Invalid selector: undeclared namespace prefix", offset);
+      });
+      return;
+    }
     state.importsAllowed = false;
+    state.namespacesAllowed = false;
     HandleStyleBlockContents(source, selectorResult.result(), qualified->block, qualified, state,
                              warningSink, context);
   } else if (auto* atRule = std::get_if<AtRule>(&rule.value)) {
@@ -2000,9 +2245,9 @@ bool CanReparseQualifiedEdit(const Stylesheet& old, std::string_view before, std
                              StylesheetParser::TextEdit edit) {
   return !old.securityStats().rejected && !old.securityStats().hasImportRule &&
          !old.securityStats().hasConditionalRule && !old.securityStats().hasNestedRule &&
-         !old.layers() && old.imports().empty() && old.fontFaces().empty() &&
-         !before.starts_with("@charset") && !after.starts_with("@charset") &&
-         IsWholeTextEdit(before, after, edit);
+         !old.securityStats().hasNamespaceRule && !old.layers() && old.imports().empty() &&
+         old.fontFaces().empty() && !before.starts_with("@charset") &&
+         !after.starts_with("@charset") && IsWholeTextEdit(before, after, edit);
 }
 
 std::optional<std::size_t> VerifiedWindowEnd(std::span<const SelectorRule> rules, RuleWindow window,

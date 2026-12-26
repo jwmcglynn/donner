@@ -20,10 +20,12 @@
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
+#include "donner/svg/FilterAttributes.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/UseReference.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -33,6 +35,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
 #include "donner/svg/components/FontResourceGraph.h"
+#include "donner/svg/components/HyperlinkComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -41,6 +44,7 @@
 #include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/animation/AnimateMotionComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationStateComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
@@ -63,7 +67,10 @@
 #include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/resources/GifPlayback.h"
+#include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
@@ -338,6 +345,132 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
 
 bool IsNamespaceDeclaration(const xml::XMLQualifiedNameRef& name) {
   return name.namespacePrefix == "xmlns" || name == xml::XMLQualifiedNameRef("xmlns");
+}
+
+bool HasPrefixedHrefAttribute(const donner::components::AttributesComponent& attributes,
+                              std::string_view prefix) {
+  return attributes.hasAttribute(xml::XMLQualifiedNameRef(RcString(prefix), "href"));
+}
+
+std::optional<RcString> EffectiveHrefAttribute(
+    EntityHandle handle, const donner::components::AttributesComponent& attributes) {
+  if (auto plain = attributes.getAttribute(xml::XMLQualifiedNameRef("href"))) {
+    return plain;
+  }
+  return xml::components::FindXLinkAttribute(*handle.registry(), handle.entity(), attributes,
+                                             "href");
+}
+
+void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcString>& href,
+                                 bool removeWhenEmpty) {
+  const auto* existing = handle.try_get<components::ImageComponent>();
+  const RcString nextHref = href.value_or(RcString());
+  const RcString prevHref = existing ? existing->href : RcString();
+  if (removeWhenEmpty && nextHref.empty()) {
+    if (existing) {
+      handle.remove<components::ImageComponent, components::LoadedImageComponent,
+                    components::LoadedSVGImageComponent>();
+      components::LayoutSystem().invalidate(handle);
+    }
+    return;
+  }
+  if (!existing && nextHref.empty()) {
+    return;
+  }
+  if (!existing || prevHref != nextHref) {
+    handle.get_or_emplace<components::ImageComponent>().href = nextHref;
+    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
+    components::LayoutSystem().invalidate(handle);
+  }
+}
+
+void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
+                                const std::optional<RcString>& nonEmptyHref) {
+  if (type == ElementType::LinearGradient || type == ElementType::RadialGradient) {
+    if (auto* gradient = handle.try_get<components::GradientComponent>()) {
+      gradient->href = nonEmptyHref;
+      components::ShadowTreeSystem().teardownInstances(handle);
+      handle.remove<components::ComputedShadowTreeComponent>();
+    }
+    return;
+  }
+  if (type == ElementType::Filter) {
+    if (auto* filter = handle.try_get<components::FilterComponent>()) {
+      filter->href =
+          nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
+      details::InvalidateComputedFilters(ElementAnchor(handle));
+    }
+    return;
+  }
+  if (type == ElementType::Pattern) {
+    if (auto* pattern = handle.try_get<components::PatternComponent>()) {
+      pattern->href = nonEmptyHref;
+      components::ShadowTreeSystem().teardownInstances(handle);
+      handle.remove<components::ComputedShadowTreeComponent>();
+    }
+  }
+}
+
+void ReconcileLinkOrTextHref(EntityHandle handle, ElementType type,
+                             const std::optional<RcString>& href,
+                             const std::optional<RcString>& nonEmptyHref) {
+  if (type == ElementType::A) {
+    if (auto* link = handle.try_get<components::HyperlinkComponent>()) {
+      link->href = href.value_or(RcString());
+    }
+    return;
+  }
+  if (type == ElementType::TextPath) {
+    if (auto* textPath = handle.try_get<components::TextPathComponent>()) {
+      textPath->href = href.value_or(RcString());
+      components::InvalidateTextLayout(handle);
+    }
+    return;
+  }
+  if (type == ElementType::MPath) {
+    if (auto* mpath = handle.try_get<components::MPathComponent>()) {
+      mpath->href = nonEmptyHref ? std::string(*nonEmptyHref) : std::string();
+    }
+  }
+}
+
+void ReconcileElementNamespaceHref(EntityHandle handle, std::string_view prefix) {
+  const auto* type = handle.try_get<components::ElementTypeComponent>();
+  const auto* attributes = handle.try_get<donner::components::AttributesComponent>();
+  if (!type || !attributes || !HasPrefixedHrefAttribute(*attributes, prefix)) {
+    return;
+  }
+  const std::optional<RcString> href = EffectiveHrefAttribute(handle, *attributes);
+  const std::optional<RcString> nonEmptyHref = (href && !href->empty()) ? href : std::nullopt;
+  const ElementType elementType = type->type();
+  if (elementType == ElementType::Image) {
+    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
+    return;
+  }
+  if (elementType == ElementType::FeImage) {
+    if (auto* feImage = handle.try_get<components::FEImageComponent>()) {
+      feImage->href = href.value_or(RcString());
+    }
+    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
+    details::InvalidateComputedFilters(ElementAnchor(handle));
+    return;
+  }
+  if (elementType == ElementType::Use) {
+    RetargetUseFromAttributes(handle);
+    return;
+  }
+  ReconcilePaintOrFilterHref(handle, elementType, nonEmptyHref);
+  ReconcileLinkOrTextHref(handle, elementType, href, nonEmptyHref);
+}
+
+void ReconcileSubtreeNamespaceHrefs(const xml::XMLNode& node, std::string_view prefix) {
+  if (prefix.empty() || node.type() != xml::XMLNode::Type::Element) {
+    return;
+  }
+  ReconcileElementNamespaceHref(node.entityHandle(), prefix);
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    ReconcileSubtreeNamespaceHrefs(*child, prefix);
+  }
 }
 
 /// Element type of a projected node, and whether this projection just built its SVG element.
@@ -3268,7 +3401,12 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
   if (IsNamespaceDeclaration(mutation.attributeName)) {
     UpdateNamespaceMembership(mutation.node);
     MarkSubtreeReplaced(handle);
-    return projectXMLSubtree(mutation.node, /*contentsReparsed=*/false);
+    std::optional<ParseDiagnostic> diagnostic =
+        projectXMLSubtree(mutation.node, /*contentsReparsed=*/false);
+    if (mutation.attributeName.namespacePrefix == "xmlns") {
+      ReconcileSubtreeNamespaceHrefs(mutation.node, mutation.attributeName.name);
+    }
+    return diagnostic;
   }
   SVGElement element(handle);
   if (mutation.kind == xml::XMLMutation::Kind::AttributeSet) {

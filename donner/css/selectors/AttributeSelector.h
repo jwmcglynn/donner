@@ -212,6 +212,8 @@ struct AttributeSelector {
   WqName name;                     ///< Attribute name.
   std::optional<Matcher> matcher;  ///< Optional matcher condition. If this is not specified, the
                                    ///< attribute existing is sufficient for a match.
+  std::optional<RcString> namespaceUri;  ///< Resolved namespace URI from a stylesheet `@namespace`
+                                         ///< rule for prefixed attribute selectors.
 
   /**
    * Create an AttributeSelector with the given name.
@@ -248,6 +250,10 @@ struct AttributeSelector {
       return false;
     }
 
+    if (namespaceUri.has_value()) {
+      return matchesNamespaceUriAttribute(element, traversalBudget);
+    }
+
     if (name.name.namespacePrefix == "*") {
       return matchesWildcardAttribute(element, traversalBudget);
     }
@@ -276,6 +282,52 @@ struct AttributeSelector {
   }
 
 private:
+  template <ElementLike T>
+  bool attributeMatchesNamespaceUri(const T& element,
+                                    const xml::XMLQualifiedNameRef& attributeName) const {
+    if (attributeName.name != name.name.name) {
+      return false;
+    }
+    if (namespaceUri->empty()) {
+      return attributeName.namespacePrefix.empty();
+    }
+    if (attributeName.namespacePrefix.empty()) {
+      return false;
+    }
+    if constexpr (HasAttributeNamespaceUri<T>) {
+      return element.attributeNamespaceUri(attributeName) == namespaceUri;
+    } else {
+      return false;
+    }
+  }
+
+  template <ElementLike T>
+  bool matchesNamespaceUriAttribute(const T& element,
+                                    SelectorTraversalBudget* traversalBudget) const {
+    const SmallVector<xml::XMLQualifiedNameRef, 1> attributes =
+        element.findMatchingAttributes(xml::XMLQualifiedNameRef("*", name.name.name));
+
+    for (const auto& attributeName : attributes) {
+      if (traversalBudget != nullptr && !traversalBudget->consume()) {
+        return false;
+      }
+      if (!attributeMatchesNamespaceUri(element, attributeName)) {
+        continue;
+      }
+      const std::optional<RcString> maybeValue = element.getAttribute(attributeName);
+      assert(maybeValue.has_value() && "Element should exist from findMatchingAttributes");
+
+      if (!matcher || valueMatches(matcher.value(), maybeValue.value(), traversalBudget)) {
+        return true;
+      }
+      if (traversalBudget != nullptr && traversalBudget->rejected()) {
+        return false;
+      }
+    }
+
+    return false;
+  }
+
   template <ElementLike T>
   bool matchesWildcardAttribute(const T& element, SelectorTraversalBudget* traversalBudget) const {
     const SmallVector<xml::XMLQualifiedNameRef, 1> attributes =

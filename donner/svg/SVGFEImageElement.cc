@@ -1,5 +1,7 @@
 #include "donner/svg/SVGFEImageElement.h"
 
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/FilterAttributes.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
@@ -35,9 +37,13 @@ SVGFEImageElement SVGFEImageElement::CreateOn(EntityHandle handle) {
 }
 
 RcString SVGFEImageElement::href() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   std::optional<RcString> value = getAttribute("href");
   if (!value) {
-    value = getAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+    if (const auto* attributes = handle_.try_get<donner::components::AttributesComponent>()) {
+      value = xml::components::FindXLinkAttribute(*handle_.registry(), handle_.entity(),
+                                                  *attributes, "href");
+    }
   }
   return value.value_or(RcString());
 }

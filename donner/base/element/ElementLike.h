@@ -38,4 +38,17 @@ concept ElementLike =
       } -> std::same_as<SmallVector<xml::XMLQualifiedNameRef, 1>>;
     };
 
+/// Optional hook for elements that can report their resolved XML namespace URI.
+template <typename T>
+concept HasElementNamespaceUri = requires(const T& element) {
+  { element.namespaceUri() } -> std::convertible_to<std::optional<RcString>>;
+};
+
+/// Optional hook for elements that can report the resolved XML namespace URI of an attribute.
+template <typename T>
+concept HasAttributeNamespaceUri =
+    requires(const T& element, const xml::XMLQualifiedNameRef& attribName) {
+      { element.attributeNamespaceUri(attribName) } -> std::convertible_to<std::optional<RcString>>;
+    };
+
 }  // namespace donner
