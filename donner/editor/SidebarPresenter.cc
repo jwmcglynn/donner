@@ -38,6 +38,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/graph/Reference.h"
@@ -943,22 +944,59 @@ bool RenderPathOperationsPanel(EditorApp* liveApp,
   return queuedMutation;
 }
 
-Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element) {
-  if (const svg::PropertyRegistry* specified = element.specifiedStyle()) {
-    if (const Lengthd* stored = specified->strokeWidth.getStoredValue()) {
-      return *stored;
+bool MatchedAuthorRuleDeclaresProperty(const svg::SVGElement& element,
+                                       std::string_view propertyName) {
+  svg::SVGStyleQueryBudget budget;
+  const auto matchedSelectors = svg::CollectMatchedStyleSelectors(element, &budget);
+  if (budget.rejected) {
+    return true;
+  }
+  for (const svg::SVGMatchedStyleSelector& selector : matchedSelectors) {
+    if (selector.isUserAgentStylesheet) {
+      continue;
+    }
+    for (const svg::SVGMatchedStyleDeclaration& decl : selector.declarations) {
+      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(), propertyName) !=
+          decl.affectedProperties.end()) {
+        return true;
+      }
     }
   }
-  return element.getComputedStyle().strokeWidth.get().value();
+  return false;
+}
+
+template <svg::PropertyCascade kCascade>
+Lengthd AuthoredOrComputedLength(const svg::SVGElement& element,
+                                 const svg::Property<Lengthd, kCascade>& specifiedProp,
+                                 const svg::Property<Lengthd, kCascade>& computedProp,
+                                 std::string_view propertyName) {
+  const Lengthd computed = computedProp.get().value();
+  const Lengthd* stored = specifiedProp.getStoredValue();
+  if (!stored || computedProp.specificity != specifiedProp.specificity) {
+    return computed;
+  }
+  if (specifiedProp.specificity.isStyleAttribute()) {
+    return *stored;
+  }
+  return MatchedAuthorRuleDeclaresProperty(element, propertyName) ? computed : *stored;
+}
+
+Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element) {
+  const svg::PropertyRegistry& computed = element.getComputedStyle();
+  if (const svg::PropertyRegistry* specified = element.specifiedStyle()) {
+    return AuthoredOrComputedLength(element, specified->strokeWidth, computed.strokeWidth,
+                                    "stroke-width");
+  }
+  return computed.strokeWidth.get().value();
 }
 
 Lengthd AuthoredOrComputedStrokeDashoffset(const svg::SVGElement& element) {
+  const svg::PropertyRegistry& computed = element.getComputedStyle();
   if (const svg::PropertyRegistry* specified = element.specifiedStyle()) {
-    if (const Lengthd* stored = specified->strokeDashoffset.getStoredValue()) {
-      return *stored;
-    }
+    return AuthoredOrComputedLength(element, specified->strokeDashoffset, computed.strokeDashoffset,
+                                    "stroke-dashoffset");
   }
-  return element.getComputedStyle().strokeDashoffset.get().value();
+  return computed.strokeDashoffset.get().value();
 }
 
 Lengthd FirstSelectedStrokeWidth(const EditorApp& app) {

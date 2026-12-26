@@ -428,6 +428,30 @@ std::optional<std::string> TryCombineCalcAwareValues(std::string_view first,
   return CombineCalcAwareLengths(*a, *b, firstWeight, secondWeight, context, secondIsOffset);
 }
 
+double ResolveCalcAwareLength(const ParsedLengthItem& item, const AnimationValueContext& context) {
+  if (item.calcPair) {
+    return item.calcPair->px +
+           ResolveAnimationLength(Lengthd(item.calcPair->pct, Lengthd::Unit::Percent), context,
+                                  false);
+  }
+  return ResolveAnimationLength(item.length, context, false);
+}
+
+std::optional<double> TryCalcAwareValueDistance(std::string_view first, std::string_view second,
+                                                const AnimationValueContext& context) {
+  const auto a = ParseCalcAwareLengthList(first, AnimationResourceBudget::kMaximumNumbersPerValue);
+  const auto b = ParseCalcAwareLengthList(second, AnimationResourceBudget::kMaximumNumbersPerValue);
+  if (!a || !b || a->size() != b->size()) {
+    return std::nullopt;
+  }
+  double distance = 0.0;
+  for (std::size_t i = 0; i < a->size(); ++i) {
+    distance = std::hypot(distance, ResolveCalcAwareLength((*a)[i], context) -
+                                        ResolveCalcAwareLength((*b)[i], context));
+  }
+  return std::isfinite(distance) ? std::optional(distance) : std::nullopt;
+}
+
 std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
                                           const std::vector<Lengthd>& second, double firstWeight,
                                           double secondWeight, const AnimationValueContext& context,
@@ -454,6 +478,29 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
     output.append(std::string_view(Lengthd(value, unit).toRcString()));
   }
   return output;
+}
+
+std::optional<double> AngleValueDistance(std::string_view first, std::string_view second) {
+  const auto a = ParseAnimationAngle(first);
+  const auto b = ParseAnimationAngle(second);
+  if (!a || !b || !std::isfinite(*b - *a)) {
+    return std::nullopt;
+  }
+  return std::abs(*b - *a);
+}
+
+std::optional<double> ColorValueDistance(std::string_view first, std::string_view second,
+                                         const AnimationValueContext& context) {
+  const auto ca = ParseColor(first, context);
+  const auto cb = ParseColor(second, context);
+  if (!ca || !cb) {
+    return std::nullopt;
+  }
+  const auto channel = [&](uint8_t value) {
+    return context.linearRgb ? LinearColorChannel(value) : static_cast<double>(value);
+  };
+  return std::hypot(channel(ca->r) - channel(cb->r), channel(ca->g) - channel(cb->g),
+                    channel(ca->b) - channel(cb->b));
 }
 
 }  // namespace
@@ -512,12 +559,12 @@ std::optional<double> LengthValueDistance(std::span<const Lengthd> first,
 std::optional<double> AnimationValueDistance(std::string_view first, std::string_view second,
                                              const AnimationValueContext& context) {
   if (context.angleValue) {
-    const auto a = ParseAnimationAngle(first);
-    const auto b = ParseAnimationAngle(second);
-    if (!a || !b || !std::isfinite(*b - *a)) {
-      return std::nullopt;
+    return AngleValueDistance(first, second);
+  }
+  if (context.preserveCalcPercentage) {
+    if (auto distance = TryCalcAwareValueDistance(first, second, context)) {
+      return distance;
     }
-    return std::abs(*b - *a);
   }
   auto a = ParseAnimationOperandLengths(first, context);
   auto b = ParseAnimationOperandLengths(second, context);
@@ -526,16 +573,7 @@ std::optional<double> AnimationValueDistance(std::string_view first, std::string
   if (a && b && a->size() == b->size()) {
     return LengthValueDistance(*a, *b, context);
   }
-  const auto ca = ParseColor(first, context);
-  const auto cb = ParseColor(second, context);
-  if (ca && cb) {
-    const auto channel = [&](uint8_t value) {
-      return context.linearRgb ? LinearColorChannel(value) : static_cast<double>(value);
-    };
-    return std::hypot(channel(ca->r) - channel(cb->r), channel(ca->g) - channel(cb->g),
-                      channel(ca->b) - channel(cb->b));
-  }
-  return std::nullopt;
+  return ColorValueDistance(first, second, context);
 }
 
 }  // namespace donner::svg::components

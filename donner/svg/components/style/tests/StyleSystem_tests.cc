@@ -4885,17 +4885,15 @@ TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringF
 
     const auto childCh = document.querySelector("#child-ch");
     ASSERT_THAT(childCh, testing::Optional(testing::_));
-    const auto widthCh = childCh->getComputedStyle().strokeWidth.get();
-    ASSERT_TRUE(widthCh.has_value());
-    EXPECT_EQ(widthCh->unit, Lengthd::Unit::Px);
-    EXPECT_NEAR(widthCh->value, 24.8, 1e-6);
+    EXPECT_THAT(childCh->getComputedStyle().strokeWidth.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(24.8, 1e-6)))));
 
     const auto childEx = document.querySelector("#child-ex");
     ASSERT_THAT(childEx, testing::Optional(testing::_));
-    const auto widthEx = childEx->getComputedStyle().strokeWidth.get();
-    ASSERT_TRUE(widthEx.has_value());
-    EXPECT_EQ(widthEx->unit, Lengthd::Unit::Px);
-    EXPECT_NEAR(widthEx->value, 20.7, 1e-6);
+    EXPECT_THAT(childEx->getComputedStyle().strokeWidth.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(20.7, 1e-6)))));
   }
 }
 

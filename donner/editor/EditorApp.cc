@@ -1634,6 +1634,43 @@ bool HasAuthorStyleRule(const svg::SVGElement& element) {
   });
 }
 
+bool MatchedAuthorRuleDeclaresStrokeWidth(const svg::SVGElement& element) {
+  svg::SVGStyleQueryBudget budget;
+  const auto matchedSelectors = svg::CollectMatchedStyleSelectors(element, &budget);
+  if (budget.rejected) {
+    return true;
+  }
+  for (const svg::SVGMatchedStyleSelector& selector : matchedSelectors) {
+    if (selector.isUserAgentStylesheet) {
+      continue;
+    }
+    for (const svg::SVGMatchedStyleDeclaration& decl : selector.declarations) {
+      if (std::find(decl.affectedProperties.begin(), decl.affectedProperties.end(),
+                    "stroke-width") != decl.affectedProperties.end()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element,
+                                      const svg::PropertyRegistry& computed) {
+  const Lengthd computedWidth = computed.strokeWidth.get().value();
+  const svg::PropertyRegistry* specified = element.specifiedStyle();
+  if (specified == nullptr) {
+    return computedWidth;
+  }
+  const Lengthd* stored = specified->strokeWidth.getStoredValue();
+  if (stored == nullptr || computed.strokeWidth.specificity != specified->strokeWidth.specificity) {
+    return computedWidth;
+  }
+  if (specified->strokeWidth.specificity.isStyleAttribute()) {
+    return *stored;
+  }
+  return MatchedAuthorRuleDeclaresStrokeWidth(element) ? computedWidth : *stored;
+}
+
 /// A `<g>` whose attributes alone say a child can be lifted out of it: it carries only structural
 /// attributes (an `id` and the editor lock marker). Any transform, paint, style/class,
 /// clip/mask/filter, opacity, or visibility attribute means the child inherits state from the
@@ -3366,11 +3403,7 @@ void EditorApp::rememberSelectionPaint() {
     const css::RGBA currentColor = style.color.get().value().resolve(css::RGBA(0, 0, 0, 255), 1.0f);
     activePaintStyle_.fill = AuthoringPaintValue(style.fill.get().value(), currentColor);
     activePaintStyle_.stroke = AuthoringPaintValue(style.stroke.get().value(), currentColor);
-    const svg::PropertyRegistry* specified = selected.specifiedStyle();
-    const Lengthd* storedStrokeWidth =
-        specified ? specified->strokeWidth.getStoredValue() : nullptr;
-    activePaintStyle_.strokeWidth =
-        storedStrokeWidth ? *storedStrokeWidth : style.strokeWidth.get().value();
+    activePaintStyle_.strokeWidth = AuthoredOrComputedStrokeWidth(selected, style);
   });
 }
 

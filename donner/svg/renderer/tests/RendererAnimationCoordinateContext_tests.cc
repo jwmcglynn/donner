@@ -1115,5 +1115,30 @@ TEST(RendererAnimationCoordinateContext,
   }
 }
 
+TEST(RendererAnimationCoordinateContext,
+     PacedMixedLengthPercentageByAnimationInterpolatesSmoothly) {
+  // stroke-width: from="4" by="25%" calcMode="paced" produces a synthesized calc(4px + 25%) end
+  // value. Paced distance calculation must handle calc() instead of falling back to discrete mode.
+  // In a 64x64 <use> instance inside a 128x128 SVG, 25% is 16px, so at t=1s (50%) stroke-width is
+  // 4 + 8 = 12px (discrete fallback would stay at 4px).
+  auto expected = instantiateSubtree(
+      "<symbol id='s' overflow='visible'>"
+      "<path d='M0 32H64' stroke='blue' stroke-width='12'/></symbol>"
+      "<use href='#s' width='64' height='64'/>",
+      parser::SVGParser::Options(), Vector2i(128, 128));
+  auto animated = instantiateSubtree(
+      "<symbol id='s' overflow='visible'>"
+      "<path d='M0 32H64' stroke='blue'>"
+      "<animate attributeName='stroke-width' from='4' by='25%' calcMode='paced' dur='2s' "
+      "fill='freeze'/>"
+      "</path></symbol><use href='#s' width='64' height='64'/>",
+      parser::SVGParser::Options(), Vector2i(128, 128));
+  animated.setTime(1.0);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animated),
+                                       RenderDocumentWithActiveBackend(expected),
+                                       "stroke_width_paced_from_by_mixed_percent_instance",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
