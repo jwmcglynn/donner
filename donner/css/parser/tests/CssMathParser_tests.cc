@@ -229,7 +229,7 @@ TEST(CssMathParserTest, ColorParserSupportsMathFunctions) {
 
   auto hsl = ColorParser::ParseString("hsl(calc(60deg * 2) 100% 50% / calc(25% * 2))");
   ASSERT_THAT(hsl, NoParseError());
-  EXPECT_EQ(hsl.result(), Color(HSLA(120.0f, 1.0f, 0.5f, 127)));
+  EXPECT_THAT(hsl.result().asRGBA(), testing::Eq(RGBA(0, 255, 0, 128)));
 }
 
 TEST(CssMathParserTest, DeferredLengthSerializationRoundTrips) {

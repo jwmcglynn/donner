@@ -1,0 +1,1 @@
+color(prophoto-rgb none 50% -0.2 / 0.5)

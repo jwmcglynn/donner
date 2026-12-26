@@ -562,6 +562,46 @@ TEST(MergeStyleDeclarations, CaseInsensitivePropertyNames) {
   EXPECT_EQ(mergeStyleDeclarations(existing, updates), "fill: red; stroke: green");
 }
 
+// A name that is already normalized keeps its text, so the common case does not allocate.
+TEST(NormalizePropertyName, DoesNotCopyNormalizedNames) {
+  const RcString property("a-property-name-longer-than-the-inline-storage-of-a-string");
+  EXPECT_EQ(NormalizePropertyName(property).data(), property.data());
+
+  const RcString custom("--A-Custom-Property-Name-Longer-Than-The-Inline-Storage");
+  EXPECT_EQ(NormalizePropertyName(custom).data(), custom.data());
+
+  EXPECT_EQ(NormalizePropertyName("Stroke-WIDTH"), "stroke-width");
+}
+
+// Property names are ASCII case-insensitive, custom property names are not.
+TEST(DeclarationListParserNames, LowercasesPropertyNamesExceptCustomProperties) {
+  EXPECT_THAT(parse("FILL: red; Stroke-Width: 2; --Foo: 1; \xC3\x89X: 1; \\46 ILL: red"),
+              ElementsAre(DeclarationNameIs("fill"), DeclarationNameIs("stroke-width"),
+                          DeclarationNameIs("--Foo"), DeclarationNameIs("\xC3\x89x"),
+                          DeclarationNameIs("fill")));
+
+  ParseWarningSink warningSink = ParseWarningSink::Disabled();
+  const Stylesheet stylesheet = CSS::ParseStylesheet("rect { FILL: red; --Foo: 1 }", warningSink);
+  ASSERT_THAT(stylesheet.rules(), testing::SizeIs(1));
+  EXPECT_THAT(stylesheet.rules()[0].declarations,
+              ElementsAre(DeclarationNameIs("fill"), DeclarationNameIs("--Foo")));
+}
+
+// Editors replace the authored name through its range, so it must cover the source text.
+TEST(DeclarationListParserNames, AuthoredNameRangeCoversTheAuthoredSpelling) {
+  EXPECT_THAT(
+      parse("\\46 ILL: red"),
+      ElementsAre(ResultOf(
+          "authoredNameRange",
+          [](const Declaration& declaration) { return declaration.authoredNameRange(); },
+          testing::Optional(Eq(SourceRange{FileOffset::Offset(0), FileOffset::Offset(7)})))));
+}
+
+TEST(MergeStyleDeclarations, KeepsAuthoredPropertyNameCase) {
+  EXPECT_EQ(mergePreservingAuthored("Fill: red; STROKE: blue", "OPACITY: 1; stroke: green"),
+            "Fill: red; OPACITY: 1; stroke: green");
+}
+
 TEST(MergeStyleDeclarations, ComplexValuesUrl) {
   auto existing = parse("fill: url(#gradient)");
   auto updates = parse("fill: red");

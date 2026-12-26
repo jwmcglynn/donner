@@ -1585,6 +1585,142 @@ TEST_F(SidebarPresenterImGuiTest, StrokeWidthDecrementPreservesTheAuthoredEmUnit
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
 }
 
+/// Stroke lengths authored as calc(), on a 10px font: 12px wide, dashes of 11px and 4px, and an
+/// offset of 13px.
+constexpr std::string_view kCalcStrokeSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" font-size="10"><path id="target" d="M10 40 L110 40" stroke="black" style="stroke-width: calc(1em + 2px); stroke-dasharray: calc(1em + 1px), 4; stroke-dashoffset: calc(1em + 3px); stroke-miterlimit: 5"/></svg>)";
+
+TEST_F(SidebarPresenterImGuiTest, CalcStrokeLengthsShowTheirResolvedValue) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kCalcStrokeSvg));
+  const auto target = app.selectedElement();
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const std::optional<RcString> authoredStyle = target->getAttribute("style");
+  constexpr char kWindow[] = "##calc_stroke_shown";
+  constexpr float kHeight = 600.0f;
+
+  const auto clickAndReadText = [&](const std::optional<Box2d>& field) -> std::string {
+    if (!field.has_value()) {
+      return "no field";
+    }
+    RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*field), true, kHeight);
+    RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*field), false, kHeight);
+    const ImGuiInputTextState* input = ImGui::GetInputTextState(ImGui::GetActiveID());
+    return input == nullptr
+               ? "no text input"
+               : std::string(input->TextA.Data, static_cast<std::size_t>(input->CurLenA));
+  };
+  RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1.0f, -1.0f), false, kHeight);
+  EXPECT_THAT(clickAndReadText(presenter.strokeDashOffsetRectForTesting()), testing::Eq("13.0px"));
+  EXPECT_THAT(clickAndReadText(presenter.strokeWidthRectForTesting()), testing::Eq("12.0px"));
+
+  // Entering a field and leaving it without typing writes nothing.
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+  RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1.0f, -1.0f), false, kHeight);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+  RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1.0f, -1.0f), false, kHeight);
+  (void)app.flushFrame();
+  EXPECT_THAT(target->getAttribute("style"), testing::Eq(authoredStyle));
+}
+
+TEST_F(SidebarPresenterImGuiTest, CalcStrokeLengthsStepFromTheirResolvedValue) {
+  const auto styleAfterClicking = [](const char* window, auto fieldOf) -> std::string {
+    constexpr float kHeight = 600.0f;
+    EditorApp app;
+    SidebarPresenter presenter;
+    LoadAndSelectTarget(app, presenter, kCalcStrokeSvg);
+    if (HasFatalFailure()) {
+      return "not loaded";
+    }
+    const auto target = app.document().document().querySelector("#target");
+    RenderInspectorFrame(presenter, &app, window, ImVec2(-1.0f, -1.0f), false, kHeight);
+    const std::optional<Box2d> field = fieldOf(presenter);
+    if (!target.has_value() || !field.has_value()) {
+      return "no field";
+    }
+    RenderInspectorFrame(presenter, &app, window, RectCenter(*field), true, kHeight);
+    RenderInspectorFrame(presenter, &app, window, RectCenter(*field), false, kHeight);
+    (void)app.flushFrame();
+    return std::string(target->getAttribute("style").value_or(RcString()));
+  };
+
+  EXPECT_THAT(styleAfterClicking("##calc_width_step",
+                                 [](const SidebarPresenter& presenter) {
+                                   return presenter.strokeIncrementRectForTesting();
+                                 }),
+              testing::AllOf(testing::HasSubstr("stroke-width: 13px"),
+                             testing::HasSubstr("stroke-dasharray: calc(1em + 1px), 4"),
+                             testing::HasSubstr("stroke-dashoffset: calc(1em + 3px)")));
+  EXPECT_THAT(styleAfterClicking("##calc_offset_step",
+                                 [](const SidebarPresenter& presenter) {
+                                   return presenter.strokeDashOffsetIncrementRectForTesting();
+                                 }),
+              testing::AllOf(testing::HasSubstr("stroke-width: calc(1em + 2px)"),
+                             testing::HasSubstr("stroke-dasharray: calc(1em + 1px), 4"),
+                             testing::HasSubstr("stroke-dashoffset: 13.1px")));
+  // An edit of another field keeps every authored calc().
+  EXPECT_THAT(styleAfterClicking("##calc_miter_step",
+                                 [](const SidebarPresenter& presenter) {
+                                   return presenter.strokeMiterDecrementRectForTesting();
+                                 }),
+              testing::AllOf(testing::HasSubstr("stroke-width: calc(1em + 2px)"),
+                             testing::HasSubstr("stroke-dasharray: calc(1em + 1px), 4"),
+                             testing::HasSubstr("stroke-dashoffset: calc(1em + 3px)"),
+                             testing::HasSubstr("stroke-miterlimit: 4")));
+}
+
+TEST_F(SidebarPresenterImGuiTest, DashedLineToggleKeepsACalcPattern) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kCalcStrokeSvg));
+  const auto target = app.selectedElement();
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  constexpr char kWindow[] = "##calc_dash_toggle";
+  constexpr float kHeight = 600.0f;
+  const auto clickToggle = [&] {
+    RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1.0f, -1.0f), false, kHeight);
+    const auto toggle = presenter.strokeDashToggleRectForTesting();
+    ASSERT_THAT(toggle, testing::Optional(testing::_));
+    RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*toggle), true, kHeight);
+    RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*toggle), false, kHeight);
+    ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+    presenter.refreshSnapshot(app);
+  };
+  const auto dashes = [&]() -> std::vector<Lengthd> {
+    const auto pattern = target->getComputedStyle().strokeDasharray.get();
+    return pattern.has_value() ? std::vector<Lengthd>(pattern->begin(), pattern->end())
+                               : std::vector<Lengthd>();
+  };
+  const std::vector<Lengthd> authored = dashes();
+  ASSERT_THAT(authored, testing::SizeIs(2));
+  ASSERT_NO_FATAL_FAILURE(clickToggle());
+  ASSERT_THAT(dashes(), testing::IsEmpty());
+  ASSERT_NO_FATAL_FAILURE(clickToggle());
+  EXPECT_THAT(dashes(), testing::ElementsAreArray(authored));
+}
+
+TEST_F(SidebarPresenterImGuiTest, CalcStrokeWidthEscapeKeepsTheWidthForNewShapes) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kCalcStrokeSvg));
+  const auto target = app.selectedElement();
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const std::optional<RcString> authoredStyle = target->getAttribute("style");
+  const Lengthd authoredWidth = app.activePaintStyle().strokeWidth;
+  ASSERT_THAT(authoredWidth.hasMathExpr(), testing::IsTrue());
+  constexpr char kWindow[] = "##calc_width_escape";
+  ASSERT_NO_FATAL_FAILURE(TypeIntoStrokeWidth(presenter, app, kWindow, "9"));
+  (void)app.flushFrame();
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+  RenderInspectorFrame(presenter, &app, kWindow);
+  ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+  RenderInspectorFrame(presenter, &app, kWindow);
+  (void)app.flushFrame();
+  EXPECT_THAT(target->getAttribute("style"), testing::Eq(authoredStyle));
+  EXPECT_THAT(app.activePaintStyle().strokeWidth, testing::Eq(authoredWidth));
+}
+
 TEST_F(SidebarPresenterImGuiTest, MiterLimitDecrementRecordsOneUndoableStyleChange) {
   constexpr std::string_view source =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect id="target" width="40" height="30" stroke="black" stroke-miterlimit="5"/></svg>)";

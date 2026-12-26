@@ -84,7 +84,8 @@ struct VisibleFillCount {
 };
 
 /**
- * Inspect resolved fills without recomputing or rendering any instance.
+ * Inspect resolved fills without recomputing or rendering any instance. An instance without a
+ * computed style, as after an edit without a new draw, counts as visible but does not match.
  * @param document Already prepared document.
  * @param target Light element whose visible instances are counted.
  * @param expected Expected solid color or local paint server. Elements belong to this document.

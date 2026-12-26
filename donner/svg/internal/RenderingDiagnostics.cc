@@ -142,11 +142,11 @@ RenderingFrameWork CaptureRenderingFrameWork(const SVGDocument& document) {
 
 namespace {
 
-bool MatchesFill(const components::ResolvedPaintServer& fill,
+bool MatchesFill(const components::ResolvedPaintServer& fill, const PropertyRegistry& style,
                  const ExpectedRenderedFill& expected) {
   if (const auto* rgba = std::get_if<css::RGBA>(&expected)) {
     const auto* solid = std::get_if<PaintServer::Solid>(&fill);
-    return solid && solid->color.hasRGBA() && solid->color.rgba() == *rgba;
+    return solid && style.resolveColor(solid->color) == *rgba;
   }
   const auto* resolved = std::get_if<components::PaintResolvedReference>(&fill);
   const auto& paintServer = std::get<std::reference_wrapper<const SVGElement>>(expected).get();
@@ -166,7 +166,12 @@ VisibleFillCount CountVisibleFills(const SVGDocument& document, const SVGElement
     const auto& instance = instances.get<const components::RenderingInstanceComponent>(entity);
     if (instance.dataEntity == source && instance.visible) {
       ++result.instances;
-      if (MatchesFill(instance.resolvedFill, expected)) {
+      // The style of the instance, not of its data element: a `use` can give each copy another
+      // `color`. An edit after the last draw can leave an instance without a computed style.
+      const auto* style =
+          access.registry().try_get<const components::ComputedStyleComponent>(entity);
+      if (style && style->properties() &&
+          MatchesFill(instance.resolvedFill, *style->properties(), expected)) {
         ++result.matching;
       }
     }

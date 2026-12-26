@@ -172,7 +172,7 @@ struct SelectionChromeSnapshot {
   /// through underneath the preview.
   ///
   /// Only solid (or none) fill/stroke paints are representable; capture skips
-  /// the preview (leaving nullopt) for gradients/patterns, `currentColor`, or
+  /// the preview (leaving nullopt) for gradients/patterns or
   /// elements carrying filter/clip-path/mask, and the presenter then falls
   /// back to the normal composited raster. The preview composes above all
   /// cached tiles, which matches pen authoring (new paths are appended last in

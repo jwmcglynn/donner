@@ -223,9 +223,9 @@ bool ParseTimingDuration(components::AnimationTimingComponent& timing,
     return false;
   }
   auto result = ClockValueParser::Parse(value);
-  const bool requiresPositive =
-      name == XMLQualifiedNameRef("dur") || name == XMLQualifiedNameRef("max");
-  if (result.hasResult() && (!requiresPositive || result.result().seconds() > 0)) {
+  // The specifications do not say what a `repeatDur` of zero means. Chrome ignores it.
+  const bool mustBePositive = name != XMLQualifiedNameRef("min");
+  if (result.hasResult() && (!mustBePositive || result.result().seconds() > 0)) {
     *destination = result.result();
   }
   return true;

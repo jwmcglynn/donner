@@ -447,6 +447,9 @@ TEST(EditorShellInternalTest, SvgPaintStringForSlotCoversNoneSolidAndReference) 
   solid.color = css::RGBA::RGB(0x11, 0x22, 0x33);
   EXPECT_EQ(internal::SvgPaintStringForSlot(solid), css::RGBA::RGB(0x11, 0x22, 0x33).toHexString());
 
+  solid.authoredColor = "oklch(0.7 0.4 150)";
+  EXPECT_EQ(internal::SvgPaintStringForSlot(solid), "oklch(0.7 0.4 150)");
+
   internal::ToolbarPaintSlotState reference;
   reference.isNone = false;
   reference.isCustom = true;
@@ -454,6 +457,12 @@ TEST(EditorShellInternalTest, SvgPaintStringForSlotCoversNoneSolidAndReference) 
   ref.href = "#grad";
   reference.reference = ref;
   EXPECT_EQ(internal::SvgPaintStringForSlot(reference), "url(#grad)");
+
+  internal::ToolbarPaintSlotState withFallback = reference;
+  withFallback.reference->fallback = css::Color(css::RGBA::RGB(0, 251, 41));
+  EXPECT_EQ(internal::SvgPaintStringForSlot(withFallback), "url(#grad) #00fb29");
+  withFallback.authoredColor = "color(display-p3 0 1 0)";
+  EXPECT_EQ(internal::SvgPaintStringForSlot(withFallback), "url(#grad) color(display-p3 0 1 0)");
 
   reference.reference->href = "#a (%2520b";
   EXPECT_THAT(internal::SvgPaintStringForSlot(reference), testing::Eq(R"(url(#a\20 \28 %2520b))"));

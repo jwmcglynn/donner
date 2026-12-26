@@ -1,5 +1,6 @@
 #include "donner/editor/TextToOutlines.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -138,32 +139,26 @@ std::string formatOpacity(double opacity) {
   return detail::FormatNumberForSVG(std::round(opacity * 1e6) / 1e6);
 }
 
-/// Serializes a stroke length (`stroke-width`, a dash length or `stroke-dashoffset`) of the run
-/// painted by an element whose font size is \p fontSizePx. A font-relative length (`em`, `ex`,
-/// `ch`, `rem`) is written in user units, resolved against that font size as the renderer resolves
-/// a text span's stroke lengths (`rem` included), because a converted path inherits its font size
-/// from the outline group instead. Every other unit resolves the same on the path and is written as
-/// authored.
-std::string serializeStrokeLength(const Lengthd& length, double fontSizePx) {
-  using Unit = Lengthd::Unit;
-  if (length.unit != Unit::Em && length.unit != Unit::Ex && length.unit != Unit::Ch &&
-      length.unit != Unit::Rem) {
-    return std::string(std::string_view(length.toRcString()));
-  }
-  return detail::FormatNumberForSVG(length.toPixels(
-      Box2d(), FontMetrics::DefaultsWithFontSize(fontSizePx), Lengthd::Extent::Mixed));
+/// A stroke length (`stroke-width`, a dash length or `stroke-dashoffset`) of the run painted by
+/// \p element, as it is written on the run's path. A font-relative length or a `calc()` is resolved
+/// to user units with the font of \p element, because a converted path inherits its font from the
+/// outline group instead. Every other unit resolves the same on the path and is kept as authored.
+Lengthd outlineStrokeLength(const svg::SVGElement& element, const Lengthd& length) {
+  const bool dependsOnFont = length.unit == Lengthd::Unit::Em ||
+                             length.unit == Lengthd::Unit::Rem || length.usesFontMetricUnit();
+  return dependsOnFont || length.hasMathExpr() ? Lengthd(element.resolveLength(length)) : length;
 }
 
-/// Serializes a computed `stroke-dasharray` (\ref serializeStrokeLength for each length).
-std::string serializeDasharray(const std::optional<svg::StrokeDasharray>& dashes,
-                               double fontSizePx) {
+/// Serializes a computed `stroke-dasharray` (\ref outlineStrokeLength for each length).
+std::string serializeDasharray(const svg::SVGElement& element,
+                               const std::optional<svg::StrokeDasharray>& dashes) {
   if (!dashes.has_value() || dashes->empty()) {
     return "none";
   }
   std::string out;
   for (const Lengthd& dash : *dashes) {
     out += out.empty() ? "" : " ";
-    out += serializeStrokeLength(dash, fontSizePx);
+    out += std::string_view(outlineStrokeLength(element, dash).toRcString());
   }
   return out;
 }
@@ -187,7 +182,7 @@ ResolvedPaint resolvePaint(const svg::SVGElement& element, double runOpacity) {
   static constexpr css::RGBA kBlack = css::RGBA(0, 0, 0, 0xFF);
   const svg::PropertyRegistry& style = element.getComputedStyle();
 
-  const css::RGBA currentColor = style.color.getOr(css::Color(kBlack)).resolve(kBlack, 1.0f);
+  const css::RGBA currentColor = style.resolveColor(css::Color(css::Color::CurrentColor()));
 
   ResolvedPaint paint;
   paint.fill = serializePaint(
@@ -198,18 +193,22 @@ ResolvedPaint resolvePaint(const svg::SVGElement& element, double runOpacity) {
   paint.fillOpacity = formatOpacity(style.fillOpacity.getOr(1.0) * runOpacity);
   paint.stroke =
       serializePaint(style.stroke.getOr(svg::PaintServer(svg::PaintServer::None())), currentColor);
-  const double fontSizePx = style.fontSize.getOr(Lengthd(16, Lengthd::Unit::Px))
-                                .toPixels(Box2d(), FontMetrics::DefaultsWithFontSize(12.0));
-  const Lengthd strokeWidth = style.strokeWidth.getOr(Lengthd(1, Lengthd::Unit::None));
-  paint.strokeWidth = serializeStrokeLength(strokeWidth, fontSizePx);
-  paint.strokeHasWidth = strokeWidth.value > 0.0;
   paint.strokeOpacity = formatOpacity(style.strokeOpacity.getOr(1.0) * runOpacity);
-  paint.strokeDasharray = serializeDasharray(style.strokeDasharray.get(), fontSizePx);
-  paint.strokeDashoffset = serializeStrokeLength(
-      style.strokeDashoffset.getOr(Lengthd(0, Lengthd::Unit::None)), fontSizePx);
   paint.strokeLinecap = serializeKeyword(style.strokeLinecap.getOr(svg::StrokeLinecap::Butt));
   paint.strokeLinejoin = serializeKeyword(style.strokeLinejoin.getOr(svg::StrokeLinejoin::Miter));
   paint.strokeMiterlimit = detail::FormatNumberForSVG(style.strokeMiterlimit.getOr(4.0));
+
+  // Resolving a length may recompute styles, so `style` is not used after the first one.
+  const Lengthd authoredWidth = style.strokeWidth.getOr(Lengthd(1));
+  const Lengthd authoredDashoffset = style.strokeDashoffset.getOr(Lengthd(0));
+  const std::optional<svg::StrokeDasharray> authoredDasharray = style.strokeDasharray.get();
+  Lengthd strokeWidth = outlineStrokeLength(element, authoredWidth);
+  strokeWidth.value = std::max(strokeWidth.value, 0.0);
+  paint.strokeWidth = std::string(std::string_view(strokeWidth.toRcString()));
+  paint.strokeHasWidth = strokeWidth.value > 0.0;
+  paint.strokeDasharray = serializeDasharray(element, authoredDasharray);
+  paint.strokeDashoffset =
+      std::string(std::string_view(outlineStrokeLength(element, authoredDashoffset).toRcString()));
   return paint;
 }
 

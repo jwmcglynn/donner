@@ -1,13 +1,14 @@
 #include "donner/css/parser/ColorParser.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <limits>
-#include <numeric>
+#include <string_view>
 #include <utility>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
+#include "donner/css/ColorSpace.h"
 #include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/details/ComponentValueParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
@@ -75,6 +76,18 @@ public:
       advance();
     }
     return foundComma;
+  }
+
+  /// @return true if the `none` keyword, a missing component, was found and skipped.
+  bool trySkipNone() {
+    const bool foundNone = next_ && next_.value().hasResult() &&
+                           next_.value().result().is<Token::Ident>() &&
+                           next_.value().result().get<Token::Ident>().value.equalsLowercase("none");
+    if (foundNone) {
+      next_.reset();
+      advance();
+    }
+    return foundNone;
   }
 
   std::optional<ParseDiagnostic> requireComma() {
@@ -173,6 +186,27 @@ private:
   FileOffset lastOffset_ = FileOffset::Offset(0);
 };
 
+/// The color space of a Lab-like function and the numbers that 100% stands for.
+struct LabRanges {
+  ColorSpace space;
+  double lightness;  ///< 100% lightness, also the largest valid lightness.
+  double axis;       ///< 100% of a, b or chroma.
+};
+
+/// A Lab-like color function.
+struct LabFunction {
+  std::string_view name;  ///< Lowercase function name, a string literal.
+  bool isPolar;           ///< True if the function takes chroma and hue instead of a and b.
+  LabRanges ranges;
+};
+
+constexpr std::array<LabFunction, 4> kLabFunctions = {{
+    {"lab", false, {ColorSpace::Lab, 100.0, 125.0}},
+    {"lch", true, {ColorSpace::Lab, 100.0, 150.0}},
+    {"oklab", false, {ColorSpace::Oklab, 1.0, 0.4}},
+    {"oklch", true, {ColorSpace::Oklab, 1.0, 0.4}},
+}};
+
 class ColorParserImpl {
 public:
   ColorParserImpl(std::span<const css::ComponentValue> components)
@@ -208,32 +242,37 @@ public:
         return ParseDiagnostic::Error("Unexpected token when parsing color", token.offset());
       }
     } else if (component.is<css::Function>()) {
-      const auto& f = component.get<css::Function>();
-      const RcString& name = f.name;
-
-      if (name.equalsLowercase("rgb") || name.equalsLowercase("rgba")) {
-        return parseRgb(name, f.values);
-      } else if (name.equalsLowercase("hsl") || name.equalsLowercase("hsla")) {
-        return parseHsl(name, f.values);
-      } else if (name.equalsLowercase("hwb")) {
-        return parseHwb(name, f.values);
-      } else if (name.equalsLowercase("lab")) {
-        return parseLab(name, f.values);
-      } else if (name.equalsLowercase("lch")) {
-        return parseLch(name, f.values);
-      } else if (name.equalsLowercase("color")) {
-        return parseColorFunction(name, f.values);
-      } else if (name.equalsLowercase("device-cmyk")) {
-        return parseDeviceCmyk(name, f.values);
-      } else {
-        return ParseDiagnostic::Error(RcString("Unsupported color function '" + name + "'"),
-                                      f.sourceOffset);
-      }
-
+      return parseFunction(component.get<css::Function>());
     } else {
       return ParseDiagnostic::Error("Unexpected block when parsing color",
                                     component.sourceOffset());
     }
+  }
+
+  ParseResult<Color> parseFunction(const css::Function& f) {
+    const RcString& name = f.name;
+
+    if (name.equalsLowercase("rgb") || name.equalsLowercase("rgba")) {
+      return parseRgb(name, f.values);
+    } else if (name.equalsLowercase("hsl") || name.equalsLowercase("hsla")) {
+      return parseHsl(name, f.values);
+    } else if (name.equalsLowercase("hwb")) {
+      return parseHwb(name, f.values);
+    } else if (name.equalsLowercase("color")) {
+      return parseColorFunction(name, f.values);
+    } else if (name.equalsLowercase("device-cmyk")) {
+      return parseDeviceCmyk(name, f.values);
+    }
+
+    for (const LabFunction& function : kLabFunctions) {
+      if (name.equalsLowercase(function.name)) {
+        return function.isPolar ? parseLch(name, f.values, function.ranges)
+                                : parseLab(name, f.values, function.ranges);
+      }
+    }
+
+    return ParseDiagnostic::Error(RcString("Unsupported color function '" + name + "'"),
+                                  f.sourceOffset);
   }
 
   ParseResult<Color> parseHash(std::string_view value) {
@@ -271,28 +310,35 @@ public:
                               std::span<const css::ComponentValue> components) {
     FunctionParameterParser rgbParams(functionName, components);
 
-    auto firstTokenResult = rgbParams.next();
-    if (firstTokenResult.hasError()) {
-      return std::move(firstTokenResult.error());
+    // A comma after the first component selects the legacy syntax.
+    const bool redIsNone = rgbParams.trySkipNone();
+    std::optional<Token> firstToken;
+    if (!redIsNone) {
+      auto firstTokenResult = rgbParams.next();
+      if (firstTokenResult.hasError()) {
+        return std::move(firstTokenResult.error());
+      }
+      firstToken = std::move(firstTokenResult.result());
+      if (!firstToken->is<Token::Number>() && !firstToken->is<Token::Percentage>()) {
+        return unexpectedTokenError(functionName, *firstToken);
+      }
     }
 
-    auto firstToken = std::move(firstTokenResult.result());
-    const bool requiresCommas = rgbParams.trySkipComma();
-    if (!firstToken.is<Token::Number>() && !firstToken.is<Token::Percentage>()) {
-      return unexpectedTokenError(functionName, firstToken);
+    const bool isLegacy = rgbParams.trySkipComma();
+    if (isLegacy && redIsNone) {
+      return noneInLegacySyntaxError(functionName);
     }
 
-    // Parse the RGB components first.
-    auto rgbResult =
-        firstToken.is<Token::Number>()
-            ? parseGreenBlueAs<Token::Number>(firstToken, rgbParams, requiresCommas)
-            : parseGreenBlueAs<Token::Percentage>(firstToken, rgbParams, requiresCommas);
+    auto rgbResult = !isLegacy ? parseModernGreenBlue(functionName, firstToken, rgbParams)
+                     : firstToken->is<Token::Number>()
+                         ? parseLegacyGreenBlueAs<Token::Number>(*firstToken, rgbParams)
+                         : parseLegacyGreenBlueAs<Token::Percentage>(*firstToken, rgbParams);
     if (rgbResult.hasError()) {
       return std::move(rgbResult.error());
     }
 
     const RGBA rgb = rgbResult.result();
-    auto alphaResult = tryParseOptionalAlpha(rgbParams, requiresCommas);
+    auto alphaResult = tryParseOptionalAlpha(rgbParams, isLegacy);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
     }
@@ -300,20 +346,17 @@ public:
     return Color(RGBA(rgb.r, rgb.g, rgb.b, alphaResult.result()));
   }
 
+  /// Parses the remaining channels of the legacy syntax, which must all have the type of the first.
   template <typename TokenType>
-  ParseResult<RGBA> parseGreenBlueAs(const Token& firstToken, FunctionParameterParser& rgbParams,
-                                     bool requiresCommas) {
-    const double red = firstToken.get<TokenType>().value;
-
+  ParseResult<RGBA> parseLegacyGreenBlueAs(const Token& firstToken,
+                                           FunctionParameterParser& rgbParams) {
     auto greenResult = rgbParams.nextAs<TokenType>();
     if (greenResult.hasError()) {
       return std::move(greenResult.error());
     }
 
-    if (requiresCommas) {
-      if (auto error = rgbParams.requireComma()) {
-        return std::move(error.value());
-      }
+    if (auto error = rgbParams.requireComma()) {
+      return std::move(error.value());
     }
 
     auto blueResult = rgbParams.nextAs<TokenType>();
@@ -321,17 +364,70 @@ public:
       return std::move(blueResult.error());
     }
 
-    if constexpr (std::is_same_v<TokenType, Token::Number>) {
-      return RGBA::RGB(numberToChannel(red), numberToChannel(greenResult.result().value),
-                       numberToChannel(blueResult.result().value));
-    } else {
-      return RGBA::RGB(percentageToChannel(red), percentageToChannel(greenResult.result().value),
-                       percentageToChannel(blueResult.result().value));
+    const auto channel = [](const TokenType& token) {
+      return std::is_same_v<TokenType, Token::Number> ? RoundToChannel(token.value)
+                                                      : percentageToChannel(token.value);
+    };
+    return RGBA::RGB(channel(firstToken.get<TokenType>()), channel(greenResult.result()),
+                     channel(blueResult.result()));
+  }
+
+  /// Parses the remaining channels of the modern syntax. An empty \p firstToken is `none`.
+  ParseResult<RGBA> parseModernGreenBlue(const RcString& functionName,
+                                         const std::optional<Token>& firstToken,
+                                         FunctionParameterParser& rgbParams) {
+    uint8_t red = 0;
+    if (firstToken) {
+      red = firstToken->is<Token::Number>()
+                ? RoundToChannel(firstToken->get<Token::Number>().value)
+                : percentageToChannel(firstToken->get<Token::Percentage>().value);
     }
+
+    auto greenResult = parseModernComponent(functionName, rgbParams, 255.0);
+    if (greenResult.hasError()) {
+      return std::move(greenResult.error());
+    }
+
+    auto blueResult = parseModernComponent(functionName, rgbParams, 255.0);
+    if (blueResult.hasError()) {
+      return std::move(blueResult.error());
+    }
+
+    return RGBA::RGB(red, RoundToChannel(greenResult.result()),
+                     RoundToChannel(blueResult.result()));
+  }
+
+  /**
+   * Parses one component of the modern syntax: a number, a percentage or `none`, which is zero when
+   * it is drawn.
+   *
+   * @param functionName Name of the color function, for diagnostics.
+   * @param params Remaining parameters.
+   * @param percentageRange The number that 100% stands for.
+   */
+  ParseResult<double> parseModernComponent(const RcString& functionName,
+                                           FunctionParameterParser& params,
+                                           double percentageRange) {
+    if (params.trySkipNone()) {
+      return 0.0;
+    }
+
+    auto result = params.next();
+    if (result.hasError()) {
+      return std::move(result.error());
+    }
+
+    const Token& token = result.result();
+    if (token.is<Token::Number>()) {
+      return token.get<Token::Number>().value;
+    } else if (token.is<Token::Percentage>()) {
+      return token.get<Token::Percentage>().value / 100.0 * percentageRange;
+    }
+    return unexpectedTokenError(functionName, token);
   }
 
   // Returns the hue in degrees if set.
-  // Based on https://www.w3.org/TR/2021/WD-css-color-4-20210601/#hue-syntax and
+  // Based on https://www.w3.org/TR/css-color-4/#hue-syntax and
   // https://www.w3.org/TR/css-values-3/#angles
   ParseResult<double> parseHue(FunctionParameterParser& params) {
     auto angleResult = params.next();
@@ -365,59 +461,84 @@ public:
     return ParseDiagnostic::Error("Unexpected token when parsing angle", angleToken.offset());
   }
 
+  /// Parses a hue of the modern syntax, which may also be `none`.
+  ParseResult<double> parseModernHue(FunctionParameterParser& params) {
+    return params.trySkipNone() ? ParseResult<double>(0.0) : parseHue(params);
+  }
+
   ParseResult<Color> parseHsl(const RcString& functionName,
                               std::span<const css::ComponentValue> components) {
     FunctionParameterParser hslParams(functionName, components);
 
-    ParseResult<double> hueResult = parseHue(hslParams);
+    const bool hueIsNone = hslParams.trySkipNone();
+    ParseResult<double> hueResult = hueIsNone ? ParseResult<double>(0.0) : parseHue(hslParams);
     if (hueResult.hasError()) {
       return std::move(hueResult.error());
     }
 
-    const bool requiresCommas = hslParams.trySkipComma();
+    // A comma after the first component selects the legacy syntax.
+    const bool isLegacy = hslParams.trySkipComma();
+    if (isLegacy && hueIsNone) {
+      return noneInLegacySyntaxError(functionName);
+    }
 
-    // Parse the RGB components first.
-    auto saturationResult = hslParams.nextAs<Token::Percentage>();
+    auto saturationResult = parseHslPercentage(functionName, hslParams, isLegacy);
     if (saturationResult.hasError()) {
       return std::move(saturationResult.error());
     }
 
-    if (requiresCommas) {
+    if (isLegacy) {
       if (auto error = hslParams.requireComma()) {
         return std::move(error.value());
       }
     }
 
-    auto lightnessResult = hslParams.nextAs<Token::Percentage>();
+    auto lightnessResult = parseHslPercentage(functionName, hslParams, isLegacy);
     if (lightnessResult.hasError()) {
       return std::move(lightnessResult.error());
     }
 
-    float hueDegrees = static_cast<float>(normalizeAngleDegrees(hueResult.result()));
-    if (hueDegrees >= 360.0f) {
-      hueDegrees = 0.0f;
-    }
-    HSLA hsl = HSLA::HSL(
-        hueDegrees, static_cast<float>(clampUnitInterval(saturationResult.result().value / 100.0)),
-        static_cast<float>(clampUnitInterval(lightnessResult.result().value / 100.0)));
-    auto alphaResult = tryParseOptionalAlpha(hslParams, requiresCommas);
+    auto alphaResult = tryParseOptionalAlpha(hslParams, isLegacy);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
     }
 
-    hsl.a = alphaResult.result();
-
-    return Color(hsl);
+    return Color(HslToRGBA(normalizeAngleDegrees(hueResult.result()),
+                           clampUnitInterval(saturationResult.result() / 100.0),
+                           clampUnitInterval(lightnessResult.result() / 100.0),
+                           alphaResult.result()));
   }
 
-  ParseResult<uint8_t> tryParseOptionalAlpha(FunctionParameterParser& params, bool requiresCommas) {
+  /// Parses the saturation or lightness of `hsl()`, from 0 to 100. The legacy syntax only accepts a
+  /// percentage.
+  ParseResult<double> parseHslPercentage(const RcString& functionName,
+                                         FunctionParameterParser& params, bool isLegacy) {
+    if (!isLegacy) {
+      return parseModernComponent(functionName, params, 100.0);
+    }
+
+    auto result = params.nextAs<Token::Percentage>();
+    if (result.hasError()) {
+      return std::move(result.error());
+    }
+    return result.result().value;
+  }
+
+  ParseResult<uint8_t> tryParseOptionalAlpha(FunctionParameterParser& params, bool isLegacy) {
     if (params.isEOF()) {
       return 0xFF;
     }
 
     // Parse alpha, but first skip either a comma if commas are used, or a '/' if not.
-    if (auto error = (requiresCommas ? params.requireComma() : params.requireSlash())) {
+    if (auto error = (isLegacy ? params.requireComma() : params.requireSlash())) {
       return std::move(error.value());
+    }
+
+    if (!isLegacy && params.trySkipNone()) {
+      if (auto error = params.requireEOF()) {
+        return std::move(error.value());
+      }
+      return 0;
     }
 
     auto alphaResult = parseAlpha(params);
@@ -436,33 +557,25 @@ public:
                               std::span<const css::ComponentValue> components) {
     FunctionParameterParser hwbParams(functionName, components);
 
-    ParseResult<double> hueResult = parseHue(hwbParams);
+    ParseResult<double> hueResult = parseModernHue(hwbParams);
     if (hueResult.hasError()) {
       return std::move(hueResult.error());
     }
 
-    const bool requiresCommas = hwbParams.trySkipComma();
-
-    auto whitenessResult = hwbParams.nextAs<Token::Percentage>();
+    auto whitenessResult = parseModernComponent(functionName, hwbParams, 100.0);
     if (whitenessResult.hasError()) {
       return std::move(whitenessResult.error());
     }
 
-    if (requiresCommas) {
-      if (auto error = hwbParams.requireComma()) {
-        return std::move(error.value());
-      }
-    }
-
-    auto blacknessResult = hwbParams.nextAs<Token::Percentage>();
+    auto blacknessResult = parseModernComponent(functionName, hwbParams, 100.0);
     if (blacknessResult.hasError()) {
       return std::move(blacknessResult.error());
     }
 
     const RGBA rgb = hwbToRgb(normalizeAngleDegrees(hueResult.result()),
-                              clampUnitInterval(whitenessResult.result().value / 100.0),
-                              clampUnitInterval(blacknessResult.result().value / 100.0));
-    auto alphaResult = tryParseOptionalAlpha(hwbParams, requiresCommas);
+                              clampUnitInterval(whitenessResult.result() / 100.0),
+                              clampUnitInterval(blacknessResult.result() / 100.0));
+    auto alphaResult = tryParseOptionalAlpha(hwbParams, /*isLegacy=*/false);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
     }
@@ -470,140 +583,109 @@ public:
     return Color(RGBA(rgb.r, rgb.g, rgb.b, alphaResult.result()));
   }
 
-  ParseResult<double> parseLabLightness(const RcString& functionName,
-                                        FunctionParameterParser& params) {
-    auto lightnessResult = params.next();
-    if (lightnessResult.hasError()) {
-      return std::move(lightnessResult.error());
-    }
-    if (lightnessResult.result().is<Token::Percentage>()) {
-      return clampRange(lightnessResult.result().get<Token::Percentage>().value, 0.0, 100.0);
-    }
-    if (lightnessResult.result().is<Token::Number>()) {
-      return clampRange(lightnessResult.result().get<Token::Number>().value, 0.0, 100.0);
-    }
-    return unexpectedTokenError(functionName, lightnessResult.result());
-  }
-
-  ParseResult<double> parseLabAxis(const RcString& functionName, FunctionParameterParser& params) {
-    auto axisResult = params.next();
-    if (axisResult.hasError()) {
-      return std::move(axisResult.error());
-    }
-    if (axisResult.result().is<Token::Percentage>()) {
-      return clampRange(axisResult.result().get<Token::Percentage>().value / 100.0 * 125.0, -125.0,
-                        125.0);
-    }
-    if (axisResult.result().is<Token::Number>()) {
-      return clampRange(axisResult.result().get<Token::Number>().value,
-                        std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max());
-    }
-    return unexpectedTokenError(functionName, axisResult.result());
-  }
-
-  ParseResult<double> parseLchChroma(const RcString& functionName,
-                                     FunctionParameterParser& params) {
-    auto chromaResult = params.next();
-    if (chromaResult.hasError()) {
-      return std::move(chromaResult.error());
-    }
-    if (chromaResult.result().is<Token::Percentage>()) {
-      return clampRange(chromaResult.result().get<Token::Percentage>().value / 100.0 * 150.0, 0.0,
-                        150.0);
-    }
-    if (chromaResult.result().is<Token::Number>()) {
-      return clampRange(chromaResult.result().get<Token::Number>().value, 0.0,
-                        std::numeric_limits<double>::max());
-    }
-    return unexpectedTokenError(functionName, chromaResult.result());
-  }
-
-  ParseResult<double> parseOptionalSlashAlphaUnit(FunctionParameterParser& params) {
-    double alpha = 1.0;
-    if (!params.isEOF()) {
-      if (auto error = params.requireSlash()) {
-        return std::move(error.value());
-      }
-      auto alphaResult = parseAlpha(params);
-      if (alphaResult.hasError()) {
-        return std::move(alphaResult.error());
-      }
-      alpha = alphaResult.result() / 255.0;
-    }
-    if (auto error = params.requireEOF()) {
-      return std::move(error.value());
-    }
-    return alpha;
-  }
-
+  /// Parses `lab()` or `oklab()`.
   ParseResult<Color> parseLab(const RcString& functionName,
-                              std::span<const css::ComponentValue> components) {
-    FunctionParameterParser labParams(functionName, components);
+                              std::span<const css::ComponentValue> components,
+                              const LabRanges& ranges) {
+    FunctionParameterParser params(functionName, components);
 
-    auto lightnessResult = parseLabLightness(functionName, labParams);
+    auto lightnessResult = parseModernComponent(functionName, params, ranges.lightness);
     if (lightnessResult.hasError()) {
       return std::move(lightnessResult.error());
     }
 
-    auto aResult = parseLabAxis(functionName, labParams);
+    auto aResult = parseModernComponent(functionName, params, ranges.axis);
     if (aResult.hasError()) {
       return std::move(aResult.error());
     }
 
-    auto bResult = parseLabAxis(functionName, labParams);
+    auto bResult = parseModernComponent(functionName, params, ranges.axis);
     if (bResult.hasError()) {
       return std::move(bResult.error());
     }
 
-    auto alphaResult = parseOptionalSlashAlphaUnit(labParams);
+    auto alphaResult = tryParseOptionalAlpha(params, /*isLegacy=*/false);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
     }
 
-    return Color(labToSRGB(lightnessResult.result(), aResult.result(), bResult.result(),
-                           alphaResult.result()));
+    return Color(ColorToSRGB(ranges.space,
+                             {clampRange(lightnessResult.result(), 0.0, ranges.lightness),
+                              aResult.result(), bResult.result()},
+                             alphaResult.result()));
   }
 
+  /// Parses `lch()` or `oklch()`.
   ParseResult<Color> parseLch(const RcString& functionName,
-                              std::span<const css::ComponentValue> components) {
-    FunctionParameterParser lchParams(functionName, components);
+                              std::span<const css::ComponentValue> components,
+                              const LabRanges& ranges) {
+    FunctionParameterParser params(functionName, components);
 
-    auto lightnessResult = parseLabLightness(functionName, lchParams);
+    auto lightnessResult = parseModernComponent(functionName, params, ranges.lightness);
     if (lightnessResult.hasError()) {
       return std::move(lightnessResult.error());
     }
 
-    auto chromaResult = parseLchChroma(functionName, lchParams);
+    auto chromaResult = parseModernComponent(functionName, params, ranges.axis);
     if (chromaResult.hasError()) {
       return std::move(chromaResult.error());
     }
 
-    auto hueResult = parseHue(lchParams);
+    auto hueResult = parseModernHue(params);
     if (hueResult.hasError()) {
       return std::move(hueResult.error());
     }
 
-    auto alphaResult = parseOptionalSlashAlphaUnit(lchParams);
+    auto alphaResult = tryParseOptionalAlpha(params, /*isLegacy=*/false);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
     }
 
-    double a = 0.0;
-    double b = 0.0;
-    lchToLab(lightnessResult.result(), chromaResult.result(),
-             normalizeAngleDegrees(hueResult.result()), a, b);
-    return Color(labToSRGB(lightnessResult.result(), a, b, alphaResult.result()));
-  }
-
-  void lchToLab(double L, double C, double H_deg, double& a, double& b) {
-    const double H_rad = H_deg * MathConstants<double>::kDegToRad;
-    a = C * cos(H_rad);
-    b = C * sin(H_rad);
+    const double chroma = clampRange(chromaResult.result(), 0.0, kMaxColorComponent);
+    const double hueRadians =
+        normalizeAngleDegrees(hueResult.result()) * MathConstants<double>::kDegToRad;
+    return Color(ColorToSRGB(ranges.space,
+                             {clampRange(lightnessResult.result(), 0.0, ranges.lightness),
+                              chroma * std::cos(hueRadians), chroma * std::sin(hueRadians)},
+                             alphaResult.result()));
   }
 
   ParseResult<Color> parseColorFunction(const RcString& functionName,
                                         std::span<const css::ComponentValue> components) {
-    return ParseDiagnostic::Error("Not implemented", FileOffset::Offset(0));
+    FunctionParameterParser params(functionName, components);
+
+    auto spaceResult = params.next();
+    if (spaceResult.hasError()) {
+      return std::move(spaceResult.error());
+    }
+
+    const Token& spaceToken = spaceResult.result();
+    if (!spaceToken.is<Token::Ident>()) {
+      return unexpectedTokenError(functionName, spaceToken);
+    }
+
+    const RcString& spaceName = spaceToken.get<Token::Ident>().value;
+    const std::optional<ColorSpace> space = PredefinedColorSpaceByName(spaceName);
+    if (!space) {
+      return ParseDiagnostic::Error(RcString("Unknown color space '" + spaceName + "'"),
+                                    spaceToken.offset());
+    }
+
+    ColorComponents channels;
+    for (double& channel : channels) {
+      auto channelResult = parseModernComponent(functionName, params, 1.0);
+      if (channelResult.hasError()) {
+        return std::move(channelResult.error());
+      }
+      channel = channelResult.result();
+    }
+
+    auto alphaResult = tryParseOptionalAlpha(params, /*isLegacy=*/false);
+    if (alphaResult.hasError()) {
+      return std::move(alphaResult.error());
+    }
+
+    return Color(ColorToSRGB(*space, channels, alphaResult.result()));
   }
 
   ParseResult<Color> parseDeviceCmyk(const RcString& functionName,
@@ -628,6 +710,12 @@ public:
   }
 
 private:
+  static ParseDiagnostic noneInLegacySyntaxError(const RcString& functionName) {
+    return ParseDiagnostic::Error(
+        RcString("'none' is not allowed with commas in function '" + functionName + "'"),
+        FileOffset::Offset(0));
+  }
+
   ParseDiagnostic unexpectedTokenError(const RcString& functionName, const Token& token) {
     return ParseDiagnostic::Error(
         RcString("Unexpected token when parsing function '" + functionName + "'"), token.offset());
@@ -637,7 +725,7 @@ private:
   /// https://www.w3.org/TR/css-color-4/#hwb-to-rgb.
   static RGBA hwbToRgb(double hue, double white, double black) {
     if (white + black >= 1.0) {
-      const uint8_t gray = numberToChannel((white / (white + black)) * 255.0);
+      const uint8_t gray = RoundToChannel((white / (white + black)) * 255.0);
       return RGBA::RGB(gray, gray, gray);
     }
 
@@ -650,8 +738,8 @@ private:
     const double r = pureHueChannel(0.0) * scale + white;
     const double g = pureHueChannel(8.0) * scale + white;
     const double b = pureHueChannel(4.0) * scale + white;
-    return RGBA::RGB(numberToChannel(r * 255.0), numberToChannel(g * 255.0),
-                     numberToChannel(b * 255.0));
+    return RGBA::RGB(RoundToChannel(r * 255.0), RoundToChannel(g * 255.0),
+                     RoundToChannel(b * 255.0));
   }
 
   static double clampRange(double value, double low, double high) {
@@ -681,18 +769,14 @@ private:
     return normalized;
   }
 
-  static uint8_t numberToChannel(double number) {
-    return static_cast<uint8_t>(clampRange(Round(number), 0.0, 255.0));
-  }
-
   static uint8_t percentageToChannel(double number) {
     // Convert 100 -> 255.
-    return numberToChannel(number * 2.55);
+    return RoundToChannel(number / 100.0 * 255.0);
   }
 
   static uint8_t numberToAlpha(double number) {
-    // Like numberToChannel, except in the range of [0, 1].
-    return static_cast<uint8_t>(clampRange(Round(number * 255.0), 0.0, 255.0));
+    // Like RoundToChannel, except in the range of [0, 1].
+    return RoundToChannel(number * 255.0);
   }
 
   static unsigned int fromHex(unsigned char ch) {
@@ -705,123 +789,6 @@ private:
     } else {
       return ch - '0';
     }
-  }
-
-  // Helper function to convert Lab to sRGB
-  RGBA labToSRGB(double L, double a, double b, double alpha) {
-    // Convert Lab to XYZ (D50)
-    double X_D50, Y_D50, Z_D50;
-    labToXYZ(L, a, b, X_D50, Y_D50, Z_D50);
-
-    // Adapt XYZ from D50 to D65
-    double X_D65, Y_D65, Z_D65;
-    adaptD50toD65(X_D50, Y_D50, Z_D50, X_D65, Y_D65, Z_D65);
-
-    // Convert XYZ (D65) to linear sRGB
-    double r_lin, g_lin, b_lin;
-    xyzToLinearRGB(X_D65, Y_D65, Z_D65, r_lin, g_lin, b_lin);
-
-    // Convert linear sRGB to sRGB
-    const uint8_t R = linearToSRGB(r_lin);
-    const uint8_t G = linearToSRGB(g_lin);
-    const uint8_t B = linearToSRGB(b_lin);
-
-    return RGBA(R, G, B, static_cast<uint8_t>(alpha * 255.0));
-  }
-
-  // Convert Lab to XYZ
-  void labToXYZ(double L, double a, double b, double& X, double& Y, double& Z) {
-    // Normalize L*, a*, b*
-    constexpr double kKappa = 24389.0 / 27.0;     // 29^3 / 3^3
-    constexpr double kEpsilon = 216.0 / 24389.0;  // 6^3 / 29^3
-    constexpr double kCbrtEpsilon = 6.0 / 29.0;
-
-    const double fy = (L + 16.0) / 116.0;
-    const double fx = fy + (a / 500.0);
-    const double fz = fy - (b / 200.0);
-
-    const double yr = L > (kKappa * kEpsilon) ? pow(fy, 3) : L / kKappa;
-
-    // When both nonlinear branch outputs fit within IEEE-754 double range with headroom for the
-    // D50->D65 and XYZ->sRGB matrix multiplications, evaluate directly with zero rescaling.
-    constexpr double kMaxUnscaledCubicInput = 1e100;
-    constexpr double kMinUnscaledLinearInput = -1e300;
-    double xr = 0.0;
-    double yrScaled = yr;
-    double zr = 0.0;
-    if (fx >= kMinUnscaledLinearInput && fx <= kMaxUnscaledCubicInput &&
-        fz >= kMinUnscaledLinearInput && fz <= kMaxUnscaledCubicInput) {
-      xr = fx > kCbrtEpsilon ? (fx * fx * fx) : (116.0 * fx - 16.0) / kKappa;
-      zr = fz > kCbrtEpsilon ? (fz * fz * fz) : (116.0 * fz - 16.0) / kKappa;
-    } else {
-      // Downstream D50->D65 and XYZ->linear-sRGB stages are linear in (X, Y, Z) before clamping to
-      // [0, 1]. Evaluate the nonlinear Lab branches in (mantissa, exponent) form and rescale
-      // (xr, yr, zr) together by a shared power of two so their relative nonlinear contributions
-      // are preserved without overflowing double.
-      const auto evalBranchMantissaExp = [](double f) -> std::pair<double, int> {
-        if (f > kCbrtEpsilon) {
-          int exp = 0;
-          const double mantissa = std::frexp(f, &exp);
-          int cubedExp = 0;
-          const double cubedMantissa = std::frexp(mantissa * mantissa * mantissa, &cubedExp);
-          return {cubedMantissa, 3 * exp + cubedExp};
-        }
-        const double linear = (116.0 / kKappa) * f - (16.0 / kKappa);
-        int exp = 0;
-        const double mantissa = std::frexp(linear, &exp);
-        return {mantissa, exp};
-      };
-
-      const auto [xMantissa, xExp] = evalBranchMantissaExp(fx);
-      int yExp = 0;
-      const double yMantissa = std::frexp(yr, &yExp);
-      const auto [zMantissa, zExp] = evalBranchMantissaExp(fz);
-
-      constexpr int kTargetMaxExponent = 900;
-      const int maxExp = std::max({xExp, yExp, zExp});
-      const int shift = std::max(0, maxExp - kTargetMaxExponent);
-      xr = std::ldexp(xMantissa, xExp - shift);
-      yrScaled = std::ldexp(yMantissa, yExp - shift);
-      zr = std::ldexp(zMantissa, zExp - shift);
-    }
-
-    // Reference white D50
-    constexpr double Xn = 0.96422;  // Xn, Yn, Zn for D50
-    constexpr double Yn = 1.0;
-    constexpr double Zn = 0.82521;
-
-    X = xr * Xn;
-    Y = yrScaled * Yn;
-    Z = zr * Zn;
-  }
-
-  void adaptD50toD65(double X_D50, double Y_D50, double Z_D50, double& X_D65, double& Y_D65,
-                     double& Z_D65) {
-    // Bradford transformation matrix
-    const double M[3][3] = {{0.9554734527042182, -0.0230985368742614, 0.0632593086610217},
-                            {-0.0283697069632081, 1.0099954580058226, 0.0210413989669430},
-                            {0.0123140016883199, -0.0205076964334771, 1.3303659908427779}};
-
-    X_D65 = M[0][0] * X_D50 + M[0][1] * Y_D50 + M[0][2] * Z_D50;
-    Y_D65 = M[1][0] * X_D50 + M[1][1] * Y_D50 + M[1][2] * Z_D50;
-    Z_D65 = M[2][0] * X_D50 + M[2][1] * Y_D50 + M[2][2] * Z_D50;
-  }
-
-  // Convert XYZ to linear RGB
-  void xyzToLinearRGB(double X, double Y, double Z, double& r, double& g, double& b) {
-    // sRGB conversion matrix (D65)
-    r = 3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z;
-    g = -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z;
-    b = 0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z;
-  }
-
-  // Convert linear RGB to sRGB
-  uint8_t linearToSRGB(double value) {
-    double v = value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
-
-    // Ensure the value is within [0,1]
-    v = Clamp(v, 0.0, 1.0);
-    return static_cast<uint8_t>(Round(v * 255.0));
   }
 
   std::span<const css::ComponentValue> components_;

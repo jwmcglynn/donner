@@ -10,6 +10,7 @@
 
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/PaintServerEditing.h"
+#include "donner/svg/SVGGraphicsElement.h"
 
 namespace donner::editor {
 namespace {
@@ -125,6 +126,25 @@ TEST_F(PaintServerUsersTest, FollowsHrefTemplateChains) {
                   User("usesLeaf", GradientReferenceKind::PresentationAttribute, kStroke)));
   EXPECT_THAT(usersOf("leaf").users,
               ElementsAre(User("usesLeaf", GradientReferenceKind::PresentationAttribute, kStroke)));
+}
+
+TEST_F(PaintServerUsersTest, FollowsTheAuthoredHrefWhileItIsAnimated) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <linearGradient id="authored"/>
+    <linearGradient id="animated"/>
+    <linearGradient id="leaf" href="#authored">
+      <set attributeName="href" to="#animated" dur="1s"/>
+    </linearGradient>
+    <rect id="target" width="5" height="5" fill="url(#leaf)"/>
+  </svg>)svg");
+  app_.document().document().setTime(0.5);
+  // The bounding box query prepares the render tree, which applies the animation.
+  (void)element("target").cast<svg::SVGGraphicsElement>().getBBox();
+
+  EXPECT_THAT(
+      usersOf("authored").users,
+      UnorderedElementsAre(User("leaf", GradientReferenceKind::Href, kNoProperty),
+                           User("target", GradientReferenceKind::PresentationAttribute, kFill)));
 }
 
 TEST_F(PaintServerUsersTest, CountsAnimationValues) {

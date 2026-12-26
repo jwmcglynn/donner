@@ -1390,6 +1390,23 @@ TEST(EditorAppTest, SetStylePropertyOnSelectionOverridesExistingStyleProperty) {
   EXPECT_EQ(updatedR1->getAttribute("style"), "stroke: black; fill: #112233");
 }
 
+TEST(EditorAppTest, SetStylePropertyOnSelectionKeepsAuthoredPropertyNames) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r1"
+      style="STROKE: black; Fill: blue; --Foo: 1"/></svg>)"));
+  app.setSelection(app.document().document().querySelector("#r1").value());
+
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#112233"));
+  ASSERT_TRUE(app.flushFrame());
+
+  auto rect = app.document().document().querySelector("#r1").value();
+  EXPECT_THAT(rect.getAttribute("style"),
+              testing::Optional(testing::Eq("STROKE: black; --Foo: 1; Fill: #112233")));
+  EXPECT_THAT(rect.getComputedStyle().fill.get(),
+              testing::Optional(svg::PaintServer(
+                  svg::PaintServer::Solid(css::Color(css::RGBA(0x11, 0x22, 0x33, 0xFF))))));
+}
+
 TEST(EditorAppTest, SetStylePropertyOnSelectionSkipsUnparseableDeclarations) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));

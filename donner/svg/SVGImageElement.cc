@@ -13,6 +13,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -45,8 +46,7 @@ void SVGImageElement::setHref(RcStringOrRef value) {
 }
 
 RcString SVGImageElement::href() const {
-  const auto* component = handle_.try_get<components::ImageComponent>();
-  return component ? component->href : "";
+  return components::AuthoredReferenceValue(handle_).value_or("");
 }
 
 void SVGImageElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {

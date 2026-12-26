@@ -586,14 +586,17 @@ public:
    */
   bool dispatchAnimationEvent(std::string_view name, const SVGElement& target, bool bubbles = true);
 
-  /** Schedule a begin instance for an attached animation element.
+  /** Schedule a begin instance for an attached animation element. An end that was scheduled for the
+   * same time before, and ended no interval, does not apply to the new one.
    * @param animation Animation element in this document.
    * @param offset Seconds relative to the current document time, including negative offsets.
    * @return Whether a runtime instance was retained. Secure documents reject host control.
    */
   bool beginAnimation(const SVGElement& animation, double offset = 0);
 
-  /** Schedule an end instance for an active animation.
+  /** Schedule an end instance for an attached animation element, which need not be active. It ends
+   * the interval that is active at that time. If an animation has no interval because all its ends
+   * are before its begin, a later end can create one.
    * @param animation Animation element in this document.
    * @param offset Seconds relative to the current document time.
    * @return Whether a runtime instance was retained. Secure documents reject host control.

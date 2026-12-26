@@ -149,8 +149,9 @@ public:
   Lengthd height() const;
 
   /**
-   * Get the value of the `href` attribute, if specified, which references another filter element
-   * whose attributes and primitive children may be inherited.
+   * Get the authored value of the `href` attribute, if specified, which an animation does not
+   * change. It references another filter element whose attributes and primitive children may be
+   * inherited.
    */
   std::optional<RcString> href() const;
 

@@ -1331,6 +1331,7 @@ donner_cc_test(
         "RendererAnimationPresentation_tests.cc",
         "RendererAnimationReferenceValue_tests.cc",
         "RendererAnimationStyleBase_tests.cc",
+        "RendererAnimationTextPathEdit_tests.cc",
         "RendererAnimationTextPosition_tests.cc",
     ],
     data = ["//third_party/resvg-test-suite:fonts"],
@@ -1359,6 +1360,29 @@ donner_cc_test(
         "//donner/svg/resources:font_manager",
         "//donner/svg/text:text_tier",
         "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "renderer_animation_reference_base_tests",
+    srcs = ["RendererAnimationReferenceBase_tests.cc"],
+    opens_gpu_device = True,
+    # Each case renders several frames and authored references.
+    shard_count = 4,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        ":renderer_test_utils",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components/animation:components",
+        "//donner/svg/renderer:rendering_context",
+        "//donner/svg/tests:parser_test_utils",
+        "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
     ],
 )

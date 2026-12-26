@@ -3,11 +3,20 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
+
 #include "donner/base/tests/BaseTestUtils.h"
 
 namespace donner::css {
 
 using ::testing::Eq;
+using ::testing::IsEmpty;
 using ::testing::Ne;
 using ::testing::Optional;
 
@@ -118,6 +127,59 @@ TEST(Color, Accessors) {
     EXPECT_FALSE(c.hasHSLA());
     EXPECT_TRUE(c.isCurrentColor());
   }
+}
+
+TEST(Color, RoundToChannel) {
+  EXPECT_THAT(RoundToChannel(195.5), Eq(196));
+  EXPECT_THAT(RoundToChannel(std::nextafter(195.5, 0.0)), Eq(196));
+  EXPECT_THAT(RoundToChannel(195.4999), Eq(195));
+  EXPECT_THAT(RoundToChannel(-1.0), Eq(0));
+  EXPECT_THAT(RoundToChannel(300.0), Eq(255));
+  EXPECT_THAT(RoundToChannel(std::numeric_limits<double>::infinity()), Eq(255));
+  EXPECT_THAT(RoundToChannel(std::numeric_limits<double>::quiet_NaN()), Eq(0));
+}
+
+/// @test Whole-number HSL colors against the same conversion in integer arithmetic, so that every
+/// channel that is half way between two values is covered.
+TEST(Color, HslRoundsHalfwayChannelsTowardsPositiveInfinity) {
+  // Each channel is a fraction of kDenominator: the hue contributes in 30ths, and the saturation
+  // and lightness in 100ths.
+  constexpr int64_t kDenominator = 30 * 100 * 100;
+  const auto exactChannel = [](int64_t hue, int64_t saturation, int64_t lightness, int64_t n) {
+    const int64_t k = (n * 30 + hue) % 360;
+    const int64_t factor =
+        std::max<int64_t>(-30, std::min<int64_t>({k - 90, 270 - k, int64_t(30)}));
+    const int64_t numerator =
+        255 * (lightness * 3000 - saturation * std::min(lightness, 100 - lightness) * factor);
+    return static_cast<uint8_t>((2 * numerator + kDenominator) / (2 * kDenominator));
+  };
+
+  std::vector<std::string> mismatches;
+  for (int hue = 0; hue < 360; ++hue) {
+    for (int saturation = 0; saturation <= 100; saturation += 5) {
+      for (int lightness = 0; lightness <= 100; lightness += 5) {
+        const HSLA hsl = HSLA::HSL(hue, saturation / 100.0f, lightness / 100.0f);
+        const RGBA converted = HslToRGBA(hue, saturation / 100.0, lightness / 100.0);
+        const RGBA expected = RGBA::RGB(exactChannel(hue, saturation, lightness, 0),
+                                        exactChannel(hue, saturation, lightness, 8),
+                                        exactChannel(hue, saturation, lightness, 4));
+        if (converted != expected || hsl.toRGBA() != expected) {
+          std::ostringstream message;
+          message << hsl << " is " << converted << " from doubles and " << hsl.toRGBA()
+                  << " from HSLA, expected " << expected;
+          mismatches.push_back(message.str());
+        }
+      }
+    }
+  }
+  EXPECT_THAT(mismatches, IsEmpty());
+}
+
+/// @test \ref HSLA stores `float`, and 0.9f is slightly less than 0.9, so 0.9 * 255 = 229.5 only
+/// rounds up if the decimal value is restored first.
+TEST(Color, HslaRoundsHalfwayChannelsDespiteFloatStorage) {
+  EXPECT_THAT(HSLA::HSL(0.0f, 0.0f, 0.9f).toRGBA(), Eq(RGBA(230, 230, 230, 255)));
+  EXPECT_THAT(HSLA::HSL(0.0f, 0.0f, 0.7f).toRGBA(), Eq(RGBA(179, 179, 179, 255)));
 }
 
 /// @test HSL conversion to RGBA

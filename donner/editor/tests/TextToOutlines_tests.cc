@@ -15,7 +15,9 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -260,6 +262,23 @@ void RenderTextAndOutlines(std::string_view svg, svg::RendererBitmap& textRender
   svg::SVGDocument before = Parse(svg);
   textRender = RenderToBitmap(before);
   outlineRender = RenderToBitmap(after);
+}
+
+/// Checks that the stroke of the first `<text>` in \p svg draws something: \p textRender, the
+/// render of \p svg, has to differ from a render in which that text has no stroke.
+void ExpectTextStrokeDraws(std::string_view svg, const svg::RendererBitmap& textRender,
+                           std::string_view label) {
+  svg::SVGDocument withoutStroke = Parse(svg);
+  TextElement(withoutStroke).setAttribute("stroke", "none");
+  constexpr tests::BitmapGoldenCompareParams kCountChangedPixels{
+      .threshold = 0.0f,
+      .maxMismatchedPixels = std::numeric_limits<int>::max(),
+      .includeAntiAliasing = true,
+  };
+  int changedPixels = 0;
+  tests::CompareBitmapToBitmap(textRender, RenderToBitmap(withoutStroke), label,
+                               kCountChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0)) << label;
 }
 
 }  // namespace
@@ -1398,6 +1417,106 @@ TEST(TextToOutlinesPaint, SpanStrokeWidthUnderAnAncestorWidth) {
 </svg>)",
       text, outlines));
   tests::CompareBitmapToBitmap(outlines, text, "span_stroke_width_under_ancestor_width",
+                               tests::PixelmatchIdentityParams());
+}
+
+/// Stroke lengths of a text whose outlines must be stroked like the text.
+struct TextStrokeLengthCase {
+  std::string name;        ///< Test name.
+  std::string attributes;  ///< Stroke attributes of the text.
+};
+
+std::ostream& operator<<(std::ostream& os, const TextStrokeLengthCase& value) {
+  return os << value.attributes;
+}
+
+class TextToOutlinesStrokeLength : public ::testing::TestWithParam<TextStrokeLengthCase> {};
+
+// The text's font differs from the root's in size and line height, so a length that is resolved
+// against the outline group's inherited font paints a different stroke.
+TEST_P(TextToOutlinesStrokeLength, OutlinesAreStrokedLikeTheText) {
+  svg::RendererBitmap text;
+  svg::RendererBitmap outlines;
+  ASSERT_NO_FATAL_FAILURE(RenderTextAndOutlines(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" font-size="20">
+<rect x="0" y="0" width="200" height="200" fill="white"/>
+<text x="20" y="120" font-size="64" style="line-height: 2" fill="none" stroke="red" )" +
+          GetParam().attributes + ">SVG</text>\n</svg>",
+      text, outlines));
+  tests::CompareBitmapToBitmap(outlines, text, "text_stroke_length_" + GetParam().name,
+                               tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Calc, TextToOutlinesStrokeLength,
+    ::testing::Values(
+        TextStrokeLengthCase{"Width", R"svg(stroke-width="calc(1ch + 2px)")svg"},
+        TextStrokeLengthCase{"WidthEm", R"svg(stroke-width="calc(0.05em + 1px)")svg"},
+        TextStrokeLengthCase{"WidthPercent", R"svg(stroke-width="calc(1% + 1px)")svg"},
+        TextStrokeLengthCase{"DashArray",
+                             R"svg(stroke-width="3" stroke-dasharray="calc(0.1ch + 2px) 4")svg"},
+        TextStrokeLengthCase{
+            "DashOffset",
+            R"svg(stroke-width="3" stroke-dasharray="12 6" stroke-dashoffset="calc(0.1ch + 2px)")svg"}),
+    [](const auto& info) { return info.param.name; });
+
+INSTANTIATE_TEST_SUITE_P(
+    FontUnits, TextToOutlinesStrokeLength,
+    ::testing::Values(TextStrokeLengthCase{"Em", R"svg(stroke-width="0.1em")svg"},
+                      TextStrokeLengthCase{"Ex", R"svg(stroke-width="0.1ex")svg"},
+                      TextStrokeLengthCase{"Ch", R"svg(stroke-width="0.1ch")svg"},
+                      TextStrokeLengthCase{"Cap", R"svg(stroke-width="0.1cap")svg"},
+                      TextStrokeLengthCase{"Ic", R"svg(stroke-width="0.1ic")svg"},
+                      TextStrokeLengthCase{"Lh", R"svg(stroke-width="0.05lh")svg"},
+                      TextStrokeLengthCase{"Rem", R"svg(stroke-width="0.2rem")svg"},
+                      TextStrokeLengthCase{"Rex", R"svg(stroke-width="0.4rex")svg"},
+                      TextStrokeLengthCase{"Rch", R"svg(stroke-width="0.4rch")svg"},
+                      TextStrokeLengthCase{"Rcap", R"svg(stroke-width="0.4rcap")svg"},
+                      TextStrokeLengthCase{"Ric", R"svg(stroke-width="0.2ric")svg"},
+                      TextStrokeLengthCase{"Rlh", R"svg(stroke-width="0.2rlh")svg"}),
+    [](const auto& info) { return info.param.name; });
+
+// Font-relative stroke lengths of a span resolve with the span's own font size, not the text's.
+TEST(TextToOutlinesPaint, FontRelativeStrokeOfASpanWithItsOwnFontSize) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<rect x="0" y="0" width="200" height="200" fill="white"/>
+<text x="20" y="120" font-size="64" stroke="red" fill="none" stroke-width="0.1em" stroke-dasharray="calc(0.1em + 2px) 4">S<tspan font-size="32">V</tspan>G</text>
+</svg>)svg";
+  svg::RendererBitmap text;
+  svg::RendererBitmap outlines;
+  ASSERT_NO_FATAL_FAILURE(RenderTextAndOutlines(kSvg, text, outlines));
+  ExpectTextStrokeDraws(kSvg, text, "font_relative_stroke_of_span_with_own_font_size_drawn");
+  tests::CompareBitmapToBitmap(outlines, text, "font_relative_stroke_of_span_with_own_font_size",
+                               tests::PixelmatchIdentityParams());
+}
+
+// A calc() stroke keeps its resolved lengths under `vector-effect="non-scaling-stroke"`.
+TEST(TextToOutlinesPaint, NonScalingCalcStrokeUnderAScale) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<rect x="0" y="0" width="200" height="200" fill="white"/>
+<text transform="scale(2)" x="5" y="60" font-size="32" fill="none" stroke="red" stroke-width="calc(0.1em + 1px)" stroke-dasharray="calc(0.1em + 2px) 4" stroke-dashoffset="calc(0.1em + 1px)" vector-effect="non-scaling-stroke">SVG</text>
+</svg>)svg";
+  svg::RendererBitmap text;
+  svg::RendererBitmap outlines;
+  ASSERT_NO_FATAL_FAILURE(RenderTextAndOutlines(kSvg, text, outlines));
+  ExpectTextStrokeDraws(kSvg, text, "non_scaling_calc_stroke_under_scale_drawn");
+  tests::CompareBitmapToBitmap(outlines, text, "non_scaling_calc_stroke_under_scale",
+                               tests::PixelmatchIdentityParams());
+}
+
+// A calc() stroke width that resolves to zero paints nothing under a stroked ancestor.
+TEST(TextToOutlinesPaint, ZeroCalcStrokeWidthUnderAStrokedAncestor) {
+  svg::RendererBitmap text;
+  svg::RendererBitmap outlines;
+  ASSERT_NO_FATAL_FAILURE(RenderTextAndOutlines(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+<rect x="0" y="0" width="200" height="200" fill="white"/>
+<g stroke="red"><text x="10" y="120" font-size="64" fill="none" stroke-width="calc(0em + 0px)">SVG</text></g>
+</svg>)svg",
+      text, outlines));
+  tests::CompareBitmapToBitmap(outlines, text, "zero_calc_stroke_width_under_stroked_ancestor",
                                tests::PixelmatchIdentityParams());
 }
 

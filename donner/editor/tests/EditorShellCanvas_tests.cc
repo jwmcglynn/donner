@@ -631,15 +631,102 @@ TEST_P(PaintSwapFallbackTest, ToolbarSwapPreservesPaintAndSourceRoundTrip) {
                                tests::PixelmatchIdentityParams());
 }
 
-INSTANTIATE_TEST_SUITE_P(UnresolvedPaint, PaintSwapFallbackTest,
-                         testing::Values(PaintSwapFallbackCase{"red", "red"},
-                                         PaintSwapFallbackCase{"alpha", "#33669980"},
-                                         PaintSwapFallbackCase{"currentColor", "currentColor"},
-                                         PaintSwapFallbackCase{"none", "none"},
-                                         PaintSwapFallbackCase{"referenceOnly", "", "#paint"}),
-                         [](const testing::TestParamInfo<PaintSwapFallbackCase>& info) {
-                           return info.param.name;
-                         });
+INSTANTIATE_TEST_SUITE_P(
+    UnresolvedPaint, PaintSwapFallbackTest,
+    testing::Values(PaintSwapFallbackCase{"red", "red"},
+                    PaintSwapFallbackCase{"alpha", "#33669980"},
+                    PaintSwapFallbackCase{"displayP3", "color(display-p3 0 1 0)"},
+                    PaintSwapFallbackCase{"currentColor", "currentColor"},
+                    PaintSwapFallbackCase{"none", "none"},
+                    PaintSwapFallbackCase{"referenceOnly", "", "#paint"}),
+    [](const testing::TestParamInfo<PaintSwapFallbackCase>& info) { return info.param.name; });
+
+TEST(EditorShellTest, ToolbarShowsTheCurrentColorOfTheSelectedElement) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" color="#c81e5a">
+<rect id="target" width="40" height="40" color="#2864d2" fill="currentColor"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "toolbar_current_color.svg"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+
+  constexpr ImVec2 kCursor(20.0f, 40.0f);
+  constexpr ImU32 kOwnColor = IM_COL32(0x28, 0x64, 0xd2, 255);
+  RenderToolbarFrame(window, shell, kCursor, ImVec2(-100, -100), /*mouseDown=*/false);
+  EXPECT_THAT(DrawDataContainsColor(kOwnColor), testing::IsFalse());
+
+  app.setSelection(*target);
+  RenderToolbarFrame(window, shell, kCursor, ImVec2(-100, -100), /*mouseDown=*/false);
+  EXPECT_THAT(DrawDataContainsColor(kOwnColor), testing::IsTrue());
+}
+
+struct SwapAuthoredColorCase {
+  std::string name;
+  std::string attributes;      //!< Paint of the element before the swap.
+  std::string expectedFill;    //!< Declaration after the swap.
+  std::string expectedStroke;  //!< Declaration after the swap.
+};
+
+std::ostream& operator<<(std::ostream& os, const SwapAuthoredColorCase& testCase) {
+  return os << testCase.attributes << " -> " << testCase.expectedFill << "; "
+            << testCase.expectedStroke;
+}
+
+class SwapAuthoredColorTest : public testing::TestWithParam<SwapAuthoredColorCase> {};
+
+TEST_P(SwapAuthoredColorTest, ToolbarSwapKeepsAuthoredColors) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<rect id="target" x="12" y="12" width="40" height="40" )svg" +
+      GetParam().attributes + "/>\n</svg>";
+  EditorShell shell(window, OptionsWithSource(source, "paint_swap_authored_color.svg"));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  svg::SVGDocument& document = app.document().document();
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const std::string before(document.source());
+  app.setSelection(*target);
+
+  constexpr ImVec2 kCursor(20.0f, 40.0f);
+  const auto layout = internal::ComputeFillStrokeWidgetLayout(kCursor, ImVec2(138.0f, 70.0f));
+  const ImVec2 swapCenter((layout.swapMin.x + layout.swapMax.x) * 0.5f,
+                          (layout.swapMin.y + layout.swapMax.y) * 0.5f);
+  RenderToolbarFrame(window, shell, kCursor, swapCenter, /*mouseDown=*/false);
+  EXPECT_THAT(document.source(), testing::Eq(before)) << "showing a swatch must not edit a color";
+
+  ClickToolbar(window, shell, kCursor, swapCenter);
+  EXPECT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::ResultOf(
+                  [](const RcString& style) { return std::string(style); },
+                  testing::AllOf(testing::HasSubstr(GetParam().expectedFill),
+                                 testing::HasSubstr(GetParam().expectedStroke)))));
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(document.source(), testing::Eq(before));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AuthoredColor, SwapAuthoredColorTest,
+    testing::Values(SwapAuthoredColorCase{"WideGamut",
+                                          R"svg(fill="oklch(0.7 40% 150deg / 0.5)"
+                                 style="stroke: color(display-p3 0 1 none)")svg",
+                                          "fill: color(display-p3 0 1 none)",
+                                          "stroke: oklch(0.7 40% 150deg / 0.5)"},
+                    // Without the comment, the first two numbers would join into one.
+                    SwapAuthoredColorCase{"CommentBetweenNumbers",
+                                          R"svg(fill="rgb(255/**/0 0)" stroke="blue")svg",
+                                          "fill: blue", "stroke: #ff0000"}),
+    [](const testing::TestParamInfo<SwapAuthoredColorCase>& info) { return info.param.name; });
 
 TEST(EditorShellTest, FillStrokeSwapAppearanceDoesNotTrackWorkerBusyState) {
   for (const bool preview : {false, true}) {

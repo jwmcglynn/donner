@@ -849,6 +849,73 @@ TEST(OverlayRendererTest, CaptureLivePathPreviewAcceptsSolidPaintedPath) {
   EXPECT_DOUBLE_EQ(snapshot.livePathPreview->strokeOpacity, 0.75);
 }
 
+TEST(OverlayRendererTest, CaptureLivePathPreviewResolvesCurrentColor) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <g id="group" color="#ff0000">
+      <path id="own" color="#0000ff" d="M10 10 L30 10 L30 30 Z" fill="currentColor"/>
+      <path id="inherited" d="M10 10 L30 10 L30 30 Z" fill="currentColor" stroke="currentColor"/>
+    </g>
+  </svg>)svg"));
+  svg::SVGDocument& document = app.document().document();
+  auto group = document.querySelector("#group");
+  const auto own = document.querySelector("#own");
+  const auto inherited = document.querySelector("#inherited");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  ASSERT_THAT(own, testing::Ne(std::nullopt));
+  ASSERT_THAT(inherited, testing::Ne(std::nullopt));
+  svg::Renderer renderer;
+  renderer.draw(document);
+
+  const SelectionChromeSnapshot ownColor = CaptureLivePathPreview(*own);
+  ASSERT_THAT(ownColor.livePathPreview, testing::Ne(std::nullopt));
+  EXPECT_THAT(ownColor.livePathPreview->fillColor, testing::Optional(css::RGBA::RGB(0, 0, 0xFF)));
+  EXPECT_THAT(ownColor.livePathPreview->strokeColor, testing::Eq(std::nullopt));
+
+  const SelectionChromeSnapshot before = CaptureLivePathPreview(*inherited);
+  ASSERT_THAT(before.livePathPreview, testing::Ne(std::nullopt));
+  EXPECT_THAT(before.livePathPreview->fillColor, testing::Optional(css::RGBA::RGB(0xFF, 0, 0)));
+  EXPECT_THAT(before.livePathPreview->strokeColor, testing::Optional(css::RGBA::RGB(0xFF, 0, 0)));
+
+  group->setAttribute("color", "#00ff00");
+  renderer.draw(document);
+  const SelectionChromeSnapshot after = CaptureLivePathPreview(*inherited);
+  ASSERT_THAT(after.livePathPreview, testing::Ne(std::nullopt));
+  EXPECT_THAT(after.livePathPreview->fillColor, testing::Optional(css::RGBA::RGB(0, 0xFF, 0)));
+  EXPECT_THAT(after.livePathPreview->strokeColor, testing::Optional(css::RGBA::RGB(0, 0xFF, 0)));
+}
+
+TEST(OverlayRendererTest, CaptureLivePathPreviewResolvesCalcStrokeWidth) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" font-size="10">
+      <path id="em" d="M10 10 L30 10 L30 30 Z" stroke="black" stroke-width="calc(1em + 2px)"/>
+      <path id="percent" d="M10 10 L30 10 L30 30 Z" stroke="black"
+            stroke-width="calc(10% + 2px)"/>
+      <path id="ch" d="M10 10 L30 10 L30 30 Z" stroke="black" stroke-width="calc(1ch + 2px)"/>
+    </svg>)svg"),
+              testing::IsTrue());
+
+  const auto previewWidth = [&app](std::string_view selector) -> std::optional<double> {
+    const auto path = app.document().document().querySelector(selector);
+    if (!path.has_value()) {
+      return std::nullopt;
+    }
+    const SelectionChromeSnapshot snapshot = CaptureLivePathPreview(*path);
+    return snapshot.livePathPreview.has_value()
+               ? std::optional(snapshot.livePathPreview->strokeWidthDoc)
+               : std::nullopt;
+  };
+  EXPECT_THAT(previewWidth("#em"), testing::Optional(testing::DoubleNear(12.0, 1e-9)));
+  EXPECT_THAT(previewWidth("#percent"), testing::Optional(testing::DoubleNear(12.0, 1e-9)));
+
+  const auto ch = app.document().document().querySelector("#ch");
+  ASSERT_THAT(ch, testing::Ne(std::nullopt));
+  const double rendered = ch->cast<svg::SVGGeometryElement>().computedStrokeWidth();
+  EXPECT_THAT(rendered, testing::Gt(5.0));
+  EXPECT_THAT(previewWidth("#ch"), testing::Optional(testing::DoubleNear(rendered, 1e-9)));
+}
+
 TEST(OverlayRendererTest, CaptureLivePathPreviewRejectsCssOwnedGeometry) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(R"svg(

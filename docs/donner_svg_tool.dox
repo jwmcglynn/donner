@@ -65,10 +65,11 @@
  *   delay can represent). GIF delays are whole centiseconds, so the delays alternate as needed to
  *   keep the total duration exact.
  * - `--scale`, `--width` and `--height` set the GIF size as they do for PNG output.
- * - `--background <color>`: Composite onto an opaque CSS color and produce an opaque GIF. Without
- *   it, the GIF keeps binary transparency: pixels below 50% opacity become transparent. Transparent
- *   exports reserve color-table index 0 consistently so common decoders clear disposed frames and
- *   loop restarts to transparency.
+ * - `--background <color>`: Composite onto an opaque CSS color and produce an opaque GIF.
+ *   `currentColor` is black, because no element provides a `color` for the option. Without a
+ *   background, the GIF keeps binary transparency: pixels below 50% opacity become transparent.
+ *   Transparent exports reserve color-table index 0 consistently so common decoders clear disposed
+ *   frames and loop restarts to transparency.
  *
  * Each frame gets its own color table. Frames with at most 256 colors (255 without
  * `--background`, which reserves one entry for transparency) are stored exactly; busier

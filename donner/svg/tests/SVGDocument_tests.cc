@@ -201,6 +201,69 @@ TEST(SVGDocument, RenderingDiagnosticsDoesNotBuildOrConsumeRenderingState) {
   EXPECT_TRUE(captured.state->hasBeenBuilt);
 }
 
+/// Matches an \ref internal::VisibleFillCount.
+static auto FillCountIs(std::size_t instances, std::size_t matching) {
+  return testing::AllOf(
+      testing::Field("instances", &internal::VisibleFillCount::instances, instances),
+      testing::Field("matching", &internal::VisibleFillCount::matching, matching));
+}
+
+TEST(SVGDocument, CountVisibleFillsResolvesCurrentColorOfEachInstance) {
+  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">
+    <defs><rect id="shape" width="10" height="10" fill="currentColor"/></defs>
+    <g id="group" color="#0000ff"><use href="#shape"/></g>
+    <use href="#shape" color="#ff0000"/>
+  </svg>)");
+  const auto shape = document.querySelector("#shape");
+  auto group = document.querySelector("#group");
+  ASSERT_THAT(shape, testing::Ne(std::nullopt));
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(internal::CountVisibleFills(document, *shape, css::RGBA::RGB(0, 0, 0xFF)),
+              FillCountIs(2, 1));
+  EXPECT_THAT(internal::CountVisibleFills(document, *shape, css::RGBA::RGB(0xFF, 0, 0)),
+              FillCountIs(2, 1));
+
+  group->setAttribute("color", "#ff0000");
+  renderer.draw(document);
+  EXPECT_THAT(internal::CountVisibleFills(document, *shape, css::RGBA::RGB(0xFF, 0, 0)),
+              FillCountIs(2, 2));
+}
+
+// An edit drops the computed style at once, while the instance stays until the next draw.
+TEST(SVGDocument, CountVisibleFillsWithoutComputedStyleIsNoMatch) {
+  auto document = ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <linearGradient id="gradient"><stop stop-color="blue"/></linearGradient>
+    <rect id="shape" width="10" height="10" fill="#0000ff"/>
+    <rect id="painted" width="10" height="10" fill="url(#gradient)"/>
+  </svg>)svg");
+  auto shape = document.querySelector("#shape");
+  auto painted = document.querySelector("#painted");
+  const auto gradient = document.querySelector("#gradient");
+  ASSERT_THAT(shape, testing::Ne(std::nullopt));
+  ASSERT_THAT(painted, testing::Ne(std::nullopt));
+  ASSERT_THAT(gradient, testing::Ne(std::nullopt));
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(internal::CountVisibleFills(document, *shape, css::RGBA::RGB(0, 0, 0xFF)),
+              FillCountIs(1, 1));
+  EXPECT_THAT(internal::CountVisibleFills(document, *painted, std::cref(*gradient)),
+              FillCountIs(1, 1));
+
+  shape->setAttribute("fill", "#ff0000");
+  EXPECT_THAT(internal::CountVisibleFills(document, *shape, css::RGBA::RGB(0, 0, 0xFF)),
+              FillCountIs(1, 0));
+  painted->setAttribute("fill", "#ff0000");
+  EXPECT_THAT(internal::CountVisibleFills(document, *painted, std::cref(*gradient)),
+              FillCountIs(1, 0));
+
+  renderer.draw(document);
+  EXPECT_THAT(internal::CountVisibleFills(document, *shape, css::RGBA::RGB(0xFF, 0, 0)),
+              FillCountIs(1, 1));
+}
+
 TEST(SVGDocument, CanvasSize) {
   SVGDocument document;
   EXPECT_EQ(document.canvasSize(), Vector2i(512, 512));

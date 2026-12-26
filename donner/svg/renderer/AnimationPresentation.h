@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
+#include <optional>
+
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/RcString.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 
 namespace donner::svg::components {
@@ -30,6 +33,11 @@ const TransformComponent* BaseTransform(const Registry& registry, Entity entity)
 /// @param registry Document storage with write access held.
 /// @param entity Target of the impending authored mutation.
 void RestoreAnimationPresentationForMutation(Registry& registry, Entity entity);
+
+/// Read the authored `href` of an element whose `href` an animation may currently override.
+/// @param handle Reference-bearing element.
+/// @return Authored reference, or nullopt when unset.
+std::optional<RcString> AuthoredReferenceValue(EntityHandle handle);
 
 /// Restore authored presentation before building reference trees and base styles.
 /// @param registry Document storage with write access held.

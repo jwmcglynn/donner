@@ -1319,7 +1319,7 @@ animation	attr:attributeName@animate, animateTransform, set	partial	medium	M	yes
 animation	attr:begin@animate, animateMotion, animateTransform, set	partial	low	M	yes
 animation	attr:by@animate, animateMotion, animateTransform	conformant	-	-	yes
 animation	attr:calcMode@animate, animateMotion, animateTransform	conformant	-	-	yes
-animation	attr:dur@animate, animateMotion, animateTransform, set	divergent	low	S	yes
+animation	attr:dur@animate, animateMotion, animateTransform, set	conformant	-	-	yes
 animation	attr:end@animate, animateMotion, animateTransform, set	partial	low	M	yes
 animation	attr:fill@animate, animateMotion, animateTransform, set	conformant	-	-	yes
 animation	attr:from@animate, animateMotion, animateTransform	conformant	-	-	yes
@@ -1356,7 +1356,7 @@ animation	val:end/offset-value	conformant	-	-	yes
 animation	val:end/syncbase-value	conformant	-	-	yes
 animation	val:end/event-value	partial	low	M	yes
 animation	val:end/repeat-value	conformant	-	-	yes
-animation	val:end/accessKey-value	missing	low	M	no
+animation	val:end/accessKey-value	missing	low	M	yes
 animation	val:end/wallclock-sync-value	missing	low	M	no
 animation	val:end/indefinite	conformant	-	-	yes
 animation	val:end/value-list	conformant	-	-	yes
@@ -2782,7 +2782,7 @@ styling_properties	feat:css-style-attr/at-rules-and-close-brace	conformant-untes
 styling_properties	feat:css-style-attr/author-origin-above-selectors	conformant	-	-	yes
 styling_properties	feat:css-style-attr/important-in-style-attribute	conformant	-	-	yes
 styling_properties	feat:css-style-attr/relative-url-base	conformant-untested	-	-	no
-styling_properties	feat:css-syntax-3/property-name-case-insensitive	divergent	low	S	no
+styling_properties	feat:css-syntax-3/property-name-case-insensitive	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-author-origin-specificity-zero	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-below-all-author-rules	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-important-invalid	conformant	-	-	yes
@@ -2889,7 +2889,7 @@ css_syntax_values	feat:css-syntax-3/recover-unclosed-blocks-eof	conformant	-	-	y
 css_syntax_values	feat:css-syntax-3/recover-eof-in-qualified-rule-prelude	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/recover-invalid-declaration	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/recover-unknown-property-or-value	conformant	-	-	yes
-css_syntax_values	feat:css-syntax-3/declaration-name-case-insensitive	divergent	low	S	no
+css_syntax_values	feat:css-syntax-3/declaration-name-case-insensitive	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/recover-unknown-at-rule	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/recover-invalid-selector	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/recover-stray-close-tokens	conformant	-	-	yes
@@ -3145,7 +3145,7 @@ css_syntax_values	feat:css-style-attr/forward-compatible-parsing	conformant	-	-	
 css_syntax_values	feat:css-style-attr/close-brace-is-invalid-token	conformant-untested	low	S	no
 css_syntax_values	feat:css-style-attr/no-rules-in-attribute	conformant	-	-	yes
 css_syntax_values	feat:css-style-attr/cascading-and-specificity	conformant	-	-	yes
-css_syntax_values	feat:css-style-attr/property-name-case	divergent	low	S	no
+css_syntax_values	feat:css-style-attr/property-name-case	conformant	-	-	yes
 css_syntax_values	feat:css-style-attr/relative-url-base	conformant-untested	low	S	no
 css_syntax_values	feat:svg2-types/initial-value-definition	conformant-untested	low	S	no
 css_syntax_values	feat:svg2-types/invalid-value-definition	conformant	-	-	yes
@@ -3373,7 +3373,7 @@ selectors_cascade	feat:css-scoping-1/shadow-inheritance	conformant	-	-	yes
 selectors_cascade	feat:css-scoping-1/scope-at-rule-2014	not-applicable	-	-	no
 selectors_cascade	feat:css-scoping-1/shadow-piercing-selectors	not-applicable	-	-	no
 selectors_cascade	feat:css-scoping-1/region-pseudo-element	not-applicable	-	-	no
-color_compositing	prop:color	partial	medium	M	yes
+color_compositing	prop:color	partial	low	S	yes
 color_compositing	feat:css-color-4/color-property-hsl-storage	conformant	-	-	yes
 color_compositing	feat:css-color-4/non-rgba-storage-paths	partial	low	S	yes
 color_compositing	val:color/initial-value	conformant	-	-	yes
@@ -3387,7 +3387,7 @@ color_compositing	feat:css-color-4/opacity-offscreen-group	conformant	-	-	yes
 color_compositing	feat:css-color-4/opacity-multiply-rounding	divergent	low	S	yes
 color_compositing	feat:css-color-4/tagged-images	missing	low	L	no
 color_compositing	feat:css-color-4/untagged-colors-srgb	conformant-untested	-	-	no
-color_compositing	feat:css-color-4/color-type-grammar	partial	medium	M	yes
+color_compositing	feat:css-color-4/color-type-grammar	partial	low	S	yes
 color_compositing	val:color/hex-3-digit	conformant	-	-	yes
 color_compositing	val:color/hex-4-digit	conformant	-	-	yes
 color_compositing	val:color/hex-6-digit	conformant	-	-	yes
@@ -3427,58 +3427,58 @@ color_compositing	val:color/rgba()-legacy	conformant	-	-	yes
 color_compositing	feat:css-color-4/legacy-syntax-no-mixing	conformant	-	-	yes
 color_compositing	val:color/rgb()-modern	conformant	-	-	yes
 color_compositing	val:color/rgba()-modern	conformant	-	-	yes
-color_compositing	val:color/rgb()-modern-mixed-number-percentage	divergent	low	S	yes
-color_compositing	val:color/rgb()-none	missing	low	S	no
+color_compositing	val:color/rgb()-modern-mixed-number-percentage	conformant	-	-	yes
+color_compositing	val:color/rgb()-none	conformant	-	-	yes
 color_compositing	feat:css-color-4/rgb-clamping	conformant	-	-	yes
 color_compositing	feat:css-color-4/rgb-channel-precision	partial	low	L	yes
 color_compositing	feat:css-color-4/math-functions-in-color-components	conformant	-	-	yes
 color_compositing	val:alpha-value/number	conformant	-	-	yes
 color_compositing	val:alpha-value/percentage	conformant	-	-	yes
-color_compositing	val:alpha-value/none	missing	low	S	no
+color_compositing	val:alpha-value/none	conformant	-	-	yes
 color_compositing	feat:css-color-4/alpha-clamp-and-default	conformant	-	-	yes
 color_compositing	val:hue/number	conformant	-	-	yes
 color_compositing	val:hue/angle-deg	conformant	-	-	yes
 color_compositing	val:hue/angle-grad	conformant	-	-	yes
 color_compositing	val:hue/angle-rad	conformant	-	-	yes
 color_compositing	val:hue/angle-turn	conformant	-	-	yes
-color_compositing	val:hue/none	missing	low	S	no
+color_compositing	val:hue/none	conformant	-	-	yes
 color_compositing	feat:css-color-4/hue-normalization	conformant	-	-	yes
-color_compositing	feat:css-color-4/missing-components	missing	low	M	no
+color_compositing	feat:css-color-4/missing-components	partial	low	M	yes
 color_compositing	feat:css-color-4/powerless-components	missing	low	S	no
 color_compositing	val:color/hsl()-legacy	conformant	-	-	yes
 color_compositing	val:color/hsla()-legacy	conformant	-	-	yes
 color_compositing	val:color/hsl()-modern-percentages	conformant	-	-	yes
-color_compositing	val:color/hsl()-modern-numbers	divergent	low	S	yes
-color_compositing	val:color/hsl()-none	missing	low	S	no
+color_compositing	val:color/hsl()-modern-numbers	conformant	-	-	yes
+color_compositing	val:color/hsl()-none	conformant	-	-	yes
 color_compositing	feat:css-color-4/hsl-saturation-lightness-clamping	divergent	low	S	yes
 color_compositing	feat:css-color-4/hsl-to-srgb	conformant	-	-	yes
 color_compositing	feat:css-color-4/srgb-to-hsl	not-applicable	-	-	no
-color_compositing	val:color/hwb()	partial	low	S	yes
+color_compositing	val:color/hwb()	conformant	-	-	yes
 color_compositing	feat:css-color-4/hwb-to-srgb	conformant	-	-	yes
-color_compositing	feat:css-color-4/hwb-no-legacy-syntax	divergent	low	S	yes
+color_compositing	feat:css-color-4/hwb-no-legacy-syntax	conformant	-	-	yes
 color_compositing	feat:css-color-4/srgb-to-hwb	not-applicable	-	-	no
-color_compositing	val:color/lab()	partial	low	S	yes
+color_compositing	val:color/lab()	conformant	-	-	yes
 color_compositing	feat:css-color-4/lab-lightness-clamp	conformant	-	-	yes
-color_compositing	feat:css-color-4/lab-a-b-percent-range	divergent	low	S	yes
-color_compositing	val:color/lch()	partial	low	S	yes
-color_compositing	feat:css-color-4/lch-chroma-clamp	divergent	low	S	yes
+color_compositing	feat:css-color-4/lab-a-b-percent-range	conformant	-	-	yes
+color_compositing	val:color/lch()	conformant	-	-	yes
+color_compositing	feat:css-color-4/lch-chroma-clamp	conformant	-	-	yes
 color_compositing	feat:css-color-4/lab-lch-to-srgb-conversion	conformant	-	-	yes
-color_compositing	feat:css-color-4/lab-lch-alpha-precision	conformant-untested	-	-	yes
-color_compositing	val:color/oklab()	missing	medium	S	no
-color_compositing	val:color/oklch()	missing	medium	S	no
+color_compositing	feat:css-color-4/lab-lch-alpha-precision	conformant	-	-	yes
+color_compositing	val:color/oklab()	conformant	-	-	yes
+color_compositing	val:color/oklch()	conformant	-	-	yes
 color_compositing	feat:css-color-4/lab-to-lch-and-back	partial	low	S	yes
-color_compositing	val:color/color()	missing	medium	M	yes
-color_compositing	val:color/color()-srgb	missing	low	S	no
-color_compositing	val:color/color()-srgb-linear	missing	low	S	no
-color_compositing	val:color/color()-display-p3	missing	medium	S	no
-color_compositing	val:color/color()-display-p3-linear	missing	low	S	no
-color_compositing	val:color/color()-a98-rgb	missing	low	S	no
-color_compositing	val:color/color()-prophoto-rgb	missing	low	S	no
-color_compositing	val:color/color()-rec2020	missing	low	S	no
-color_compositing	val:color/color()-xyz	missing	low	S	no
-color_compositing	val:color/color()-xyz-d50	missing	low	S	no
-color_compositing	val:color/color()-xyz-d65	missing	low	S	no
-color_compositing	feat:css-color-4/color()-invalid-space	conformant-untested	-	-	no
+color_compositing	val:color/color()	conformant	-	-	yes
+color_compositing	val:color/color()-srgb	conformant	-	-	yes
+color_compositing	val:color/color()-srgb-linear	conformant	-	-	yes
+color_compositing	val:color/color()-display-p3	conformant	-	-	yes
+color_compositing	val:color/color()-display-p3-linear	conformant	-	-	yes
+color_compositing	val:color/color()-a98-rgb	conformant	-	-	yes
+color_compositing	val:color/color()-prophoto-rgb	conformant	-	-	yes
+color_compositing	val:color/color()-rec2020	conformant	-	-	yes
+color_compositing	val:color/color()-xyz	conformant	-	-	yes
+color_compositing	val:color/color()-xyz-d50	conformant	-	-	yes
+color_compositing	val:color/color()-xyz-d65	conformant	-	-	yes
+color_compositing	feat:css-color-4/color()-invalid-space	conformant	-	-	yes
 color_compositing	feat:css-color-4/simple-alpha-compositing	conformant	-	-	yes
 color_compositing	feat:css-color-4/color-conversion-algorithm	partial	low	M	yes
 color_compositing	feat:css-color-4/comparing-color-values	not-applicable	-	-	no
@@ -3489,11 +3489,11 @@ color_compositing	feat:css-color-4/hue-interpolation-shorter	not-applicable	-	-	
 color_compositing	feat:css-color-4/hue-interpolation-longer	not-applicable	-	-	no
 color_compositing	feat:css-color-4/hue-interpolation-increasing	not-applicable	-	-	no
 color_compositing	feat:css-color-4/hue-interpolation-decreasing	not-applicable	-	-	no
-color_compositing	feat:css-color-4/gamut-mapping	divergent	low	M	no
+color_compositing	feat:css-color-4/gamut-mapping	conformant	-	-	yes
 color_compositing	feat:css-color-4/resolving-srgb-values	conformant	-	-	yes
 color_compositing	feat:css-color-4/resolving-lab-lch-values	partial	low	L	yes
-color_compositing	feat:css-color-4/resolving-oklab-oklch-values	missing	low	S	no
-color_compositing	feat:css-color-4/resolving-color-function-values	missing	low	S	no
+color_compositing	feat:css-color-4/resolving-oklab-oklch-values	partial	low	L	yes
+color_compositing	feat:css-color-4/resolving-color-function-values	partial	low	L	yes
 color_compositing	feat:css-color-4/serializing-colors	not-applicable	-	-	yes
 color_compositing	feat:css-color-4/default-style-rules	not-applicable	-	-	no
 color_compositing	feat:css-color-4/color-difference-formulae	not-applicable	-	-	no

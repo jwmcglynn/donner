@@ -292,7 +292,8 @@ public:
   void setHeight(std::optional<Lengthd> value);
 
   /**
-   * Get the URI to the element to reuse.
+   * Get the URI to the element to reuse, the authored value of the `href` attribute, which an
+   * animation does not change. Returns an empty string if the attribute is missing.
    */
   RcString href() const;
 

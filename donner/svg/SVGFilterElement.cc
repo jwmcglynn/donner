@@ -4,6 +4,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 
 namespace donner::svg {
 namespace {
@@ -57,13 +58,7 @@ Lengthd SVGFilterElement::height() const {
 }
 
 std::optional<RcString> SVGFilterElement::href() const {
-  const auto* component = handle_.try_get<components::FilterComponent>();
-  const std::optional<Reference> maybeHref = component ? component->href : std::nullopt;
-  if (maybeHref.has_value()) {
-    return maybeHref->href;
-  } else {
-    return std::nullopt;
-  }
+  return components::AuthoredReferenceValue(handle_);
 }
 
 void SVGFilterElement::setX(const Lengthd& value) {

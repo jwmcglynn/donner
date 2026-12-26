@@ -17,9 +17,11 @@ namespace donner::css::parser {
 class ColorParser {
 public:
   /**
-   * Parse a CSS color, per https://www.w3.org/TR/2021/WD-css-color-4-20210601/
+   * Parse a CSS color, per https://www.w3.org/TR/css-color-4/
    *
-   * Supports named colors, hex colors, and color functions such as rgb().
+   * Supports named colors, hex colors, and the color functions `rgb()`, `hsl()`, `hwb()`, `lab()`,
+   * `lch()`, `oklab()`, `oklch()` and `color()`. The last five are converted to sRGB, see \ref
+   * ColorToSRGB.
    *
    * @param components List of component values from the color declaration.
    * @return Parsed color.
@@ -27,9 +29,11 @@ public:
   static ParseResult<Color> Parse(std::span<const ComponentValue> components);
 
   /**
-   * Parse a CSS color from a string, per https://www.w3.org/TR/2021/WD-css-color-4-20210601/
+   * Parse a CSS color from a string, per https://www.w3.org/TR/css-color-4/
    *
-   * Supports named colors, hex colors, and color functions such as rgb().
+   * Supports named colors, hex colors, and the color functions `rgb()`, `hsl()`, `hwb()`, `lab()`,
+   * `lch()`, `oklab()`, `oklch()` and `color()`. The last five are converted to sRGB, see \ref
+   * ColorToSRGB.
    *
    * @param str String that can be parsed into a list color declaration.
    * @return Parsed color.

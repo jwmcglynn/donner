@@ -609,6 +609,9 @@ std::string FormatComputedValue(double value) {
 }
 
 std::string FormatComputedValue(const Lengthd& value) {
+  if (value.hasMathExpr()) {
+    return std::string(std::string_view(value.toRcString()));
+  }
   std::string out = FormatGeneral6(value.value);
   out += donner::LengthUnitSuffix(value.unit);
   return out;
@@ -999,13 +1002,27 @@ Lengthd AuthoredOrComputedStrokeDashoffset(const svg::SVGElement& element) {
   return computed.strokeDashoffset.get().value();
 }
 
+/// The stroke length \p length of \p element as its inspector field shows and steps it: a `calc()`
+/// resolved to px, any other length as authored.
+Lengthd InspectorStrokeLength(const svg::SVGElement& element, const Lengthd& length) {
+  return length.hasMathExpr() ? Lengthd(element.resolveLength(length), LengthUnit::Px) : length;
+}
+
+/// \ref InspectorStrokeLength for the authored or computed `stroke-width` of \p element, which is
+/// never negative.
+Lengthd InspectorStrokeWidth(const svg::SVGElement& element) {
+  Lengthd width = InspectorStrokeLength(element, AuthoredOrComputedStrokeWidth(element));
+  width.value = std::max(width.value, 0.0);
+  return width;
+}
+
 Lengthd FirstSelectedStrokeWidth(const EditorApp& app) {
   const std::vector<svg::SVGElement>& selection = app.selectedElements();
   if (selection.empty()) {
     return Lengthd(1.0);
   }
 
-  return AuthoredOrComputedStrokeWidth(selection.front());
+  return InspectorStrokeWidth(selection.front());
 }
 
 }  // namespace
@@ -1182,7 +1199,6 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
     return;
   }
   const auto& stroke = selection.front().getComputedStyle();
-  inspector.strokeWidth = AuthoredOrComputedStrokeWidth(selection.front());
   inspector.strokeLinecap = static_cast<int>(stroke.strokeLinecap.get().value());
   inspector.strokeLinejoin = static_cast<int>(stroke.strokeLinejoin.get().value());
   inspector.strokeMiterlimit = stroke.strokeMiterlimit.get().value();
@@ -1198,13 +1214,17 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
     }
     inspector.strokeDasharray = std::move(formatted);
   }
-  inspector.strokeDashoffset = AuthoredOrComputedStrokeDashoffset(selection.front());
   if (const auto marker = stroke.markerStart.get(); marker.has_value()) {
     inspector.markerStart = "url(" + std::string(std::string_view(marker->href)) + ")";
   }
   if (const auto marker = stroke.markerEnd.get(); marker.has_value()) {
     inspector.markerEnd = "url(" + std::string(std::string_view(marker->href)) + ")";
   }
+  // Resolving a calc() may recompute styles, so `stroke` is not used after this.
+  const svg::SVGElement& element = selection.front();
+  inspector.strokeDashoffset =
+      InspectorStrokeLength(element, AuthoredOrComputedStrokeDashoffset(element));
+  inspector.strokeWidth = InspectorStrokeWidth(element);
   refreshMarkerCache(app);
   inspector.markerIds = markerCacheIds_;
   inspector.markerListTruncated = markerCacheTruncated_;
@@ -1313,11 +1333,8 @@ void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
     const auto& computedStyle = selected.getComputedStyle();
     inspector.computedStyle.reserve(9);
     inspector.computedStyleSwatches.reserve(9);
-    const css::RGBA fallbackCurrentColor = css::RGBA::RGB(0, 0, 0);
-    const std::optional<css::Color> computedColor = computedStyle.color.get();
-    const css::RGBA currentColor = computedColor.has_value()
-                                       ? computedColor->resolve(fallbackCurrentColor, 1.0f)
-                                       : fallbackCurrentColor;
+    const css::RGBA currentColor =
+        computedStyle.resolveColor(css::Color(css::Color::CurrentColor()));
     AppendComputedStyleEntry(inspector.computedStyle, computedStyle.display);
     inspector.computedStyleSwatches.push_back(std::nullopt);
     AppendComputedStyleEntry(inspector.computedStyle, computedStyle.visibility);
@@ -1648,7 +1665,7 @@ bool SidebarPresenter::renderStrokeWidthField(const StrokeRenderContext& context
   trackStrokeScalarItem(context, StrokeScalarField::Width);
   if (!edit.rejected && ImGui::IsItemHovered()) {
     ImGui::SetTooltip(widthLength.unit == LengthUnit::None ? "Stroke width in user units"
-                                                           : "Stroke width retains its SVG unit");
+                                                           : "Stroke width keeps the unit shown");
   }
   return queuedMutation;
 }
@@ -1875,11 +1892,7 @@ bool SidebarPresenter::restoreStrokeStyles(EditorApp& liveApp, const StrokeLengt
   if (start.styles.empty()) {
     return false;
   }
-  // Typing set the width for new shapes as a plain number, so only such a width can be restored.
-  const LengthUnit activeUnit = start.activeWidth.unit;
-  if (activeUnit == LengthUnit::None || activeUnit == LengthUnit::Px) {
-    liveApp.setActiveStrokeWidth(start.activeWidth.value);
-  }
+  liveApp.setActiveStrokeWidth(start.activeWidth);
   // The selection is back to its state before typing, so the edit records no undo entry.
   strokeScalarEdit_->changed = false;
   return true;

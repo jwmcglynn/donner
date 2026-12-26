@@ -149,14 +149,16 @@ std::string SvgPaintStringForSlot(const ToolbarPaintSlotState& slot) {
     std::string paint = "url(" + css::SerializeUrlTokenValue(slot.reference->href) + ")";
     if (slot.reference->fallback) {
       const css::Color& fallback = *slot.reference->fallback;
-      paint += fallback.isCurrentColor() ? " currentColor" : " " + fallback.asRGBA().toHexString();
+      paint += fallback.isCurrentColor()
+                   ? " currentColor"
+                   : " " + slot.authoredColor.value_or(fallback.asRGBA().toHexString());
     }
     return paint;
   }
   if (slot.isCustom) {
     return slot.customLabel.empty() ? std::string("currentColor") : slot.customLabel;
   }
-  return slot.color.toHexString();
+  return slot.authoredColor.value_or(slot.color.toHexString());
 }
 
 void SwapActivePaint(ActivePaintStyle& style) {

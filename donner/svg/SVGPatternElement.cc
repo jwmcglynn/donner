@@ -9,6 +9,7 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -88,13 +89,7 @@ Transform2d SVGPatternElement::patternTransform() const {
 }
 
 std::optional<RcString> SVGPatternElement::href() const {
-  const auto* component = handle_.try_get<components::PatternComponent>();
-  const std::optional<Reference> maybeHref = component ? component->href : std::nullopt;
-  if (maybeHref) {
-    return maybeHref.value().href;
-  } else {
-    return std::nullopt;
-  }
+  return components::AuthoredReferenceValue(handle_);
 }
 
 void SVGPatternElement::setViewBox(OptionalRef<Box2d> viewBox) {

@@ -142,6 +142,11 @@ public:
    * skipped because they are always static and must not invoke parse callbacks under document
    * write access); callers whose render worker owns resource loading should pass `false`.
    *
+   * An animation next to a timing cycle can have a begin that still waits for its end. The reported
+   * time can be one at which nothing changes, if no end follows. A change whose time depends on
+   * such a begin, for example another animation that begins a fixed time before it, can come
+   * earlier than the reported time.
+   *
    * @param registry Document storage (caller must hold write access).
    * @param loadInlineImages Whether to index unloaded inline raster `data:` images on demand.
    * @return Next change time in seconds, or `std::nullopt` if nothing changes in the future.

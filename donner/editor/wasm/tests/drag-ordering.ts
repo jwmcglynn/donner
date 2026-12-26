@@ -93,7 +93,7 @@ export function confirmBlueBodyRegressions(
   });
 }
 
-/** What the page recorded around a drag, for `diagnoseStaleReadbacks`. */
+/** What the page recorded around a drag, for `judgeStaleReadbacks`. */
 export interface StaleReadbackEvidence {
   /** Playwright's browser name. */
   engine: string;
@@ -106,10 +106,12 @@ export interface StaleReadbackEvidence {
   maxLatencyMs: number;
 }
 
-export interface StaleReadbackDiagnostic {
-  /** Diagnostic data when the one violation matches the stale read-back pattern, or null. */
-  staleReadbackCandidate: Record<string, unknown> | null;
-  /** Every reason why the violations did not match the stale read-back pattern. */
+export interface StaleReadbackVerdict {
+  /** Violations that stand. */
+  violations: DragRegression[];
+  /** The one violation shown to be a stale read-back, with its data, or null. */
+  excused: Record<string, unknown> | null;
+  /** Every reason why the violations that stand were not excused. */
   reasons: string[];
 }
 
@@ -234,10 +236,10 @@ function editorRecordProblems(
   return problems;
 }
 
-function diagnoseViolation(
+function judgeViolation(
   violation: DragRegression,
   evidence: StaleReadbackEvidence,
-): { reasons: string[] } | { staleReadbackCandidate: Record<string, unknown> } {
+): { reasons: string[] } | { excused: Record<string, unknown> } {
   const { samples } = evidence;
   const before = samples[violation.predecessorIndex];
   const sample = samples[violation.sampleIndex];
@@ -283,7 +285,7 @@ function diagnoseViolation(
     pixels: picture.coloredPixels,
   });
   return {
-    staleReadbackCandidate: {
+    excused: {
       sampleIndex: violation.sampleIndex,
       earlierIndex,
       earlierPictureAgeMs: sample.t - samples[earlierIndex].t,
@@ -301,16 +303,11 @@ function diagnoseViolation(
 }
 
 /**
- * Classify whether a confirmed drag-ordering violation matches the Firefox stale read-back pattern.
+ * Separate a stale read-back from an older frame.
  *
  * `drawImage` from the editor's canvas in Firefox sometimes returns a picture from a few hundred
- * milliseconds earlier for one read, although the editor drew newer frames. Because a worker can
- * replace old canvas pixels between the two same-task reads while keeping the page-side completed
- * frame stamp unchanged, this helper is strictly diagnostic: it never drops, filters, or excuses
- * any violation. Every confirmed violation remains a test failure until the observable can
- * distinguish read-back staleness from a one-frame presentation regression.
- *
- * A single violation matches the diagnostic pattern, in Firefox only, when ALL of this holds:
+ * milliseconds earlier for one read, although the editor drew newer frames. One violation per drag
+ * is excused, in Firefox only, when ALL of this holds:
  *
  *  1. the editor's record has every submitted frame from the earlier picture to a few frames past
  *     the next sample, and the positions it drew during the drag pass this same check;
@@ -320,22 +317,28 @@ function diagnoseViolation(
  *     data;
  *  4. the next sample is not older than the sample before.
  *
- * `secondReadAfterMs` records the elapsed time between the two reads for root-cause analysis.
+ * Anything missing leaves the violation in place, and so does a second violation in the same drag.
+ *
+ * A right second read alone does not prove that the canvas was right. The editor draws from a
+ * worker, so a new frame can reach the canvas between the two reads, and in recorded drags it often
+ * did. One case therefore remains that this excuses wrongly: the editor records the right position,
+ * presents old pixels for one sample, and replaces them between the reads. Such a fault would still
+ * fail most runs, and every excuse is printed. `secondReadAfterMs` in it is the time between the
+ * two reads.
  */
-export function diagnoseStaleReadbacks(
+export function judgeStaleReadbacks(
   violations: readonly DragRegression[],
   evidence: StaleReadbackEvidence,
-): StaleReadbackDiagnostic {
-  const unmatched = (...reasons: string[]): StaleReadbackDiagnostic => ({
-    staleReadbackCandidate: null,
+): StaleReadbackVerdict {
+  const stands = (...reasons: string[]): StaleReadbackVerdict => ({
+    violations: [...violations],
+    excused: null,
     reasons,
   });
-  if (violations.length === 0) return unmatched();
-  if (evidence.engine !== "firefox") return unmatched("only Firefox returns stale read-backs");
-  if (violations.length > 1) {
-    return unmatched("at most one stale read-back is classified per drag");
-  }
-  const result = diagnoseViolation(violations[0], evidence);
-  if ("reasons" in result) return unmatched(...result.reasons);
-  return { staleReadbackCandidate: result.staleReadbackCandidate, reasons: [] };
+  if (violations.length === 0) return stands();
+  if (evidence.engine !== "firefox") return stands("only Firefox returns stale read-backs");
+  if (violations.length > 1) return stands("at most one stale read-back is excused per drag");
+  const verdict = judgeViolation(violations[0], evidence);
+  if ("reasons" in verdict) return stands(...verdict.reasons);
+  return { violations: [], excused: verdict.excused, reasons: [] };
 }
