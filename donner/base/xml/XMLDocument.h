@@ -153,6 +153,14 @@ public:
    */
   static XMLDocument CreateFromRegistry(std::shared_ptr<Registry> registry);
 
+  /**
+   * Rehydrate an \ref XMLDocument facade from an internal shared registry, initializing
+   * XML document and namespace contexts if not yet present.
+   *
+   * @param registry Shared document registry to wrap.
+   */
+  static XMLDocument EnsureFromRegistry(std::shared_ptr<Registry> registry);
+
   /// Get the underlying ECS Registry, which holds all data for the document, for advanced use.
   Registry& registry() { return *registry_; }
 

@@ -2479,8 +2479,7 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
       ShadowEntityComponent, ShadowTreeRootComponent, xml::components::XMLNodeTypeComponent,
       xml::components::XMLValueComponent, StopComponent, FEFloodComponent, FEDropShadowComponent,
       FEDiffuseLightingComponent, FESpecularLightingComponent, DoNotInheritFillOrStrokeTag,
-      DescriptiveTextComponent, TextComponent, ProjectedNonWhitespaceTextTag,
-      SelectorRawTextAuthorityTag, SelectorRejectedTextTag, ComputedStyleComponent,
+      DescriptiveTextComponent, TextComponent, SelectorRejectedTextTag, ComputedStyleComponent,
       AnimatedValuesComponent, SVGDocumentContext, AnimationStyleContext,
       DisableMatchedPropertiesCacheForTesting, UnindexedCascadeForTesting, ExternalUseStyleContext,
       StyleResourceBudget, StyleCascadeMetrics, MatchedPropertiesCache, CascadeAncestorFilters,
@@ -5030,8 +5029,14 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
   // computed style components also creates the parents, and we can't modify the component list
   // while iterating it.
   auto view = registry.view<donner::components::TreeComponent>();
+  const auto isStyleable = [&](Entity entity) {
+    return registry.all_of<ElementTypeComponent>(entity) ||
+           registry.all_of<ShadowEntityComponent>(entity);
+  };
   for (auto entity : view) {
-    std::ignore = registry.get_or_emplace<ComputedStyleComponent>(entity);
+    if (isStyleable(entity)) {
+      std::ignore = registry.get_or_emplace<ComputedStyleComponent>(entity);
+    }
   }
 
   if (scheduler.tryCompute(registry, warningSink, StylePassSelection::Missing)) {
@@ -5040,7 +5045,9 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
   // Compute the styles for all elements; computeStyle returns early for computed ones.
   for (auto entity : view) {
-    cascade.compute(entity);
+    if (isStyleable(entity)) {
+      cascade.compute(entity);
+    }
   }
 }
 

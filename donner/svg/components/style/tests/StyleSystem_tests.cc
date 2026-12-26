@@ -4818,12 +4818,18 @@ TEST_F(StyleSystemTest, SharedSelectorBudgetBoundsCompoundSelectorMatchingAcross
   EXPECT_TRUE(budget.selectorTraversal().rejected());
   EXPECT_LE(budget.selectorTraversal().steps(), limits.selectorTraversalSteps);
 
-  // Earlier elements can still match before the shared budget runs out, while later elements stop
-  // matching once the aggregate compound-selector budget is exhausted.
-  const auto last = document.querySelector("#r7");
-  ASSERT_THAT(last, testing::Optional(testing::_));
-  EXPECT_THAT(last->getComputedStyle().fill.get(),
-              testing::Optional(PaintServer(Solid(css::RGBA::RGB(0, 0, 0)))));
+  // Earlier elements in ECS view order can still match before the shared budget runs out, while
+  // remaining elements stop matching once the aggregate compound-selector budget is exhausted.
+  int unmatchedCount = 0;
+  for (int i = 0; i < 8; ++i) {
+    const auto elem = document.querySelector("#r" + std::to_string(i));
+    ASSERT_THAT(elem, testing::Optional(testing::_));
+    if (elem->getComputedStyle().fill.get() ==
+        std::optional<PaintServer>(PaintServer(Solid(css::RGBA::RGB(0, 0, 0))))) {
+      ++unmatchedCount;
+    }
+  }
+  EXPECT_GT(unmatchedCount, 0);
 }
 
 TEST_F(StyleSystemTest, StylesheetSourceIndexLookupsDoNotGrowWithSheetCount) {

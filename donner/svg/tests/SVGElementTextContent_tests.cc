@@ -619,7 +619,10 @@ TEST(SVGElementTextContent, SetterWithTheOldTextRemovesNodesThatAreNotInTheSourc
     EXPECT_THAT(text.setTextContent("a"), Succeeds());
 
     EXPECT_THAT(text.textContent(), Eq("a"));
-    EXPECT_THAT(node.firstChild(), Eq(std::nullopt));
+    ASSERT_TRUE(node.firstChild().has_value());
+    EXPECT_THAT(node.firstChild()->type(), Eq(xml::XMLNode::Type::Data));
+    EXPECT_THAT(node.firstChild()->value(), testing::Optional(Eq("a")));
+    EXPECT_THAT(node.firstChild()->nextSibling(), Eq(std::nullopt));
     EXPECT_THAT(document.source(), Eq(Svg(R"(<text id="t">a</text>)")));
   }
 }

@@ -5429,7 +5429,12 @@ TEST_F(XMLDocumentTests, SetElementTextReplacesAllTextOnlyContent) {
       ASSERT_TRUE(result.applied);
       ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
       EXPECT_THAT(text.value(), Optional(Eq(value)));
-      EXPECT_THAT(NodeType(text.firstChild()), Eq(std::nullopt));
+      EXPECT_THAT(NodeType(text.firstChild()),
+                  Eq(value.empty() ? std::nullopt : std::optional(XMLNode::Type::Data)));
+      if (!value.empty()) {
+        EXPECT_THAT(text.firstChild()->value(), Optional(Eq(value)));
+        EXPECT_THAT(text.firstChild()->nextSibling(), Eq(std::nullopt));
+      }
       EXPECT_EQ(doc.source(), value.empty() ? "<svg><text></text></svg>"
                                             : "<svg><text>new &amp; &lt;text&gt;</text></svg>");
       EXPECT_THAT(MutationKinds(result), testing::ElementsAre(XMLMutation::Kind::NodeValueChanged));
@@ -5631,7 +5636,12 @@ TEST_F(XMLDocumentTests, ReplaceElementContentReplacesEveryNode) {
 
       EXPECT_THAT(doc.replaceElementContent(parent, value).diagnostic, Eq(std::nullopt));
 
-      EXPECT_THAT(NodeType(parent.firstChild()), Eq(std::nullopt));
+      EXPECT_THAT(NodeType(parent.firstChild()),
+                  Eq(value.empty() ? std::nullopt : std::optional(XMLNode::Type::Data)));
+      if (!value.empty()) {
+        EXPECT_THAT(parent.firstChild()->value(), Optional(Eq(value)));
+        EXPECT_THAT(parent.firstChild()->nextSibling(), Eq(std::nullopt));
+      }
       EXPECT_THAT(doc.source(), Eq(value.empty() ? "<svg><q></q><r/></svg>"
                                                  : "<svg><q>new &amp; &lt;text&gt;</q><r/></svg>"));
     }

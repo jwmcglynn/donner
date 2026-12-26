@@ -5,8 +5,11 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -206,9 +209,8 @@ LengthAdjust SVGTextContentElement::lengthAdjust() const {
 }
 
 void SVGTextContentElement::setLengthAdjust(LengthAdjust value) {
-  (void)setAttribute("lengthAdjust", value == LengthAdjust::SpacingAndGlyphs
-                                         ? "spacingAndGlyphs"
-                                         : "spacing");
+  (void)setAttribute("lengthAdjust",
+                     value == LengthAdjust::SpacingAndGlyphs ? "spacingAndGlyphs" : "spacing");
 }
 
 long SVGTextContentElement::getNumberOfChars() const {
@@ -297,7 +299,6 @@ void SVGTextContentElement::appendText(std::string_view text) {
   const EntityHandle selectorHandle = unsafeEntityHandle();
   const bool wasEmpty =
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr);
-  components::RecordAppendedSelectorText(selectorHandle, text);
   auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
 
   if (textComponent.text.empty()) {
@@ -310,6 +311,12 @@ void SVGTextContentElement::appendText(std::string_view text) {
     components::PlaceTextBeforeChildren(selectorHandle);
   }
   textComponent.appendToLastChunk(text);
+  if (!text.empty()) {
+    xml::XMLDocument xmlDoc = xml::XMLDocument::EnsureFromRegistry(
+        selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
+    components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
+  }
 
   invalidateTextGeometry();
   if (wasEmpty !=

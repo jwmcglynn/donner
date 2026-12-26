@@ -1859,8 +1859,8 @@ SVGElement SVGElement::cloneNode(bool deep) const {
   for (const auto& [source, clone] : clones) {
     details::CopyElementState(source, clone, deep);
   }
-  if (const SVGDocument document = result.ownerDocument(); deep && document.hasSourceStore()) {
-    details::CopyTextNodes(document.xmlDocument(), clones);
+  if (deep) {
+    details::CopyTextNodes(result.ownerDocument().xmlDocument(), clones);
   }
   // Destroy the copy if its last handle goes away before it is inserted.
   components::NodeLifetimeCollector::EnqueueDetachedRoot(*result.handle_.registry(),
@@ -1973,13 +1973,11 @@ bool SourceContentIsText(const xml::XMLNode& node, std::string_view source, std:
          source.substr(start, *closing->start.offset - start) == std::string_view(*escaped);
 }
 
-/// Whether an insertion of \p element would write \p text and nothing else, if the element stores
-/// \p text. The parser takes text out of the tree, so an empty tree does not mean that the text was
-/// removed there.
+/// Whether the tree content of \p element is \p text and nothing else.
 bool TreeContentIsText(EntityHandle element, const RcString& text) {
   const Entity child = element.get<donner::components::TreeComponent>().firstChild();
   if (child == entt::null) {
-    return text.empty() || !components::TreeHoldsText(element);
+    return text.empty();
   }
   const auto node = xml::XMLNode::TryCast(EntityHandle(*element.registry(), child));
   return node.has_value() && node->type() == xml::XMLNode::Type::Data && node->value() == text &&
@@ -2015,8 +2013,7 @@ Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {
       components::RestoreAnimationPresentationForMutation(*element.registry(), element.entity());
     }
   }
-  if ((inSource ? TreeContentIsText(element, newText) : components::HasOnlyStoredText(element)) &&
-      textContent() == newText) {
+  if (TreeContentIsText(element, newText) && textContent() == newText) {
     return {};
   }
 

@@ -1772,14 +1772,10 @@ RcString XMLNode::serializeToString(int indentLevel, bool prettyPrint) const {
     case Type::Data: {
       const std::optional<RcString> val = value();
       if (val.has_value()) {
-        out.append(indent);
         if (std::optional<RcString> escaped = donner::xml::EscapeTextContent(*val);
             escaped.has_value()) {
+          out.append(indent);
           out.append(*escaped);
-        } else {
-          // Best-effort serialization for values that are not representable in
-          // well-formed XML character data.
-          out.append(*val);
         }
       }
       break;

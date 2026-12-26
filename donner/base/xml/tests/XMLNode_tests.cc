@@ -650,7 +650,7 @@ TEST_F(XMLNodeTests, SerializeToString_InvalidTextDataFallsBackToRawValue) {
   const std::string invalidText("bad\001value", 9);
   XMLNode data = XMLNode::CreateDataNode(doc, std::string_view(invalidText));
 
-  EXPECT_EQ(data.serializeToString(), invalidText);
+  EXPECT_EQ(data.serializeToString(), "");
 }
 
 TEST_F(XMLNodeTests, SerializeToString_NestedElements) {

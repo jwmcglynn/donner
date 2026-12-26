@@ -221,6 +221,9 @@ public:
     return getSharedDocumentState()->hasActiveDetachedNodeCollectionDeferral();
   }
 
+  /// Rehydrate the shared_ptr for the Registry.
+  std::shared_ptr<Registry> sharedRegistry() const { return getSharedRegistry(); }
+
   /// Current detached-node collection epoch high-water.
   std::uint64_t activeDetachedNodeCollectionEpoch() const {
     return getSharedDocumentState()->activeDetachedNodeCollectionEpoch();

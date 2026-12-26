@@ -84,13 +84,13 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [x] As the last step and alone: typed setters get the precedence of an attribute
   - [x] Delete `ReapplyTypedAttribute`, the attribute routers and `DemoteEditedPatternLength`
   - [x] Closes #3269, #3278, #3280, #3309, #3679
-- [ ] Milestone 3: Text only in the tree
+- [x] Milestone 3: Text only in the tree
   - [x] First make the code that walks children accept text, white space and comments, with no
         change in behavior (see [Text in the tree](#text-in-the-tree))
-  - [ ] Keep text in the tree at load; one `applyContents` for text, `<style>` and descriptive
+  - [x] Keep text in the tree at load; one `applyContents` for text, `<style>` and descriptive
         elements; delete `TextInTreeTag`, the stored-text readers in `SVGDocument.cc` and
         `ElementClone.cc`, and the copying between typed state and tree
-  - [ ] Closes #3411, #3501, #3568, #3604, #3634, #3691, #3705
+  - [x] Closes #3411, #3501, #3568, #3604, #3634, #3691, #3705
 - [ ] Milestone 4: Errors before changes
   - [ ] SVG DOM methods check their arguments first and return `DomError`, including selectors, text
         queries, `getPointAtLength` and `CreateElement`

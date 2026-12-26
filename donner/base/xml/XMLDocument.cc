@@ -1787,14 +1787,35 @@ std::uint64_t AttributeCount(const XMLNode& node) {
   return attributes != nullptr ? static_cast<std::uint64_t>(attributes->attributeCount()) : 0;
 }
 
+/// Whether \p node counts against the significant-node budget (matching XMLParser::countTreeNode).
+bool IsSignificantTreeNode(const XMLNode& node) {
+  if (node.type() != XMLNode::Type::Data) {
+    return true;
+  }
+  const std::optional<RcString> value = node.value();
+  return value.has_value() &&
+         std::string_view(*value).find_first_not_of(" \t\r\n") != std::string_view::npos;
+}
+
+std::uint64_t SaturatingMulU64(std::uint64_t a, std::uint64_t b) {
+  if (a == 0 || b == 0) {
+    return 0;
+  }
+  return a > std::numeric_limits<std::uint64_t>::max() / b
+             ? std::numeric_limits<std::uint64_t>::max()
+             : a * b;
+}
+
 /// Numbers that the limits of a document apply to.
 struct TreeCounts {
   std::uint64_t nodes = 0;
+  std::uint64_t totalNodes = 0;
   std::uint64_t attributes = 0;
 
   /// Add \p other to these counts.
   TreeCounts& operator+=(const TreeCounts& other) {
     nodes += other.nodes;
+    totalNodes += other.totalNodes;
     attributes += other.attributes;
     return *this;
   }
@@ -1823,7 +1844,11 @@ TreeCounts CountSubtree(const XMLNode& root, const Visitor& visit) {
     const XMLNode node = std::move(stack.back());
     stack.pop_back();
     visit(node);
-    counts += TreeCounts{.nodes = 1, .attributes = AttributeCount(node)};
+    counts += TreeCounts{
+        .nodes = IsSignificantTreeNode(node) ? 1u : 0u,
+        .totalNodes = 1,
+        .attributes = AttributeCount(node),
+    };
     for (std::optional<XMLNode> child = node.firstChild(); child.has_value();
          child = child->nextSibling()) {
       stack.push_back(*child);
@@ -1888,6 +1913,7 @@ TreeCounts CountDocument(XMLDocument& document, CountedNodes counted) {
   if (counted == CountedNodes::Attached) {
     TreeCounts counts = CountSubtree(document.root());
     --counts.nodes;
+    --counts.totalNodes;
     return counts;
   }
   TreeCounts counts;
@@ -1895,7 +1921,11 @@ TreeCounts CountDocument(XMLDocument& document, CountedNodes counted) {
   for (Entity entity : registry.view<donner::components::TreeComponent>()) {
     std::optional<XMLNode> node = XMLNode::TryCast(EntityHandle(registry, entity));
     if (node.has_value() && node->type() != XMLNode::Type::Document) {
-      counts += TreeCounts{.nodes = 1, .attributes = AttributeCount(*node)};
+      counts += TreeCounts{
+          .nodes = IsSignificantTreeNode(*node) ? 1u : 0u,
+          .totalNodes = 1,
+          .attributes = AttributeCount(*node),
+      };
     }
   }
   return counts;
@@ -1910,6 +1940,7 @@ TreeCounts CountDocumentAfter(XMLDocument& document, const TreeChange& change,
     counts += change.retained;
   }
   counts.nodes -= change.removed.nodes;
+  counts.totalNodes -= change.removed.totalNodes;
   counts.attributes -= change.removed.attributes;
   return counts;
 }
@@ -2000,7 +2031,8 @@ std::optional<ParseDiagnostic> ValidateIncrementalTreeLimits(
     const TreeChange& change, CountedNodes counted, SourceRange diagnosticRange) {
   const auto& context = document.registry().ctx().get<XMLDocumentContext>();
   const TreeCounts counts = CountDocumentAfter(document, change, counted);
-  if (counts.nodes > context.maximumSourceEditTreeNodes) {
+  if (counts.nodes > context.maximumSourceEditTreeNodes ||
+      counts.totalNodes > SaturatingMulU64(context.maximumSourceEditTreeNodes, 3)) {
     return MakeEditDiagnostic("Incremental source edit exceeds the document tree-node limit",
                               diagnosticRange);
   }
@@ -3555,6 +3587,38 @@ void EmitTextValueChanged(ApplySourceEditResult& result, const XMLNode& element,
   });
 }
 
+void SyncElementDataNode(XMLDocument& document, XMLNode element, std::string_view text,
+                         std::size_t start, std::size_t escapedSize, bool allText) {
+  const SourceRange location{FileOffset::Offset(start), FileOffset::Offset(start + escapedSize)};
+  if (!allText) {
+    for (auto child = element.firstChild(); child; child = child->nextSibling()) {
+      if (child->type() == XMLNode::Type::Data) {
+        const auto childLoc = child->getValueLocation().value_or(child->getNodeLocation().value_or(
+            SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}));
+        if (childLoc.start.offset == start) {
+          if (text.empty()) {
+            child->remove();
+          } else {
+            child->setValue(RcString(text));
+            child->setSourceStartOffset(location.start);
+            child->setSourceEndOffset(location.end);
+            child->setValueLocation(location);
+          }
+          return;
+        }
+      }
+    }
+  }
+  if (text.empty()) {
+    return;
+  }
+  XMLNode data = XMLNode::CreateDataNode(document, text);
+  data.setSourceStartOffset(location.start);
+  data.setSourceEndOffset(location.end);
+  data.setValueLocation(location);
+  element.appendChildWithoutReport(data);
+}
+
 ApplySourceEditResult ReplaceExistingElementText(XMLDocument& document, XMLNode element,
                                                  std::string_view text, std::string_view escaped,
                                                  const ElementTextReplacement& replacement) {
@@ -3581,6 +3645,7 @@ ApplySourceEditResult ReplaceExistingElementText(XMLDocument& document, XMLNode 
   if (replacement.allText) {
     DetachReplacedTextChildren(element);
   }
+  SyncElementDataNode(document, element, text, range->start, escaped.size(), replacement.allText);
   element.setValue(RcString(text));
   if (text.empty()) {
     element.clearValueLocation();
@@ -3638,6 +3703,7 @@ ApplySourceEditResult InsertElementText(XMLDocument& document, XMLNode element,
   if (allText) {
     DetachReplacedTextChildren(element);
   }
+  SyncElementDataNode(document, element, text, plan->insertedNodeOffset, escaped.size(), allText);
   element.setValue(RcString(text));
   element.setValueLocation(SourceRange{
       FileOffset::Offset(plan->insertedNodeOffset),
@@ -3690,6 +3756,21 @@ XMLDocument XMLDocument::CreateFromRegistry(std::shared_ptr<Registry> registry) 
   UTILS_RELEASE_ASSERT_MSG(registry->ctx().contains<XMLDocumentContext>(),
                            "Registry does not contain XMLDocumentContext");
   return XMLDocument(std::move(registry));
+}
+
+XMLDocument XMLDocument::EnsureFromRegistry(std::shared_ptr<Registry> registry) {
+  UTILS_RELEASE_ASSERT_MSG(registry != nullptr, "Cannot create XMLDocument from null registry");
+  if (registry->ctx().contains<XMLDocumentContext>()) {
+    return CreateFromRegistry(std::move(registry));
+  }
+  XMLDocument doc(std::move(registry));
+  auto& ctx =
+      doc.registry_->ctx().emplace<XMLDocumentContext>(XMLDocumentContext::InternalCtorTag{});
+  ctx.rootEntity = XMLNode::CreateDocumentNode(doc).entityHandle().entity();
+  if (!doc.registry_->ctx().contains<XMLNamespaceContext>()) {
+    doc.registry_->ctx().emplace<XMLNamespaceContext>(*doc.registry_);
+  }
+  return doc;
 }
 
 XMLNode XMLDocument::root() const {

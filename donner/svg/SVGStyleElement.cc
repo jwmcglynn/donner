@@ -1,9 +1,13 @@
 #include "donner/svg/SVGStyleElement.h"
 
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -63,12 +67,23 @@ void SVGStyleElement::setType(const RcStringOrRef& type) {
   (void)setAttribute("type", type);
 }
 
+void AppendStyleDataNode(EntityHandle handle, std::string_view style) {
+  if (style.empty()) {
+    return;
+  }
+  xml::XMLDocument xmlDoc = xml::XMLDocument::EnsureFromRegistry(
+      handle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+  xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, style);
+  components::TreeMutation::AppendChild(handle, data.entityHandle());
+}
+
 void SVGStyleElement::setContents(std::string_view style) {
   DocumentWriteAccess contentsAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
   auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
   if (!stylesheetComponent.isCssType()) {
     components::ResetSelectorTextContent(unsafeEntityHandle());
+    AppendStyleDataNode(unsafeEntityHandle(), style);
     stylesheetComponent = stylesheetComponent.withoutContents();
     stylesheetComponent.text = RcString(style);
     if (auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>()) {
@@ -110,6 +125,7 @@ void SVGStyleElement::setContents(std::string_view style) {
   }
 
   components::ResetSelectorTextContent(unsafeEntityHandle());
+  AppendStyleDataNode(unsafeEntityHandle(), style);
   stylesheetComponent = std::move(projected);
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }

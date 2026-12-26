@@ -4780,16 +4780,16 @@ INSTANTIATE_TEST_SUITE_P(
                        RemoveAndInsert(document);
                      }},
         KeptTextCase{"cdata_and_entities", R"(<text id="e">a &lt; b<![CDATA[c < d]]></text>)",
-                     R"(<text id="e">a &lt; bc &lt; d</text>)", RemoveAndInsert},
+                     R"(<text id="e">a &lt; b<![CDATA[c < d]]></text>)", RemoveAndInsert},
         KeptTextCase{
             "text_path", R"(<text id="e">a<textPath href="#p">b<tspan/>c</textPath>d</text>)",
             R"(<text id="e">a<textPath href="#p">b<tspan/>c</textPath>d</text>)", RemoveAndInsert},
         KeptTextCase{"metadata", R"(<metadata id="e">a<x>b</x>c</metadata>)",
-                     R"(<metadata id="e">ac<x/></metadata>)", RemoveAndInsert},
+                     R"(<metadata id="e">a<x>b</x>c</metadata>)", RemoveAndInsert},
         KeptTextCase{"title_in_group", R"(<g id="e"><title>a</title><desc>b</desc></g>)",
                      R"(<g id="e"><title>a</title><desc>b</desc></g>)", RemoveAndInsert},
         KeptTextCase{"style_cdata", R"(<style id="e">a{}<![CDATA[g > a{}]]></style>)",
-                     R"(<style id="e">a{}g &gt; a{}</style>)", RemoveAndInsert},
+                     R"(<style id="e">a{}<![CDATA[g > a{}]]></style>)", RemoveAndInsert},
         KeptTextCase{
             "spaces",
             "<text id=\"e\" xml:space=\"preserve\"> a\n<tspan id=\"s\"> b </tspan> c </text>",

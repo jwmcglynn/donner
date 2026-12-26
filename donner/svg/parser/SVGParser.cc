@@ -121,10 +121,22 @@ bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle, con
   return false;
 }
 
-void RecordDiscardedTextForParent(const std::optional<SVGElement>& element, const XMLNode& node) {
-  if (element) {
-    components::RecordDiscardedSelectorText(element->unsafeEntityHandle(), node);
+bool IsWhitespaceDataNode(const XMLNode& node) {
+  if (node.type() != XMLNode::Type::Data) {
+    return false;
   }
+  const std::optional<RcString> value = node.value();
+  return !value.has_value() ||
+         std::string_view(*value).find_first_not_of(" \t\r\n") == std::string_view::npos;
+}
+
+bool ShouldKeepNonElementNode(const std::optional<SVGElement>& parent, const XMLNode& node) {
+  if (!parent.has_value()) {
+    return false;
+  }
+  const XMLNode::Type type = node.type();
+  return type == XMLNode::Type::Data || type == XMLNode::Type::CData ||
+         type == XMLNode::Type::Comment;
 }
 
 struct ProjectedTextSize {
@@ -440,43 +452,6 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGMetadataElement>(SVGParserCo
   return std::nullopt;
 }
 
-/// Whether \p node has a direct text or CDATA child.
-bool HasTextChild(const XMLNode& node) {
-  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Parse the text of a descriptive element after the parse, when the element has no text children
- * left. The SVG parser removes the text children of every element it converts, and the XML parser
- * keeps an element's last plain-text chunk as its value, which a later source edit of that text
- * updates. That value is therefore all the text such an element still has, whether it is a parsed
- * `<title>` whose text is edited or a retained foreign `<x:title>` that an `xmlns` edit moves into
- * the SVG namespace. As for projected `<text>`, only the last plain-text chunk survives: CDATA
- * content is lost, and text split by a comment or CDATA section keeps only its last plain-text
- * chunk.
- *
- * @param context The parser context.
- * @param element The descriptive element.
- * @param node The element's XML node.
- */
-void ParseRetainedDescriptiveText(SVGParserContext& context, const SVGElement& element,
-                                  const XMLNode& node) {
-  const RcString value = node.value().value_or(RcString(""));
-  if (!ReserveContentProjection(context, element.entityHandle(), value.size(),
-                                value.empty() ? 0 : 1,
-                                components::ParsedPayloadResourceBudget::Category::ProjectedText,
-                                "Descriptive content") ||
-      value.empty()) {
-    return;
-  }
-  element.entityHandle().get_or_emplace<components::DescriptiveTextComponent>().text = value;
-}
-
 /// Parse the contents that only the parser projects, after the parse: the text of a `<title>`,
 /// `<desc>` or `<metadata>` element.
 void ParseDescriptiveContents(SVGParserContext& context, const SVGElement& element,
@@ -484,13 +459,7 @@ void ParseDescriptiveContents(SVGParserContext& context, const SVGElement& eleme
   switch (element.type()) {
     case ElementType::Title:
     case ElementType::Desc:
-    case ElementType::Metadata:
-      if (HasTextChild(node)) {
-        ParseDescriptiveText(context, element, node);
-      } else {
-        ParseRetainedDescriptiveText(context, element, node);
-      }
-      break;
+    case ElementType::Metadata: ParseDescriptiveText(context, element, node); break;
     default: break;
   }
 }
@@ -1015,10 +984,27 @@ public:
     return true;
   }
 
+  std::optional<ParseDiagnostic> handleNonElementChild(const std::optional<SVGElement>& element,
+                                                       bool foundRootSvg, XMLNode& node) {
+    if (TryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
+      return std::nullopt;
+    }
+    if (!ShouldKeepNonElementNode(element, node)) {
+      node.removeForProjection();
+      return std::nullopt;
+    }
+    if (!IsWhitespaceDataNode(node)) {
+      if (visitedTreeNodes_ >= context_.options().maximumTreeNodes) {
+        return makeNodeError("Maximum SVG conversion tree-node count exceeded", node);
+      }
+      ++visitedTreeNodes_;
+    }
+    return std::nullopt;
+  }
+
   std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
                                               const XMLNode& rootNode, std::size_t parentDepth) {
     bool foundRootSvg = false;
-    RecordDiscardedTextForParent(element, rootNode);
 
     const std::size_t maxTotalVisitedNodes =
         SaturatingMul(context_.options().maximumTreeNodes, kTotalVisitedNodesMultiplier);
@@ -1031,8 +1017,8 @@ public:
       if (child->type() != XMLNode::Type::Element) {
         XMLNode node = child.value();
         child = child->nextSibling();
-        if (!TryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
-          node.removeForProjection();
+        if (auto error = handleNonElementChild(element, foundRootSvg, node)) {
+          return error;
         }
         continue;
       }
@@ -1119,6 +1105,7 @@ void ForgetParsedIdEdits(Registry& registry) {
 ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
                                                const SVGParser::Options& options) {
   xml::XMLParser::Options xmlOptions;
+  xmlOptions.parseComments = true;
   xmlOptions.parseCustomEntities = true;
   xmlOptions.parseProcessingInstructions = true;
   xmlOptions.maximumInputSize = options.maximumInputSize;

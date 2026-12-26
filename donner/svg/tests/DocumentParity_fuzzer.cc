@@ -33,7 +33,7 @@ constexpr bool kEnableStructuredTextEdits = true;
 constexpr bool kEnableArbitrarySourceEdits = true;
 constexpr bool kEnableParityAfterArbitrarySourceEdits =
     false;  // Blocked on #3273, #3296, #3409, #3494, #3631, #3703, #3706.
-constexpr bool kEnableElementMovesWithTrivia = false;  // Blocked on #3568, #3634.
+constexpr bool kEnableElementMovesWithTrivia = true;
 constexpr bool kEnableTypedSetters = true;
 constexpr bool kEnableRawXmlNodeEdits = false;  // Blocked on #3429, #3500.
 
@@ -218,9 +218,13 @@ StepOutcome FuzzTypedSetter(FuzzedDataProvider& fdp, SVGElement target) {
 }
 
 StepOutcome FuzzOptionalGates(FuzzedDataProvider& fdp, SVGDocument& doc, SVGElement target) {
-  if (kEnableElementMovesWithTrivia && target != doc.svgElement()) {
+  if (kEnableElementMovesWithTrivia && target != doc.svgElement() && fdp.ConsumeBool()) {
+    const std::string sourceBefore(doc.source());
+    const bool alreadyLast =
+        target.parentElement() == doc.svgElement() && !target.nextSibling().has_value();
     doc.svgElement().appendChild(target);
-    return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = true};
+    const bool changed = !alreadyLast || doc.source() != sourceBefore;
+    return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = changed};
   }
   if (kEnableTypedSetters && fdp.ConsumeBool()) {
     return FuzzTypedSetter(fdp, target);
