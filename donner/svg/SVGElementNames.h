@@ -27,7 +27,7 @@ inline constexpr auto kSVGElementNames = detail::extractTagNames(AllSVGElements{
 
 /// Compile-time array of SVG presentation attributes and geometry attributes.
 /// Each entry is an attribute name string (e.g. "fill", "stroke", "transform").
-inline constexpr std::array<std::string_view, 71> kSVGPresentationAttributeNames{{
+inline constexpr std::array<std::string_view, 72> kSVGPresentationAttributeNames{{
     "cx",
     "cy",
     "height",
@@ -40,6 +40,7 @@ inline constexpr std::array<std::string_view, 71> kSVGPresentationAttributeNames
     "d",
     "fill",
     "transform",
+    "transform-box",
     "transform-origin",
     "alignment-baseline",
     "baseline-shift",

@@ -74,6 +74,7 @@ TEST(XmlAutocomplete, SuggestsAttributesInsideOpenTag) {
       BuildXmlAutocompleteSuggestions(context);
   EXPECT_THAT(suggestions, HasSuggestionNamed("id"));
   EXPECT_THAT(suggestions, HasSuggestionNamed("fill"));
+  EXPECT_THAT(suggestions, HasSuggestionNamed("transform-box"));
   EXPECT_THAT(suggestions, HasSuggestionNamed("transform-origin"));
 
   const XmlAutocompleteSuggestion* fill = FindSuggestion(suggestions, "fill");

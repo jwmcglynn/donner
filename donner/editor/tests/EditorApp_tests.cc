@@ -15,6 +15,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/tests/ScopedCommaDecimalNumericLocale.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -29,6 +30,7 @@
 #include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/text/TextTier.h"
 #include "gmock/gmock.h"
@@ -3737,6 +3739,42 @@ std::optional<std::string> StyleTextOf(EditorApp& app) {
     return std::nullopt;
   }
   return std::string(styleElement->cast<svg::SVGStyleElement>().textContent().str());
+}
+
+TEST(EditorAppRenameTest, RenameDoesNotRemoveChildElementsOfStyleBlock) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>#grad{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kSource)));
+  // The parser refuses a `<style>` with child elements, but scripts can add one.
+  svg::SVGDocument& document = app.document().document();
+  document.querySelector("style")->appendChild(svg::SVGTitleElement::Create(document));
+  const std::string source(document.source());
+  SelectById(app, "grad");
+
+  EXPECT_FALSE(app.renameSelectedElement("g2"));
+  (void)app.flushFrame();
+
+  EXPECT_THAT(app.document().document().source(), ::testing::Eq(source));
+  EXPECT_THAT(app.document().document().querySelector("style > title"),
+              ::testing::Ne(std::nullopt));
+}
+
+TEST(EditorAppRenameTest, RenameIgnoresTextInChildElementsOfStyleBlock) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><style>rect{fill:red}</style><rect id="grad" width="50" height="50"/></svg>)svg";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kSource)));
+  svg::SVGDocument& document = app.document().document();
+  svg::SVGTitleElement title = svg::SVGTitleElement::Create(document);
+  document.querySelector("style")->appendChild(title);
+  EXPECT_THAT(title.setTextContent("#grad{}"), Succeeds());
+  SelectById(app, "grad");
+
+  EXPECT_TRUE(app.renameSelectedElement("g2"));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(app.document().document().querySelector("#g2"), ::testing::Ne(std::nullopt));
 }
 
 TEST(EditorAppRenameTest, RenameRepointsStyleBlockIdSelector) {

@@ -4013,11 +4013,12 @@ void DropCachedTextLayouts(Registry& registry) {
 bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
                                                      const std::function<bool()>& shouldCancel) {
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
-  constexpr std::array<PhaseFn, 8> kPhases = {
+  constexpr std::array<PhaseFn, 9> kPhases = {
       &InstantiateStyledPaintTrees,
       &PopulateOffscreenPaintTrees,
       &InstantiateNestedMarkerTrees,
       [](Registry& reg, ParseWarningSink& sink) {
+        ShapeSystem::ensureTransformReferenceBoxProvider(reg);
         LayoutSystem().instantiateAllComputedComponents(reg, sink);
         DropCachedTextLayouts(reg);
       },
@@ -4028,6 +4029,9 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       },
       [](Registry& reg, ParseWarningSink& sink) {
         TextSystem().instantiateAllComputedComponents(reg, sink);
+      },
+      [](Registry& reg, ParseWarningSink& sink) {
+        LayoutSystem().recomputeBoxDependentTransforms(reg, sink);
       },
       [](Registry& reg, ParseWarningSink& sink) {
         PaintSystem().instantiateAllComputedComponents(reg, sink);

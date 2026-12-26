@@ -151,6 +151,11 @@ bool IsDocumentRootElement(const T& element) {
 }
 
 template <ElementLike T>
+bool NestingSelector::matches(const T& element, const SelectorMatchOptions<T>& options) const {
+  return options.scopeElement ? element == *options.scopeElement : IsDocumentRootElement(element);
+}
+
+template <ElementLike T>
 std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::matchesSimpleState(
     const T& element, const SelectorMatchOptions<T>& options) const {
   const SelectorTraversalNavigation<T> navigation(options.traversalBudget);
