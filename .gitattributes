@@ -1,5 +1,7 @@
 # Preserve upstream notices and patch context byte-for-byte.
 third_party/google_fonts/licenses/*.txt -text -whitespace
+third_party/metal-cpp/** -text -whitespace
+third_party/metal-cpp/BUILD.bazel !text !whitespace
 third_party/resvg-test-suite/fonts/NotoSansArabic-LICENSE-OFL.txt -text -whitespace
 third_party/resvg-test-suite/fonts/NotoSansMalayalam-LICENSE-OFL.txt -text -whitespace
 third_party/web-platform-tests/fonts/** -text -whitespace
