@@ -1,7 +1,8 @@
 """Keeps documented code examples identical to example sources that Bazel builds.
 
 Doxygen pages quote C++ with `\\snippet <file> <tag>`, which Doxygen resolves against the
-top-level `examples/*.cc` files. Text that is also read outside Doxygen, such as the release
+top-level `examples/*.cc` files, and the module setup with the same command from
+`examples/bazel_consumer/MODULE.bazel`. Text that is also read outside Doxygen, such as the release
 notes, mirrors a source region instead: an HTML comment `<!-- example: <path> [tag] -->` before a
 fenced block, optionally followed by blank lines, names the source file and, optionally, the
 region between the two lines that carry the `[tag]` marker (`//! [tag]` in C++, `# [tag]` in
@@ -30,6 +31,9 @@ DOXYGEN_PAGES = (
 )
 RELEASE_NOTES = "RELEASE_NOTES.md"
 EXAMPLES_DIR = "examples"
+# Quoted recipes that are not compiled into an example binary. The consumer project is a workspace
+# of its own, which the registry preflight builds.
+RECIPES = frozenset({"BUILD.bazel", "bazel_consumer/MODULE.bazel"})
 
 CPP_LANGUAGES = frozenset({"c++", "cc", "cpp", "cxx"})
 # Signs that an untagged fence holds C++ rather than shell, Bazel or prose.
@@ -167,8 +171,9 @@ def snippet_findings(page: str, text: str, read_example) -> list[str]:
         if snippet is None:
             continue
         name, tag = snippet["file"], snippet["tag"]
-        if "/" in name or not name.endswith(".cc"):
-            findings.append(f"{page}:{number}: \\snippet must name a top-level examples/*.cc file")
+        if name not in RECIPES and ("/" in name or not name.endswith(".cc")):
+            findings.append(
+                f"{page}:{number}: \\snippet must name a top-level examples/*.cc file or a recipe")
             continue
         try:
             extract_region(read_example(name), tag)
@@ -200,7 +205,7 @@ class DocumentedExamplesTest(unittest.TestCase):
         for fence in parse_fences(newest_release_section(self.read(RELEASE_NOTES))):
             if fence.binding and fence.binding[0].startswith(f"{EXAMPLES_DIR}/"):
                 names.add(fence.binding[0].removeprefix(f"{EXAMPLES_DIR}/"))
-        names.discard("BUILD.bazel")
+        names -= RECIPES
         self.assertNotEqual(names, set())
         self.assertEqual(sorted(names - built), [], "quoted examples need a non-manual target")
 
@@ -211,6 +216,14 @@ class DocumentedExamplesTest(unittest.TestCase):
             findings += snippet_findings(page, text, self.read_example)
             findings += mirror_findings(page, text, self.read)
         self.assertEqual(findings, [])
+
+    def test_module_setup_is_quoted_from_the_consumer_project(self):
+        page = self.read("docs/getting_started.md")
+        self.assertIn("\n\\snippet bazel_consumer/MODULE.bazel module_deps\n", page)
+        self.assertNotRegex(page, r'name = "(?:apple_support|rules_cc)"')
+        region = extract_region(self.read_example("bazel_consumer/MODULE.bazel"), "module_deps")
+        self.assertEqual(re.findall(r'bazel_dep\(name = "([^"]+)"', region),
+                         ["donner-svg", "apple_support", "rules_cc"])
 
     def test_release_notes_mirror_compiled_examples(self):
         section = newest_release_section(self.read(RELEASE_NOTES))

@@ -203,7 +203,10 @@ donner_cc_binary(
 # Example sources and build recipes that the documentation quotes.
 filegroup(
     name = "documented_example_sources",
-    srcs = glob(["*.cc"]) + ["BUILD.bazel"],
+    srcs = glob(["*.cc"]) + [
+        "BUILD.bazel",
+        "bazel_consumer/MODULE.bazel",
+    ],
     visibility = ["//tools:__pkg__"],
 )
 

@@ -71,7 +71,7 @@ Current-source Linux aarch64 measurements use Clang 21.1.6 (LLVM commit `a832a52
 | `svg_parser_tool` | 5,007,264 | 4,895,480 |
 | `donner-svg` | 7,802,528 | 7,416,552 |
 
-These measure the parser and CLI, not the editor application. Parser Bloaty attribution totals 5,007,264 file bytes and 2,612,476 VM bytes; the chart and treemap display file bytes. Chart/treemap labels use 1024-based units (KiB/MiB), even where their generated labels say KB/MB. Exact byte counts in the table are authoritative.
+These measure the parser and CLI, not the editor application. The CLI is now named `donner-cli`; the table keeps the name it had when it was measured. Parser Bloaty attribution totals 5,007,264 file bytes and 2,612,476 VM bytes; the chart and treemap display file bytes. Chart/treemap labels use 1024-based units (KiB/MiB), even where their generated labels say KB/MB. Exact byte counts in the table are authoritative.
 
 The chart combines omitted groups with the existing “Everything else” bucket; its displayed groups sum to all file bytes. The treemap preserves bytes at intermediate symbol prefixes as explicit `(self)` children. Every parent equals its children, and all leaves sum to the same file-byte total. The generated assets include lossless data corrections and container CSS layout normalization; the repository generators and renderer JavaScript are unchanged. The generated container has a viewport-relative height, a 320px minimum height, and relative positioning for initial layout.
 
@@ -84,8 +84,8 @@ ThinLTO reduces stripped file bytes by 2.2% for the parser and 4.9% for the CLI 
 Reproduce the native target/profile configuration with:
 
 ```sh
-bazel build --config=latest_llvm --config=linux-binary-size //donner/svg/parser:svg_parser_tool //donner/svg/parser:svg_parser_tool.stripped //donner/svg/tool:donner-svg.stripped
-bazel build --config=latest_llvm --config=linux-binary-size-lto //donner/svg/parser:svg_parser_tool.stripped //donner/svg/tool:donner-svg.stripped
+bazel build --config=latest_llvm --config=linux-binary-size //donner/svg/parser:svg_parser_tool //donner/svg/parser:svg_parser_tool.stripped //donner/svg/tool:donner-cli.stripped
+bazel build --config=latest_llvm --config=linux-binary-size-lto //donner/svg/parser:svg_parser_tool.stripped //donner/svg/tool:donner-cli.stripped
 ```
 
 Attribution used the stripped parser plus its unstripped debug file and the existing `tools/binary_size_config.bloaty` grouping. Debug-file bytes are not included in the stripped-size table.
