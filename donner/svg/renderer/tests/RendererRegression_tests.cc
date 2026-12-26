@@ -5147,24 +5147,26 @@ TEST_F(RendererRegressionTests,
     const RendererBitmap actual = RenderReferenceContract(R"svg(
       <defs>
         <clipPath id="sharedObb" clipPathUnits="objectBoundingBox">
-          <path d="M0 0 H1 V1 H0 Z M0.25 0.25 H0.75 V0.75 H0.25 Z"/>
+          <path d="M0 0 H1 V1 H0 Z M0.25 0.25 H0.75 V0.75 H0.25 Z" clip-rule="evenodd"/>
         </clipPath>
         <clipPath id="sharedUser">
           <rect x="4" y="30" width="12" height="24"/>
           <rect x="18" y="36" width="12" height="18"/>
         </clipPath>
       </defs>
-      <rect x="4" y="4" width="24" height="16" fill="#00a86b" clip-rule="nonzero"
-            clip-path="url(#sharedObb)"/>
+      <rect x="4" y="4" width="24" height="16" fill="#00a86b" clip-path="url(#sharedObb)"/>
       <rect x="0" y="0" width="20" height="20" transform="translate(36 6) scale(1 2)"
-            fill="#1d4ed8" clip-rule="evenodd" clip-path="url(#sharedObb)"/>
+            fill="#1d4ed8" clip-path="url(#sharedObb)"/>
       <g clip-path="url(#sharedUser)">
         <rect x="0" y="28" width="32" height="32" fill="#e11d48"/>
         <rect x="10" y="42" width="24" height="16" fill="#f59e0b"/>
       </g>
     )svg");
     const RendererBitmap expected = RenderReferenceContract(R"svg(
-      <rect x="4" y="4" width="24" height="16" fill="#00a86b"/>
+      <rect x="4" y="4" width="24" height="4" fill="#00a86b"/>
+      <rect x="4" y="16" width="24" height="4" fill="#00a86b"/>
+      <rect x="4" y="8" width="6" height="8" fill="#00a86b"/>
+      <rect x="22" y="8" width="6" height="8" fill="#00a86b"/>
       <rect x="36" y="6" width="20" height="10" fill="#1d4ed8"/>
       <rect x="36" y="36" width="20" height="10" fill="#1d4ed8"/>
       <rect x="36" y="16" width="5" height="20" fill="#1d4ed8"/>
