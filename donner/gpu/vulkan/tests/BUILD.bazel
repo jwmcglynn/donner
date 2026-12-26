@@ -62,6 +62,8 @@ vulkan_driver_test(
 
 donner_cc_test(
     name = "vulkan_solid_fill_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["VulkanSolidFill_tests.cc"],
     # A missing Vulkan driver must be a red test in CI, never a silent skip:
     # the target is linux-only and the CI lanes install a software Vulkan

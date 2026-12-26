@@ -1,9 +1,9 @@
 """Analysis tests for variant_neutral.bzl and the variant transition check."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs")
+load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs", "variant_neutral_test_lib")
 load("//build_defs:variant_settings.bzl", "unclassified_variant_outputs")
 
 # Resolve in this repository before Skylib creates its analysis-test transition.
@@ -48,6 +48,36 @@ def _no_module_map_impl(ctx):
     )
     return analysistest.end(env)
 
+def _test_compiles(env):
+    return [
+        action.outputs.to_list()[0].basename.replace(".pic.o", ".o")
+        for action in analysistest.target_actions(env)
+        if action.mnemonic == "CppCompile"
+    ]
+
+def _test_links_neutral_objects_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.equals(env, [], _test_compiles(env), "own test compiles")
+    return analysistest.end(env)
+
+def _test_compiles_in_place_impl(ctx):
+    env = analysistest.begin(ctx)
+    asserts.equals(env, ["Probe.o"], sorted({name: True for name in _test_compiles(env)}.keys()))
+    return analysistest.end(env)
+
+def _helper_alwayslink_impl(ctx):
+    env = analysistest.begin(ctx)
+    target = analysistest.target_under_test(env)
+    asserts.true(env, CcInfo in target, "expected a C++ helper library")
+    alwayslink_libs = [
+        lib
+        for linker_input in target[CcInfo].linking_context.linker_inputs.to_list()
+        for lib in linker_input.libraries
+        if lib.alwayslink
+    ]
+    asserts.true(env, len(alwayslink_libs) > 0, "neutral test helper must set alwayslink = True")
+    return analysistest.end(env)
+
 def _rejected_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, ctx.attr.expected_message)
@@ -55,6 +85,7 @@ def _rejected_impl(ctx):
 
 _SHARED_TEXT_FULL = {_SHARE: True, _TEXT_FULL: True}
 _SHARED_GEODE = {_SHARE: True, _BACKEND: "geode"}
+_SHARED_TEXT_FULL_GEODE = {_SHARE: True, _TEXT_FULL: True, _BACKEND: "geode"}
 _MESSAGE = {"expected_message": attr.string(mandatory = True)}
 
 _links_neutral_objects_test = analysistest.make(
@@ -63,6 +94,22 @@ _links_neutral_objects_test = analysistest.make(
 )
 _links_neutral_objects_geode_test = analysistest.make(
     _links_neutral_objects_impl,
+    config_settings = _SHARED_GEODE,
+)
+_links_neutral_objects_text_full_geode_test = analysistest.make(
+    _links_neutral_objects_impl,
+    config_settings = _SHARED_TEXT_FULL_GEODE,
+)
+_test_links_neutral_objects_geode_test = analysistest.make(
+    _test_links_neutral_objects_impl,
+    config_settings = _SHARED_GEODE,
+)
+_test_compiles_in_place_test = analysistest.make(
+    _test_compiles_in_place_impl,
+    config_settings = {_SHARE: False, _TEXT_FULL: True},
+)
+_helper_alwayslink_test = analysistest.make(
+    _helper_alwayslink_impl,
     config_settings = _SHARED_GEODE,
 )
 _compiles_in_place_test = analysistest.make(
@@ -93,6 +140,12 @@ _rejected_geode_test = analysistest.make(
     expect_failure = True,
     config_settings = _SHARED_GEODE,
 )
+_rejected_text_full_geode_test = analysistest.make(
+    _rejected_impl,
+    attrs = _MESSAGE,
+    expect_failure = True,
+    config_settings = _SHARED_TEXT_FULL_GEODE,
+)
 _rejected_default_test = analysistest.make(
     _rejected_impl,
     attrs = _MESSAGE,
@@ -122,7 +175,7 @@ _tier_variable = rule(
     attrs = {"value": attr.string(mandatory = True)},
 )
 
-def _fixture(name, **kwargs):
+def _fixture(name, mode = "default", **kwargs):
     common = {"tags": ["manual"], "testonly": True}
     cc_library(
         name = name,
@@ -130,10 +183,35 @@ def _fixture(name, **kwargs):
             name = name,
             srcs = ["testdata/variant_neutral/Probe.cc"],
             hdrs = ["testdata/variant_neutral/Probe.h"],
+            mode = mode,
             **(kwargs | common)
         ),
         hdrs = ["testdata/variant_neutral/Probe.h"],
         **(kwargs | common)
+    )
+
+def _test_fixture(name, mode = "default", **kwargs):
+    common = {"tags": ["manual"]}
+    srcs = ["testdata/variant_neutral/Probe.cc", "testdata/variant_neutral/Probe.h"]
+    helper = variant_neutral_test_lib(
+        name = name,
+        srcs = srcs,
+        mode = mode,
+        **kwargs
+    )
+    cc_test(
+        name = name,
+        srcs = select({
+            Label("//build_defs:share_variant_neutral_compiles_linux"): [],
+            Label("//build_defs:share_variant_neutral_compiles_macos"): [],
+            "//conditions:default": srcs,
+        }),
+        deps = select({
+            Label("//build_defs:share_variant_neutral_compiles_linux"): [helper],
+            Label("//build_defs:share_variant_neutral_compiles_macos"): [helper],
+            "//conditions:default": [],
+        }) + kwargs.get("deps", []),
+        **({k: v for k, v in kwargs.items() if k != "deps"} | common)
     )
 
 def _tier_select(full, other):
@@ -229,6 +307,28 @@ def variant_neutral_test_suite(name):
         copts = ["-DVARIANT_NEUTRAL_TEST_TIER=$(VARIANT_NEUTRAL_TEST_TIER)"],
         toolchains = [":_variant_neutral_tier_variable"],
     )
+    _fixture(
+        name = "_variant_neutral_text_full_mode",
+        mode = "text_full",
+        deps = [":_variant_neutral_define_reader"],
+    )
+    _fixture(
+        name = "_variant_neutral_text_full_geode_select",
+        mode = "text_full",
+        deps = [":_variant_neutral_define_reader"],
+        local_defines = select({
+            "//donner/svg/renderer:renderer_backend_geode": ["VARIANT_NEUTRAL_TEST_GEODE"],
+            "//conditions:default": [],
+        }),
+    )
+    _test_fixture(name = "_variant_neutral_test_clean")
+    _test_fixture(
+        name = "_variant_neutral_test_own_select",
+        local_defines = select({
+            "//donner/svg/renderer:renderer_backend_geode": ["VARIANT_NEUTRAL_TEST_GEODE"],
+            "//conditions:default": [],
+        }),
+    )
 
     accepted = {
         "variant_neutral_links_neutral_objects_test": (_links_neutral_objects_test, "clean"),
@@ -238,9 +338,21 @@ def variant_neutral_test_suite(name):
         "variant_neutral_accepts_unused_make_variable_test": (_links_neutral_objects_geode_test, "make_variable"),
         "variant_neutral_keeps_variant_compatibility_test": (_links_neutral_objects_test, "tier_compatible"),
         "variant_neutral_ignores_transitive_impl_dep_test": (_links_neutral_objects_test, "transitive_impl_dep"),
+        "variant_neutral_text_full_mode_shares_across_backends_test": (
+            _links_neutral_objects_text_full_geode_test,
+            "text_full_mode",
+        ),
+        "variant_neutral_test_links_neutral_objects_test": (
+            _test_links_neutral_objects_geode_test,
+            "test_clean",
+        ),
+        "variant_neutral_test_compiles_in_place_without_flag_test": (
+            _test_compiles_in_place_test,
+            "test_clean",
+        ),
     }
 
-    # Real libraries: donner_cc_library shares by default, and the flag turns sharing off.
+    # Real libraries and test helpers: donner_cc_library shares by default, and the flag turns sharing off.
     defaults = {
         "variant_neutral_donner_library_shares_by_default_test": (
             _links_neutral_objects_by_default_test,
@@ -251,6 +363,10 @@ def variant_neutral_test_suite(name):
             "//donner/base:base",
         ),
         "variant_neutral_no_module_maps_test": (_no_module_map_test, "//donner/base:base"),
+        "variant_neutral_test_helper_sets_alwayslink_test": (
+            _helper_alwayslink_test,
+            ":__variant_neutral_test_clean_neutral_test_lib",
+        ),
     }
     rejected = {
         "variant_neutral_rejects_dep_define_test": (
@@ -266,6 +382,16 @@ def variant_neutral_test_suite(name):
         "variant_neutral_rejects_own_select_test": (
             _rejected_geode_test,
             "own_select",
+            "local_defines: VARIANT_NEUTRAL_TEST_GEODE",
+        ),
+        "variant_neutral_rejects_text_full_geode_select_test": (
+            _rejected_text_full_geode_test,
+            "text_full_geode_select",
+            "local_defines: VARIANT_NEUTRAL_TEST_GEODE",
+        ),
+        "variant_neutral_rejects_test_own_select_test": (
+            _rejected_geode_test,
+            "test_own_select",
             "local_defines: VARIANT_NEUTRAL_TEST_GEODE",
         ),
         "variant_neutral_rejects_compile_command_test": (

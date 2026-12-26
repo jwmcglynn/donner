@@ -1303,6 +1303,228 @@ TEST_F(RendererRegressionTests, MarkerWithZeroSizeViewBoxDrawsNothing) {
   }
 }
 
+/// Elements that a `viewBox` applies to.
+struct ViewBoxHost {
+  const char* name;
+  /// 64x64 document that draws blue content through `#target`, with `$` in place of its viewBox.
+  /// Like the other views here, always a string literal.
+  std::string_view svg;
+  /// Content of a 64x64 document that draws the same without a viewBox on `#target`.
+  std::string_view unscaled;
+  /// Content of a 64x64 document that draws the same with `viewBox="0 0 10 10"` on `#target`.
+  std::string_view scaled;
+};
+
+constexpr ViewBoxHost kViewBoxHosts[] = {
+    {"root", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" id="target" $
+                        style="background-color: yellow">
+                     <rect width="10" height="10" fill="blue"/></svg>)svg",
+     R"svg(<rect width="64" height="64" fill="yellow"/>
+             <rect width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect width="64" height="64" fill="blue"/>)svg"},
+    {"nested_svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                           <svg id="target" width="40" height="40" $>
+                             <rect width="10" height="10" fill="blue"/>
+                             <text y="8" font-size="8">x</text></svg></svg>)svg",
+     R"svg(<rect width="10" height="10" fill="blue"/><text y="8" font-size="8">x</text>)svg",
+     R"svg(<g transform="scale(4)"><rect width="10" height="10" fill="blue"/>
+             <text y="8" font-size="8">x</text></g>)svg"},
+    {"used_svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                         <defs><svg id="target" width="40" height="40" $>
+                           <rect width="10" height="10" fill="blue"/></svg></defs>
+                         <use href="#target"/></svg>)svg",
+     R"svg(<rect width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect width="40" height="40" fill="blue"/>)svg"},
+    {"symbol", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                       <symbol id="target" $><rect width="10" height="10" fill="blue"/></symbol>
+                       <use href="#target" width="40" height="40"/></svg>)svg",
+     R"svg(<rect width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect width="40" height="40" fill="blue"/>)svg"},
+    {"pattern", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                        <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
+                          <rect width="10" height="10" fill="blue"/></pattern>
+                        <rect width="64" height="64" fill="url(#target)"/></svg>)svg",
+     R"svg(<path d="M0 0h10v10H0zM40 0h10v10H40zM0 40h10v10H0zM40 40h10v10H40z" fill="blue"/>)svg",
+     R"svg(<rect width="64" height="64" fill="blue"/>)svg"},
+    {"pattern_stroke",
+     R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+             <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
+               <rect width="10" height="10" fill="blue"/></pattern>
+             <path d="M0 32H64" stroke-width="20" stroke="url(#target)"/></svg>)svg",
+     R"svg(<path d="M0 40h10v2H0zM40 40h10v2H40z" fill="blue"/>)svg",
+     R"svg(<rect y="22" width="64" height="20" fill="blue"/>)svg"},
+    {"pattern_template",
+     R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+             <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
+               <rect width="10" height="10" fill="blue"/></pattern>
+             <pattern id="derived" href="#target"/>
+             <rect width="64" height="64" fill="url(#derived)"/></svg>)svg",
+     R"svg(<path d="M0 0h10v10H0zM40 0h10v10H40zM0 40h10v10H0zM40 40h10v10H40z" fill="blue"/>)svg",
+     R"svg(<rect width="64" height="64" fill="blue"/>)svg"},
+    {"marker", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                       <marker id="target" markerUnits="userSpaceOnUse" markerWidth="40"
+                               markerHeight="40" $>
+                         <rect width="10" height="10" fill="blue"/></marker>
+                       <path d="M10 10H60" fill="none" marker-start="url(#target)"/></svg>)svg",
+     R"svg(<rect x="10" y="10" width="10" height="10" fill="blue"/>)svg",
+     R"svg(<rect x="10" y="10" width="40" height="40" fill="blue"/>)svg"},
+};
+
+/// \p host with \p attribute, such as `viewBox="0 0 10 10"`, on `#target`.
+std::string WithViewBox(const ViewBoxHost& host, std::string_view attribute) {
+  std::string result(host.svg);
+  return result.replace(result.find('$'), 1, attribute);
+}
+
+/// A 64x64 document with \p content.
+std::string Document64(std::string_view content) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+         std::string(content) + "</svg>";
+}
+
+constexpr std::string_view kBlank64 =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)svg";
+
+// SVG 2 section 8.6: a viewBox with a zero width or height disables rendering of the element, and
+// one with a negative size is invalid, so it is ignored.
+TEST_F(RendererRegressionTests, ZeroSizeViewBoxDisablesRendering) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view svg) {
+      SVGDocument document = ParseSvg(svg);
+      return RenderDocumentWithBackend(document, backend);
+    };
+    const RendererBitmap blank = render(kBlank64);
+    for (const ViewBoxHost& host : kViewBoxHosts) {
+      SCOPED_TRACE(host.name);
+      const RendererBitmap unset = render(WithViewBox(host, ""));
+      editor::tests::CompareBitmapToBitmap(unset, render(Document64(host.unscaled)),
+                                           std::string(host.name) + "_without_view_box",
+                                           editor::tests::PixelmatchIdentityParams());
+      const RendererBitmap usable = render(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
+      editor::tests::CompareBitmapToBitmap(usable, render(Document64(host.scaled)),
+                                           std::string(host.name) + "_with_view_box",
+                                           editor::tests::PixelmatchIdentityParams());
+      for (std::string_view viewBox : {"0 0 0 10", "0 0 10 0", "5 5 0 0"}) {
+        editor::tests::CompareBitmapToBitmap(
+            render(WithViewBox(host, "viewBox=\"" + std::string(viewBox) + "\"")), blank,
+            std::string(host.name) + "_zero_size_view_box",
+            editor::tests::PixelmatchIdentityParams());
+      }
+      for (std::string_view viewBox : {"0 0 -10 10", "0 0 10 -10", "0 0 -10 0"}) {
+        editor::tests::CompareBitmapToBitmap(
+            render(WithViewBox(host, "viewBox=\"" + std::string(viewBox) + "\"")), unset,
+            std::string(host.name) + "_negative_size_view_box",
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, PatternViewBoxOverridesTheZeroSizeOneOfItsTemplate) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view templateViewBox) {
+      SVGDocument document = ParseSvg(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                  <pattern id="base" patternUnits="userSpaceOnUse" width="40" height="40" )svg" +
+          std::string(templateViewBox) +
+          R"svg(><rect width="10" height="10" fill="blue"/></pattern>
+                  <pattern id="derived" href="#base" viewBox="0 0 20 20"/>
+                  <rect width="64" height="64" fill="url(#derived)"/></svg>)svg");
+      return RenderDocumentWithBackend(document, backend);
+    };
+    const RendererBitmap expected = render("");
+    AssertVisibleFixture(expected, "derived_view_box");
+    editor::tests::CompareBitmapToBitmap(render(R"svg(viewBox="0 0 0 10")svg"), expected,
+                                         "derived_view_box_over_zero_size_template",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, ZeroSizeViewBoxAppliesAndEndsAtRuntime) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view svg) {
+      SVGDocument document = ParseSvg(svg);
+      return RenderDocumentWithBackend(document, backend);
+    };
+    const RendererBitmap blank = render(kBlank64);
+    for (const ViewBoxHost& host : kViewBoxHosts) {
+      SCOPED_TRACE(host.name);
+      SVGDocument document = ParseSvg(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
+      const RendererBitmap initial = RenderDocumentWithBackend(document, backend);
+      editor::tests::CompareBitmapToBitmap(initial, render(Document64(host.scaled)),
+                                           std::string(host.name) + "_initial",
+                                           editor::tests::PixelmatchIdentityParams());
+
+      // The search of a document does not match its root element.
+      SVGElement target = document.querySelector("#target").value_or(document.svgElement());
+      target.setAttribute("viewBox", "0 0 0 10");
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), blank,
+                                           std::string(host.name) + "_set_zero",
+                                           editor::tests::PixelmatchIdentityParams());
+      target.setAttribute("viewBox", "0 0 10 10");
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), initial,
+                                           std::string(host.name) + "_set_back",
+                                           editor::tests::PixelmatchIdentityParams());
+      target.setAttribute("viewBox", "0 0 10 -10");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, backend), render(WithViewBox(host, "")),
+          std::string(host.name) + "_set_negative", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, AnimatedZeroSizeViewBoxDisablesRenderingWhileActive) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SVGDocument blankDocument = ParseSvg(kBlank64);
+    const RendererBitmap blank = RenderDocumentWithBackend(blankDocument, backend);
+    for (const ViewBoxHost& host : kViewBoxHosts) {
+      SCOPED_TRACE(host.name);
+      std::string svg = WithViewBox(host, R"svg(viewBox="0 0 10 10")svg");
+      const std::string authored = svg;
+      svg.insert(svg.rfind("</svg>"),
+                 R"svg(<set href="#target" attributeName="viewBox" to="0 0 10 0"
+                            begin="1s" dur="1s"/>)svg");
+      SVGDocument authoredDocument = ParseSvg(authored);
+      const RendererBitmap visible = RenderDocumentWithBackend(authoredDocument, backend);
+      SVGDocument scaledDocument = ParseSvg(Document64(host.scaled));
+      const RendererBitmap scaled = RenderDocumentWithBackend(scaledDocument, backend);
+      editor::tests::CompareBitmapToBitmap(visible, scaled, std::string(host.name) + "_authored",
+                                           editor::tests::PixelmatchIdentityParams());
+
+      SVGDocument document = ParseSvg(svg);
+      for (const double time : {0.0, 1.5, 2.5}) {
+        document.setTime(time);
+        editor::tests::CompareBitmapToBitmap(
+            RenderDocumentWithBackend(document, backend), time == 1.5 ? blank : visible,
+            std::string(host.name) + "_animated_at_" + std::to_string(time),
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, ImageOfSvgWithZeroSizeViewBoxDrawsNothing) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view viewBox) {
+      SVGDocument document =
+          ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                           <image width="40" height="40" href="data:image/svg+xml,
+                             &lt;svg xmlns='http://www.w3.org/2000/svg' viewBox=')svg" +
+                   std::string(viewBox) +
+                   R"svg(' style='background-color: yellow'>
+                             &lt;rect width='10' height='10' fill='blue'/>&lt;/svg>"/></svg>)svg");
+      return RenderDocumentWithBackend(document, backend);
+    };
+    AssertVisibleFixture(render("0 0 10 10"), "image_of_svg");
+    SVGDocument blankDocument = ParseSvg(kBlank64);
+    const RendererBitmap blank = RenderDocumentWithBackend(blankDocument, backend);
+    for (std::string_view viewBox : {"0 0 0 10", "0 0 10 0"}) {
+      editor::tests::CompareBitmapToBitmap(render(viewBox), blank, "image_of_zero_size_view_box",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, FeTurbulenceStitchTilesMatchesFilterEffectsReference) {
   // Independent implementation of the W3C Filter Effects Level 1 section 9.21 reference C code.
   struct ReferenceTurbulence {
@@ -3559,6 +3781,260 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitAppliesToCssFilterFunctions)
   }
 }
 
+TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+    <mask id="n"><rect width="16" height="16" fill="white"/></mask>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="16" height="16" fill="white" mask="url(#n)"/>
+    </mask>
+    <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="16" fill="green"/>
+    </pattern>
+    <marker id="k" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12">
+      <rect width="12" height="12" fill="green"/>
+    </marker>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feImage href="#source"/>
+    </filter>)svg";
+  const std::string host = R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg";
+  struct FeImageCase {
+    std::string_view name;
+    std::string_view shape;
+    std::string_view expectedShape;
+  };
+  constexpr std::string_view kGreenSquare = R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg";
+  for (const FeImageCase& testCase : {
+           FeImageCase{"plain", kGreenSquare, kGreenSquare},
+           FeImageCase{"mask", R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+                       kGreenSquare},
+           FeImageCase{"pattern_fill", R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
+                       kGreenSquare},
+           FeImageCase{"pattern_stroke",
+                       R"svg(<path d="M0 6H12" stroke="url(#p)" stroke-width="12"/>)svg",
+                       kGreenSquare},
+           FeImageCase{"marker", R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+                       kGreenSquare},
+           // The stem of the letter covers the whole left half.
+           FeImageCase{
+               "text_tspan_pattern",
+               R"svg(<text x="-9" y="50" font-size="100"><tspan fill="url(#p)">I</tspan>)svg"
+               "</text>",
+               R"svg(<text x="-9" y="50" font-size="100"><tspan fill="green">I</tspan>)svg"
+               "</text>"},
+       }) {
+    SVGDocument expectedDocument =
+        ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg" +
+                 std::string(testCase.expectedShape) + "</svg>");
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "feimage_last_element_expected_" + std::string(testCase.name));
+    const std::string content = "<g id=\"source\">" + std::string(testCase.shape) + "</g>";
+    // Content that the filter instantiates, and content that is in the render tree already.
+    for (const std::string& body :
+         {"<defs>" + content + "</defs>" + host, "<g opacity=\"0\">" + content + "</g>" + host}) {
+      SCOPED_TRACE(body);
+      SVGDocument document = ParseSvg(head + body + "</svg>");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+          "feimage_last_element_" + std::string(testCase.name),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="8" height="16" fill="white"/>
+    </mask>
+    <filter id="keep" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feOffset/>
+    </filter>
+    <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="16" fill="green"/>
+    </pattern>
+    <pattern id="q" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="16" fill="green" filter="url(#keep)"/>
+    </pattern>
+    <marker id="k" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12">
+      <rect width="12" height="12" fill="green"/>
+    </marker>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feImage href="#source"/>
+    </filter>)svg";
+  struct SharedFeImageCase {
+    std::string_view name;
+    std::string_view shape;
+    std::string_view expectedWidth;
+  };
+  for (const SharedFeImageCase& testCase : {
+           SharedFeImageCase{"plain", R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg", "12"},
+           SharedFeImageCase{"pattern", R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg", "12"},
+           SharedFeImageCase{"filtered_pattern",
+                             R"svg(<path d="M0 0H12V12H0Z" fill="url(#q)"/>)svg", "12"},
+           SharedFeImageCase{
+               "marker", R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg", "12"},
+           SharedFeImageCase{"mask",
+                             R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg", "8"},
+       }) {
+    SVGDocument expectedDocument = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width=")svg" +
+        std::string(testCase.expectedWidth) +
+        R"svg(" height="12" fill="green"/><rect x="16" width=")svg" +
+        std::string(testCase.expectedWidth) + R"svg(" height="12" fill="green"/></svg>)svg");
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "feimage_shared_expected_" + std::string(testCase.name));
+    // The left half uses the content first.
+    for (const std::string_view first : {R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg",
+                                         R"svg(<use href="#source"/>)svg"}) {
+      SCOPED_TRACE(std::string(testCase.name) + " after " + std::string(first));
+      SVGDocument document = ParseSvg(
+          head + "<defs><g id=\"source\">" + std::string(testCase.shape) + "</g></defs>" +
+          std::string(first) +
+          R"svg(<rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/></svg>)svg");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+          "feimage_shared_" + std::string(testCase.name),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, FeImageOfAGroupAroundItsHostTerminates) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  SVGDocument document = ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+        <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+          <rect width="16" height="16" fill="green"/>
+        </pattern>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+          <feImage href="#source"/>
+        </filter>
+        <g id="source">
+          <path d="M0 0H12V12H0Z" fill="url(#p)"/>
+          <rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/>
+        </g>
+      </svg>)svg");
+  SVGDocument expectedDocument = ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+        <rect width="12" height="12" fill="green"/>
+        <rect x="16" width="12" height="12" fill="green"/>
+      </svg>)svg");
+  const RendererBitmap expected =
+      RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  AssertVisibleFixture(expected, "feimage_group_around_host_expected");
+  const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "feimage_group_around_host",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, RangeDrawsContentThatEarlierElementsUseToo) {
+  // A copy shares the content of its original. `nested` reaches the content of `p` only through its
+  // own content.
+  constexpr std::string_view kHead =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+    <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="8" height="16" fill="green"/>
+    </pattern>
+    <pattern id="nested" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="8" fill="url(#p)"/>
+    </pattern>
+    <marker id="k" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12">
+      <rect width="12" height="12" fill="green"/>
+    </marker>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="8" height="16" fill="white"/>
+    </mask>)svg";
+  const auto drawSecond = [&](const std::string& first, const std::string& second) {
+    SVGDocument document = ParseSvg(std::string(kHead) + first + second + "</svg>");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    const Entity entity = document.querySelector("#second")->unsafeEntityHandle().entity();
+    RenderViewport viewport;
+    viewport.size = Vector2d(16, 16);
+    const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    RendererDriver(*renderer).drawEntityRange(document.registry(), entity, entity, viewport,
+                                              Transform2d());
+    return renderer->takeSnapshot();
+  };
+  for (const std::string_view shape : {
+           R"svg(d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
+           R"svg(d="M0 0H12V12H0Z" fill="url(#nested)"/>)svg",
+           R"svg(d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+           R"svg(d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+       }) {
+    SCOPED_TRACE(shape);
+    const std::string second = "<path id=\"second\" " + std::string(shape);
+    const RendererBitmap alone = drawSecond("", second);
+    AssertVisibleFixture(alone, "range_shared_content_alone");
+    editor::tests::CompareBitmapToBitmap(drawSecond("<use href=\"#second\"/>", second), alone,
+                                         "range_shared_content",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, FeImageDrawsAGroupOfTheDocumentLikeOneInDefs) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="16" height="16" fill="white"/>
+    </mask>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feImage href="#source"/>
+    </filter>)svg";
+  // The blue square covers what the document draws of the group and of the sibling after it.
+  const std::string sibling = R"svg(<path d="M0 0H16V16H0Z" fill="red"/>)svg";
+  const std::string host = R"svg(<rect width="16" height="16" fill="blue"/>
+    <rect width="16" height="16" filter="url(#f)"/></svg>)svg";
+  const auto draw = [&](const std::string& open, const std::string& source,
+                        const std::string& close) {
+    SVGDocument document = ParseSvg(head + open + source + sibling + close + host);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  for (const std::string_view shape :
+       {R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg",
+        R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg"}) {
+    for (const std::string_view attributes : {"", R"( opacity="0.5")"}) {
+      const std::string source =
+          "<g id=\"source\"" + std::string(attributes) + ">" + std::string(shape) + "</g>";
+      SCOPED_TRACE(source);
+      const RendererBitmap inDefs = draw("<defs>", source, "</defs>");
+      SVGDocument blueDocument =
+          ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg"
+                   R"svg(<rect width="16" height="16" fill="blue"/></svg>)svg");
+      const RendererBitmap solidBlue =
+          RenderDocumentWithBackend(blueDocument, ActiveRendererBackend());
+      constexpr editor::tests::BitmapGoldenCompareParams kCountDiffs{
+          .threshold = 0.0f,
+          .maxMismatchedPixels = std::numeric_limits<int>::max(),
+          .includeAntiAliasing = true,
+      };
+      int changedFromBlue = 0;
+      editor::tests::CompareBitmapToBitmap(inDefs, solidBlue, "feimage_group_over_blue",
+                                           kCountDiffs, &changedFromBlue);
+      // Only the 12x12 group shape covers the 16x16 blue background; the 16x16 red sibling does
+      // not.
+      EXPECT_EQ(changedFromBlue, 12 * 12);
+      editor::tests::CompareBitmapToBitmap(draw("", source, ""), inDefs, "feimage_group",
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(draw("<g opacity=\"0\">", source, "</g>"), inDefs,
+                                           "feimage_group_in_transparent_group",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Renders a host whose filter is an feImage of the seagreen square, which itself carries
 /// `url(#inner)` defined by \p innerFilter, beside the lime control square.
 RendererBitmap RenderPrimitiveLimitFeImageCase(const std::string& innerFilter) {
@@ -5603,6 +6079,8 @@ TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElemen
       R"svg(<pattern id="shifted_x" href="#other" patternTransform="translate(-3 0)"/>)svg"
       R"svg(<pattern id="hidden_pat" display="none" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
       R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
+      R"svg(<pattern id="shown_pat" patternUnits="userSpaceOnUse" width="6" height="6">)svg"
+      R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
       R"svg(<pattern id="zero" patternUnits="userSpaceOnUse" width="0" height="6">)svg"
       R"svg(<rect width="6" height="6" fill="purple"/></pattern>)svg"
       R"svg(<pattern id="empty" patternUnits="userSpaceOnUse" width="6" height="6"/>)svg";
@@ -5643,13 +6121,14 @@ TEST_F(RendererRegressionTests, TextSpanContextPatternPaintTakesTheContextElemen
        R"svg(transform="translate(3 0)" fill="url(#other)" stroke="none")svg",
        R"svg(fill="context-fill")svg", R"svg(fill="url(#other)")svg",
        R"svg(fill="url(#shifted_x)")svg", R"svg(url(#other))svg", "blue", "0 0", "translate(3 0)"},
-      {"use_span_context_fill_hidden_pattern_fallback_over_text_pattern", "use",
+      {"use_span_context_fill_display_none_pattern_with_fallback", "use",
        R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
-       R"svg(fill="url(#other)")svg", R"svg(fill="green")svg", R"svg(url(#hidden_pat) green)svg",
-       "blue"},
-      {"use_span_context_fill_hidden_pattern_none_over_text_pattern", "use",
+       R"svg(fill="url(#other)")svg", R"svg(fill="url(#shown_pat)")svg",
+       R"svg(url(#hidden_pat) green)svg", "blue"},
+      {"use_span_context_fill_display_none_pattern", "use",
        R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
-       R"svg(fill="url(#other)")svg", R"svg(fill="none")svg", R"svg(url(#hidden_pat))svg", "blue"},
+       R"svg(fill="url(#other)")svg", R"svg(fill="url(#shown_pat)")svg",
+       R"svg(url(#hidden_pat))svg", "blue"},
       {"use_span_context_fill_zero_pattern_fallback_over_text_pattern", "use",
        R"svg(fill="url(#other)" stroke="none")svg", R"svg(fill="context-fill")svg",
        R"svg(fill="url(#other)")svg", R"svg(fill="green")svg", R"svg(url(#zero) green)svg", "blue"},
@@ -5919,6 +6398,65 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNot
   editor::tests::CompareBitmapToBitmap(
       RenderSpanPatternDocument(document(R"svg(fill="url(#loop)")svg")), expected,
       "span_pattern_cycle", editor::tests::PixelmatchIdentityParams());
+}
+
+/// Accepts any number of changed pixels, for tests that check that a reference draws at all.
+constexpr editor::tests::BitmapGoldenCompareParams kCountChangedPixels{
+    .threshold = 0.0f,
+    .maxMismatchedPixels = std::numeric_limits<int>::max(),
+    .includeAntiAliasing = true,
+};
+
+TEST_F(RendererRegressionTests, GroupsAndMasksEndAtAnElementWithItsOwnPattern) {
+  // The pattern of a text span, or of a filter's paint input, is instantiated after the element
+  // that uses it. A group or a mask that ends with this element still ends there, so it draws the
+  // same as with an empty group behind the element, and what follows is not part of it.
+  const std::string text = SpanPatternText("", R"svg(fill="url(#own)")svg");
+  struct Case {
+    std::string_view label;
+    std::string_view open;
+    std::string last;
+    std::string_view close;
+  };
+  const std::array<Case, 3> cases = {{
+      {"group", R"svg(<g opacity="0.5">)svg", text, "</g>"},
+      {"mask",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" width="200" height="200">)svg"
+       R"svg(<rect width="200" height="100" fill="white"/>)svg",
+       text, R"svg(</mask><rect width="200" height="200" fill="blue" mask="url(#m)"/>)svg"},
+      {"filter",
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">)svg"
+       R"svg(<feOffset in="FillPaint"/></filter><g opacity="0.5">)svg",
+       R"svg(<rect width="40" height="40" fill="blue"/><g filter="url(#f)" fill="url(#own)"/>)svg",
+       "</g>"},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    if (testCase.label == "filter" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    const auto draw = [&](const std::string& last) {
+      return RenderSpanPatternDocument(
+          SpanPatternDefinitions() + std::string(testCase.open) + last +
+          std::string(testCase.close) +
+          R"svg(<rect x="140" y="140" width="40" height="40" fill="red"/>)svg");
+    };
+    const RendererBitmap actual = draw(testCase.last);
+    AssertVisibleFixture(actual, "ends_at_own_pattern_visible_" + std::string(testCase.label));
+    editor::tests::CompareBitmapToBitmap(actual, draw(testCase.last + "<g/>"),
+                                         "ends_at_own_pattern_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+
+    std::string unpainted = testCase.last;
+    constexpr std::string_view kOwnPaint = "url(#own)";
+    unpainted.replace(unpainted.find(kOwnPaint), kOwnPaint.size(), "none");
+    int changedPixels = 0;
+    editor::tests::CompareBitmapToBitmap(actual, draw(unpainted),
+                                         "draws_own_pattern_" + std::string(testCase.label),
+                                         kCountChangedPixels, &changedPixels);
+    EXPECT_THAT(changedPixels, testing::Gt(0)) << "the pattern itself is drawn";
+  }
 }
 
 TEST_F(RendererRegressionTests, TextSpanOwnPatternContentIsSkippedWithTheText) {
@@ -10070,6 +10608,646 @@ TEST_F(RendererRegressionTests, GifImageUncoveredFirstFramePixelsRemainTranspare
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, PatternTileContentIsNotCulledAgainstTheCanvas) {
+  struct Case {
+    std::string name;
+    std::string pattern;  ///< Tile size and transform.
+    std::string content;  ///< Child of the pattern.
+    std::string expected;
+  };
+  const std::vector<Case> cases = {
+      {"beyond_the_canvas_size", "width='1000' height='1000' patternTransform='scale(0.06)'",
+       "<rect x='500' width='500' height='1000' fill='green'/>",
+       "<rect x='30' width='30' height='60' fill='green'/>"},
+      {"smaller_than_a_quarter_unit", "width='1' height='1' patternTransform='scale(60)'",
+       "<rect width='0.2' height='0.2' fill='green'/>",
+       "<rect width='12' height='12' fill='green'/>"},
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const auto draw = [backend](const std::string& content) {
+        SVGDocument document = ParseSvg(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>" + content + "</svg>");
+        return RenderDocumentWithBackend(document, backend);
+      };
+      const RendererBitmap expected = draw(testCase.expected);
+      AssertVisibleFixture(expected, "pattern_tile_culling_expected");
+      const RendererBitmap actual =
+          draw("<pattern id='p' patternUnits='userSpaceOnUse' " + testCase.pattern + ">" +
+               testCase.content + "</pattern><rect width='60' height='60' fill='url(#p)'/>");
+      editor::tests::CompareBitmapToBitmap(actual, expected,
+                                           "pattern_tile_culling_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A pattern tile of `size` user units in a drawing that shows `view` by `view` user units.
+struct LargePatternTileCase {
+  std::string name;
+  int size;
+  int view;
+};
+
+// A tile larger than the raster limit is drawn.
+TEST_F(RendererRegressionTests, LargePatternTilesAreDrawn) {
+  const std::vector<LargePatternTileCase> cases = {
+      {"below_the_limit", 2040, 6000},         {"small_on_the_device", 2050, 6000},
+      {"one_tile_fills_the_view", 6000, 6000}, {"large_on_the_device", 3000, 60},
+      {"far_over_the_limit", 100000, 60},
+  };
+  const auto draw = [](const LargePatternTileCase& testCase, std::string_view content,
+                       std::string_view fill, RendererBackend backend) {
+    const std::string size = std::to_string(testCase.size);
+    const std::string view = std::to_string(testCase.view);
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60' viewBox='0 0 " + view +
+        " " + view + "'><pattern id='p' patternUnits='userSpaceOnUse' width='" + size +
+        "' height='" + size + "'>" + std::string(content) + "</pattern><rect width='" + view +
+        "' height='" + view + "' fill='" + std::string(fill) + "'/></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const LargePatternTileCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase, "", "green", backend);
+      AssertVisibleFixture(expected, "large_pattern_tile_expected");
+      editor::tests::CompareBitmapToBitmap(
+          draw(testCase, "<rect width='100000' height='100000' fill='green'/>", "url(#p) red",
+               backend),
+          expected, "large_pattern_tile_" + testCase.name,
+          editor::tests::PixelmatchIdentityParams());
+    }
+
+    // The content keeps its place in the tile.
+    const RendererBitmap halves = draw({"halves", 3000, 60},
+                                       "<rect width='30' height='60' fill='green'/>"
+                                       "<rect x='30' width='30' height='60' fill='blue'/>",
+                                       "url(#p) red", backend);
+    SVGDocument expectedHalvesDoc = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<rect width='30' height='60' fill='green'/>"
+        "<rect x='30' width='30' height='60' fill='blue'/></svg>");
+    const RendererBitmap expectedHalves = RenderDocumentWithBackend(expectedHalvesDoc, backend);
+    AssertVisibleFixture(expectedHalves, "large_pattern_tile_halves_expected");
+    editor::tests::CompareBitmapToBitmap(halves, expectedHalves, "large_pattern_tile_halves",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, LargePatternTilesLeaveRoomForTheRestOfTheFrame) {
+  const auto draw = [](std::string_view large, std::string_view small, RendererBackend backend) {
+    const std::string largeRect =
+        "<rect width='30' height='30' fill='" + std::string(large) + "'/>";
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<pattern id='large' patternUnits='userSpaceOnUse' width='3000' height='3000'>"
+        "<rect width='3000' height='3000' fill='green'/></pattern>"
+        "<pattern id='small' patternUnits='userSpaceOnUse' width='10' height='10'>"
+        "<rect width='10' height='10' fill='blue'/></pattern>"
+        "<clipPath id='c'><path d='M30 0h30v15z'/></clipPath>" +
+        largeRect + largeRect + largeRect + largeRect +
+        "<rect y='30' width='30' height='30' fill='" + std::string(small) +
+        "'/><g clip-path='url(#c)'><rect x='30' width='30' height='30' fill='purple'/></g>"
+        "<g opacity='0.5'><rect x='30' y='30' width='30' height='30'/></g></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("green", "blue", backend);
+    AssertVisibleFixture(expected, "large_pattern_tiles_frame_expected");
+    editor::tests::CompareBitmapToBitmap(draw("url(#large) red", "url(#small) red", backend),
+                                         expected, "large_pattern_tiles_frame",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, LargePatternTileKeepsItsFirstPixels) {
+  const auto draw = [](std::string_view shape, RendererBackend backend) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<pattern id='p' patternUnits='userSpaceOnUse' width='100000' height='100000'>"
+        "<rect width='30' height='60' fill='green'/></pattern>" +
+        std::string(shape) + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("<rect width='30' height='60' fill='green'/>", backend);
+    AssertVisibleFixture(expected, "large_pattern_tile_edge_expected");
+    editor::tests::CompareBitmapToBitmap(
+        draw("<rect width='60' height='60' fill='url(#p) red'/>", backend), expected,
+        "large_pattern_tile_edge", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The view shows the same part of the tile whether the tile ends just outside it or far away,
+// so the size at which only the visible part is rasterized must not change a pixel. Slanted edges
+// end inside the view, and both sizes are a whole number of raster pixels.
+TEST_F(RendererRegressionTests, LargePatternTileMatchesASmallerTile) {
+  struct Case {
+    std::string name;
+    std::string pattern;  ///< Pattern attributes besides its size. `SIZE` is the size.
+    std::string content;
+    std::string shape;
+  };
+  const std::string arrow = "<path d='M10 10L35 18L18 35z' fill='green' stroke='blue'/>";
+  const std::string rect = "<rect width='60' height='60' fill='url(#p) red'/>";
+  const std::vector<Case> cases = {
+      {"turned_and_skewed", "height='SIZE' patternTransform='matrix(0.6 0.8 1 0 0 0)'", arrow,
+       rect},
+      {"tile_corner_in_view", "height='SIZE' x='15' y='15'", arrow, rect},
+      {"content_over_the_edge", "height='SIZE' x='30' y='30'",
+       "<rect x='-10' y='-10' width='20' height='20' fill='green'/>", rect},
+      {"small_on_one_axis", "height='7'", "<circle cx='20' cy='3' r='3' fill='green'/>", rect},
+      {"stroke", "height='SIZE'", arrow,
+       "<path d='M10 50L30 10L50 50' fill='none' stroke='url(#p) red' stroke-width='15'/>"},
+      {"filtered_shape", "height='SIZE'", arrow,
+       "<rect x='10' y='10' width='40' height='40' fill='url(#p) red' filter='url(#blur)'/>"},
+      {"filtered_content", "height='SIZE'", "<g filter='url(#blur)'>" + arrow + "</g>", rect},
+      {"nested", "height='SIZE' x='15'", "<rect width='40' height='40' fill='url(#inner) red'/>",
+       rect},
+      {"filled_text", "height='SIZE'",
+       "<rect width='60' height='30' fill='green'/>"
+       "<rect y='30' width='60' height='30' fill='blue'/>",
+       "<text x='5' y='42' font-family='Noto Sans' font-size='32' fill='url(#p) red'>Ab</text>"},
+      {"text_content", "height='SIZE' x='10' y='10'",
+       "<text x='4' y='32' font-family='Noto Sans' font-size='24' fill='green'>Ab</text>", rect},
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const auto draw = [&](const std::string& size) {
+        std::string source =
+            "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+            "<filter id='blur'><feGaussianBlur stdDeviation='2'/></filter>"
+            "<pattern id='inner' patternUnits='userSpaceOnUse' width='SIZE' height='SIZE' "
+            "x='5'>" +
+            arrow + "</pattern><pattern id='p' patternUnits='userSpaceOnUse' width='SIZE' " +
+            testCase.pattern + ">" + testCase.content + "</pattern>" + testCase.shape + "</svg>";
+        for (std::size_t at = 0; (at = source.find("SIZE", at)) != std::string::npos;) {
+          source.replace(at, 4, size);
+        }
+        SVGDocument document = ParseSvg(source);
+        RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+        return RenderDocumentWithBackend(document, backend);
+      };
+      const RendererBitmap expected = draw("2000");
+      AssertVisibleFixture(expected, "large_pattern_tile_variant_expected");
+      editor::tests::CompareBitmapToBitmap(draw("100000"), expected,
+                                           "large_pattern_tile_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Inside a filtered group the surface does not bound what a paint can show, so the reach of the
+// stroke has to.
+// Round joins keep that reach small enough for the full resolution, so the colors meet exactly.
+TEST_F(RendererRegressionTests, LargePatternTileCoversStrokesInAFilteredGroup) {
+  struct Case {
+    std::string name;
+    std::string shape;  ///< Element with the paint `PAINT`.
+  };
+  const std::vector<Case> cases = {
+      {"line", "<path d='M12 30H48' stroke='PAINT' stroke-width='16' stroke-linejoin='round'/>"},
+      {"markers",
+       "<path d='M12 29H48V31H12z' fill='none' stroke='PAINT' stroke-width='14' "
+       "stroke-linejoin='round' marker-start='url(#m)'/>"},
+      {"text",
+       "<text x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
+       "stroke='PAINT' stroke-width='20' stroke-linejoin='round'>l</text>"},
+      {"span",
+       "<text x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' stroke='PAINT'>"
+       "<tspan stroke-width='20' stroke-linejoin='round'>l</tspan></text>"},
+      {"stroke_of_a_copy",
+       "<defs><text id='t' x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
+       "stroke='PAINT'>l</text></defs>"
+       "<use href='#t' stroke-width='20' stroke-linejoin='round'/>"},
+      {"copy_in_a_larger_viewport",
+       "<defs><svg viewBox='0 0 15 15'><text id='t' x='28' y='36' font-family='Noto Sans' "
+       "font-size='16' fill='none' stroke='PAINT' stroke-width='35%' stroke-linejoin='round'>l"
+       "</text></svg></defs><use href='#t'/>"},
+      {"span_of_a_copy",
+       "<defs><text id='t' x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
+       "stroke='PAINT'><tspan stroke-width='20' stroke-linejoin='round'>l</tspan></text></defs>"
+       "<use href='#t'/>"},
+  };
+  const auto draw = [](std::string shape, std::string_view paint, RendererBackend backend) {
+    const std::string content =
+        "<rect width='30' height='30' fill='green'/><rect x='30' width='30' height='30'/>"
+        "<rect y='30' width='30' height='30' fill='blue'/>"
+        "<rect x='30' y='30' width='30' height='30' fill='orange'/></pattern>";
+    shape.replace(shape.find("PAINT"), 5, paint);
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='60' height='60'>"
+        "<feOffset/></filter>"
+        "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='4' markerHeight='4'>"
+        "<rect width='4' height='4' fill='purple'/></marker>"
+        "<pattern id='small' patternUnits='userSpaceOnUse' width='2000' height='2000'>" +
+        content + "<pattern id='large' patternUnits='userSpaceOnUse' width='3000' height='3000'>" +
+        content + "<g filter='url(#f)'>" + shape + "</g></svg>");
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.shape, "url(#small) red", backend);
+      AssertVisibleFixture(expected, "large_pattern_tile_filtered_stroke_expected");
+      editor::tests::CompareBitmapToBitmap(draw(testCase.shape, "url(#large) red", backend),
+                                           expected,
+                                           "large_pattern_tile_filtered_stroke_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, LargePatternTilesMeetWithoutASeam) {
+  const auto draw = [](std::string_view fill, RendererBackend backend) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<pattern id='p' patternUnits='userSpaceOnUse' x='29.3' y='30.6' width='3000.3' "
+        "height='2999.7'><rect width='4000' height='4000' fill='green'/></pattern>"
+        "<rect width='60' height='60' fill='" +
+        std::string(fill) + "'/></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("green", backend);
+    AssertVisibleFixture(expected, "large_pattern_tile_seam_expected");
+    editor::tests::CompareBitmapToBitmap(draw("url(#p) red", backend), expected,
+                                         "large_pattern_tile_seam",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, PartialDrawOfALargePatternTileMatchesAFullDraw) {
+  SVGDocument document = ParseSvg(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+      "<pattern id='p' patternUnits='userSpaceOnUse' x='-20.3' width='3000.3' height='7000.7' "
+      "patternTransform='rotate(20)'><path d='M5 5L70 20L20 70z' fill='green' stroke='blue'/>"
+      "</pattern><rect id='shape' width='60' height='60' fill='url(#p) red'/></svg>");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  const std::optional<SVGElement> shape = document.querySelector("#shape");
+  ASSERT_THAT(shape, testing::Ne(std::nullopt));
+  const Entity entity = shape->unsafeEntityHandle().entity();
+  const RenderViewport viewport{Vector2d(60.0, 60.0)};
+  const Vector2i origin(21, 13);
+  const Vector2i size(9, 17);
+  const Box2d damage = Box2d::FromXYWH(origin.x, origin.y, size.x, size.y);
+
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const auto draw = [&](const Box2d& bounds) {
+      const std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(backend);
+      RendererDriver driver(*renderer);
+      renderer->beginFrame(viewport);
+      EXPECT_THAT(driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+                      document.registry(), entity, entity, viewport, Transform2d(), bounds, {}),
+                  testing::IsTrue());
+      renderer->endFrame();
+      return renderer->takeSnapshot();
+    };
+    const RendererBitmap full = draw(Box2d::WithSize(viewport.size));
+    const RendererBitmap part = draw(damage);
+    AssertVisibleFixture(full, "large_pattern_tile_full_draw");
+    editor::tests::CompareBitmapToBitmap(editor::tests::CropBitmap(part, origin, size),
+                                         editor::tests::CropBitmap(full, origin, size),
+                                         "large_pattern_tile_partial_draw",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A drawing whose `HIDDEN` places take an attribute that must have no effect.
+struct DisplayNoneReferenceCase {
+  std::string name;
+  std::string svg;
+};
+
+// SVG 2 sections 13.7.1 and 14.1: markers and paint servers can be referenced even when `display`
+// on the element or on an ancestor is `none`.
+TEST_F(RendererRegressionTests, DisplayNonePatternAndMarkerStayReferencable) {
+  const std::string pattern =
+      R"(<pattern id="p" HIDDEN patternUnits="userSpaceOnUse" width="10" height="10">)"
+      R"(<rect width="6" height="10" fill="green"/></pattern>)";
+  const std::string marker =
+      R"(<marker id="m" HIDDEN markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12")"
+      R"( refX="6" refY="6"><rect width="12" height="12" fill="green"/></marker>)";
+  const std::string line = R"(<path d="M10 30H50" fill="none" stroke="black" stroke-width="2")"
+                           R"svg( marker-start="url(#m)" marker-end="url(#m)"/>)svg";
+  const std::string effects =
+      R"(<filter id="f"><feOffset dx="0"/></filter>)"
+      R"(<mask id="k"><rect width="60" height="60" fill="white"/></mask>)"
+      R"(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="0.5"/>)"
+      R"(</clipPath>)";
+  const auto withEffect = [&effects](std::string svg, std::string_view effect) {
+    svg.insert(svg.find("HIDDEN"), std::string(effect) + " ");
+    return effects + svg;
+  };
+  const std::string rect = R"svg(<rect width="60" height="60" fill="url(#p) red"/>)svg";
+  const std::string templateRect = R"(<pattern id="q" HIDDEN href="#p"/>)"
+                                   R"svg(<rect width="60" height="60" fill="url(#q) red"/>)svg";
+  const std::string filter = R"svg(filter="url(#f)")svg";
+  const std::string mask = R"svg(mask="url(#k)")svg";
+  const std::string clip = R"svg(clip-path="url(#c)")svg";
+  const std::vector<DisplayNoneReferenceCase> cases = {
+      {"marker_with_filter", withEffect(marker, filter) + line},
+      {"marker_with_mask", withEffect(marker, mask) + line},
+      {"marker_with_clip_path", withEffect(marker, clip) + line},
+      {"pattern_with_filter", withEffect(pattern, filter) + rect},
+      {"pattern_with_mask", withEffect(pattern, mask) + rect},
+      {"pattern_with_clip_path", withEffect(pattern, clip) + rect},
+      {"pattern_template_with_filter", pattern + withEffect(templateRect, filter)},
+      {"pattern_fill", pattern + R"(<rect width="60" height="60" fill="url(#p) red"/>)"},
+      {"pattern_stroke",
+       pattern + R"(<path d="M0 30H60" stroke="url(#p) red" stroke-width="20"/>)"},
+      {"pattern_template", pattern + R"(<pattern id="q" HIDDEN href="#p"/>)"
+                                     R"(<rect width="60" height="60" fill="url(#q) red"/>)"},
+      {"pattern_template_chain",
+       pattern + R"(<pattern id="q" HIDDEN href="#p"/><pattern id="r" href="#q"/>)"
+                 R"(<rect width="60" height="60" fill="url(#r) red"/>)"},
+      {"pattern_in_hidden_group",
+       "<g HIDDEN>" + pattern + R"(</g><rect width="60" height="60" fill="url(#p) red"/>)"},
+      {"pattern_in_group_opacity",
+       pattern +
+           R"svg(<g opacity="0.5"><rect x="5" y="5" width="50" height="50" fill="url(#p)"/>)svg"
+           R"(<rect width="20" height="20"/></g>)"},
+      {"marker", marker + line},
+      {"marker_in_hidden_group", "<g HIDDEN>" + marker + "</g>" + line},
+      {"marker_in_group_opacity", marker + R"(<g opacity="0.5">)" + line + line + "</g>"},
+      {"marker_with_pattern",
+       pattern +
+           R"(<marker id="m" HIDDEN markerUnits="userSpaceOnUse" markerWidth="20")"
+           R"( markerHeight="20"><rect width="20" height="20" fill="url(#p) red"/></marker>)" +
+           line},
+      {"gradient",
+       R"(<linearGradient id="g" HIDDEN><stop stop-color="green"/><stop offset="1")"
+       R"( stop-color="blue"/></linearGradient><rect width="60" height="60" fill="url(#g) red"/>)"},
+  };
+  const auto draw = [](std::string svg, std::string_view attribute, RendererBackend backend) {
+    constexpr std::string_view kPlace = "HIDDEN";
+    for (std::size_t at = svg.find(kPlace); at != std::string::npos; at = svg.find(kPlace)) {
+      svg.replace(at, kPlace.size(), attribute);
+    }
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)" + svg + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const DisplayNoneReferenceCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.svg, "", backend);
+      AssertVisibleFixture(expected, "display_none_reference_visible");
+      for (const std::string_view hidden :
+           {R"(display="none")", R"(style="display: none !important")"}) {
+        SCOPED_TRACE(hidden);
+        editor::tests::CompareBitmapToBitmap(draw(testCase.svg, hidden, backend), expected,
+                                             "display_none_reference_" + testCase.name,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// A change of `display` after the first draw keeps a referenced pattern or marker, too.
+TEST_F(RendererRegressionTests, DisplayNoneSetAfterDrawKeepsPatternAndMarker) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">
+          <filter id="f"><feOffset dx="0"/></filter>
+          <pattern id="p" patternUnits="userSpaceOnUse" width="10" height="10">
+            <rect width="5" height="10" fill="green"/></pattern>
+          <marker id="m" filter="url(#f)" markerUnits="userSpaceOnUse" markerWidth="12"
+              markerHeight="12"><rect width="12" height="12" fill="blue"/></marker>
+          <path d="M10 10H40V40H10Z" fill="url(#p)" marker-start="url(#m)"/></svg>)svg");
+    const RendererBitmap expected = RenderDocumentWithBackend(document, backend);
+    AssertVisibleFixture(expected, "display_none_after_draw_visible");
+    for (const std::string_view display : {"none", "inline"}) {
+      SCOPED_TRACE(display);
+      for (const char* selector : {"#p", "#m"}) {
+        auto element = document.querySelector(selector);
+        ASSERT_THAT(element, testing::Ne(std::nullopt));
+        element->setAttribute("display", display);
+      }
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expected,
+                                           "display_none_after_draw_" + std::string(display),
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// `display: none` still hides the content of a pattern or marker.
+TEST_F(RendererRegressionTests, DisplayNoneHidesContentOfPatternAndMarker) {
+  const auto draw = [](std::string_view content, RendererBackend backend) {
+    const std::string child(content);
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)"
+        R"(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="0.5"/>)"
+        R"svg(</clipPath><pattern id="p" display="none" clip-path="url(#c)")svg"
+        R"( patternUnits="userSpaceOnUse" width="10" height="10">)"
+        R"(<rect width="5" height="10" fill="green"/>)" +
+        child +
+        R"svg(</pattern><marker id="m" display="none" clip-path="url(#c)")svg"
+        R"( markerUnits="userSpaceOnUse">)"
+        R"(<rect width="3" height="3" fill="blue"/>)" +
+        child +
+        R"svg(</marker><path d="M10 10H50V50H10Z" fill="url(#p)" marker-start="url(#m)"/></svg>)svg");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("", backend);
+    AssertVisibleFixture(expected, "display_none_content_visible");
+    editor::tests::CompareBitmapToBitmap(
+        draw(R"(<g display="none"><rect width="60" height="60" fill="red"/></g>)", backend),
+        expected, "display_none_content", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A `<use>` or a `<feImage>` of a pattern or marker with `display: none` draws the element itself,
+// not what it paints, so it adds neither pixels nor bounds.
+TEST_F(RendererRegressionTests, DisplayNoneHidesUseOfPatternAndMarker) {
+  const std::string definitions =
+      R"(<pattern id="p" display="none" width="60" height="60" patternUnits="userSpaceOnUse">)"
+      R"(<rect width="60" height="60"/></pattern>)"
+      R"(<marker id="m" display="none" markerWidth="60" markerHeight="60")"
+      R"( markerUnits="userSpaceOnUse"><rect width="60" height="60"/></marker><g id="empty"/>)"
+      R"(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="0.5"/>)"
+      R"(</clipPath><mask id="k" maskContentUnits="objectBoundingBox">)"
+      R"(<rect width="0.5" height="1" fill="white"/></mask>)"
+      R"(<filter id="f" x="0" y="0" width="0.5" height="1"><feOffset dx="0"/></filter>)"
+      R"(<filter id="i"><feImage href="#TARGET"/><feMerge><feMergeNode/>)"
+      R"(<feMergeNode in="SourceGraphic"/></feMerge></filter>)";
+  const std::vector<DisplayNoneReferenceCase> cases = {
+      {"clip_path", R"svg(<g clip-path="url(#c)"><rect width="30" height="30" fill="green"/>)svg"
+                    R"(<use href="#TARGET"/></g>)"},
+      {"mask", R"svg(<g mask="url(#k)"><rect width="30" height="30" fill="green"/>)svg"
+               R"(<use href="#TARGET"/></g>)"},
+      {"filter", R"svg(<g filter="url(#f)"><rect width="30" height="30" fill="green"/>)svg"
+                 R"(<use href="#TARGET"/></g>)"},
+      {"fe_image", R"svg(<rect width="30" height="30" fill="green" filter="url(#i)"/>)svg"},
+  };
+  const auto draw = [&definitions](std::string svg, std::string_view target,
+                                   RendererBackend backend) {
+    svg = definitions + svg;
+    constexpr std::string_view kPlace = "TARGET";
+    for (std::size_t at = svg.find(kPlace); at != std::string::npos; at = svg.find(kPlace)) {
+      svg.replace(at, kPlace.size(), target);
+    }
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)" + svg + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const DisplayNoneReferenceCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.svg, "empty", backend);
+      AssertVisibleFixture(expected, "display_none_use_visible");
+      for (const std::string_view target : {"p", "m"}) {
+        SCOPED_TRACE(target);
+        editor::tests::CompareBitmapToBitmap(
+            draw(testCase.svg, target, backend), expected,
+            "display_none_use_" + testCase.name + "_" + std::string(target),
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// A drawing whose `TEST` places take a conditional processing attribute, and the same drawing as
+/// it must look when that attribute's test fails.
+struct ConditionalResourceCase {
+  std::string name;
+  std::string svg;
+  std::string expected;
+};
+
+// SVG 2 section 5.6.1: conditional processing attributes have no effect on never-rendered elements,
+// but decide whether the children of such an element contribute.
+TEST_F(RendererRegressionTests, ConditionalProcessingOfReferencedResources) {
+  const auto pattern = [](std::string_view attribute) {
+    return "<pattern id='p' " + std::string(attribute) +
+           " patternUnits='userSpaceOnUse' width='10' height='10'>"
+           "<rect width='6' height='10' fill='green'/></pattern>";
+  };
+  const auto marker = [](std::string_view attribute) {
+    return "<marker id='m' " + std::string(attribute) +
+           " markerUnits='userSpaceOnUse' markerWidth='12' markerHeight='12' refX='6' refY='6'>"
+           "<rect width='12' height='12' fill='green'/></marker>"
+           "<path d='M10 30H50' stroke='black' stroke-width='2' marker-start='url(#m)'/>";
+  };
+  const auto clipped = [](std::string_view children) {
+    return "<defs><rect id='passes' width='20' height='60'/>"
+           "<rect id='tested' TEST width='60' height='20'/></defs><clipPath id='c'>" +
+           std::string(children) +
+           "</clipPath><rect width='60' height='10' fill='blue'/>"
+           "<rect width='60' height='60' fill='green' clip-path='url(#c)'/>";
+  };
+  const auto masked = [](std::string_view attribute, std::string_view children) {
+    return "<mask id='k' " + std::string(attribute) +
+           " maskUnits='userSpaceOnUse' width='60' height='60'>"
+           "<rect width='20' height='60' fill='white'/>" +
+           std::string(children) +
+           "</mask><rect width='60' height='60' fill='green' mask='url(#k)'/>";
+  };
+  const std::string patterned = "<rect width='60' height='60' fill='url(#p) red'/>";
+  const std::string filter = "<filter id='f'><feOffset dx='0'/></filter>";
+  const std::string shape = "<rect width='20' height='60'/>";
+  const std::string tested = "<rect TEST width='60' height='20'/>";
+  const std::vector<ConditionalResourceCase> cases = {
+      {"pattern", pattern("TEST") + patterned, pattern("") + patterned},
+      {"pattern_template",
+       pattern("TEST") + "<pattern id='q' TEST href='#p'/>"
+                         "<rect width='60' height='60' fill='url(#q) red'/>",
+       pattern("") + patterned},
+      {"marker", marker("TEST"), marker("")},
+      {"marker_with_filter", filter + marker("TEST filter='url(#f)'"),
+       filter + marker("filter='url(#f)'")},
+      {"mask", masked("TEST", ""), masked("", "")},
+      {"mask_child", masked("", "<rect TEST width='60' height='20' fill='white'/>"),
+       masked("", "")},
+      {"clip_path",
+       "<clipPath id='c' TEST><rect width='20' height='60'/></clipPath>"
+       "<rect width='60' height='60' fill='green' clip-path='url(#c)'/>",
+       "<rect width='20' height='60' fill='green'/>"},
+      {"clip_child", clipped(shape + tested), clipped(shape)},
+      {"clip_only_child", clipped(tested), "<rect width='60' height='10' fill='blue'/>"},
+      {"clip_use", clipped(shape + "<use TEST href='#passes' x='30'/>"), clipped(shape)},
+      {"clip_use_target", clipped(shape + "<use href='#tested'/>"), clipped(shape)},
+  };
+  const auto draw = [](std::string svg, std::string_view attribute, RendererBackend backend) {
+    constexpr std::string_view kPlace = "TEST";
+    for (std::size_t at = svg.find(kPlace); at != std::string::npos; at = svg.find(kPlace)) {
+      svg.replace(at, kPlace.size(), attribute);
+    }
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>" + svg + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const ConditionalResourceCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.expected, "", backend);
+      AssertVisibleFixture(expected, "conditional_resource_expected");
+      for (const std::string_view failing :
+           {"systemLanguage='xx'", "requiredExtensions='https://example.com/unsupported'"}) {
+        SCOPED_TRACE(failing);
+        editor::tests::CompareBitmapToBitmap(draw(testCase.svg, failing, backend), expected,
+                                             "conditional_resource_" + testCase.name,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// Changing a conditional processing attribute of a clip path's child updates the clip.
+TEST_F(RendererRegressionTests, ConditionalProcessingChangeUpdatesClipPath) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    SVGDocument expectedBothDoc = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<rect width='20' height='60' fill='green'/>"
+        "<rect width='60' height='20' fill='green'/></svg>");
+    SVGDocument expectedLeftDoc = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<rect width='20' height='60' fill='green'/></svg>");
+    const RendererBitmap expectedBoth = RenderDocumentWithBackend(expectedBothDoc, backend);
+    const RendererBitmap expectedLeft = RenderDocumentWithBackend(expectedLeftDoc, backend);
+    AssertVisibleFixture(expectedBoth, "conditional_clip_both_expected");
+    AssertVisibleFixture(expectedLeft, "conditional_clip_left_expected");
+
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'><clipPath id='c'>"
+        "<rect width='20' height='60'/><rect id='tested' width='60' height='20'/></clipPath>"
+        "<rect width='60' height='60' fill='green' clip-path='url(#c)'/></svg>");
+    SVGElement tested = document.querySelector("#tested").value();
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expectedBoth,
+                                         "conditional_clip_before_mutation",
+                                         editor::tests::PixelmatchIdentityParams());
+    tested.setAttribute("systemLanguage", "xx");
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expectedLeft,
+                                         "conditional_clip_during_mutation",
+                                         editor::tests::PixelmatchIdentityParams());
+    tested.removeAttribute("systemLanguage");
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), expectedBoth,
+                                         "conditional_clip_after_mutation",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // SVG 2 section 9.6.2: `path-length` CSS property overrides `pathLength` by cascade (including
 // `none`), percentage dash lengths are unaffected by pathLength, `pathLength="0"` stays distinct
 // from `none`, and `<textPath>` calibrates non-percentage `startOffset` against `path-length`.
@@ -11284,6 +12462,142 @@ TEST_F(RendererRegressionTests, PatternTilePercentagesFollowTheRootViewBox) {
     editor::tests::CompareBitmapToBitmap(
         RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The pattern `#p` with the given attributes, whose content covers 64 units.
+std::string WhitePattern(std::string_view attributes) {
+  return R"(<pattern id="p" )" + std::string(attributes) +
+         R"svg(><rect width="64" height="64" fill="white"/></pattern>)svg";
+}
+
+/// A square of 64 units that is painted with \p paint, below a smaller white one that is always
+/// there.
+RendererBitmap RenderSquareWithPaint(const std::string& defs, const std::string& paint) {
+  return RenderIn64UnitViewBox(defs, R"(<rect width="64" height="64" )" + paint +
+                                         R"svg(/><rect x="24" y="24" width="16" height="16"
+                                           fill="white"/>)svg");
+}
+
+// SVG 2 section 14.3: the initial value of `width` and `height` of a pattern is 0, and a pattern
+// with a size of 0 applies no paint. As for an explicit 0, a fallback color is still used, as in
+// Chromium, although the specification applies no paint.
+TEST_F(RendererRegressionTests, PatternWithoutASizeAppliesNoPaint) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view templatePattern = "";
+  };
+  constexpr Case kCases[] = {
+      {"no_size", ""},
+      {"no_size_user_space", R"(patternUnits="userSpaceOnUse")"},
+      {"no_size_view_box", R"(viewBox="0 0 64 64")"},
+      {"no_size_view_box_user_space", R"(patternUnits="userSpaceOnUse" viewBox="0 0 64 64")"},
+      {"only_width", R"(width="1")"},
+      {"only_width_user_space", R"(patternUnits="userSpaceOnUse" width="64")"},
+      {"only_width_view_box", R"(width="1" viewBox="0 0 64 64")"},
+      {"only_height", R"(height="1")"},
+      {"only_height_user_space", R"(patternUnits="userSpaceOnUse" height="64")"},
+      {"no_size_in_template", R"(href="#t")", R"(<pattern id="t"/>)"},
+      {"only_width_in_template", R"(href="#t")", R"(<pattern id="t" width="1"/>)"},
+      {"zero_size", R"(width="0" height="0")"},
+      {"zero_width_only", R"(width="0")"},
+      {"zero_width_in_template", R"(href="#t" height="1")", R"(<pattern id="t" width="0"/>)"},
+  };
+  const std::pair<std::string, std::string> paints[] = {
+      {R"svg(fill="url(#p)")svg", R"(fill="none")"},
+      {R"svg(fill="url(#p) blue")svg", R"(fill="blue")"},
+      {R"svg(fill="none" stroke-width="16" stroke="url(#p)")svg", R"(fill="none")"},
+      {R"svg(fill="none" stroke-width="16" stroke="url(#p) blue")svg",
+       R"(fill="none" stroke-width="16" stroke="blue")"},
+  };
+  for (const Case& testCase : kCases) {
+    const std::string defs =
+        std::string(testCase.templatePattern) + WhitePattern(testCase.attributes);
+    for (const auto& [paint, expectedPaint] : paints) {
+      SCOPED_TRACE(paint);
+      const std::string label = "pattern_" + std::string(testCase.label);
+      const RendererBitmap expected = RenderSquareWithPaint("", expectedPaint);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(RenderSquareWithPaint(defs, paint), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, PatternTakesAMissingSizeFromItsTemplates) {
+  constexpr std::string_view kSize = R"(patternUnits="userSpaceOnUse" width="32" height="128")";
+  const std::pair<std::string_view, std::string_view> cases[] = {
+      {R"(<pattern id="t" patternUnits="userSpaceOnUse" width="32" height="128"/>)",
+       R"(href="#t")"},
+      {R"(<pattern id="t" height="128"/>)",
+       R"(href="#t" patternUnits="userSpaceOnUse" width="32")"},
+      {R"(<pattern id="t" width="32"/>)",
+       R"(href="#t" patternUnits="userSpaceOnUse" height="128")"},
+      {R"(<pattern id="u" height="128"/><pattern id="t" href="#u" width="32"/>)",
+       R"(href="#t" patternUnits="userSpaceOnUse")"},
+  };
+  // The content covers the left half of the tile.
+  const auto pattern = [](std::string_view attributes) {
+    return R"(<pattern id="p" )" + std::string(attributes) +
+           R"svg(><rect width="16" height="64" fill="white"/></pattern>)svg";
+  };
+  const std::string paint = R"svg(fill="url(#p)")svg";
+  const RendererBitmap expected = RenderSquareWithPaint(pattern(kSize), paint);
+  ExpectVisibleBitmap(expected, "pattern_size_from_template");
+  for (const auto& [templates, attributes] : cases) {
+    SCOPED_TRACE(templates);
+    editor::tests::CompareBitmapToBitmap(
+        RenderSquareWithPaint(std::string(templates) + pattern(attributes), paint), expected,
+        "pattern_size_from_template", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, PatternFollowsASizeThatIsAddedAndRemoved) {
+  constexpr std::string_view kDefs = R"svg(<pattern id="t" patternUnits="userSpaceOnUse">
+      <rect width="16" height="64" fill="white"/></pattern><pattern id="p" href="#t"/>)svg";
+  constexpr std::string_view kContent = R"svg(<rect width="64" height="64" fill="url(#p)"/>
+      <rect x="24" y="24" width="16" height="16" fill="white"/>)svg";
+  /// All views refer to string literals. Without a value the attribute is removed.
+  struct Edit {
+    std::string_view selector;
+    std::string_view attribute;
+    std::optional<std::string_view> value;
+    bool paints;  ///< Whether the pattern has a size after the edit.
+  };
+  constexpr Edit kEdits[] = {
+      {"#p", "width", "32", false},          {"#p", "height", "64", true},
+      {"#p", "width", std::nullopt, false},  {"#t", "width", "32", true},
+      {"#p", "height", std::nullopt, false}, {"#t", "height", "64", true},
+      {"#t", "width", "0", false},           {"#t", "width", std::nullopt, false},
+  };
+  const RendererBitmap painted = RenderIn64UnitViewBox(
+      R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="32" height="64">
+        <rect width="16" height="64" fill="white"/></pattern>)svg",
+      kContent);
+  const RendererBitmap blank =
+      RenderIn64UnitViewBox("", R"(<rect x="24" y="24" width="16" height="16" fill="white"/>)");
+  ExpectVisibleBitmap(painted, "pattern_size_edit_painted");
+  ExpectVisibleBitmap(blank, "pattern_size_edit_blank");
+
+  SVGDocument document = ParseIn64UnitViewBox(kDefs, kContent);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       blank, "pattern_size_edit_start",
+                                       editor::tests::PixelmatchIdentityParams());
+  for (std::size_t i = 0; i < std::size(kEdits); ++i) {
+    const Edit& edit = kEdits[i];
+    SCOPED_TRACE(testing::Message() << "edit " << i << ": " << edit.selector << " "
+                                    << edit.attribute << "=" << edit.value.value_or("(removed)"));
+    SVGElement element = document.querySelector(edit.selector).value();
+    if (edit.value) {
+      element.setAttribute(edit.attribute, *edit.value);
+    } else {
+      element.removeAttribute(edit.attribute);
+    }
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), edit.paints ? painted : blank,
+        "pattern_size_edit_" + std::to_string(i), editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -12824,13 +14138,6 @@ TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
   EXPECT_THAT(textOnly.after, testing::Gt(textOnly.before));
   EXPECT_THAT(withUse.after, testing::Eq(textOnly.after));
 }
-
-/// Accepts any number of changed pixels, for tests that check that a reference draws at all.
-constexpr editor::tests::BitmapGoldenCompareParams kCountChangedPixels{
-    .threshold = 0.0f,
-    .maxMismatchedPixels = std::numeric_limits<int>::max(),
-    .includeAntiAliasing = true,
-};
 
 /// A way to reference an element by URL.
 struct UrlReferenceHost {

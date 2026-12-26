@@ -77,6 +77,8 @@ donner_cc_library(
     name = "editor_window",
     srcs = ["EditorWindow.cc"],
     hdrs = ["EditorWindow.h"],
+    # Compiles with Geode headers and devices.
+    variant_neutral = False,
     deps = [
         ":imgui_runtime_renderer",
         ":ui_texture_registration",
@@ -111,6 +113,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "ui_texture_registration",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["UiTextureRegistration.cc"],
     hdrs = ["UiTextureRegistration.h"],
     deps = [

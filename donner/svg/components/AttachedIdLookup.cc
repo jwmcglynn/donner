@@ -57,8 +57,10 @@ Entity FindAttachedEntityById(Registry& registry, const RcString& id) {
 
 Entity FindFirstAttachedEntityById(Registry& registry, const RcString& id) {
   const auto* context = registry.ctx().find<const SVGDocumentContext>();
-  return context != nullptr ? FindAttachedEntityByIdInSubtree(registry, context->rootEntity, id)
-                            : Entity(entt::null);
+  if (context == nullptr || !context->hasElementWithId(id)) {
+    return entt::null;
+  }
+  return FindAttachedEntityByIdInSubtree(registry, context->rootEntity, id);
 }
 
 RcString DecodeFragmentId(std::string_view fragment) {

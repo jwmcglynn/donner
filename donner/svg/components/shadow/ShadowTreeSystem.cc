@@ -622,4 +622,24 @@ Entity ShadowTreeSystem::createShadowAndChildren(
   UTILS_UNREACHABLE();
 }
 
+Entity ReferencedPatternOrMarkerRoot(const Registry& registry, Entity entity) {
+  while (registry.all_of<ShadowTreeRootComponent, ShadowEntityComponent>(entity)) {
+    const auto* type = registry.try_get<ElementTypeComponent>(
+        registry.get<ShadowEntityComponent>(entity).lightEntity);
+    const bool isPattern = type && type->type() == ElementType::Pattern;
+    if (!isPattern && !(type && type->type() == ElementType::Marker)) {
+      return entt::null;
+    }
+    const Entity parent = registry.get<donner::components::TreeComponent>(entity).parent();
+    if (parent == entt::null) {
+      return entity;
+    }
+    if (!isPattern) {
+      return entt::null;
+    }
+    entity = parent;
+  }
+  return entt::null;
+}
+
 }  // namespace donner::svg::components

@@ -85,6 +85,13 @@ struct PopMaskCommand {};
 struct BeginPatternTileCommand {
   Box2d tileRect;
   Transform2d targetFromPattern;
+  std::optional<Vector2i> rasterSize;  ///< Raster size of a window, or nullopt for a tile.
+
+  /// Begin the tile or window on \p renderer.
+  [[nodiscard]] bool begin(RendererInterface& renderer) const {
+    return rasterSize ? renderer.beginPatternWindow(tileRect, targetFromPattern, *rasterSize)
+                      : renderer.beginPatternTile(tileRect, targetFromPattern);
+  }
 };
 
 struct EndPatternTileCommand {
@@ -656,9 +663,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const TransitionMaskToContentCommand&) { renderer.transitionMaskToContent(); },
           [&](const PopMaskCommand&) { renderer.popMask(); },
-          [&](const BeginPatternTileCommand& value) {
-            (void)renderer.beginPatternTile(value.tileRect, value.targetFromPattern);
-          },
+          [&](const BeginPatternTileCommand& value) { (void)value.begin(renderer); },
           [&](const EndPatternTileCommand& value) {
             renderer.endPatternTile(value.forStroke, value.spanSlot);
           },
@@ -768,8 +773,7 @@ void RenderSnapshot::replay(RendererInterface& renderer) const {
   std::size_t rejectedPatternDepth = 0;
   for (const RenderCommand& command : impl_->commands) {
     if (const auto* beginPattern = std::get_if<BeginPatternTileCommand>(&command)) {
-      if (rejectedPatternDepth > 0 ||
-          !renderer.beginPatternTile(beginPattern->tileRect, beginPattern->targetFromPattern)) {
+      if (rejectedPatternDepth > 0 || !beginPattern->begin(renderer)) {
         ++rejectedPatternDepth;
       }
       continue;
@@ -1026,7 +1030,16 @@ void RenderSnapshotRecorder::popMask() {
 
 bool RenderSnapshotRecorder::beginPatternTile(const Box2d& tileRect,
                                               const Transform2d& targetFromPattern) {
-  snapshot_.impl_->commands.push_back(BeginPatternTileCommand{tileRect, targetFromPattern});
+  snapshot_.impl_->commands.push_back(
+      BeginPatternTileCommand{tileRect, targetFromPattern, std::nullopt});
+  return true;
+}
+
+bool RenderSnapshotRecorder::beginPatternWindow(const Box2d& windowRect,
+                                                const Transform2d& targetFromWindow,
+                                                const Vector2i& rasterSize) {
+  snapshot_.impl_->commands.push_back(
+      BeginPatternTileCommand{windowRect, targetFromWindow, rasterSize});
   return true;
 }
 

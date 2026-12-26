@@ -622,6 +622,21 @@ TEST(EditorShellInternalTest, ResolveDocumentViewBoxUsesViewBoxIntrinsicSizeAndD
             Box2d::FromXYWH(0.0, 0.0, 512.0, 512.0));
 }
 
+/// A root viewBox with a zero size draws nothing, but the stage keeps an artboard to edit on.
+TEST(EditorShellInternalTest, ResolveDocumentViewBoxIgnoresZeroSizeViewBox) {
+  EditorApp sizedApp;
+  ASSERT_TRUE(sizedApp.loadFromString(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" viewBox="5 5 0 10"/>)svg"));
+  EXPECT_THAT(internal::ResolveDocumentViewBox(sizedApp.document().document()),
+              testing::Eq(Box2d::FromXYWH(0.0, 0.0, 40.0, 30.0)));
+
+  EditorApp defaultApp;
+  ASSERT_TRUE(defaultApp.loadFromString(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="5 5 10 0"/>)svg"));
+  EXPECT_THAT(internal::ResolveDocumentViewBox(defaultApp.document().document()),
+              testing::Eq(Box2d::FromXYWH(0.0, 0.0, 512.0, 512.0)));
+}
+
 /// The stage shows the part of the document that the frame shows, so it follows an animated viewBox
 /// and returns to the authored one after the animation.
 TEST(EditorShellInternalTest, ResolveDocumentViewBoxFollowsTheAnimatedViewBox) {
@@ -2130,6 +2145,7 @@ constexpr HidingEdit kHidingEdits[] = {
     {"Visibility", R"(class="shown")", R"(visibility="hidden")"},
     {"ClippedAway", R"(class="shown")", R"attr(clip-path="url(#away)")attr"},
     {"DeleteLastElement", kShownTarget, "<!-- -->"},
+    {"ZeroSizeViewBox", R"(height="80">)", R"(height="80" viewBox="0 0 0 0">)"},
 };
 
 INSTANTIATE_TEST_SUITE_P(Edits, EditorShellHidingEditTest, testing::ValuesIn(kHidingEdits),

@@ -2552,6 +2552,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "filter_compositing_parity_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["tests/FilterCompositingParity_tests.cc"],
     target_compatible_with = select({
         "//donner/svg/renderer/geode:geode_enabled": [],

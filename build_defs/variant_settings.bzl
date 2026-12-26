@@ -34,24 +34,41 @@ CARRIED_VARIANT_SETTINGS = {
                                "them every library above the scheduler.",
 }
 
-# Packages, with their subpackages, whose donner_cc_library targets compile in place by default
-# because they build only in some product variants: compiled in the neutral configuration, their
-# dependencies are incompatible, which would make the library incompatible in every variant and
-# skip it silently. A library elsewhere opts out with `variant_neutral = False`.
+# Variant settings for packages that build only in the full text tier (such as //donner/editor)
+# but are otherwise independent of the renderer backend and platform test profile.
+TEXT_FULL_VARIANT_SETTINGS = VARIANT_SETTINGS | {
+    "//donner/svg/renderer:text": True,
+    "//donner/svg/renderer:text_full": True,
+}
+
+# Packages, with their subpackages, whose donner_cc_library and donner_cc_test targets build only
+# in the full text tier and share one full-text compile across renderer backends by default.
+TEXT_FULL_NEUTRAL_PACKAGES = {
+    "donner/editor": "The editor builds only in the full text tier, so its backend-neutral " +
+                     "targets share one full-text compile across renderer backends.",
+}
+
+# Packages, with their subpackages, whose donner_cc_library and donner_cc_test targets compile in
+# place by default because they build only in some product variants: compiled in the neutral
+# configuration, their dependencies are incompatible, which would make the target incompatible in
+# every variant and skip it silently. A target elsewhere opts out with `variant_neutral = False`.
 VARIANT_DEPENDENT_PACKAGES = {
-    "donner/editor": "The editor builds only in the full text tier.",
     "donner/svg/renderer/geode": "The Geode backend builds only with Geode enabled.",
 }
 
 def variant_neutral_default(package):
-    """Whether donner_cc_library in `package` shares its compile unless it says otherwise.
+    """Default `variant_neutral` mode for targets in `package`.
 
     Args:
       package: The package name.
 
     Returns:
-      False under a VARIANT_DEPENDENT_PACKAGES entry, True elsewhere.
+      "text_full" under a TEXT_FULL_NEUTRAL_PACKAGES entry, False under a
+      VARIANT_DEPENDENT_PACKAGES entry, and True elsewhere.
     """
+    for prefix in TEXT_FULL_NEUTRAL_PACKAGES:
+        if package == prefix or package.startswith(prefix + "/"):
+            return "text_full"
     for prefix in VARIANT_DEPENDENT_PACKAGES:
         if package == prefix or package.startswith(prefix + "/"):
             return False
@@ -139,4 +156,18 @@ variant_neutral_transition = transition(
     implementation = _variant_neutral_impl,
     inputs = [_PLATFORMS],
     outputs = VARIANT_SETTINGS.keys() + [_PLATFORMS],
+)
+
+def _text_full_variant_neutral_impl(settings, _attr):
+    result = dict(TEXT_FULL_VARIANT_SETTINGS)
+    result[_PLATFORMS] = settings[_PLATFORMS]
+    platforms = settings[_PLATFORMS]
+    if len(platforms) == 1:
+        result.update(_NEUTRAL_PLATFORM_SETTINGS.get(str(platforms[0]), {}))
+    return result
+
+text_full_variant_neutral_transition = transition(
+    implementation = _text_full_variant_neutral_impl,
+    inputs = [_PLATFORMS],
+    outputs = TEXT_FULL_VARIANT_SETTINGS.keys() + [_PLATFORMS],
 )

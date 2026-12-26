@@ -1325,58 +1325,43 @@ TEST_F(LayoutSystemTest, NestedSvgDownscalingViewBox) {
 // --- Zero-size viewBox ---
 
 /**
- * A viewBox with zero width and height is an edge case. The system should handle it
- * gracefully without crashing (no divide-by-zero assertion failures).
+ * A viewBox with a zero width or height disables rendering, so there is no content to scale. The
+ * content transform must still be finite, because geometry queries read it.
  */
-TEST_F(LayoutSystemTest, ZeroSizeViewBoxDoesNotCrash) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <svg id="inner" x="0" y="0" width="100" height="100" viewBox="0 0 0 0">
-        <rect width="50" height="50"/>
+TEST_F(LayoutSystemTest, ZeroSizeViewBoxHasFiniteContentTransform) {
+  for (std::string_view viewBox : {"0 0 0 0", "0 0 0 50", "0 0 50 0"}) {
+    SCOPED_TRACE(viewBox);
+    auto document = ParseSVG(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <svg id="inner" x="10" y="20" width="100" height="100" viewBox=")" +
+                             std::string(viewBox) + R"(">
+          <rect width="50" height="50"/>
+        </svg>
       </svg>
-    </svg>
-  )");
+    )");
 
-  auto innerHandle = document.querySelector("#inner")->entityHandle();
-
-  // The primary goal is no crash. The resulting transform may contain inf/NaN but must not abort.
-  auto contentTransform = layoutSystem.getEntityContentFromEntityTransform(innerHandle);
-  // Just verify we survived; the exact value is not meaningful for a degenerate viewBox.
-  (void)contentTransform;
+    auto innerHandle = document.querySelector("#inner")->entityHandle();
+    EXPECT_THAT(layoutSystem.getEntityContentFromEntityTransform(innerHandle),
+                TransformIs(1, 0, 0, 1, 10, 20));
+  }
 }
 
 /**
- * viewBox with zero width but nonzero height should also not crash.
+ * A zero-size viewBox on the root has no aspect ratio, so the default sizing applies.
  */
-TEST_F(LayoutSystemTest, ZeroWidthViewBoxDoesNotCrash) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <svg id="inner" x="0" y="0" width="100" height="100" viewBox="0 0 0 50">
-        <rect width="50" height="50"/>
-      </svg>
-    </svg>
-  )");
-
-  auto innerHandle = document.querySelector("#inner")->entityHandle();
-  auto contentTransform = layoutSystem.getEntityContentFromEntityTransform(innerHandle);
-  (void)contentTransform;
-}
-
-/**
- * viewBox with zero height but nonzero width should also not crash.
- */
-TEST_F(LayoutSystemTest, ZeroHeightViewBoxDoesNotCrash) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <svg id="inner" x="0" y="0" width="100" height="100" viewBox="0 0 50 0">
-        <rect width="50" height="50"/>
-      </svg>
-    </svg>
-  )");
-
-  auto innerHandle = document.querySelector("#inner")->entityHandle();
-  auto contentTransform = layoutSystem.getEntityContentFromEntityTransform(innerHandle);
-  (void)contentTransform;
+TEST_F(LayoutSystemTest, ZeroSizeRootViewBoxDoesNotSizeTheDocument) {
+  for (std::string_view viewBox : {"0 0 0 0", "0 0 0 50", "0 0 50 0"}) {
+    SCOPED_TRACE(viewBox);
+    auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox=")" +
+                             std::string(viewBox) + R"("/>)");
+    EXPECT_THAT(layoutSystem.intrinsicAspectRatio(document.rootEntityHandle()),
+                testing::Eq(std::nullopt));
+    EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()),
+                testing::Eq(Vector2i(512, 512)));
+    document.setCanvasSize(300, 200);
+    EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()),
+                testing::Eq(Vector2i(300, 200)));
+  }
 }
 
 TEST_F(LayoutSystemTest, CssTransformDoesNotMutateSharedPrototypeOrPersistAfterClassRemoval) {

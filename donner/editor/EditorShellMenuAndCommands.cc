@@ -736,8 +736,10 @@ std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineSt
 }
 
 Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
-  // The stage shows what the frame shows, so an animated viewBox or root size applies.
-  if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document)) {
+  // The stage shows what the frame shows, so an animated viewBox or root size applies. A
+  // zero-size viewBox disables rendering, so ignore it here to keep an artboard to edit on.
+  if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document);
+      viewBox && !viewBox->isEmpty()) {
     return *viewBox;
   }
   // SPEC: SVG 2 sections 8.4 and 8.12 establish user units at the viewport origin and derive
