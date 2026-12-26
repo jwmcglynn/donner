@@ -4506,7 +4506,7 @@ void TextEngine::prepareForElement(EntityHandle handle, ParseWarningSink& outWar
   }
 
   components::StyleSystem::synchronizeDocumentFontFaces(registry_);
-  resourceManager->loadResources(outWarnings, fontSourceCheck(registry_));
+  std::ignore = resourceManager->loadResourcesForFontQuery(outWarnings, fontSourceCheck(registry_));
 
   auto& fontManager = registry_.ctx().contains<FontManager>()
                           ? registry_.ctx().get<FontManager>()
