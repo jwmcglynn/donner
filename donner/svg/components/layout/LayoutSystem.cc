@@ -468,8 +468,9 @@ void StoreViewBoxSizeAroundUse(LayoutSystem& layoutSystem, Registry& registry, E
 /// Whether \p handle uses a CSS layout box as its transform reference box (the outermost `<svg>`).
 bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
   const Entity rootEntity = handle.registry()->ctx().get<SVGDocumentContext>().rootEntity;
-  return handle.entity() == rootEntity && handle.all_of<SizedElementComponent>() &&
-         !PlacesContentInUserSpace(handle);
+  return handle.entity() == rootEntity &&
+         ExternalUseInstanceRoot(*handle.registry()) != handle.entity() &&
+         handle.all_of<SizedElementComponent>() && !PlacesContentInUserSpace(handle);
 }
 
 /// Resolve the transform reference box from the registered provider, mapping `content-box` to
@@ -2026,19 +2027,19 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
 
     // Resolve the reference box per CSS Transforms 1 section 4.
     Box2d bounds;
-    if (ExternalUseInstanceRoot(*handle.registry()) == handle.entity()) {
-      // The `<use>` places the element it references in the viewport around itself.
-      bounds = Box2d::WithSize(
-          handle.registry()->ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse);
-    } else if (UsesCssLayoutBoxForTransform(handle)) {
+    if (UsesCssLayoutBoxForTransform(handle)) {
       // The outermost <svg> has a CSS layout box; compute its bounds.
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
       bounds = sizedElement.bounds;
     } else if (transformBox == TransformBox::ViewBox) {
-      // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
-      // sits at user-space (0, 0) with the size of the nearest SVG viewport.
-      bounds = Box2d::WithSize(getViewBox(NearestViewportEntity(handle)).size());
+      // The `<use>` places an externally referenced root in the viewport around itself; other
+      // non-root SVG elements (including `<use>` and nested `<svg>`) use the nearest SVG viewport.
+      const Vector2d viewBoxSize =
+          ExternalUseInstanceRoot(*handle.registry()) == handle.entity()
+              ? handle.registry()->ctx().get<ExternalUseInstanceContext>().viewBoxSizeAroundUse
+              : getViewBox(NearestViewportEntity(handle)).size();
+      bounds = Box2d::WithSize(viewBoxSize);
     } else {
       bounds =
           ResolveProviderTransformReferenceBox(*handle.registry(), handle.entity(), transformBox);
@@ -2056,7 +2057,8 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
                                   ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
-    computedTransform.usesViewBox = TransformUsesViewBox(*raw, originValue);
+    computedTransform.usesViewBox =
+        transformBox == TransformBox::ViewBox && TransformUsesViewBox(*raw, originValue);
 
     // The transform itself is also computed relative to the element's bounding box.
     if (const std::optional<Transform2d> maybeParentFromEntity =

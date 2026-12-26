@@ -2149,6 +2149,63 @@ TEST(RendererPublicApiTest, ExternalUseTransformsOtherElementsInTheViewportOfThe
   }
 }
 
+// An external `<use>` target with `transform-box: fill-box` pivots around its own fill-box rather
+// than the host viewport.
+TEST(RendererPublicApiTest, ExternalUseHonorsTransformBoxFillBox) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  /// All views refer to string literals.
+  struct Element {
+    std::string_view open;
+    std::string_view content;
+  };
+  constexpr Element kElements[] = {
+      {"rect", R"svg( x="4" y="4" width="16" height="8" fill="blue"/>)svg"},
+      {"g", R"svg(><rect x="4" y="4" width="16" height="8" fill="blue"/></g>)svg"},
+  };
+  const auto host = [&](const std::string& defs, std::string_view href) {
+    const std::string use = "<use href=\"" + std::string(href) + "\"/>";
+    return std::string(kSvg) + R"( width="128" height="64"><defs>)" + defs + "</defs>" +
+           R"(<svg width="64" height="64">)" + use + "</svg>" +
+           R"(<svg x="64" width="32" height="24" overflow="visible">)" + use + "</svg></svg>";
+  };
+  for (const Element& element : kElements) {
+    const std::string target =
+        "<" + std::string(element.open) +
+        R"svg( id="s" style="transform-box: fill-box; transform-origin: 50% 50%; )svg"
+        R"svg(transform: scale(.5)")svg" +
+        std::string(element.content);
+    const std::string viewBoxTarget =
+        "<" + std::string(element.open) +
+        R"svg( id="s" style="transform-box: view-box; transform-origin: 50% 50%; )svg"
+        R"svg(transform: scale(.5)")svg" +
+        std::string(element.content);
+    auto fixture = MakeExternalUseFixture(
+        host("", "external.svg#s"),
+        std::string(kSvg) + R"( width="32" height="32">)" + target + "</svg>");
+    const RendererBitmap sameDocument = RenderInlineDocument(host(target, "#s"));
+    const RendererBitmap withViewBox = RenderInlineDocument(host(viewBoxTarget, "#s"));
+    ASSERT_THAT(test::CountNonTransparentPixels(sameDocument), testing::Gt(0u));
+    constexpr editor::tests::BitmapGoldenCompareParams kCountChangedPixels{
+        .threshold = 0.0f,
+        .maxMismatchedPixels = std::numeric_limits<int>::max(),
+        .includeAntiAliasing = true,
+    };
+    int viewBoxDiffPixels = 0;
+    editor::tests::CompareBitmapToBitmap(sameDocument, withViewBox,
+                                         "transform_box_fill_box_vs_view_box", kCountChangedPixels,
+                                         &viewBoxDiffPixels);
+    ASSERT_GT(viewBoxDiffPixels, 0);
+    Renderer renderer;
+    for (const std::string_view frame : {"first frame", "second frame"}) {
+      SCOPED_TRACE(std::string(element.open) + ", " + std::string(frame));
+      renderer.draw(fixture.document);
+      editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), sameDocument,
+                                           "transform_box_fill_box_external_element",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 // The same for a `<use>` in the content of a pattern or a mask, whose viewport is the one around
 // the definition.
 TEST(RendererPublicApiTest, ExternalUseTransformsInAPatternOrAMaskOfTheHost) {

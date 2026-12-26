@@ -32,13 +32,9 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
-using testing::AllOf;
-using testing::Each;
 using testing::Eq;
 using testing::Gt;
 using testing::HasSubstr;
-using testing::IsEmpty;
-using testing::Not;
 using testing::Optional;
 
 namespace donner::svg {
@@ -117,6 +113,17 @@ RendererBitmap Draw(SVGDocument& document) {
   Renderer renderer;
   renderer.draw(document);
   return renderer.takeSnapshot();
+}
+
+/// Compares \p actual against a transparent bitmap of the same non-empty dimensions.
+void ExpectBlankBitmap(const RendererBitmap& actual, std::string_view label) {
+  ASSERT_GT(actual.dimensions.x, 0);
+  ASSERT_GT(actual.dimensions.y, 0);
+  RendererBitmap blank;
+  blank.dimensions = actual.dimensions;
+  blank.rowBytes = static_cast<size_t>(actual.dimensions.x) * 4u;
+  blank.pixels.assign(blank.rowBytes * static_cast<size_t>(actual.dimensions.y), 0u);
+  CompareBitmapToBitmap(actual, blank, label, PixelmatchIdentityParams());
 }
 
 /// Accepts any number of changed pixels, for tests that check that a view changes the image at all.
@@ -202,7 +209,7 @@ TEST(ViewFragmentTests, ZeroSizeViewBoxOfTheViewDrawsNothing) {
     for (const std::string_view viewBox : {"0 0 0 16", "0 0 16 0", "0 0 0 0"}) {
       SCOPED_TRACE(viewBox);
       view.setAttribute("viewBox", viewBox);
-      EXPECT_THAT(Draw(document).pixels, AllOf(Not(IsEmpty()), Each(0)));
+      ExpectBlankBitmap(Draw(document), "view_zero_size" + label);
       view.setAttribute("viewBox", "0 0 16 16");
       CompareBitmapToBitmap(Draw(document), left, "view_after_zero_size" + label,
                             PixelmatchIdentityParams());
@@ -216,7 +223,7 @@ TEST(ViewFragmentTests, ZeroSizeViewBoxOfTheViewDrawsNothing) {
     }
 
     SVGDocument emptyRoot = ParseSprites(rootSize + "viewBox=\"0 0 0 16\"");
-    EXPECT_THAT(Draw(emptyRoot).pixels, AllOf(Not(IsEmpty()), Each(0)));
+    ExpectBlankBitmap(Draw(emptyRoot), "view_zero_size_root" + label);
     emptyRoot.setCurrentView("left");
     CompareBitmapToBitmap(Draw(emptyRoot), left, "view_over_zero_size_root" + label,
                           PixelmatchIdentityParams());
@@ -231,7 +238,7 @@ TEST(ViewFragmentTests, ImageOfAViewWithZeroSizeViewBoxDrawsNothing) {
   CompareBitmapToBitmap(DrawHost(image + "\"/>", file),
                         DrawHost("<rect y=\"8\" width=\"32\" height=\"16\"/>", file),
                         "view_image_before_zero_size", PixelmatchIdentityParams());
-  EXPECT_THAT(DrawHost(image + "#zero\"/>", file).pixels, AllOf(Not(IsEmpty()), Each(0)));
+  ExpectBlankBitmap(DrawHost(image + "#zero\"/>", file), "view_image_zero_size");
 }
 
 TEST(ViewFragmentTests, OtherIdsShowTheWholeDocument) {
