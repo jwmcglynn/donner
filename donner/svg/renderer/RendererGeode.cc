@@ -4525,10 +4525,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     geode::FilterExecutionResult filtered;
     if (suspendFrameForFilter()) {
       const Box2d pixelRegion = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
-      filtered = filterEngine().execute(graph, frame.layerTexture, frame.layerDesc, pixelRegion,
-                                        Transform2d(), *this, filterExecutionBudget.get(),
-                                        std::nullopt, this, &maskCompositeBackdrop,
-                                        &maskCompositeBackdropDesc);
+      filtered =
+          filterEngine().execute(graph, frame.layerTexture, frame.layerDesc, pixelRegion,
+                                 Transform2d(), *this, filterExecutionBudget.get(), std::nullopt,
+                                 this, &maskCompositeBackdrop, &maskCompositeBackdropDesc);
     }
     if (frameGpuEncoder == nullptr && !restoreFrameAfterFilter()) {
       retainTextureWithoutCompletionProof(std::move(filtered.texture), filtered.desc);
