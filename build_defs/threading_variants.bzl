@@ -13,6 +13,9 @@ THREADING_DISABLED_VARIANT_TESTS = {
     "donner/editor/tests": (
         "render_worker_inline_tests",
         "render_worker_tests",
+        "render_worker_compositing_tests",
+        "render_worker_e2e_tests",
+        "render_worker_coordinator_tests",
         "rnr_replay_tests",
     ),
     "donner/svg/renderer/tests": ("renderer_options_tests",),

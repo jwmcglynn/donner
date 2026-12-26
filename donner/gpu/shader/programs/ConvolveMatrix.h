@@ -26,10 +26,15 @@ struct ConvolveMatrixParams {
   int32_t wrapTop = 0;      //!< First row of the logical input image.
   int32_t wrapWidth = -1;   //!< Width of the wrap domain. Negative selects the full texture.
   int32_t wrapHeight = -1;  //!< Height of the wrap domain. Negative selects the full texture.
+  float kernelUnitLengthX = 1.0f;  //!< Horizontal kernel cell spacing in raster pixels.
+  float kernelUnitLengthY = 1.0f;  //!< Vertical kernel cell spacing in raster pixels.
+  uint32_t pad0 = 0;               //!< Explicit 16-byte tail padding.
+  uint32_t pad1 = 0;               //!< Explicit 16-byte tail padding.
 };
 
-static_assert(sizeof(ConvolveMatrixParams) == 48);
+static_assert(sizeof(ConvolveMatrixParams) == 64);
 static_assert(offsetof(ConvolveMatrixParams, wrapLeft) == 32);
+static_assert(offsetof(ConvolveMatrixParams, kernelUnitLengthX) == 48);
 
 /**
  * Returns the WGSL projection and reflected interface for matrix convolution.

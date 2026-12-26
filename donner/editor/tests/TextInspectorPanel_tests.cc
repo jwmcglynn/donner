@@ -104,7 +104,7 @@ TEST(TextInspectorPanelInternalTest, SingleSelectedTextRequiresExactlyOneTextEle
 // attributes (raw ECS access) without a scoped read access, while the live
 // editor keeps the document in ThreadingMode::ConcurrentDom. The panel must
 // guard those reads. At the parent commit this test aborts inside
-// `SVGTextContentElement::textContent()`; with the fix it renders cleanly.
+// `textContent()`; with the fix it renders cleanly.
 TEST_F(TextInspectorPanelTest, RendersSelectedTextUnderConcurrentDomWithoutCrashing) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(std::string(kTextDoc)));
@@ -436,6 +436,76 @@ TEST_F(TextInspectorPanelEditTest, UndoKeepsTheTextSelectedAfterAContentEdit) {
   app_.flushFrame();
   EXPECT_EQ(elementText(), "abc");
   EXPECT_THAT(app_.selectedElements(), testing::ElementsAre(textElement()));
+}
+
+TEST_F(TextInspectorPanelEditTest, ContentWithChildElementsIsReadOnly) {
+  const std::string content = "One<tspan id=\"s\">two</tspan>three";
+  load(TextSource(" font-size=\"1\"", content));
+
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  commitContent();
+  focusField(Field::FontSize);
+  app_.flushFrame();
+  app_.clearSelection();
+  frame();
+  app_.flushFrame();
+
+  EXPECT_EQ(source(), TextSource(" font-size=\"1\"", content));
+  EXPECT_EQ(elementText(), "Onetwothree");
+  EXPECT_FALSE(app_.canUndo());
+}
+
+// The typed text would replace the child elements that the source now has.
+TEST_F(TextInspectorPanelEditTest, TypedContentIsDroppedIfTheTextGetsChildElements) {
+  load(TextSource("", "abc"));
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  svg::SVGDocument& document = app_.document().document();
+  svg::SVGElement span = svg::SVGElement::CreateElement(document, "tspan").value();
+  textElement().appendChild(span);
+  const std::string before = source();
+  ASSERT_THAT(before, testing::HasSubstr("<tspan"));
+
+  commitContent();
+
+  EXPECT_EQ(source(), before);
+  EXPECT_FALSE(app_.canUndo());
+}
+
+TEST_F(TextInspectorPanelEditTest, ContentTypedBackToTheOldTextIsNotWritten) {
+  load(TextSource("", "a &#38; b"));
+  focusField(Field::Content);
+  press(ImGuiKey_End);
+  type("!");
+  press(ImGuiKey_Backspace);
+  commitContent();
+
+  EXPECT_EQ(source(), TextSource("", "a &#38; b"));
+  EXPECT_FALSE(app_.canUndo());
+}
+
+// The command replaces the child elements, and one undo step restores them.
+TEST_F(TextInspectorPanelEditTest, UndoOfASetTextContentCommandRestoresChildElements) {
+  const std::string content = "One<!--c--><tspan id=\"s\" fill=\"red\">two</tspan><![CDATA[<3>]]>";
+  load(TextSource("", content));
+  const std::string before = source();
+
+  app_.applyMutation(EditorCommand::SetTextContentCommand(textElement(), "a & b"));
+  app_.recordDocumentSourceUndoOnNextFlush("Edit text", textElement(), before);
+  app_.flushFrame();
+  EXPECT_EQ(source(), TextSource("", "a &amp; b"));
+  EXPECT_EQ(elementText(), "a & b");
+  EXPECT_THAT(app_.document().document().querySelector("#s"), testing::Eq(std::nullopt));
+
+  app_.undo();
+  app_.flushFrame();
+  EXPECT_EQ(source(), before);
+  EXPECT_EQ(elementText(), "Onetwo<3>");
+  EXPECT_THAT(app_.document().document().querySelector("#s"), testing::Ne(std::nullopt));
+  EXPECT_FALSE(app_.canUndo());
 }
 
 TEST_F(TextInspectorPanelEditTest, UndoKeepsTheTextSelectedAfterAnAttributeEdit) {

@@ -761,4 +761,100 @@ TEST_F(StyleSystemTest, ShorthandSubstitutionDoesNotReplaceALaterLonghand) {
   EXPECT_THAT(style.fontStyle.get(), testing::Optional(Eq(FontStyle::Italic)));
 }
 
+TEST_F(StyleSystemTest, CssNestingBlockContentsPreservesFollowingDeclaration) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        #a { b { fill: red } fill: green; }
+        #b { @unknown { x: y } fill: green; }
+        #c { b:hover { fill: red } stroke: blue; }
+      </style>
+      <rect id="a"/>
+      <rect id="b"/>
+      <rect id="c"/>
+    </svg>)svg");
+
+  const PaintServer green = PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
+  const PaintServer blue = PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+
+  const auto a = document.querySelector("#a");
+  const auto b = document.querySelector("#b");
+  const auto c = document.querySelector("#c");
+  ASSERT_THAT(a, testing::Optional(testing::_));
+  ASSERT_THAT(b, testing::Optional(testing::_));
+  ASSERT_THAT(c, testing::Optional(testing::_));
+
+  EXPECT_THAT(a->getComputedStyle().fill.get(), testing::Optional(Eq(green)));
+  EXPECT_THAT(b->getComputedStyle().fill.get(), testing::Optional(Eq(green)));
+  EXPECT_THAT(c->getComputedStyle().stroke.get(), testing::Optional(Eq(blue)));
+}
+
+TEST_F(StyleSystemTest, CssNestingRulesAndNestingSelector) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        & { --root-match: yes; }
+        g.explicit { & rect { fill: green; } }
+        g.relative { rect { fill: blue; } }
+        g.child { > circle { fill: red; } }
+        #never, .spec { & rect { fill: green; } }
+        .other rect { fill: red; }
+        rect.order {
+          fill: red;
+          & { fill: green; }
+          fill: blue;
+        }
+        g.cond {
+          @media all {
+            rect { fill: green; }
+          }
+          @supports (fill: red) {
+            circle { stroke: blue; }
+          }
+        }
+      </style>
+      <g class="explicit"><rect id="r1"/></g>
+      <g class="relative"><rect id="r2"/></g>
+      <g class="child"><circle id="c1"/><g><circle id="c2"/></g></g>
+      <g class="spec other"><rect id="r3"/></g>
+      <rect id="r4" class="order"/>
+      <g class="cond"><rect id="r5"/><circle id="c3"/></g>
+    </svg>)svg");
+
+  const PaintServer red = PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+  const PaintServer green = PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
+  const PaintServer blue = PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+
+  const auto root = document.svgElement();
+  const auto& rootSlot = ComputedFor(root);
+  ASSERT_THAT(rootSlot.style, NotNull());
+  EXPECT_THAT(CustomIdent(*rootSlot.style, "--root-match"), testing::Optional(Eq("yes")));
+
+  const auto r1 = document.querySelector("#r1");
+  const auto r2 = document.querySelector("#r2");
+  const auto c1 = document.querySelector("#c1");
+  const auto c2 = document.querySelector("#c2");
+  const auto r3 = document.querySelector("#r3");
+  const auto r4 = document.querySelector("#r4");
+  const auto r5 = document.querySelector("#r5");
+  const auto c3 = document.querySelector("#c3");
+  ASSERT_THAT(r1, testing::Optional(testing::_));
+  ASSERT_THAT(r2, testing::Optional(testing::_));
+  ASSERT_THAT(c1, testing::Optional(testing::_));
+  ASSERT_THAT(c2, testing::Optional(testing::_));
+  ASSERT_THAT(r3, testing::Optional(testing::_));
+  ASSERT_THAT(r4, testing::Optional(testing::_));
+  ASSERT_THAT(r5, testing::Optional(testing::_));
+  ASSERT_THAT(c3, testing::Optional(testing::_));
+
+  EXPECT_THAT(r1->getComputedStyle().fill.get(), testing::Optional(Eq(green)));
+  EXPECT_THAT(r2->getComputedStyle().fill.get(), testing::Optional(Eq(blue)));
+  EXPECT_THAT(c1->getComputedStyle().fill.get(), testing::Optional(Eq(red)));
+  EXPECT_THAT(c2->getComputedStyle().fill.get(), testing::Not(testing::Optional(Eq(red))));
+  EXPECT_THAT(r3->getComputedStyle().fill.get(), testing::Optional(Eq(green)));
+  EXPECT_THAT(r4->getComputedStyle().fill.get(), testing::Optional(Eq(blue)));
+  EXPECT_THAT(r5->getComputedStyle().fill.get(), testing::Optional(Eq(green)));
+  EXPECT_THAT(c3->getComputedStyle().stroke.get(), testing::Optional(Eq(blue)));
+}
+
 }  // namespace donner::svg::components

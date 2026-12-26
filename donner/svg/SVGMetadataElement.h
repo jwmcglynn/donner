@@ -18,9 +18,8 @@ namespace donner::svg {
  * `<metadata>` is a descriptive element. SVG metadata is often structured data from another XML
  * namespace (for example, Dublin Core or RDF), and is meaningful only to processors that
  * understand that data, not to the SVG renderer. Donner recognizes the element so it is not
- * treated as an unknown element and keeps it out of the render tree. The convenience
- * \ref SVGMetadataElement::textContent accessor retains only direct text and CDATA children; it
- * does not concatenate text nested inside child elements.
+ * treated as an unknown element and keeps it out of the render tree. Text nested inside child
+ * elements of another namespace is not available through \ref SVGElement::textContent.
  *
  * ```xml
  * <svg width="100" height="100">
@@ -32,7 +31,7 @@ namespace donner::svg {
  * ```
  *
  * The concatenated direct text and CDATA content is available programmatically via \ref
- * SVGMetadataElement::textContent. Because the element is non-rendered, `<metadata>` never changes
+ * SVGElement::textContent. Because the element is non-rendered, `<metadata>` never changes
  * the rendered pixels.
  */
 
@@ -74,20 +73,6 @@ public:
     SVGMetadataElement result = CreateOn(CreateEmptyEntity(access));
     return result;
   }
-
-  /**
-   * Return the concatenated direct text and CDATA children of the `<metadata>` element.
-   *
-   * Text nested inside child elements is not included.
-   */
-  RcString textContent() const;
-
-  /**
-   * Replace the text content of the `<metadata>` element with @p text.
-   *
-   * @param text New metadata text.
-   */
-  void setTextContent(std::string_view text);
 };
 
 }  // namespace donner::svg

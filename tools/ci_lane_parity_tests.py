@@ -186,14 +186,6 @@ SHARED_STEP_ALLOWLIST = {
     for (workflow, job, step), digests in _SHARED_STEP_DIGESTS.items()
     for scenario, digest in digests.items()
 }
-SHARED_STEP_ALLOWLIST.update({
-    ("editor_wasm.yml", "build", "Build and size-check Geode editor Wasm package", scenario,
-     "217a681bde53c3dd"):
-        "Only PAYLOAD_BUDGET_MODE differs: main pushes report numeric size metrics, while "
-        "every pull request enforces them. The same script and functional checks run on both; "
-        "this digest pins the complete rendered step and its environment in each scenario."
-    for scenario in ("untrusted-pr", "renovate-pr")
-})
 
 # Steps of one job that run on a main push but not on one kind of pull request.
 _CACHE_WRITER_REASON = (
@@ -207,8 +199,7 @@ STEP_ALLOWLIST = {
        "The cold cloud-execution probe needs a trusted writer credential; trusted PRs run it."
        for scenario in ("untrusted-pr", "renovate-pr")},
     **{(workflow, job, "Configure BuildBuddy remote cache", scenario): _CACHE_WRITER_REASON
-       for workflow, job in (("editor_wasm.yml", "build"), ("main.yml", "linux"),
-                             ("main.yml", "macos"))
+       for workflow, job in (("main.yml", "linux"), ("main.yml", "macos"))
        for scenario in ("untrusted-pr", "renovate-pr")},
     # Accepted risk: the self-hosted Linux lane builds and tests on another architecture, so a
     # test failure specific to the hosted runner's architecture or speed first shows on main.
@@ -409,26 +400,6 @@ SHADOW_LANE_CONTEXT = {
         "success", "The shadow lane runs after its run's Linux lane, passed or failed."),
     "needs.macos-remote-shadow-turnstile.outputs.admitted": (
         "true", "Its own admission let it run; otherwise it is skipped."),
-}
-
-# Job results and outputs of the hosted Editor Wasm planner, with the value used in every scenario
-# and why. Each value is the one under which a pull request runs the most: the complete hosted
-# graph, as main runs it. The planner can narrow a pull request two ways, and neither applies to
-# main: mode `unaffected` skips the hosted build job, and mode `browser_subset` skips its
-# release-evidence steps. security_workflow_policy_tests.py pins the `full` default, the
-# `unaffected` clause and the gate on each of those steps.
-HOSTED_EDITOR_SELECTION_CONTEXT = {
-    "needs.trust.result": ("success", "No job runs unless the trust job succeeded."),
-    "needs.hosted-selection.result": (
-        "success", "The advisory planner job completed. It is skipped on main and on unified "
-                   "pull requests, where the build job does not read it."),
-    "needs.hosted-selection.outputs.mode": (
-        "full", "The planner default: the complete hosted graph, as main runs it."),
-    "needs.hosted-selection.outputs.browser-targets": (
-        "", "A complete run selects no browser subset."),
-    "env.HOSTED_EDITOR_BROWSER_TARGETS": (
-        "", "Empty on a complete run; test_hosted_editor_selection_models_a_complete_run holds "
-            "this to the build job's own expression."),
 }
 
 # Job outputs a condition may read, mapped to the scenario key that holds each one's value.
@@ -764,8 +735,7 @@ def _context(scenario):
             return []
         if name == "github.event.deleted":
             return False
-        for reviewed in (STEP_OUTPUTS, REPOSITORY_VARIABLES, RUN_CONTEXT, SHADOW_LANE_CONTEXT,
-                         HOSTED_EDITOR_SELECTION_CONTEXT):
+        for reviewed in (STEP_OUTPUTS, REPOSITORY_VARIABLES, RUN_CONTEXT, SHADOW_LANE_CONTEXT):
             if name in reviewed:
                 return reviewed[name][0]
         # An output that is not modelled above can decide which checks run, so it fails the
@@ -789,7 +759,8 @@ def runs(condition, scenario, overrides=None):
         return True
     context = _context(scenario)
     if overrides:
-        context = lambda name, lookup=context: overrides.get(name, lookup(name))  # noqa: E731
+        context = lambda name, lookup=context: (  # noqa: E731
+            overrides[name] if name in overrides else lookup(name))
     return _truthy(_Expression(str(condition), context).evaluate())
 
 
@@ -1241,10 +1212,10 @@ def _compared_steps(main_steps, pr_steps, only_steps):
 
 
 _HOSTED_MAC_PHASES = {
-    "Build and test": ("57cddffe86fc720f", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
+    "Build and test": ("8cf75d3e862db050", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
                                          "metal-native", "metal-compiler"}),
     "Qualify pinned Chromium archive": ("59fe472e847f161e", {"browser-archive"}),
-    "Test (browser targets)": ("8e81c0aee4c205b5", {"headless-browser", "desktop-browser"}),
+    "Test (browser targets)": ("e185bbac84efecf9", {"headless-browser", "desktop-browser"}),
     "Test (Geode editor lane)": ("12a64d17b63054fa", {"geode"}),
 }
 
@@ -1939,7 +1910,7 @@ class CiLaneParityTest(unittest.TestCase):
         self._assert_matches_allowlist(main_only, MAIN_ONLY_JOBS,
                                        "jobs main runs that no pull request runs")
         self._assert_matches_allowlist(
-            skipped, set(JOB_REPLACEMENTS) | {("editor_wasm.yml", "build", "trusted-pr")},
+            skipped, set(JOB_REPLACEMENTS),
             "jobs main runs that a kind of pull request skips without a replacement")
         for (name, job_name, scenario), replacement in JOB_REPLACEMENTS.items():
             self.assertTrue(job_gates(self.workflows[name], replacement, scenario),
@@ -1950,22 +1921,33 @@ class CiLaneParityTest(unittest.TestCase):
             skipped_main_steps(self.workflows, self.main_push_workflows), STEP_ALLOWLIST,
             "steps main runs that a pull request skips in the same job")
 
-    def test_editor_wasm_uses_one_qualified_route(self):
-        hosted = self.workflows["editor_wasm.yml"]
+    def test_editor_wasm_runs_for_pull_requests_without_the_mixed_graph(self):
+        self.assertNotIn("editor_wasm.yml", self.main_push_workflows)
+        jobs = _jobs(self.workflows["editor_wasm.yml"])
+        self.assertEqual(set(jobs), {"trust", "gatekeeper", "build"})
+        self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
+                      jobs["gatekeeper"]["steps"][-1]["run"])
         main = self.workflows["main.yml"]
-        graph = next(s for s in _jobs(main)["linux-self-hosted"]["steps"] if s.get("id") == "unified")
-        for scenario in ("main-push", "trusted-pr", "untrusted-pr", "renovate-pr", "trusted-pr-unified-disabled"):
-            mixed = job_gates(main, "linux-self-hosted", scenario) and runs(graph["if"], scenario)
-            self.assertNotEqual(bool(mixed), bool(job_gates(hosted, "build", scenario)), scenario)
-        trust = _jobs(hosted)["trust"]
-        self.assertEqual(trust["outputs"]["unified_macos"], "${{ steps.pr_trust.outputs.unified_macos }}")
-        checkout, decision = trust["steps"]
-        self.assertEqual(checkout["with"]["ref"], "refs/heads/main")
-        self.assertEqual(decision["uses"], "./.github/actions/pr-trust")
-        policy = next(s for s in _jobs(main)["gatekeeper"]["steps"] if s.get("id") == "pr_trust")
-        self.assertEqual(decision["with"], policy["with"])
-        self.assertEqual(policy["with"], {"selfhosted_linux_runner": "${{ vars.SELFHOSTED_LINUX_RUNNER }}",
-                                          "unified_re_canary": "${{ vars.UNIFIED_RE_CANARY }}"})
+        graph = next(s for s in _jobs(main)["linux-self-hosted"]["steps"]
+                     if s.get("id") == "unified")
+        skipped, build = {"needs.gatekeeper.outputs.should_run": ""}, jobs["build"]["if"]
+        for scenario in PULL_REQUEST_SCENARIOS:
+            with self.subTest(scenario=scenario):
+                self.assertTrue(runs(jobs["trust"]["if"], scenario))
+                self.assertFalse(runs(jobs["gatekeeper"]["if"], scenario))
+                mixed = (job_gates(main, "linux-self-hosted", scenario) and
+                         runs(graph["if"], scenario))
+                self.assertNotEqual(bool(mixed), runs(build, scenario, skipped))
+                # A trust job that gave no verdict starts nothing.
+                self.assertFalse(runs(build, scenario, {
+                    **skipped, "needs.trust.outputs.trusted_pr": ""}))
+        # A trusted pull request skips the hosted build even with the mixed graph turned off.
+        self.assertFalse(runs(build, "trusted-pr-unified-disabled", skipped))
+        # Schedule and dispatch runs skip the trust job and follow the gatekeeper alone.
+        for should_run in ("true", "false", ""):
+            self.assertEqual(should_run == "true", runs(build, "main-push", {
+                "needs.gatekeeper.outputs.should_run": should_run,
+                "needs.trust.outputs.trusted_pr": ""}))
 
     def test_replacement_jobs_run_the_same_bazel_invocations(self):
         observed = set()
@@ -2406,69 +2388,6 @@ class CiLaneParityTest(unittest.TestCase):
             {(name, job, step, scenario, digest)
              for name, job, scenario, step, _, digest in changed}, SHARED_STEP_ALLOWLIST,
             "a shared job runs a non-Bazel check differently on pull requests")
-
-    def test_hosted_editor_selection_models_a_complete_run(self):
-        build = _jobs(self.workflows["editor_wasm.yml"])["build"]
-        targets = str(build["env"]["HOSTED_EDITOR_BROWSER_TARGETS"])
-        modelled = HOSTED_EDITOR_SELECTION_CONTEXT["env.HOSTED_EDITOR_BROWSER_TARGETS"][0]
-        text = _read(".github/workflows/editor_wasm.yml")
-        for name in HOSTED_EDITOR_SELECTION_CONTEXT:
-            with self.subTest(name=name):
-                self.assertIn(name, text, "stale HOSTED_EDITOR_SELECTION_CONTEXT entry")
-        gated = [step for step in build["steps"]
-                 if "env.HOSTED_EDITOR_BROWSER_TARGETS" in str(step.get("if") or "")]
-        self.assertTrue(gated)
-        for scenario in ("main-push",) + PULL_REQUEST_SCENARIOS:
-            with self.subTest(scenario=scenario):
-                # The step conditions read the job variable; it must be what the job computes.
-                self.assertEqual(render(targets, scenario), modelled)
-                for step in gated:
-                    self.assertTrue(runs(step["if"], scenario), _step_name(step))
-        # A narrowed pull request gets a subset; main never does.
-        subset = {"needs.hosted-selection.outputs.mode": "browser_subset",
-                  "needs.hosted-selection.outputs.browser-targets": "//a:b"}
-        for scenario, expected in (("untrusted-pr", "//a:b"), ("main-push", "")):
-            with self.subTest(subset=scenario):
-                context = _context(scenario)
-                self.assertEqual(_Expression(targets, lambda name, context=context: subset.get(
-                    name, context(name))).evaluate(), expected)
-
-    def test_wasm_size_step_differs_only_in_its_reviewed_numeric_budget_mode(self):
-        workflow = self.workflows["editor_wasm.yml"]
-        job = _jobs(workflow)["build"]
-        step = next(step for step in job["steps"]
-                    if _step_name(step) == "Build and size-check Geode editor Wasm package")
-        main = _other_step_view(workflow, job, step, "main-push")
-        self.assertEqual(main[-1], [("PAYLOAD_BUDGET_MODE", "report")])
-        for scenario in PULL_REQUEST_SCENARIOS:
-            with self.subTest(scenario=scenario):
-                pull_request = _other_step_view(workflow, job, step, scenario)
-                self.assertEqual(pull_request[-1], [("PAYLOAD_BUDGET_MODE", "enforce")])
-                self.assertEqual(main[:-1], pull_request[:-1])
-
-    def test_wasm_size_parity_exception_rejects_mode_script_and_environment_drift(self):
-        name = "editor_wasm.yml"
-        step_name = "Build and size-check Geode editor Wasm package"
-        approved = {key for key in SHARED_STEP_ALLOWLIST if key[:3] == (name, "build", step_name)}
-
-        def observed(workflow):
-            return {(file, job, step, scenario, digest)
-                    for file, job, scenario, step, kind, digest in
-                    shared_job_differences({name: workflow}, [name]) if kind == "step-changed"}
-
-        self.assertEqual(observed(self.workflows[name]), approved)
-        for mutation in ("all-report", "all-enforce", "extra-environment", "script"):
-            with self.subTest(mutation=mutation):
-                changed = copy.deepcopy(self.workflows[name])
-                step = next(step for step in _jobs(changed)["build"]["steps"]
-                            if _step_name(step) == step_name)
-                if mutation in ("all-report", "all-enforce"):
-                    step["env"]["PAYLOAD_BUDGET_MODE"] = mutation.removeprefix("all-")
-                elif mutation == "extra-environment":
-                    step["env"]["UNREVIEWED_FLAG"] = "1"
-                else:
-                    step["run"] += " --unexpected"
-                self.assertNotEqual(observed(changed), approved)
 
     def test_event_dependent_expressions_are_compared(self):
         workflow = parse_workflow(

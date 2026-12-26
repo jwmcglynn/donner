@@ -2367,6 +2367,7 @@ donner_cc_library(
     testonly = 1,
     srcs = ["ComputedStyleSnapshot.cc"],
     hdrs = ["ComputedStyleSnapshot.h"],
+    visibility = ["//donner/svg/tests:__pkg__"],
     # Its headers come through //donner/svg, whose compile follows the text-tier variant of the
     # test that links it, so one variant-neutral compile cannot serve them all.
     variant_neutral = False,

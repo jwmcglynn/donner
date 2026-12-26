@@ -4025,7 +4025,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                   "Vector growth must move entries, never copy their GPU handles.");
     /// Host bytes one entry may take. With \ref kMaxEntries entries per sequence this bounds the
     /// host storage a sequence retains, and a renderer keeps four sequences.
-    static constexpr size_t kMaxEntryHostBytes = 512;
+    static constexpr size_t kMaxEntryHostBytes = 576;
     static_assert(sizeof(Entry) <= kMaxEntryHostBytes);
 
     std::vector<Entry> entries;

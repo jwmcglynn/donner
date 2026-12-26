@@ -42,3 +42,5 @@ inline bool HasSvgNamespace(const Registry& registry, Entity entity) {
 }
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::ElementTypeComponent)

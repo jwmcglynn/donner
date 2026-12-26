@@ -450,5 +450,195 @@ INSTANTIATE_TEST_SUITE_P(Values, RendererAnimationFilterAuthoredValue,
                            return info.param.name;
                          });
 
+TEST(RendererAnimationFilter, WrongValueCountInColorMatrixAndConvolveMatrixPassesThrough) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  auto passthrough = FilterDocument("<feOffset dx='0' dy='0'/>");
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(passthrough);
+
+  for (const auto& [name, primitive] : std::vector<std::pair<const char*, const char*>>{
+           {"saturate_two_values", "<feColorMatrix type='saturate' values='0 1'/>"},
+           {"hue_rotate_two_values", "<feColorMatrix type='hueRotate' values='90 1'/>"},
+           {"convolve_too_few", "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 1 0 0 0'/>"},
+           {"convolve_too_many",
+            "<feConvolveMatrix order='3' kernelMatrix='1 0 0 0 1 0 0 0 1 0'/>"},
+           {"convolve_empty", "<feConvolveMatrix order='3' kernelMatrix=''/>"},
+       }) {
+    SCOPED_TRACE(name);
+    auto document = FilterDocument(primitive);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), expected, name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererAnimationFilter, CommaSeparatedNumberPairLastValueAndSetMatchAuthored) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  struct Case {
+    const char* name;
+    const char* base;
+    const char* attribute;
+    const char* fromValue;
+    const char* toValue;
+    const char* expected;
+  };
+  for (const auto& item : {
+           Case{"radius", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius", "2",
+                "1,3", "<feMorphology operator='dilate' radius='1 3'/>"},
+           Case{"baseFrequency", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency",
+                "0.2", "0.1,0.3", "<feTurbulence baseFrequency='0.1 0.3'/>"},
+           Case{"blur_stdDeviation", "<feGaussianBlur id='p' stdDeviation='2'/>", "stdDeviation",
+                "2", "1,3", "<feGaussianBlur stdDeviation='1 3'/>"},
+           Case{"shadow_stdDeviation", "<feDropShadow id='p' dx='1' dy='1' stdDeviation='2'/>",
+                "stdDeviation", "2", "1,3", "<feDropShadow dx='1' dy='1' stdDeviation='1 3'/>"},
+       }) {
+    SCOPED_TRACE(item.name);
+    auto expectedDoc = FilterDocument(item.expected);
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(expectedDoc);
+
+    auto animateDoc =
+        FilterDocument(item.base, std::string("<animate href='#p' attributeName='") +
+                                      item.attribute + "' values='" + item.fromValue + ";" +
+                                      item.toValue + "' dur='10s' fill='freeze'/>");
+    animateDoc.setTime(10.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animateDoc), expected,
+                                         std::string(item.name) + "_frozen_last",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    auto setDoc = FilterDocument(item.base, std::string("<set href='#p' attributeName='") +
+                                                item.attribute + "' to='" + item.toValue + "'/>");
+    setDoc.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(setDoc), expected,
+                                         std::string(item.name) + "_set",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererAnimationFilter, NegativeFilterNumberPairsMatchAuthored) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  struct Case {
+    const char* name;
+    const char* base;
+    const char* attribute;
+    const char* targetValue;
+    const char* expected;
+  };
+  for (const auto& item : {
+           Case{"blur_neg", "<feGaussianBlur id='p' stdDeviation='2'/>", "stdDeviation", "-1",
+                "<feGaussianBlur stdDeviation='-1'/>"},
+           Case{"blur_mixed_neg", "<feGaussianBlur id='p' stdDeviation='2'/>", "stdDeviation",
+                "1 -1", "<feGaussianBlur stdDeviation='1 -1'/>"},
+           Case{"shadow_mixed_neg", "<feDropShadow id='p' dx='1' dy='1' stdDeviation='2'/>",
+                "stdDeviation", "1 -1", "<feDropShadow dx='1' dy='1' stdDeviation='1 -1'/>"},
+           Case{"morph_neg", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius", "-1",
+                "<feMorphology operator='dilate' radius='-1'/>"},
+           Case{"morph_mixed_neg", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius",
+                "1 -1", "<feMorphology operator='dilate' radius='1 -1'/>"},
+           Case{"turb_neg", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency", "-.1",
+                "<feTurbulence baseFrequency='-.1'/>"},
+           Case{"turb_mixed_neg", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency",
+                ".05 -.1", "<feTurbulence baseFrequency='.05 -.1'/>"},
+       }) {
+    SCOPED_TRACE(item.name);
+    auto expectedDoc = FilterDocument(item.expected);
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(expectedDoc);
+
+    auto setDoc =
+        FilterDocument(item.base, std::string("<set href='#p' attributeName='") + item.attribute +
+                                      "' to='" + item.targetValue + "'/>");
+    setDoc.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(setDoc), expected,
+                                         item.name, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererAnimationFilter, AdditiveAnimationsBelowZeroClampAfterHigherLayers) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  // pathLength: 7 + (-20) clamps to 0.
+  {
+    auto expected = instantiateSubtree(
+        "<path d='M1 8H15' stroke='black' stroke-width='4' stroke-dasharray='2' pathLength='0'/>",
+        parser::SVGParser::Options(), Vector2i(16, 16));
+    auto animated = instantiateSubtree(
+        "<path d='M1 8H15' stroke='black' stroke-width='4' stroke-dasharray='2' pathLength='7'>"
+        "<animate attributeName='pathLength' by='-20' dur='1s' fill='freeze'/></path>",
+        parser::SVGParser::Options(), Vector2i(16, 16));
+    animated.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(animated), RenderDocumentWithActiveBackend(expected),
+        "pathLength_additive_below_zero", editor::tests::PixelmatchIdentityParams());
+
+    // Higher layer adds to unclamped value: 7 - 20 + 23 = 10.
+    auto expectedHigher = instantiateSubtree(
+        "<path d='M1 8H15' stroke='black' stroke-width='4' stroke-dasharray='2' pathLength='10'/>",
+        parser::SVGParser::Options(), Vector2i(16, 16));
+    auto animatedHigher = instantiateSubtree(
+        "<path d='M1 8H15' stroke='black' stroke-width='4' stroke-dasharray='2' pathLength='7'>"
+        "<animate attributeName='pathLength' by='-20' dur='1s' fill='freeze'/>"
+        "<animate attributeName='pathLength' by='23' dur='1s' fill='freeze'/></path>",
+        parser::SVGParser::Options(), Vector2i(16, 16));
+    animatedHigher.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animatedHigher),
+                                         RenderDocumentWithActiveBackend(expectedHigher),
+                                         "pathLength_higher_layer_before_clamp",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // textLength: 14 + (-40) clamps to 0; higher layer adds before clamping: 14 - 40 + 46 = 20.
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    auto expected = instantiateSubtree("<text x='1' y='12' font-size='10' textLength='0'>AB</text>",
+                                       parser::SVGParser::Options(), Vector2i(32, 16));
+    auto animated = instantiateSubtree(
+        "<text x='1' y='12' font-size='10' textLength='14'>AB"
+        "<animate attributeName='textLength' by='-40' dur='1s' fill='freeze'/></text>",
+        parser::SVGParser::Options(), Vector2i(32, 16));
+    animated.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(animated), RenderDocumentWithActiveBackend(expected),
+        "textLength_additive_below_zero", editor::tests::PixelmatchIdentityParams());
+
+    auto expectedHigher =
+        instantiateSubtree("<text x='1' y='12' font-size='10' textLength='20'>AB</text>",
+                           parser::SVGParser::Options(), Vector2i(32, 16));
+    auto animatedHigher = instantiateSubtree(
+        "<text x='1' y='12' font-size='10' textLength='14'>AB"
+        "<animate attributeName='textLength' by='-40' dur='1s' fill='freeze'/>"
+        "<animate attributeName='textLength' by='46' dur='1s' fill='freeze'/></text>",
+        parser::SVGParser::Options(), Vector2i(32, 16));
+    animatedHigher.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animatedHigher),
+                                         RenderDocumentWithActiveBackend(expectedHigher),
+                                         "textLength_higher_layer_before_clamp",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Filter attributes: stdDeviation, radius, baseFrequency.
+  for (const auto& [name, base, attribute, by, expected] :
+       std::vector<std::tuple<const char*, const char*, const char*, const char*, const char*>>{
+           {"blur_below_zero", "<feGaussianBlur id='p' stdDeviation='1'/>", "stdDeviation", "-9",
+            "<feGaussianBlur stdDeviation='0'/>"},
+           {"morph_below_zero", "<feMorphology id='p' operator='dilate' radius='2'/>", "radius",
+            "-9", "<feMorphology operator='dilate' radius='0'/>"},
+           {"turb_below_zero", "<feTurbulence id='p' baseFrequency='0.2'/>", "baseFrequency", "-1",
+            "<feTurbulence baseFrequency='0'/>"},
+       }) {
+    SCOPED_TRACE(name);
+    auto expectedDoc = FilterDocument(expected);
+    auto animatedDoc =
+        FilterDocument(base, std::string("<animate href='#p' attributeName='") + attribute +
+                                 "' by='" + by + "' dur='1s' fill='freeze'/>");
+    animatedDoc.setTime(1.0);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(animatedDoc),
+                                         RenderDocumentWithActiveBackend(expectedDoc), name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -54,7 +54,12 @@ def editor_browser_test(
                 "NODE_OPTIONS": "",
             },
             tags = ["manual", "no-sandbox", "resources:local_gpu:1"] if hosted else [
-                "editor-wasm-browser", "launches-browser", "no-local", "no-sandbox", "requires_desktop_session",
+                "editor-wasm-browser",
+                "editor-wasm-package",
+                "launches-browser",
+                "no-local",
+                "no-sandbox",
+                "requires_desktop_session",
             ],
             target_compatible_with = ["@platforms//cpu:aarch64", "@platforms//os:macos"],
         )

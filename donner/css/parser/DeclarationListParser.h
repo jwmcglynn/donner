@@ -66,6 +66,30 @@ public:
    */
   static std::vector<Declaration> ParseRuleDeclarations(std::span<ComponentValue> components,
                                                         SecurityStats* securityStats = nullptr);
+
+  /**
+   * Parse a CSS block's contents from a string, per CSS Syntax Level 3 `#parse-block-contents` /
+   * `#consume-block-contents`, returning declarations, at-rules, and nested qualified rules in
+   * source order.
+   *
+   * @param str Input block contents string.
+   * @param securityStats Optional destination for bounded parsing counters.
+   * @return Parsed block contents items in source order.
+   */
+  static std::vector<BlockContentsItem> ParseBlockContents(std::string_view str,
+                                                           SecurityStats* securityStats = nullptr);
+
+  /**
+   * Parse a CSS block's contents from a span of component values (such as a rule's curly block),
+   * per CSS Syntax Level 3 `#consume-block-contents`, returning declarations, at-rules, and nested
+   * qualified rules in source order.
+   *
+   * @param components List of component values from the block.
+   * @param securityStats Optional destination for bounded parsing counters.
+   * @return Parsed block contents items in source order.
+   */
+  static std::vector<BlockContentsItem> ParseBlockContents(std::span<ComponentValue> components,
+                                                           SecurityStats* securityStats = nullptr);
 };
 
 }  // namespace donner::css::parser

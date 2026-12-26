@@ -930,6 +930,23 @@ ParseResult<Overflow> ParseOverflow(std::span<const css::ComponentValue> compone
   return err;
 }
 
+constexpr std::pair<std::string_view, TransformBox> kTransformBoxKeywords[] = {
+    {"content-box", TransformBox::ContentBox}, {"border-box", TransformBox::BorderBox},
+    {"fill-box", TransformBox::FillBox},       {"stroke-box", TransformBox::StrokeBox},
+    {"view-box", TransformBox::ViewBox},
+};
+
+ParseResult<TransformBox> ParseTransformBox(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kTransformBoxKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid transform-box value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
 std::optional<RcString> ParseUrlComponent(const css::ComponentValue& component) {
   if (const auto* token = component.is<css::Token>() ? &component.get<css::Token>() : nullptr) {
     if (token->is<css::Token::Url>()) {
@@ -2723,6 +2740,7 @@ constexpr std::pair<std::string_view, bool> kValidPresentationAttributeEntries[]
     {"d", true},
     {"fill", true},
     {"transform", true},
+    {"transform-box", true},
     {"transform-origin", true},
     {"alignment-baseline", true},
     {"baseline-shift", true},
@@ -3318,6 +3336,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                          return ParseOverflow(params.components());
                        },
                        &registry.overflow);
+                 }},  //
+                {"transform-box",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseTransformBox(params.components());
+                       },
+                       &registry.transformBox);
                  }},  //
                 {"transform-origin",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
@@ -5079,6 +5106,44 @@ Lengthd ResolveTextIndentForFontSize(const Lengthd& indent, double resolvedPx,
   return indent;
 }
 
+Lengthd ResolveFontSizeRelativeLength(const Lengthd& length, double resolvedPx,
+                                      double rootFontSizePx) {
+  if (length.hasMathExpr()) {
+    const CssMathExprPtr bound =
+        length.mathExpr->bindDeclaringLengths(resolvedPx, rootFontSizePx, std::nullopt);
+    if (!bound->usesPercentage() && !bound->usesViewportUnit() && !bound->usesFontMetricUnit()) {
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
+      metrics.rootFontSize = rootFontSizePx;
+      return Lengthd(bound->evaluate(Box2d(), metrics), Lengthd::Unit::Px);
+    }
+    return Lengthd::FromMathExpr(bound);
+  }
+  if (length.unit == Lengthd::Unit::Em) {
+    return Lengthd(length.value * resolvedPx, Lengthd::Unit::Px);
+  }
+  if (length.unit == Lengthd::Unit::Rem) {
+    return Lengthd(length.value * rootFontSizePx, Lengthd::Unit::Px);
+  }
+  return length;
+}
+
+void ResolveStoredFontSizeRelativeLength(Property<Lengthd, PropertyCascade::Inherit>& property,
+                                         double resolvedPx, double rootFontSizePx) {
+  if (const Lengthd* stored = property.getStoredValue()) {
+    property.value = ResolveFontSizeRelativeLength(*stored, resolvedPx, rootFontSizePx);
+  }
+}
+
+void ResolveStoredFontSizeRelativeDasharray(
+    Property<StrokeDasharray, PropertyCascade::Inherit>& property, double resolvedPx,
+    double rootFontSizePx) {
+  if (property.value.has_value()) {
+    for (Lengthd& dash : *property.value) {
+      dash = ResolveFontSizeRelativeLength(dash, resolvedPx, rootFontSizePx);
+    }
+  }
+}
+
 }  // namespace
 
 void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontSizePx,
@@ -5112,6 +5177,14 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
   if (textIndentAncestorHops == 0) {
     textIndent.value = ResolveTextIndentForFontSize(indent, resolvedPx, effectiveRootFontSizePx);
   }
+
+  // Inherited stroke and spacing lengths compute `em`/`rem` on the declaring element so
+  // descendants with a different `font-size` inherit the computed length.
+  ResolveStoredFontSizeRelativeLength(strokeWidth, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeLength(strokeDashoffset, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeDasharray(strokeDasharray, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeLength(letterSpacing, resolvedPx, effectiveRootFontSizePx);
+  ResolveStoredFontSizeRelativeLength(wordSpacing, resolvedPx, effectiveRootFontSizePx);
 }
 
 void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {

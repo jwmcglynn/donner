@@ -394,7 +394,7 @@ std::optional<CascadeEditor> CascadeEditor::Create(SVGDocument& document,
     if (!style) {
       return std::nullopt;
     }
-    original = std::string(std::string_view(style->cast<svg::SVGStyleElement>().textContent()));
+    original = std::string(std::string_view(style->cast<svg::SVGStyleElement>().contents()));
   }
   return CascadeEditor(*element, std::move(style), target, edit, std::move(original));
 }

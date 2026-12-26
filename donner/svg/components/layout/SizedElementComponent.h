@@ -127,3 +127,6 @@ inline SizedElementProperties PresentedSizedElementProperties(const Registry& re
 }
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::SizedElementComponent)
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::ComputedSizedElementComponent)

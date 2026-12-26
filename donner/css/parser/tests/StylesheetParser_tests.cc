@@ -1574,4 +1574,118 @@ TEST(StylesheetParser, RetainsFontFacesInNestedLayers) {
   EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
+TEST(StylesheetParser, NestedStyleRulesAndBlockContents) {
+  ParseWarningSink warnings;
+  const Stylesheet stylesheet = StylesheetParser::Parse(R"css(
+    g {
+      fill: red;
+      & rect { stroke: blue; }
+      circle { opacity: 0.5; }
+      > path { stroke-width: 2px; }
+      stroke: green;
+    }
+  )css",
+                                                        warnings);
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+  EXPECT_TRUE(stylesheet.securityStats().hasNestedRule);
+  ASSERT_THAT(stylesheet.rules(), testing::SizeIs(5));
+  EXPECT_THAT(stylesheet.rules()[0].declarations,
+              ElementsAre(DeclarationIs("fill", ElementsAre(TokenIsIdent("red")))));
+  EXPECT_THAT(stylesheet.rules()[1].declarations,
+              ElementsAre(DeclarationIs("stroke", ElementsAre(TokenIsIdent("blue")))));
+  EXPECT_THAT(stylesheet.rules()[2].declarations,
+              ElementsAre(DeclarationIs(
+                  "opacity", ElementsAre(TokenIsNumber(0.5, "0.5", NumberType::Number)))));
+  EXPECT_THAT(stylesheet.rules()[3].declarations,
+              ElementsAre(DeclarationIs("stroke-width", testing::_)));
+  EXPECT_THAT(stylesheet.rules()[4].declarations,
+              ElementsAre(DeclarationIs("stroke", ElementsAre(TokenIsIdent("green")))));
+}
+
+TEST(StylesheetParser, NestedMediaAndSupportsInsideStyleRules) {
+  ParseWarningSink warnings;
+  StylesheetParserOptions options;
+  options.media.viewportSize.x = 50.0;
+  options.supportsDeclaration = [](const Declaration& decl) { return decl.name == "fill"; };
+
+  Stylesheet stylesheet = StylesheetParser::Parse(R"css(
+    rect {
+      fill: red;
+      @media (min-width: 100px) {
+        fill: green;
+        &.special { stroke: blue; }
+      }
+      @supports (fill: red) {
+        opacity: 0.5;
+      }
+      @supports (unsupported: 1) {
+        opacity: 0.1;
+      }
+    }
+  )css",
+                                                  warnings, options);
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+  ASSERT_THAT(stylesheet.rules(), testing::SizeIs(2));
+  EXPECT_THAT(stylesheet.rules()[0].declarations,
+              ElementsAre(DeclarationIs("fill", ElementsAre(TokenIsIdent("red")))));
+  EXPECT_THAT(stylesheet.rules()[1].declarations,
+              ElementsAre(DeclarationIs(
+                  "opacity", ElementsAre(TokenIsNumber(0.5, "0.5", NumberType::Number)))));
+
+  MediaEnvironment wide;
+  wide.viewportSize.x = 200.0;
+  EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(stylesheet, wide));
+  ASSERT_THAT(stylesheet.rules(), testing::SizeIs(4));
+  EXPECT_THAT(stylesheet.rules()[1].declarations,
+              ElementsAre(DeclarationIs("fill", ElementsAre(TokenIsIdent("green")))));
+  EXPECT_THAT(stylesheet.rules()[2].declarations,
+              ElementsAre(DeclarationIs("stroke", ElementsAre(TokenIsIdent("blue")))));
+}
+
+TEST(StylesheetParser, NestedRuleSpecificityUsesMaxParentSpecificity) {
+  ParseWarningSink warnings;
+  const Stylesheet stylesheet =
+      StylesheetParser::Parse("#a, .b { & rect { fill: green; } }", warnings);
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+  ASSERT_THAT(stylesheet.rules(), testing::SizeIs(1));
+  EXPECT_EQ(Specificity(stylesheet.rules()[0].selector.maxSpecificity()),
+            Specificity::FromABC(1, 0, 1));
+}
+
+TEST(StylesheetParser, NestedRulesEnforceDepthAndExpansionLimits) {
+  std::string deep;
+  for (std::size_t i = 0; i <= Stylesheet::kMaximumNestingDepth + 2; ++i) {
+    deep += "g { ";
+  }
+  deep += "fill: red;";
+  for (std::size_t i = 0; i <= Stylesheet::kMaximumNestingDepth + 2; ++i) {
+    deep += " }";
+  }
+  ParseWarningSink warnings;
+  const Stylesheet deepSheet = StylesheetParser::Parse(deep, warnings);
+  EXPECT_TRUE(deepSheet.securityStats().rejected);
+
+  std::string exponential = "a { ";
+  for (std::size_t i = 0; i < 16; ++i) {
+    exponential += "& & { ";
+  }
+  exponential += "fill: red;";
+  for (std::size_t i = 0; i < 17; ++i) {
+    exponential += " }";
+  }
+  const Stylesheet expSheet = StylesheetParser::Parse(exponential, warnings);
+  EXPECT_TRUE(expSheet.securityStats().rejected);
+}
+
+TEST(StylesheetParser, TryReparseTextEditFallsBackOnNestedRules) {
+  const std::string before = "g { & rect { fill: red; } }";
+  const std::string after = "g { & rect { fill: blue; } }";
+  ParseWarningSink warnings;
+  const Stylesheet original = StylesheetParser::Parse(before, warnings);
+  EXPECT_TRUE(original.securityStats().hasNestedRule);
+  const std::size_t offset = before.find("red");
+  EXPECT_EQ(StylesheetParser::TryReparseTextEdit(original, before, after, {offset, 3, 4}),
+            std::nullopt);
+}
+
 }  // namespace donner::css::parser

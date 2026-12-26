@@ -1353,7 +1353,8 @@ TEST(SVGParser, TextContentSkipsCommentsAndCollectsCData) {
   ASSERT_THAT(result, NoParseError());
 
   SVGDocument document = result.result();
-  EXPECT_EQ(document.querySelector("#text")->cast<SVGTextElement>().textContent(), "onetwo");
+  EXPECT_EQ(document.querySelector("#text")->cast<SVGTextElement>().textContent(),
+            "onetwothreefourfive");
   EXPECT_EQ(document.querySelector("#span")->cast<SVGTSpanElement>().textContent(), "three");
   EXPECT_EQ(document.querySelector("#link")->cast<SVGAElement>().textContent(), "four");
   EXPECT_EQ(document.querySelector("#tp")->cast<SVGTextPathElement>().textContent(), "five");

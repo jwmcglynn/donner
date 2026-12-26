@@ -340,23 +340,8 @@ Path PathPartNearPoint(const Path& path, const Vector2d& point, double distance)
   return collector.build();
 }
 
-double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width) {
-  const std::span<const Vector2d> points = centerline.points();
-  double smallestFeature = width;
-  for (const Path::Command& command : centerline.commands()) {
-    const bool isCubic = command.verb == Path::Verb::CurveTo;
-    if ((!isCubic && command.verb != Path::Verb::QuadTo) || command.pointIndex == 0) {
-      continue;
-    }
-    Box2d hull = Box2d::CreateEmpty(points[command.pointIndex - 1]);
-    for (const Vector2d& point : points.subspan(command.pointIndex, isCubic ? 3 : 2)) {
-      hull.addPoint(point);
-    }
-    if (const double extent = Extent(hull); extent > 0.0) {
-      smallestFeature = std::min(smallestFeature, extent);
-    }
-  }
-  return std::max(kStrokeWidthFlattenFraction * smallestFeature,
+double StrokeHitFlattenTolerance(const Box2d& bounds, double width) {
+  return std::max(kStrokeWidthFlattenFraction * width,
                   kRelativeFlattenFloor * (Extent(bounds) + width));
 }
 
@@ -390,9 +375,7 @@ bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& pro
   style.dashArray = std::move(lengths.dashArray);
   style.dashOffset = lengths.dashOffset;
 
-  const double extent = Extent(centerline.bounds()) + lengths.width;
-  const double tolerance =
-      std::max(kStrokeWidthFlattenFraction * lengths.width, kRelativeFlattenFloor * extent);
+  const double tolerance = StrokeHitFlattenTolerance(centerline.bounds(), lengths.width);
   const Path outline = centerline.strokeToFill(style, tolerance);
   if (outline.empty()) {
     return false;

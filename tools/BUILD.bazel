@@ -100,7 +100,10 @@ embed_resources(
 py_test(
     name = "embed_resources_tests",
     size = "small",
-    srcs = ["embed_resources_tests.py"],
+    srcs = [
+        "embed_resources.py",
+        "embed_resources_tests.py",
+    ],
     args = [
         "--generated_header_name",
         "public_sans_embedded.h",
@@ -118,6 +121,7 @@ py_test(
         ":embedded_resource_test_golden.h",
         ":generate_embedded_test_resources",
     ],
+    main = "embed_resources_tests.py",
     deps = ["@rules_python//python/runfiles"],
 )
 

@@ -98,3 +98,5 @@ inline LengthAdjust PresentedLengthAdjust(const Registry& registry, Entity entit
 }
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::TextComponent)
