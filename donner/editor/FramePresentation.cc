@@ -367,6 +367,20 @@ bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
          !input.desired;
 }
 
+bool DesiredPoseDiffers(const CapturedPresentation& capture,
+                        const SelectTool::ActiveDragPreview& desired, bool sameSceneAsGestureStart,
+                        const PresentationPose& shown) {
+  if (const auto source = capture.pose(shown.entity); source.has_value()) {
+    return !SamePresentationTransform(source->documentFromElement, shown.documentFromElement);
+  }
+  if (!sameSceneAsGestureStart) {
+    return true;
+  }
+  const auto start = FindPose(desired.startPoses, shown.entity);
+  return !start.has_value() ||
+         !SamePresentationTransform(start->documentFromElement, shown.documentFromElement);
+}
+
 /// Whether a pose that the frame may show differs from the one in the raster. When the raster has
 /// no pose for a desired object, compare against its gesture-start pose if the raster shows the
 /// same scene as the start of the gesture; otherwise count it as moved. The active tiles hold no
@@ -384,19 +398,9 @@ bool MayMoveObjects(const CapturedPresentation& capture, const FramePresentation
   if (input.desired.has_value()) {
     const bool sameSceneAsGestureStart =
         capture.identity().sameScene(input.desired->contentIdentity);
-    const auto desiredDiffers = [&](const PresentationPose& shown) {
-      const auto source = capture.pose(shown.entity);
-      if (source.has_value()) {
-        return !SamePresentationTransform(source->documentFromElement, shown.documentFromElement);
-      }
-      if (!sameSceneAsGestureStart) {
-        return true;
-      }
-      const auto start = FindPose(input.desired->startPoses, shown.entity);
-      return !start.has_value() ||
-             !SamePresentationTransform(start->documentFromElement, shown.documentFromElement);
-    };
-    if (std::ranges::any_of(input.desired->poses, desiredDiffers)) {
+    if (std::ranges::any_of(input.desired->poses, [&](const PresentationPose& shown) {
+          return DesiredPoseDiffers(capture, *input.desired, sameSceneAsGestureStart, shown);
+        })) {
       return true;
     }
   }

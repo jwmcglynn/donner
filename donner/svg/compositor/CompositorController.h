@@ -2050,6 +2050,9 @@ private:
   /// hints for cleared or ineligible elements.
   void reconcileRenderTargetHints(Registry& registry);
 
+  /// Drop held render-target hints without touching the old registry and reconcile the new one.
+  void rebuildRenderTargetHints(Registry& registry);
+
   /// Per-layer fast path for pure `DirtyFlagsComponent::ContentFrame` marks on promoted layer
   /// roots. Marks only those layers dirty and clears the marks so preparation and segment redraws
   /// are skipped.
