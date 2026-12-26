@@ -17,7 +17,7 @@ bool HasFixedAncestor(const svg::SVGElement& element) {
        parent = parent->parentElement()) {
     const auto& style = parent->getComputedStyle();
     const auto filters = style.filter.get();
-    if (style.clipPath.getStoredValue() != nullptr || style.mask.get().has_value() ||
+    if (style.clipPath.getStoredValue() != nullptr || style.hasMaskLayers() ||
         (filters.has_value() && !filters->empty())) {
       return true;
     }
@@ -47,7 +47,7 @@ bool PathBoundsCoverFrame(const svg::SVGElement& element) {
 bool HasUnboundedPaintEffect(const svg::SVGElement& element) {
   const auto& style = element.getComputedStyle();
   const auto filters = style.filter.get();
-  return style.clipPath.getStoredValue() != nullptr || style.mask.get().has_value() ||
+  return style.clipPath.getStoredValue() != nullptr || style.hasMaskLayers() ||
          (filters.has_value() && !filters->empty()) || style.markerStart.get().has_value() ||
          style.markerMid.get().has_value() || style.markerEnd.get().has_value();
 }

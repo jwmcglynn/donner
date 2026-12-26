@@ -233,8 +233,12 @@ bool VisitUninheritedReferences(const svg::PropertyRegistry& style, const Fragme
       return false;
     }
   }
-  if (!VisitNonEmpty(ReferenceFragment(style.mask.get()), visit)) {
-    return false;
+  for (const svg::MaskImageSource& source :
+       style.maskImage.get().value_or(std::vector<svg::MaskImageSource>{})) {
+    if (const auto* reference = std::get_if<svg::Reference>(&source.value);
+        reference != nullptr && !VisitReference(*reference, visit)) {
+      return false;
+    }
   }
   for (const svg::FilterEffect& effect :
        style.filter.get().value_or(std::vector<svg::FilterEffect>{})) {
