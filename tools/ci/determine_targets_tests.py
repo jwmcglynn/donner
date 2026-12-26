@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 from python.runfiles import runfiles
+from tools import py_test_sharding
 from tools import test_timing
 from tools.test_executable_fixtures import ExecutableFixtureDirectory, write_python_stand_in
 
@@ -1250,4 +1251,4 @@ class FetchBazelDiffTest(_ScriptTest):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    py_test_sharding.run_unittest_main()

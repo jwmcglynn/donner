@@ -30,6 +30,7 @@ import unittest
 
 from python.runfiles import runfiles
 from tools import bazelrc_configs
+from tools import py_test_sharding
 from tools.ci import lanes
 from tools.ci import macos_remote_shadow as lane
 from tools.test_executable_fixtures import ExecutableFixtureDirectory
@@ -1981,4 +1982,4 @@ class StagingTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    py_test_sharding.run_unittest_main()
