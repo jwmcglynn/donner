@@ -334,10 +334,15 @@ class CheckBannedPatternsTests(unittest.TestCase):
         for path in (
             "donner/svg/renderer/NewRendererHelper.cc",
             "donner/editor/NewEditorPanel.cc",
+            "donner/editor/wasm/NewBridge.cc",
+            "workspace/tests/donner/svg/renderer/NewRendererHelper.cc",
+            "workspace/tool/donner/editor/NewPanel.cc",
         ):
             for call in (
                 "renderer.takeSnapshot()",
                 "renderer->takeSnapshot()",
+                "renderer.takeSnapshot ()",
+                "renderer->\n  takeSnapshotInterruptibly\n  (cancel)",
                 "renderer.takeSnapshotInterruptibly(cancel)",
                 "renderer->takeSnapshotInterruptibly(cancel)",
             ):
@@ -346,6 +351,17 @@ class CheckBannedPatternsTests(unittest.TestCase):
                         [self._GPU_READBACK],
                         self._descriptions_at_path(f"void Draw() {{ (void){call}; }}\n", path),
                     )
+
+        for snippet in (
+            'void Draw() { const char* url = "http://example.com"; (void)r.takeSnapshot(); }\n',
+            'void Draw() {\n  const char* a = "/*";\n  (void)r.takeSnapshot();\n'
+            '  const char* b = "*/";\n}\n',
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertEqual(
+                    [self._GPU_READBACK],
+                    self._descriptions_at_path(snippet, "donner/svg/renderer/NewRendererHelper.cc"),
+                )
 
     def test_gpu_readback_allowlist_rejects_count_increase(self):
         path = "donner/svg/renderer/RendererDriver.cc"
@@ -375,9 +391,16 @@ class CheckBannedPatternsTests(unittest.TestCase):
             [],
             self._descriptions_at_path(
                 "// renderer.takeSnapshot();\n"
-                "/* renderer->takeSnapshotInterruptibly(cancel); */\n"
+                "/*\n"
+                " * renderer->takeSnapshotInterruptibly(cancel);\n"
+                " */\n"
                 'const char* msg = "renderer.takeSnapshot()";\n'
-                'const char* raw = R"(renderer->takeSnapshotInterruptibly(cancel))";\n',
+                'const char* raw = R"(renderer->takeSnapshotInterruptibly(cancel))";\n'
+                'const char* multiline = R"(\n'
+                "renderer.takeSnapshot();\n"
+                ')";\n'
+                'const char* delimited = R"tag(a) renderer.takeSnapshot() )tag";\n'
+                'const char* embedded = R"(a) renderer.takeSnapshot())";\n',
                 "donner/svg/renderer/NewRendererHelper.cc",
             ),
         )
@@ -391,7 +414,6 @@ class CheckBannedPatternsTests(unittest.TestCase):
             "donner/editor/repro/Repro.cc",
             "donner/svg/renderer/benchmarks/Bench.cc",
             "donner/svg/tool/Tool.cc",
-            "donner/editor/wasm/Bridge.cc",
             "examples/svg_to_png.cc",
         ):
             with self.subTest(path=path):

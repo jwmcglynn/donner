@@ -914,7 +914,7 @@ def _invalid_xml_scan_list_entries(root: Path) -> List[str]:
 
 _GPU_READBACK_SCOPE_RE = re.compile(r"(?:^|/)(?:donner/svg|donner/editor)/")
 _GPU_READBACK_EXCLUDED_PATH_RE = re.compile(
-    r"(?:^|/)(?:tests|fuzz|repro|benchmarks|tool|wasm)/|_tests?\.[a-z]+$"
+    r"(?:^|/)(?:tests|fuzz|repro|benchmarks|tool)/|_tests?\.[a-z]+$"
 )
 _GPU_READBACK_CALL_RE = re.compile(r"(?:\.|->)\s*takeSnapshot(?:Interruptibly)?\s*\(")
 _GPU_READBACK_DESCRIPTION = "unreviewed GPU readback call"
@@ -949,23 +949,25 @@ _GPU_READBACK_ALLOWLIST: Dict[str, int] = {
     "donner/svg/renderer/RendererDriver.cc": 2,
     # Lazy RendererImage::bitmap() readback accessor for explicit CPU consumers.
     "donner/svg/renderer/RendererImage.h": 1,
+    # Explicit C-ABI RGBA pixel buffer export for JS callers (donner_render_svg).
+    "donner/svg/renderer/wasm/wasm_bridge.cc": 1,
+    # Explicit C-ABI Geode RGBA pixel buffer export for JS callers.
+    "donner/svg/renderer/wasm/wasm_bridge_geode.cc": 1,
 }
 
 
 def _check_gpu_readbacks(stripped: str, posix_path: str) -> List[Tuple[int, str, str]]:
     """Flag unreviewed takeSnapshot[Interruptibly] member calls beyond a file's allowlist cap."""
-    if not _GPU_READBACK_SCOPE_RE.search(posix_path) or _GPU_READBACK_EXCLUDED_PATH_RE.search(
-        posix_path
-    ):
+    scope = _GPU_READBACK_SCOPE_RE.search(posix_path)
+    if scope is None or _GPU_READBACK_EXCLUDED_PATH_RE.search(posix_path[scope.start():]):
         return []
 
     hits = [
         stripped.count("\n", 0, match.start()) + 1
         for match in _GPU_READBACK_CALL_RE.finditer(stripped)
     ]
-    allowed = next(
-        (count for path, count in _GPU_READBACK_ALLOWLIST.items() if posix_path.endswith(path)), 0
-    )
+    relative_path = posix_path[scope.start():].lstrip("/")
+    allowed = _GPU_READBACK_ALLOWLIST.get(relative_path, 0)
     if len(hits) < allowed:
         return [_stale_gpu_readback_cap(len(hits), allowed)]
     if len(hits) == allowed:
@@ -999,7 +1001,7 @@ def _invalid_gpu_readback_list_entries(root: Path) -> List[str]:
     return problems
 
 
-def _report_invalid_xml_scan_list_entries() -> int:
+def _report_invalid_allowlist_entries() -> int:
     root = Path.cwd()
     problems = _invalid_xml_scan_list_entries(root) + _invalid_gpu_readback_list_entries(root)
     for problem in problems:
@@ -1128,7 +1130,7 @@ def main(argv: List[str]) -> int:
     args = parser.parse_args(argv[1:])
 
     if args.allowlist_only:
-        return int(bool(_report_invalid_xml_scan_list_entries()))
+        return int(bool(_report_invalid_allowlist_entries()))
     return _check_requested_paths(args)
 
 
@@ -1223,7 +1225,7 @@ def _check_requested_paths(args) -> int:
         print("No source files found to check.", file=sys.stderr)
         return 0
 
-    total_errors = _report_invalid_xml_scan_list_entries() if args.require_allowlisted_files else 0
+    total_errors = _report_invalid_allowlist_entries() if args.require_allowlisted_files else 0
     baseline_commit, renames, baseline_ok = _prepare_complexity_baseline(args)
     if not baseline_ok:
         return 1
