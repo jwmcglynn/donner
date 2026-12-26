@@ -232,20 +232,26 @@ def _ordinary_built(evidence, selected):
     return compatible
 
 
+def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built):
+    darwin = by_base_ordinary.get(label)
+    if not darwin or evidence.targets.get(label) != "incompatible":
+        return False
+    if evidence.targets.get(darwin) != "incompatible":
+        return False
+    if label not in evidence.test_rules and darwin not in evidence.test_rules:
+        return False
+    return not any(f"{label}{suffix}" in by_base_built for suffix in _VARIANT_SUFFIXES)
+
+
 def _check_no_paired_skips(evidence, ordinary, linux, built):
-    """Fail when a target selected on both Linux and Darwin is skipped as incompatible on both."""
+    """Fail when a test selected on both Linux and Darwin is skipped as incompatible on both."""
     by_base_ordinary = {_base_label(label): label for label in ordinary}
     by_base_built = {_base_label(label) for label in built}
-    skipped_both = []
-    for label in sorted(linux):
-        if evidence.targets.get(label) != "incompatible":
-            continue
-        darwin = by_base_ordinary.get(label)
-        if not darwin or evidence.targets.get(darwin) != "incompatible":
-            continue
-        if any(f"{label}{suffix}" in by_base_built for suffix in _VARIANT_SUFFIXES):
-            continue
-        skipped_both.append(label)
+    skipped_both = [
+        label
+        for label in sorted(linux)
+        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built)
+    ]
     if skipped_both:
         raise ValueError(
             "Targets incompatible in both Linux and Darwin lanes "
