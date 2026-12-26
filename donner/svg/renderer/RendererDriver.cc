@@ -7360,12 +7360,15 @@ void RendererDriver::skipAheadMaskSubtrees(RenderingInstanceView& view, Registry
   }
 }
 
-Box2d ComputeMaskCoverRect(const Box2d& viewBox, const Box2d& strokeBox) {
-  Box2d coverRect = viewBox.isEmpty() ? strokeBox : viewBox;
-  if (!viewBox.isEmpty() && !strokeBox.isEmpty()) {
-    coverRect.addBox(strokeBox);
+Box2d ComputeMaskCoverRect(const Box2d& viewBox, const Box2d& strokeBox,
+                           const std::optional<Box2d>& localSurfaceBounds) {
+  std::optional<Box2d> coverRect;
+  ExpandOptionalBox(coverRect, viewBox);
+  ExpandOptionalBox(coverRect, strokeBox);
+  if (localSurfaceBounds.has_value()) {
+    ExpandOptionalBox(coverRect, *localSurfaceBounds);
   }
-  return coverRect;
+  return coverRect.value_or(Box2d());
 }
 
 int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& registry,
@@ -7376,7 +7379,9 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
   // Strictly O(N) iterative, backend-native (GPU-resident on Geode, zero readback) compositing of
   // multi-layer `<mask>` stacks with O(1) extra surfaces.
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  const Box2d coverRect = ComputeMaskCoverRect(viewBox, strokeBox);
+  const std::optional<Box2d> localSurfaceBounds =
+      ComputeLocalSurfaceBounds(cullingSurfaceBounds(), surfaceFromEntity);
+  const Box2d coverRect = ComputeMaskCoverRect(viewBox, strokeBox, localSurfaceBounds);
 
   const auto layers = mask.layers();
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);

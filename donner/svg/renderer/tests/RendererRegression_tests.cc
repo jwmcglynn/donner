@@ -15675,6 +15675,39 @@ TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBox
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskMultiLayerUrlMaskCoversFilteredOutputOutsideLocalBoxes) {
+  const auto render64 = [&](std::string_view source) {
+    SVGDocument document = ParseSvg(source);
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // Multi-layer `<mask>` materialization (`url(#m), none`) must cover filtered pixels shifted to
+  // negative local x outside both the element's strokeBox and local viewBox.
+  const RendererBitmap actual = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <filter id="shiftLeft" filterUnits="userSpaceOnUse" x="-32" y="0" width="64" height="32">
+          <feOffset dx="-32" dy="0"/>
+        </filter>
+        <mask id="m" maskUnits="userSpaceOnUse" x="-32" y="0" width="64" height="32">
+          <rect x="-32" y="0" width="64" height="32" fill="white"/>
+        </mask>
+      </defs>
+      <rect x="0" y="0" width="32" height="32" fill="green" transform="translate(32, 0)"
+            filter="url(#shiftLeft)" style="mask-image: url(#m), none"/>
+    </svg>
+  )svg");
+  const RendererBitmap expected = render64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="0" y="0" width="32" height="32" fill="green"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "css_mask_multilayer_url_filter_offset_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "css_mask_multilayer_url_filter_offset",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, CssMaskSubpixelRepeatingGradientsAveragePremultipliedStops) {
   const auto render64 = [&](std::string_view source) {
     SVGDocument document = ParseSvg(source);
