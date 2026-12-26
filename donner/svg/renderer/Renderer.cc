@@ -1190,6 +1190,11 @@ bool Renderer::beginPatternTile(const Box2d& tileRect, const Transform2d& target
   return impl_->beginPatternTile(tileRect, targetFromPattern);
 }
 
+bool Renderer::beginPatternWindow(const Box2d& windowRect, const Transform2d& targetFromWindow,
+                                  const Vector2i& rasterSize) {
+  return impl_->beginPatternWindow(windowRect, targetFromWindow, rasterSize);
+}
+
 void Renderer::endPatternTile(bool forStroke, std::optional<std::uint64_t> spanSlot) {
   impl_->endPatternTile(forStroke, spanSlot);
 }

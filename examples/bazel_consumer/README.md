@@ -10,7 +10,7 @@ candidate source archive. The version in this fixture must match the root `MODUL
 For an adjacent checkout during development, run from this directory:
 
 ```sh
-bazel test --override_module=donner=../.. //:render_svg
+bazel test --override_module=donner-svg=../.. //:render_svg
 ```
 
 For an already-published version, set the `bazel_dep` version and run `bazel test //:render_svg`

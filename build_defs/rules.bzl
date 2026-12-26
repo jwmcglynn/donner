@@ -16,7 +16,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("//build_defs:performance.bzl", "native_speed_copts")
 load("//build_defs:sanitizer_variants.bzl", "SANITIZER_VARIANTS", "SANITIZER_VARIANT_PACKAGES")
 load("//build_defs:threading_variants.bzl", "THREADING_DISABLED_VARIANT_TESTS")
-load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs")
+load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs", "variant_neutral_test_lib")
 load("//build_defs:variant_settings.bzl", "variant_neutral_default", "variant_transition")
 load(
     "//tools/format:clang_format_check.bzl",
@@ -1033,6 +1033,13 @@ _VARIANT_FORWARDED_ATTRS = (
     "target_compatible_with",
 )
 
+def _variant_neutral_mode(variant_neutral):
+    if variant_neutral == True:
+        return "default"
+    if variant_neutral == "text_full":
+        return "text_full"
+    fail("Invalid variant_neutral mode (expected True or 'text_full'): " + repr(variant_neutral))
+
 def donner_cc_test(
         name,
         srcs = [],
@@ -1042,6 +1049,7 @@ def donner_cc_test(
         variants = None,
         opens_gpu_device = False,
         remote_parallel_ci = False,
+        variant_neutral = None,
         **kwargs):
     """
     Create a cc_test with donner-specific defaults.
@@ -1065,17 +1073,48 @@ def donner_cc_test(
         opt-in rather than implied by the geode backend.
       remote_parallel_ci: Forwarded to donner_multi_transitioned_test for
         opted-in Geode variants.
+      variant_neutral: Compile the test's own sources once per platform rather
+        than once per product variant (see build_defs/variant_neutral.bzl).
+        Unset, uses `variant_neutral_default(native.package_name())` (`True`
+        by default, `"text_full"` under `//donner/editor`, `False` under
+        `//donner/svg/renderer/geode`). Set `variant_neutral = False` with a
+        comment naming the variant if the test's compile depends on a product
+        variant.
       **kwargs: Additional arguments, matching the implementation of cc_test.
     """
     ci_darwin_targets()
     if "size" not in kwargs and "timeout" not in kwargs:
         kwargs["size"] = "small"
 
+    test_srcs = srcs
+    test_deps = deps + libc_compat_deps() + test_crash_handler_deps()
+    if variant_neutral == None:
+        variant_neutral = variant_neutral_default(native.package_name())
+    if variant_neutral:
+        neutral_test_lib = variant_neutral_test_lib(
+            name = name,
+            srcs = srcs,
+            deps = test_deps,
+            mode = _variant_neutral_mode(variant_neutral),
+            **kwargs
+        )
+        if neutral_test_lib != None:
+            test_srcs = select({
+                Label("//build_defs:share_variant_neutral_compiles_linux"): [],
+                Label("//build_defs:share_variant_neutral_compiles_macos"): [],
+                "//conditions:default": srcs,
+            })
+            test_deps = select({
+                Label("//build_defs:share_variant_neutral_compiles_linux"): [neutral_test_lib],
+                Label("//build_defs:share_variant_neutral_compiles_macos"): [neutral_test_lib],
+                "//conditions:default": [],
+            }) + test_deps
+
     cc_test(
         name = name,
-        srcs = srcs,
+        srcs = test_srcs,
         linkopts = linkopts,
-        deps = deps + libc_compat_deps() + test_crash_handler_deps(),
+        deps = test_deps,
         tags = tags,
         **kwargs
     )
@@ -1203,11 +1242,14 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
       tags: List of tags.
       visibility: Visibility.
       variant_neutral: Compile the sources once per platform rather than once per product
-        variant (see build_defs/variant_neutral.bzl). Unset, it is on except in the packages of
-        VARIANT_DEPENDENT_PACKAGES in build_defs/variant_settings.bzl. A library with generated or
-        selected sources, or with no sources to compile, compiles in place. Analysis fails if a
-        product variant changes what the compile sees; such a library sets
-        `variant_neutral = False` with a comment naming the variant it depends on.
+        variant (see build_defs/variant_neutral.bzl). Unset, uses
+        `variant_neutral_default(native.package_name())` (`"text_full"` under
+        `TEXT_FULL_NEUTRAL_PACKAGES`, `False` under `VARIANT_DEPENDENT_PACKAGES`, and `True`
+        elsewhere in build_defs/variant_settings.bzl). A library with generated or selected
+        sources, or with no sources to compile, compiles in place. Analysis fails if a product
+        variant changes what the compile sees; such a library sets `variant_neutral = False`
+        with a comment naming the variant it depends on, or `variant_neutral = "text_full"` if
+        it builds only in the full text tier and is independent of the renderer backend.
       **kwargs: Additional arguments, matching the implementation of cc_library.
     """
     ci_darwin_targets()
@@ -1244,6 +1286,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
             hdrs = hdrs,
             include_prefix = include_prefix,
             copts = copts + ["-I."] + threading_copts,
+            mode = _variant_neutral_mode(variant_neutral),
             **kwargs
         )
 
@@ -1351,9 +1394,11 @@ def donner_cc_fuzzer(
         routing_manifest = None,
         routing_manifest_visibility = None,
         full_text_only = False,
+        renderer_backend = "inherit",
         extra_soak_tags = [],
         dictionary = None,
         data = [],
+        variant_neutral = None,
         **kwargs):
     """
     Create a libfuzzer-based fuzz target.
@@ -1377,6 +1422,8 @@ def donner_cc_fuzzer(
         gets a longer test timeout, so that a hang still fits it.
       tags: Additional Bazel tags used to select configuration-specific corpus and soak lanes.
       full_text_only: Keep the corpus, raw binary, and soak on the full-text configuration.
+      renderer_backend: "tiny_skia", "geode", or "inherit" to preserve the caller backend
+        when full_text_only is True.
       extra_soak_tags: Tags applied only to the generated soak test.
       routing_manifest: Optional target name for a dependency-free manifest of the exact tags
         assigned to each generated fuzzer target.
@@ -1446,7 +1493,7 @@ def donner_cc_fuzzer(
         donner_multi_transitioned_binary(
             name = name + "_bin",
             dep = ":" + binary_name,
-            renderer_backend = "inherit",
+            renderer_backend = renderer_backend,
             full_text_only = True,
             tags = common_target_tags,
             testonly = kwargs.get("testonly", False),
@@ -1507,6 +1554,7 @@ def donner_cc_fuzzer(
         }),
         target_compatible_with = fuzzer_compatible_with(),
         tags = ["manual"] if full_text_only else corpus_tags,
+        variant_neutral = "text_full" if (variant_neutral == None and full_text_only) else variant_neutral,
         **kwargs
     )
 
@@ -1514,7 +1562,7 @@ def donner_cc_fuzzer(
         donner_multi_transitioned_test(
             name = name,
             dep = ":" + corpus_test_name,
-            renderer_backend = "inherit",
+            renderer_backend = renderer_backend,
             full_text_only = True,
             file_args = [corpus_name],
             tags = corpus_tags,

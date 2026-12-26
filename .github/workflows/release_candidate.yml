@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   assemble:
-    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/main'
+    if: github.repository_id == '161747980' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     permissions:
       contents: read

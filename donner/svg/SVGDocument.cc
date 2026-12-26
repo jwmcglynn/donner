@@ -435,6 +435,94 @@ void MarkStylesheetChanged(EntityHandle handle) {
   renderState.requestFullStyleRecompute();
 }
 
+bool PrecedesRootElement(const xml::XMLNode& documentNode, Entity piEntity, Entity rootSvgEntity) {
+  for (auto sibling = documentNode.firstChild(); sibling; sibling = sibling->nextSibling()) {
+    if (sibling->entityHandle().entity() == piEntity) {
+      return true;
+    }
+    if (sibling->entityHandle().entity() == rootSvgEntity ||
+        sibling->type() == xml::XMLNode::Type::Element) {
+      return false;
+    }
+  }
+  return false;
+}
+
+bool IsPrologXmlStylesheetNode(const xml::XMLNode& node, Entity rootSvgEntity) {
+  if (node.type() != xml::XMLNode::Type::ProcessingInstruction ||
+      node.tagName().name != "xml-stylesheet") {
+    return false;
+  }
+  const EntityHandle handle = node.entityHandle();
+  const auto* tree = handle.try_get<donner::components::TreeComponent>();
+  if (tree == nullptr || tree->parent() == entt::null) {
+    return false;
+  }
+  const auto parentNode = xml::XMLNode::TryCast(EntityHandle(*handle.registry(), tree->parent()));
+  if (!parentNode.has_value() || parentNode->type() != xml::XMLNode::Type::Document) {
+    return false;
+  }
+  return PrecedesRootElement(*parentNode, handle.entity(), rootSvgEntity);
+}
+
+void RemoveLinkedStylesheet(EntityHandle handle, EntityHandle rootSvgHandle) {
+  if (!handle.valid()) {
+    return;
+  }
+  if (const auto* existing = handle.try_get<components::StylesheetComponent>();
+      existing != nullptr && existing->isDocumentLinkedStylesheet) {
+    handle.remove<components::StylesheetComponent>();
+    components::StyleSystem::discardComputedStyles(*handle.registry());
+    MarkStylesheetChanged(rootSvgHandle);
+  }
+}
+
+void SyncPrologXmlStylesheet(const xml::XMLNode& node, EntityHandle rootSvgHandle) {
+  const EntityHandle handle = node.entityHandle();
+  if (!handle.valid()) {
+    return;
+  }
+  if (!IsPrologXmlStylesheetNode(node, rootSvgHandle.entity())) {
+    RemoveLinkedStylesheet(handle, rootSvgHandle);
+    return;
+  }
+  const std::optional<components::ExternalStylesheetSpec> spec =
+      components::ParseXmlStylesheetPseudoAttributes(node.value().value_or(RcString()));
+  if (!spec) {
+    RemoveLinkedStylesheet(handle, rootSvgHandle);
+    return;
+  }
+  components::AttachExternalStylesheet(handle, *spec,
+                                       node.sourceStartOffset().value_or(FileOffset::Offset(0)));
+  components::StyleSystem::discardComputedStyles(*handle.registry());
+  MarkStylesheetChanged(rootSvgHandle);
+}
+
+void SyncDocumentPrologXmlStylesheets(const xml::XMLNode& documentNode,
+                                      EntityHandle rootSvgHandle) {
+  Registry& registry = *rootSvgHandle.registry();
+  std::vector<Entity> staleLinked;
+  for (auto view = registry.view<components::StylesheetComponent>(); const Entity entity : view) {
+    const auto& sheet = view.get<components::StylesheetComponent>(entity);
+    if (!sheet.isDocumentLinkedStylesheet ||
+        registry.all_of<components::ElementTypeComponent>(entity)) {
+      continue;
+    }
+    const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+    if (!node.has_value() || !IsPrologXmlStylesheetNode(*node, rootSvgHandle.entity())) {
+      staleLinked.push_back(entity);
+    }
+  }
+  for (const Entity entity : staleLinked) {
+    RemoveLinkedStylesheet(EntityHandle(registry, entity), rootSvgHandle);
+  }
+  for (auto child = documentNode.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::ProcessingInstruction) {
+      SyncPrologXmlStylesheet(*child, rootSvgHandle);
+    }
+  }
+}
+
 void MarkSubtreeReplaced(EntityHandle handle) {
   components::RenderTreeState& renderState = GetRenderTreeState(handle);
   renderState.needsFullRebuild = true;
@@ -3060,6 +3148,21 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
   }
 }
 
+namespace {
+
+bool HasValidElementOrDocumentTarget(EntityHandle handle, const xml::XMLMutation& mutation) {
+  if (!handle) {
+    return false;
+  }
+  if (handle.all_of<components::ElementTypeComponent>()) {
+    return true;
+  }
+  return mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced &&
+         mutation.node.type() == xml::XMLNode::Type::Document;
+}
+
+}  // namespace
+
 std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
     const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas) {
   if (mutation.kind == xml::XMLMutation::Kind::SourceDiagnosticChanged) {
@@ -3074,6 +3177,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
   }
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeRemoved) {
+    RemoveLinkedStylesheet(mutation.node.entityHandle(), rootEntityHandle());
     MarkSubtreeReplaced(rootEntityHandle());
     return std::nullopt;
   }
@@ -3089,7 +3193,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
   }
 
   const EntityHandle handle = mutation.node.entityHandle();
-  if (!handle || !handle.all_of<components::ElementTypeComponent>()) {
+  if (!HasValidElementOrDocumentTarget(handle, mutation)) {
     return ParseDiagnostic::Error("XML mutation target is not an SVG element",
                                   MutationRange(source(), mutation));
   }
@@ -3112,6 +3216,10 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
 
 std::optional<ParseDiagnostic> SVGDocument::applyNodeValueXMLMutation(
     const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas) {
+  if (mutation.node.type() == xml::XMLNode::Type::ProcessingInstruction) {
+    SyncPrologXmlStylesheet(mutation.node, rootEntityHandle());
+    return std::nullopt;
+  }
   const std::optional<xml::XMLNode> element = NodeValueMutationElement(mutation);
   std::optional<ParseDiagnostic> diagnostic;
   if (mutation.value.has_value() && element.has_value() && CanReparseDescriptiveText(*element)) {
@@ -3284,6 +3392,15 @@ void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(const xml::XMLNode& node,
                                                               bool contentsReparsed) {
+  if (node.type() == xml::XMLNode::Type::ProcessingInstruction) {
+    SyncPrologXmlStylesheet(node, rootEntityHandle());
+    return std::nullopt;
+  }
+  if (node.type() == xml::XMLNode::Type::Document) {
+    SyncDocumentPrologXmlStylesheets(node, rootEntityHandle());
+    const auto rootXml = xml::XMLNode::TryCast(rootEntityHandle());
+    return rootXml ? projectXMLSubtree(*rootXml, contentsReparsed) : std::nullopt;
+  }
   std::optional<ParseDiagnostic> diagnostic = projectXMLSubtreeContents(node, contentsReparsed);
   if (diagnostic && contentsReparsed && node.type() == xml::XMLNode::Type::Element) {
     components::RejectSelectorContentProjection(node.entityHandle());

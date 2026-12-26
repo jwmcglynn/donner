@@ -281,19 +281,28 @@ TEST(TextBackendFullBitmap, MonochromeEmbeddedBitmapDoesNotAdvertiseBgraAdmissio
       Optional(Field(&TextBackend::BitmapGlyph::rgbaPixels, SizeIs(colorMetrics->rgbaBytes))));
 }
 
-TEST(TextBackendFullBitmap, MetadataRejectsUntrustedFontsAndInvalidRequests) {
+TEST(TextBackendFullBitmap, MetadataAllowsBoundedCbdtAndRejectsUntrustedRawAndInvalidRequests) {
   Registry registry;
   FontManager manager(registry);
   const auto bytes = LoadBitmapFontSeed();
+  const auto monochromeBytes = MonochromeBitmapFontSeed();
+  ASSERT_THAT(monochromeBytes, Not(SizeIs(0)));
   const FontHandle untrusted = manager.loadFontData(bytes, FontDataTrust::Untrusted);
+  const FontHandle untrustedRaw = manager.loadFontData(monochromeBytes, FontDataTrust::Untrusted);
   const FontHandle trusted = manager.loadFontData(bytes, FontDataTrust::Trusted);
   ASSERT_THAT(untrusted, testing::Ne(FontHandle()));
+  ASSERT_THAT(untrustedRaw, testing::Ne(FontHandle()));
   ASSERT_THAT(trusted, testing::Ne(FontHandle()));
   ASSERT_THAT(manager.isTrustedFont(trusted), testing::IsTrue());
   ASSERT_THAT(manager.isTrustedFont(untrusted), testing::IsFalse());
+  ASSERT_THAT(manager.isTrustedFont(untrustedRaw), testing::IsFalse());
   TextBackendFull backend(manager, registry);
   const TextBackend& api = backend;
-  EXPECT_THAT(api.bitmapGlyphMetrics(untrusted, 1, 1.0f), testing::Eq(std::nullopt));
+  EXPECT_THAT(api.bitmapGlyphMetrics(untrusted, 1, 1.0f),
+              Optional(AllOf(Field(&TextBackend::BitmapGlyphMetrics::width, 136),
+                             Field(&TextBackend::BitmapGlyphMetrics::height, 128),
+                             Field(&TextBackend::BitmapGlyphMetrics::rgbaBytes, 136 * 128 * 4))));
+  EXPECT_THAT(api.bitmapGlyphMetrics(untrustedRaw, 1, 1.0f), testing::Eq(std::nullopt));
   EXPECT_THAT(api.bitmapGlyphMetrics(FontHandle(), 1, 1.0f), testing::Eq(std::nullopt));
   EXPECT_THAT(api.bitmapGlyphMetrics(trusted, -1, 1.0f), testing::Eq(std::nullopt));
   for (float invalidScale : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(),

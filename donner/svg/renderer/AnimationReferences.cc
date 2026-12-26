@@ -318,14 +318,15 @@ bool ApplyReference(Registry& registry, Entity entity, ElementType type, const s
 
 }  // namespace
 
-void FinalizeAnimationReferences(Registry& registry) {
+void FinalizeAnimationReferences(Registry& registry, AnimationPass pass) {
   for (Entity entity : registry.view<PendingReferenceChange>()) {
     auto pending = std::move(registry.get<PendingReferenceChange>(entity));
     registry.remove<PendingReferenceChange>(entity);
     const auto current = AnimationReferenceValue(registry, entity);
     const bool image = pending.type == ElementType::Image || pending.type == ElementType::FeImage;
     const bool reuseAllowed = image && SynchronizeImageCachePolicy(registry, entity);
-    if (current != pending.previous || (image && !reuseAllowed)) {
+    const bool mayBeFromEarlierFrame = pass == AnimationPass::BeforeResources;
+    if (current != pending.previous || (image && !reuseAllowed && mayBeFromEarlierFrame)) {
       if (reuseAllowed) {
         RetainDecodedImage(registry, entity, pending.previous);
       }

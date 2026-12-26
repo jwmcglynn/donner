@@ -1,12 +1,11 @@
 #pragma once
 /// @file
 /// EditorShell's direct-to-framebuffer presentation seam: converting cached
-/// GL/WGPU tiles and the immediate chrome snapshot into presented pixels.
-/// On Geode/WGPU builds this draws the checkerboard, document tiles, and
-/// selection chrome straight onto the window framebuffer, in that order, in
-/// one frame and with one transform; the tile-geometry helpers are
-/// backend-neutral.
+/// Geode tiles and the immediate chrome snapshot into presented pixels.
+/// Draws the checkerboard, document tiles, and selection chrome straight onto
+/// the window framebuffer, in that order, in one frame and with one transform.
 
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -18,15 +17,10 @@
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/ViewportState.h"
-
-#ifdef DONNER_EDITOR_WGPU
-#include <memory>
-
 #include "donner/editor/gui/EditorWindow.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeCheckerboardPipeline.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
 
 namespace donner::editor {
 
@@ -34,7 +28,6 @@ namespace donner::editor {
 /// @param tile Tile from a sealed frame.
 PresentedFrameTileGeometry PresentedGeometryFromTileView(const GlTextureCache::TileView& tile);
 
-#ifdef DONNER_EDITOR_WGPU
 /// Draws the window framebuffer's transparency checkerboard, clipped to the
 /// render pane. The pass itself is \ref geode::GeodeCheckerboardPass; this owns
 /// the device and turns the pane's screen-space clip rect into its scissor.
@@ -83,6 +76,5 @@ FrameCostBreakdown::DirectPresentation DrawDocumentPresentationToFramebuffer(
 double DrawImmediateChromeToFramebuffer(svg::RendererGeode& renderer,
                                         const gui::EditorWindowWgpuRenderTarget& target,
                                         const FramePresentation& frame);
-#endif
 
 }  // namespace donner::editor

@@ -23,6 +23,8 @@ donner_cc_test(
 # three explicit environment guards in the test body.
 donner_cc_test(
     name = "vulkan_working_set_qualification",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     size = "enormous",
     srcs = ["VulkanWorkingSetQualification_tests.cc"],
     data = ["//:donner_splash.svg"],

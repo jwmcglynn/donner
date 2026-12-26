@@ -1,7 +1,7 @@
 # Donner continuous fuzzing — multi-repo capable.
 #
 # Quick start:
-#   curl -O https://raw.githubusercontent.com/jwmcglynn/donner/main/tools/fuzzing/docker-compose.yml
+#   curl -O https://raw.githubusercontent.com/jwmcglynn/donner-svg/main/tools/fuzzing/docker-compose.yml
 #   mkdir -p fuzz-data/donner
 #   docker compose up -d
 #
@@ -16,7 +16,7 @@
 
 x-fuzz-defaults: &fuzz-defaults
   build:
-    context: https://github.com/jwmcglynn/donner.git#main:tools/fuzzing
+    context: https://github.com/jwmcglynn/donner-svg.git#main:tools/fuzzing
   restart: unless-stopped
   deploy:
     resources:
@@ -35,7 +35,7 @@ services:
     <<: *fuzz-defaults
     container_name: fuzz-donner
     environment:
-      - FUZZ_REPO_URL=https://github.com/jwmcglynn/donner.git
+      - FUZZ_REPO_URL=https://github.com/jwmcglynn/donner-svg.git
       # Trigger / rate limiting
       - FUZZ_MIN_INTERVAL=7200
       - FUZZ_LOOP_INTERVAL=1800
@@ -91,7 +91,7 @@ services:
       - -c
       - |
         if [ ! -d /home/fuzzer/donner/.git ]; then
-          git clone --depth=1 https://github.com/jwmcglynn/donner.git /home/fuzzer/donner
+          git clone --depth=1 https://github.com/jwmcglynn/donner-svg.git /home/fuzzer/donner
         else
           git -C /home/fuzzer/donner pull --ff-only -q 2>/dev/null || true
         fi
@@ -118,7 +118,7 @@ services:
     restart: "no"
     profiles: [once]
     environment:
-      - FUZZ_REPO_URL=https://github.com/jwmcglynn/donner.git
+      - FUZZ_REPO_URL=https://github.com/jwmcglynn/donner-svg.git
       - FUZZ_ONE_SHOT=1
       - FUZZ_WORKERS=8
       - FUZZ_FUZZER_TIME=900

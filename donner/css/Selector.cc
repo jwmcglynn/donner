@@ -43,9 +43,9 @@ bool SelectorDependsOnTreePosition(const Selector& selector);
 /// whether it matches. Any name not listed here is treated as tree-positional, so an unrecognized
 /// or newly-specified pseudo-class fails closed.
 bool IsElementLocalPseudoClass(const RcString& ident) {
-  static constexpr std::array<std::string_view, 12> kElementLocalPseudoClasses = {
-      "hover", "focus",  "focus-visible", "active",   "link",    "visited",
-      "lang",  "target", "any-link",      "disabled", "enabled", "checked",
+  static constexpr std::array<std::string_view, 11> kElementLocalPseudoClasses = {
+      "hover",  "focus",    "focus-visible", "active",  "link",    "visited",
+      "target", "any-link", "disabled",      "enabled", "checked",
   };
 
   return std::any_of(

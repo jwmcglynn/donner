@@ -466,6 +466,12 @@ public:
     bumpMutationRevisionNow();
   }
 
+  /// Returns true if this thread changed the document in a mutation batch that has not ended. The
+  /// revision counts the changes of a batch when it ends.
+  bool currentThreadHasUncountedMutation() const {
+    return activeMutationBatchDocument_ == this && activeMutationBatchMutated_;
+  }
+
   /// Detached-node collection state for this document.
   DetachedNodeState& detachedNodeState() { return detachedNodeState_; }
 

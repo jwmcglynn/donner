@@ -16,6 +16,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:threading_config",
         "//donner/base/encoding:base64",
+        "//donner/css",
         "//donner/svg",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/parser",

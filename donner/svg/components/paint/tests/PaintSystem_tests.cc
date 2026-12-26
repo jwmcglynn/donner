@@ -811,4 +811,44 @@ TEST_F(PaintSystemTest, GradientChildOverridesSpreadMethodFromHref) {
   EXPECT_EQ(computed->spreadMethod, GradientSpreadMethod::Repeat);
 }
 
+TEST_F(PaintSystemTest, PatternTileResolvesEmAndRemAgainstElementAndRootFontSize) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" font-size="20px">
+      <defs>
+        <pattern id="p" font-size="10px" patternUnits="userSpaceOnUse"
+                 x="1em" y="1rem" width="3em" height="2rem">
+          <rect width="10" height="10" fill="red"/>
+        </pattern>
+      </defs>
+    </svg>
+  )");
+
+  auto pattern = document.querySelector("#p");
+  ASSERT_TRUE(pattern.has_value());
+  auto* computed = pattern->entityHandle().try_get<ComputedPatternComponent>();
+  ASSERT_THAT(computed, NotNull());
+  EXPECT_EQ(computed->tileRect, Box2d::FromXYWH(10.0, 20.0, 30.0, 40.0));
+}
+
+TEST_F(PaintSystemTest, GradientCapturesElementAndRootFontMetrics) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" font-size="24px">
+      <defs>
+        <linearGradient id="lg" font-size="10px" gradientUnits="userSpaceOnUse"
+                        x1="1em" y1="0" x2="2rem" y2="0">
+          <stop offset="0" stop-color="red"/>
+          <stop offset="1" stop-color="blue"/>
+        </linearGradient>
+      </defs>
+    </svg>
+  )");
+
+  auto gradient = document.querySelector("#lg");
+  ASSERT_TRUE(gradient.has_value());
+  auto* computed = gradient->entityHandle().try_get<ComputedGradientComponent>();
+  ASSERT_THAT(computed, NotNull());
+  EXPECT_DOUBLE_EQ(computed->fontMetrics.fontSize, 10.0);
+  EXPECT_DOUBLE_EQ(computed->fontMetrics.rootFontSize, 24.0);
+}
+
 }  // namespace donner::svg::components

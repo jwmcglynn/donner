@@ -16,7 +16,6 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/tests/TestTempDir.h"
-#include "donner/editor/DocumentPresentationCompositor.h"
 #include "donner/editor/DocumentPresenter.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorShellPresentation.h"
@@ -47,11 +46,7 @@ constexpr std::array<std::uint8_t, 4> kHiddenStaleLayer = {224, 67, 57, 255};
 constexpr std::array<std::uint8_t, 4> kVisibleDragLayer = {33, 150, 243, 255};
 
 std::shared_ptr<geode::GeodeDevice> PresentationDevice(gui::EditorWindow& window) {
-#ifdef DONNER_EDITOR_WGPU
   return window.geodeFramebufferDevice();
-#else
-  return window.geodeDevice();
-#endif
 }
 
 svg::RendererBitmap MakeBitmap(int width, int height, std::array<std::uint8_t, 4> rgba) {
@@ -220,27 +215,16 @@ svg::RendererBitmap CapturePresenterFrame(
       FrameForTiles(*textures, viewport, suppressedLayerEntity, activePreview, displayedPreview);
   EXPECT_NE(frame, nullptr);
   RenderPanePresenter presenter;
-  DocumentCompositeTextureView documentComposite;
-#ifdef DONNER_EDITOR_WGPU
   FramebufferCheckerboardRenderer checkerboard(PresentationDevice(*window));
   svg::RendererGeode renderer(PresentationDevice(*window));
 
-#else
-  DocumentPresentationCompositor compositor;
-  if (!documentPresentedDirectly && frame != nullptr) {
-    documentComposite = compositor.compose(*frame);
-  }
-#endif
-
   window->beginFrame();
-#ifdef DONNER_EDITOR_WGPU
   if (!documentPresentedDirectly && frame != nullptr) {
     window->setWgpuUnderlayRenderCallback([&](const gui::EditorWindowWgpuRenderTarget& target) {
       (void)DrawDocumentPresentationToFramebuffer(checkerboard, renderer, target, *frame);
     });
     documentPresentedDirectly = true;
   }
-#endif
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
   ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
   ImGui::SetNextWindowSize(
@@ -267,15 +251,12 @@ svg::RendererBitmap CapturePresenterFrame(
       .presentation = frame,
       .contentRegion = Vector2d(kLogicalWidth, kLogicalHeight),
       .documentPresentedDirectly = documentPresentedDirectly,
-      .documentComposite = documentComposite,
       .compositorTileOverlay = compositorTileOverlay,
   });
   ImGui::End();
   ImGui::PopStyleVar();
   auto pixels = window->endFrameAndReadPixels();
-#ifdef DONNER_EDITOR_WGPU
   window->setWgpuUnderlayRenderCallback({});
-#endif
   return pixels;
 }
 
@@ -364,391 +345,6 @@ TEST(RenderPanePresenterVisualReproTest, WritesDisplayNoneSuppressionScreenshots
       << "The expected screenshot should keep the selected drag target visible while the "
          "display:none layer is suppressed.";
 }
-
-TEST(RenderPanePresenterVisualReproTest, IntermediateCompositeReusesUnchangedPresentation) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
-      .title = "Document Composite Cache Repro",
-      .initialWidth = kLogicalWidth,
-      .initialHeight = kLogicalHeight,
-      .visible = false,
-      .offscreen = true,
-      .offscreenContentScale = 1.0,
-      .enableFramebufferReadback = true,
-  });
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
-
-  GlTextureCache textures(PresentationDevice(window));
-  textures.initialize();
-  textures.uploadComposited(MakePreview(/*includeHiddenLayer=*/true));
-
-  ViewportState viewport;
-  viewport.paneSize = Vector2d(kLogicalWidth, kLogicalHeight);
-  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, static_cast<double>(kLogicalWidth),
-                                             static_cast<double>(kLogicalHeight));
-  viewport.panScreenPoint = Vector2d::Zero();
-  viewport.panDocPoint = Vector2d::Zero();
-
-  DocumentPresentationCompositor compositor;
-  const DocumentCompositeTextureView first = compositor.compose(*FrameForTiles(textures, viewport));
-  const DocumentCompositeTextureView second =
-      compositor.compose(*FrameForTiles(textures, viewport));
-
-#ifdef DONNER_EDITOR_WGPU
-  EXPECT_EQ(first.texture, 0u);
-  EXPECT_EQ(second.texture, 0u);
-  EXPECT_EQ(compositor.compositionCountForTesting(), 0u);
-  EXPECT_EQ(compositor.retainedBytes(), 0u);
-#else
-  ASSERT_NE(first.texture, 0u);
-  EXPECT_EQ(second.texture, first.texture);
-  EXPECT_EQ(compositor.compositionCountForTesting(), 1u)
-      << "An unchanged UI frame must reuse the explicit document composite.";
-  EXPECT_EQ(compositor.retainedBytes(),
-            static_cast<std::uint64_t>(kLogicalWidth) * kLogicalHeight * 4u * 2u);
-
-  viewport.panScreenPoint.x = 1.0;
-  (void)compositor.compose(*FrameForTiles(textures, viewport));
-  EXPECT_EQ(compositor.compositionCountForTesting(), 2u)
-      << "A viewport change must invalidate the document composite.";
-#endif
-}
-
-#ifndef DONNER_EDITOR_WGPU
-svg::RendererBitmap ReadCompositeTexture(const DocumentCompositeTextureView& view) {
-  svg::RendererBitmap bitmap = MakeBitmap(view.dimensions.x, view.dimensions.y, {0, 0, 0, 0});
-  GLint previousTexture = 0;
-  glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
-  glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(view.texture));
-  glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, bitmap.pixels.data());
-  glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
-  return bitmap;
-}
-
-PresentationDecorations PenHoverAt(double y) {
-  PresentationDecorations result;
-  result.penPreviewSegmentDoc =
-      PathBuilder().moveTo(Vector2d(10.0, y)).lineTo(Vector2d(100.0, y)).build();
-  return result;
-}
-
-svg::RendererBitmap CaptureSealedSoftwareFrame(gui::EditorWindow& window,
-                                               std::shared_ptr<const FramePresentation> frame,
-                                               DocumentCompositeTextureView composite) {
-  window.beginFrame();
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(kLogicalWidth, kLogicalHeight), ImGuiCond_Always);
-  ImGui::Begin("software-admission", nullptr,
-               ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-  FrameHistory history;
-  RenderPanePresenter presenter;
-  presenter.render(RenderPanePresenterState{
-      .viewport = frame->viewport(),
-      .frameHistory = history,
-      .presentation = std::move(frame),
-      .contentRegion = Vector2d(kLogicalWidth, kLogicalHeight),
-      .documentComposite = composite,
-  });
-  ImGui::End();
-  ImGui::PopStyleVar();
-  return window.endFrameAndReadPixels();
-}
-
-TEST(RenderPanePresenterVisualReproTest, FailedPaintUploadRetainsVisibleFrameAndChromeTogether) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
-      .title = "Software Paint Admission",
-      .initialWidth = kLogicalWidth,
-      .initialHeight = kLogicalHeight,
-      .visible = false,
-      .offscreen = true,
-      .offscreenContentScale = 1.0,
-      .enableFramebufferReadback = true,
-  });
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
-  GlTextureCache textures(PresentationDevice(window));
-  textures.initialize();
-  ASSERT_TRUE(textures.uploadComposited(MakePreview(false)));
-  ViewportState viewport;
-  viewport.paneSize = Vector2d(kLogicalWidth, kLogicalHeight);
-  viewport.documentViewBox = Box2d::FromXYWH(0, 0, kLogicalWidth, kLogicalHeight);
-  viewport.panDocPoint = Vector2d::Zero();
-  viewport.panScreenPoint = Vector2d::Zero();
-  EditorApp app;
-  ASSERT_TRUE(
-      app.loadFromString(R"(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="220"/>)"));
-  const auto capture = CapturedPresentation::Capture(
-      app.document().document(),
-      PresentationIdentity{.captureId = 1,
-                           .documentGeneration = app.document().documentGeneration(),
-                           .version = app.document().currentFrameVersion()},
-      {});
-  ASSERT_NE(capture, nullptr);
-  RenderCoordinator coordinator;
-  coordinator.compositedPresentation().notePreparedResources(
-      FramePresentationTestAccess::resources(capture, textures.tiles()), entt::null, std::nullopt);
-  SelectTool tool;
-  DocumentPresentationCompositor compositor;
-  DocumentCompositeTextureView composite;
-  DocumentPresenter presenter([](auto) {});
-  const auto present = [&] {
-    composite = {};
-    const auto frame = coordinator.buildFramePresentation(
-        app, tool, viewport, Box2d(Vector2d::Zero(), viewport.paneSize),
-        SelectionChromeDetail::Full, true, [&](const FramePresentation& candidate) {
-          composite = compositor.compose(candidate);
-          return composite.texture != 0;
-        });
-    EXPECT_NE(frame, nullptr);
-    if (frame != nullptr && composite.texture == 0) {
-      composite = compositor.compose(*frame);
-    }
-    EXPECT_TRUE(presenter.present(frame));
-    return frame;
-  };
-  coordinator.setPenHoverChrome(PenHoverAt(20).penPreviewSegmentDoc, std::nullopt);
-  const auto firstFrame = present();
-  ASSERT_NE(firstFrame, nullptr);
-  ASSERT_NE(composite.texture, 0u);
-  const auto first = composite;
-  const auto firstPixels = ReadCompositeTexture(first);
-  const auto firstVisible = CaptureSealedSoftwareFrame(window, presenter.currentFrame(), composite);
-  ASSERT_FALSE(firstVisible.empty());
-  coordinator.setPenHoverChrome(PenHoverAt(30).penPreviewSegmentDoc, std::nullopt);
-  compositor.failNextSoftwarePaintUploadForTesting();
-  const auto retained = present();
-  EXPECT_EQ(retained, firstFrame);
-  EXPECT_EQ(presenter.currentFrame(), firstFrame);
-  EXPECT_EQ(coordinator.framePresentation(), firstFrame);
-  EXPECT_EQ(composite.texture, first.texture);
-  EXPECT_EQ(compositor.compositionCountForTesting(), 1u);
-  EXPECT_EQ(ReadCompositeTexture(first).pixels, firstPixels.pixels);
-  const auto retainedVisible =
-      CaptureSealedSoftwareFrame(window, presenter.currentFrame(), composite);
-  EXPECT_EQ(retainedVisible.pixels, firstVisible.pixels);
-  const auto recovered = present();
-  ASSERT_NE(recovered, nullptr);
-  EXPECT_NE(recovered, firstFrame);
-  EXPECT_EQ(presenter.currentFrame(), recovered);
-  EXPECT_EQ(compositor.compositionCountForTesting(), 2u);
-  const auto recoveredVisible =
-      CaptureSealedSoftwareFrame(window, presenter.currentFrame(), composite);
-  EXPECT_NE(recoveredVisible.pixels, firstVisible.pixels);
-  EXPECT_NE(ReadCompositeTexture(first).pixels, firstPixels.pixels);
-  ViewportState oversized = viewport;
-  oversized.paneSize.x = ViewportState::kMaxCanvasDim + 1.0;
-  const auto oversizedFrame = FrameForTiles(textures, oversized, entt::null, std::nullopt,
-                                            std::nullopt, 99, true, PenHoverAt(20));
-  ASSERT_NE(oversizedFrame, nullptr);
-  DocumentPresentationCompositor unusedCompositor;
-  EXPECT_EQ(unusedCompositor.compose(*oversizedFrame).texture, 0u);
-  EXPECT_EQ(unusedCompositor.retainedBytes(), 0u);
-  EXPECT_EQ(unusedCompositor.compositionCountForTesting(), 0u);
-  EXPECT_EQ(glGetError(), GL_NO_ERROR);
-}
-
-TEST(RenderPanePresenterVisualReproTest, PaintUploadPreservesForeignUnpackStateAndPixels) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
-      .title = "Software Paint Unpack State",
-      .initialWidth = kLogicalWidth,
-      .initialHeight = kLogicalHeight,
-      .visible = false,
-      .offscreen = true,
-      .offscreenContentScale = 1.0,
-  });
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
-  GlTextureCache textures(PresentationDevice(window));
-  textures.initialize();
-  ASSERT_TRUE(textures.uploadComposited(MakePreview(false)));
-  ViewportState viewport;
-  viewport.paneSize = Vector2d(kLogicalWidth, kLogicalHeight);
-  viewport.documentViewBox = Box2d::FromXYWH(0, 0, kLogicalWidth, kLogicalHeight);
-  viewport.panDocPoint = Vector2d::Zero();
-  viewport.panScreenPoint = Vector2d::Zero();
-  const auto frame = FrameForTiles(textures, viewport, entt::null, std::nullopt, std::nullopt, 1,
-                                   true, PenHoverAt(20));
-  ASSERT_NE(frame, nullptr);
-  DocumentPresentationCompositor cleanCompositor;
-  const auto clean = cleanCompositor.compose(*frame);
-  ASSERT_NE(clean.texture, 0u);
-  const auto expected = ReadCompositeTexture(clean);
-  GLuint foreignBuffer = 0;
-  glGenBuffers(1, &foreignBuffer);
-  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, foreignBuffer);
-  glBufferData(GL_PIXEL_UNPACK_BUFFER, 16, nullptr, GL_STATIC_DRAW);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 7);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
-  glPixelStorei(GL_UNPACK_SKIP_ROWS, 3);
-  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 2);
-  DocumentPresentationCompositor compositor;
-  const auto actual = compositor.compose(*frame);
-  const std::array<std::pair<GLenum, GLint>, 5> expectedState = {{
-      {GL_PIXEL_UNPACK_BUFFER_BINDING, static_cast<GLint>(foreignBuffer)},
-      {GL_UNPACK_ROW_LENGTH, 7},
-      {GL_UNPACK_ALIGNMENT, 8},
-      {GL_UNPACK_SKIP_ROWS, 3},
-      {GL_UNPACK_SKIP_PIXELS, 2},
-  }};
-  for (const auto& [name, expectedValue] : expectedState) {
-    GLint value = 0;
-    glGetIntegerv(name, &value);
-    EXPECT_EQ(value, expectedValue) << name;
-  }
-  EXPECT_EQ(glGetError(), GL_NO_ERROR);
-  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-  glDeleteBuffers(1, &foreignBuffer);
-  ASSERT_NE(actual.texture, 0u);
-  EXPECT_EQ(ReadCompositeTexture(actual).pixels, expected.pixels);
-  EXPECT_EQ(glGetError(), GL_NO_ERROR);
-}
-
-TEST(RenderPanePresenterVisualReproTest,
-     PremultipliedTileCompositesWithoutDoublePremultiplication) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
-      .title = "Premultiplied GL Tile Alpha",
-      .initialWidth = kLogicalWidth,
-      .initialHeight = kLogicalHeight,
-      .visible = false,
-      .offscreen = true,
-      .offscreenContentScale = 1.0,
-  });
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
-
-  auto makeTranslucentPreview = [](svg::AlphaType alphaType, std::array<std::uint8_t, 4> rgba) {
-    RenderResult::CompositedPreview preview;
-    RenderResult::CompositedTile tile;
-    tile.id = "seg:0";
-    tile.kind = RenderResult::CompositedTile::Kind::Segment;
-    tile.generation = 1;
-    tile.rasterCanvasSize = Vector2i(32, 32);
-    tile.canvasOffsetDoc = Vector2d::Zero();
-    tile.bitmapDimsDoc = Vector2d(32.0, 32.0);
-    tile.bitmap.dimensions = Vector2i(32, 32);
-    tile.bitmap.rowBytes = 32u * 4u;
-    tile.bitmap.alphaType = alphaType;
-    tile.bitmap.pixels.resize(32u * 32u * 4u);
-    for (std::size_t i = 0; i < tile.bitmap.pixels.size(); i += 4u) {
-      tile.bitmap.pixels[i] = rgba[0];
-      tile.bitmap.pixels[i + 1u] = rgba[1];
-      tile.bitmap.pixels[i + 2u] = rgba[2];
-      tile.bitmap.pixels[i + 3u] = rgba[3];
-    }
-    preview.tiles.push_back(std::move(tile));
-    return preview;
-  };
-
-  ViewportState viewport;
-  viewport.paneSize = Vector2d(32.0, 32.0);
-  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
-  viewport.panDocPoint = Vector2d::Zero();
-  viewport.panScreenPoint = Vector2d::Zero();
-
-  GlTextureCache straightTextures(PresentationDevice(window));
-  straightTextures.initialize();
-  ASSERT_TRUE(straightTextures.uploadComposited(
-      makeTranslucentPreview(svg::AlphaType::Unpremultiplied, {200, 40, 40, 153})));
-  const auto straightFrame = FrameForTiles(straightTextures, viewport, entt::null, std::nullopt,
-                                           std::nullopt, 1, false, PresentationDecorations{});
-  ASSERT_NE(straightFrame, nullptr);
-  DocumentPresentationCompositor straightCompositor;
-  const auto straightResult = straightCompositor.compose(*straightFrame);
-  ASSERT_NE(straightResult.texture, 0u);
-  const svg::RendererBitmap straightPixels = ReadCompositeTexture(straightResult);
-
-  GlTextureCache premulTextures(PresentationDevice(window));
-  premulTextures.initialize();
-  ASSERT_TRUE(premulTextures.uploadComposited(
-      makeTranslucentPreview(svg::AlphaType::Premultiplied, {120, 24, 24, 153})));
-  const auto premulFrame = FrameForTiles(premulTextures, viewport, entt::null, std::nullopt,
-                                         std::nullopt, 1, false, PresentationDecorations{});
-  ASSERT_NE(premulFrame, nullptr);
-  DocumentPresentationCompositor premulCompositor;
-  const auto premulResult = premulCompositor.compose(*premulFrame);
-  ASSERT_NE(premulResult.texture, 0u);
-  const svg::RendererBitmap premulPixels = ReadCompositeTexture(premulResult);
-
-  EXPECT_THAT(svg::test::PixelAt(premulPixels, 0, 0), svg::test::RgbaEq(200, 40, 40, 153));
-  tests::CompareBitmapToBitmap(premulPixels, straightPixels,
-                               "premultiplied_tile_without_double_premultiplication",
-                               tests::PixelmatchIdentityParams());
-  EXPECT_EQ(glGetError(), GL_NO_ERROR);
-}
-
-TEST(RenderPanePresenterVisualReproTest, DeferredTileOpacityCompositesAtRequestedAlpha) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
-      .title = "Deferred Tile Opacity",
-      .initialWidth = kLogicalWidth,
-      .initialHeight = kLogicalHeight,
-      .visible = false,
-      .offscreen = true,
-      .offscreenContentScale = 1.0,
-  });
-  if (!window.valid()) {
-    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
-  }
-
-  auto makeTile = [](std::string id, RenderResult::CompositedTile::Kind kind,
-                     svg::AlphaType alphaType, std::array<std::uint8_t, 4> rgba, double opacity) {
-    RenderResult::CompositedTile tile;
-    tile.id = std::move(id);
-    tile.kind = kind;
-    tile.generation = 1;
-    tile.rasterCanvasSize = Vector2i(32, 32);
-    tile.canvasOffsetDoc = Vector2d::Zero();
-    tile.bitmapDimsDoc = Vector2d(32.0, 32.0);
-    tile.opacity = opacity;
-    tile.bitmap.dimensions = Vector2i(32, 32);
-    tile.bitmap.rowBytes = 32u * 4u;
-    tile.bitmap.alphaType = alphaType;
-    tile.bitmap.pixels.resize(32u * 32u * 4u);
-    for (std::size_t i = 0; i < tile.bitmap.pixels.size(); i += 4u) {
-      tile.bitmap.pixels[i] = rgba[0];
-      tile.bitmap.pixels[i + 1u] = rgba[1];
-      tile.bitmap.pixels[i + 2u] = rgba[2];
-      tile.bitmap.pixels[i + 3u] = rgba[3];
-    }
-    return tile;
-  };
-
-  RenderResult::CompositedPreview preview;
-  preview.tiles.push_back(makeTile("seg:0", RenderResult::CompositedTile::Kind::Segment,
-                                   svg::AlphaType::Unpremultiplied, {240, 240, 240, 255}, 1.0));
-  preview.tiles.push_back(makeTile("layer:1", RenderResult::CompositedTile::Kind::Layer,
-                                   svg::AlphaType::Premultiplied, {200, 100, 0, 255}, 0.5));
-
-  ViewportState viewport;
-  viewport.paneSize = Vector2d(32.0, 32.0);
-  viewport.documentViewBox = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
-  viewport.panDocPoint = Vector2d::Zero();
-  viewport.panScreenPoint = Vector2d::Zero();
-
-  GlTextureCache textures(PresentationDevice(window));
-  textures.initialize();
-  ASSERT_TRUE(textures.uploadComposited(preview));
-  const auto frame = FrameForTiles(textures, viewport, entt::null, std::nullopt, std::nullopt, 1,
-                                   false, PresentationDecorations{});
-  ASSERT_NE(frame, nullptr);
-  DocumentPresentationCompositor compositor;
-  const auto result = compositor.compose(*frame);
-  ASSERT_NE(result.texture, 0u);
-  const svg::RendererBitmap pixels = ReadCompositeTexture(result);
-
-  EXPECT_THAT(svg::test::PixelAt(pixels, 0, 0), svg::test::RgbaEq(220, 170, 120, 255));
-  EXPECT_EQ(glGetError(), GL_NO_ERROR);
-}
-#endif
 
 TEST(RenderPanePresenterVisualReproTest,
      ViewMenuCompositorTileOverlayRendersMetadataOverDirectPresentation) {

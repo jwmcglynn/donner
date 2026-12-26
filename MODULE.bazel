@@ -4,8 +4,10 @@ A C++20 SVG editor plus rendering, geometry, and toolkit libraries providing ful
 access with complete rendering support including text, filters, and animation."""
 
 module(
-    name = "donner",
+    name = "donner-svg",
     version = "0.8.0",
+    # Labels, flags and runfiles paths inside this repository use the name `donner`.
+    repo_name = "donner",
 )
 
 # Donner build-time feature configuration.

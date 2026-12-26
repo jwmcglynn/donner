@@ -17,10 +17,10 @@ tasks:
       - "--cxxopt=-std=c++20"
       - "--host_cxxopt=-std=c++20"
     build_targets:
-      - "@donner//donner/base:base"
-      - "@donner//donner/css:css"
-      - "@donner//donner/svg:svg"
-      - "@donner//donner/svg/renderer:renderer"
+      - "@donner-svg//donner/base:base"
+      - "@donner-svg//donner/css:css"
+      - "@donner-svg//donner/svg:svg"
+      - "@donner-svg//donner/svg/renderer:renderer"
 
 bcr_test_module:
   module_path: examples/bazel_consumer

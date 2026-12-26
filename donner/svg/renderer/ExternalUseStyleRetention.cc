@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -16,15 +18,21 @@
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
+#include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/components/shape/CircleComponent.h"
+#include "donner/svg/components/shape/EllipseComponent.h"
+#include "donner/svg/components/shape/LineComponent.h"
+#include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -68,13 +76,19 @@ struct OccurrenceInputs {
 struct LayoutInputs {
   /// The viewport the `<use>` established, if any. A `<use>` of a whole document establishes none.
   std::optional<Box2d> viewport;
+  /// The viewport around the referencing `<use>` in its host document, if this is a fragment
+  /// instance.
+  std::optional<Box2d> hostViewport;
   /// The `viewBox` of the subtree's root, if it had one.
   std::optional<Box2d> viewBox;
 
-  /// Whether a layout for these inputs also holds for \p other. A `viewBox` hides the viewport from
-  /// the content.
-  bool holdsFor(const LayoutInputs& other) const {
-    return viewBox == other.viewBox && (viewBox || viewport == other.viewport);
+  /// Whether a layout for these inputs also holds for \p other. A `viewBox` hides the established
+  /// viewport from the content, while `hostViewport` still applies to percentages on descendants of
+  /// a non-viewport root or on the root's own transform when it depends on the viewBox.
+  bool holdsFor(const LayoutInputs& other, bool rootTransformUsesViewBox) const {
+    const bool hostViewportMatters = !viewport || !other.viewport || rootTransformUsesViewBox;
+    return (!hostViewportMatters || hostViewport == other.hostViewport) &&
+           viewBox == other.viewBox && (viewBox || viewport == other.viewport);
   }
 };
 
@@ -99,6 +113,9 @@ struct RenderTreeOccurrence {
   ResolvedPaintServer stroke;
   /// The viewport the `<use>` establishes for a referenced `<symbol>` or `<svg>`, if any.
   std::optional<Box2d> viewport;
+  /// The viewport around the referencing `<use>` in its host document, if this is a fragment
+  /// instance.
+  std::optional<Box2d> hostViewport;
   /// Fonts the host lent when the instances were built.
   std::uint64_t hostFontKey = 0;
 
@@ -326,26 +343,184 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
   return *entry;
 }
 
+/// Whether no property in \p properties, a copy, has a length that is relative to anything.
+template <typename Properties>
+bool HasAbsoluteLengths(Properties properties) {
+  return std::apply(
+      [](const auto&... property) {
+        return ((!property.get() || property.get()->isAbsoluteSize()) && ...);
+      },
+      properties.allProperties());
+}
+
+bool HasAbsoluteLengths(const LineComponent& line) {
+  return line.x1.isAbsoluteSize() && line.y1.isAbsoluteSize() && line.x2.isAbsoluteSize() &&
+         line.y2.isAbsoluteSize();
+}
+
+/// Whether the \p Component of \p entity holds absolute lengths only. A shape without geometry
+/// attributes has no such component, and its default lengths are absolute.
+template <typename Component>
+bool HasAbsoluteShape(const Registry& registry, Entity entity) {
+  const auto* shape = registry.try_get<Component>(entity);
+  if constexpr (std::is_same_v<Component, LineComponent>) {
+    return !shape || HasAbsoluteLengths(*shape);
+  } else {
+    return !shape || HasAbsoluteLengths(shape->properties);
+  }
+}
+
+/// Whether \p entity is a `<g>` or a shape whose attributes hold absolute lengths only.
+bool HasAbsoluteGeometry(const Registry& registry, Entity entity, ElementType type) {
+  switch (type) {
+    case ElementType::G:
+    case ElementType::Path:
+    case ElementType::Polygon:
+    case ElementType::Polyline: return true;
+    case ElementType::Rect: return HasAbsoluteShape<RectComponent>(registry, entity);
+    case ElementType::Circle: return HasAbsoluteShape<CircleComponent>(registry, entity);
+    case ElementType::Ellipse: return HasAbsoluteShape<EllipseComponent>(registry, entity);
+    case ElementType::Line: return HasAbsoluteShape<LineComponent>(registry, entity);
+    default: return false;
+  }
+}
+
+bool IsColorOrNone(const std::optional<PaintServer>& paint) {
+  return !paint || paint->is<PaintServer::None>() || paint->is<PaintServer::Solid>();
+}
+
+bool HasAbsoluteStroke(const PropertyRegistry& style) {
+  const std::optional<StrokeDasharray> dashes = style.strokeDasharray.get();
+  return style.strokeWidth.get().value().isAbsoluteSize() &&
+         style.strokeDashoffset.get().value().isAbsoluteSize() &&
+         (!dashes || std::all_of(dashes->begin(), dashes->end(),
+                                 [](const Lengthd& dash) { return dash.isAbsoluteSize(); }));
+}
+
+bool HasReferenceOrEffect(const PropertyRegistry& style) {
+  const auto filter = style.filter.get();
+  return !IsColorOrNone(style.fill.get()) || !IsColorOrNone(style.stroke.get()) ||
+         style.clipPath.get() || style.mask.get() || style.markerStart.get() ||
+         style.markerMid.get() || style.markerEnd.get() || (filter && !filter->empty());
+}
+
+/// Whether the transform of \p entity, if any, is the same in every viewport.
+bool HasAbsoluteTransform(const Registry& registry, Entity entity, const PropertyRegistry& style) {
+  const auto* component = registry.try_get<TransformComponent>(entity);
+  const auto transform = component ? component->transform.get() : std::nullopt;
+  if (!transform) {
+    return true;
+  }
+  const TransformOrigin origin = style.transformOrigin.get().value();
+  return transform->isConstant() && origin.x.isAbsoluteSize() && origin.y.isAbsoluteSize();
+}
+
+/**
+ * Whether the style and geometry of \p entity are known not to depend on the viewport. Properties
+ * that are parsed for their element only, such as `width` or `transform` in a stylesheet, are not
+ * looked into: any of them counts as dependent.
+ */
+bool IsSizeIndependent(const Registry& registry, Entity entity, bool isViewportRoot) {
+  const auto* type = registry.try_get<ElementTypeComponent>(entity);
+  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+  if (!type || !style || !style->properties()) {
+    return false;
+  }
+  const PropertyRegistry& properties = *style->properties();
+  return (isViewportRoot ? type->type() == ElementType::Symbol
+                         : HasAbsoluteGeometry(registry, entity, type->type())) &&
+         properties.unparsedProperties.empty() && HasAbsoluteStroke(properties) &&
+         !HasReferenceOrEffect(properties) && HasAbsoluteTransform(registry, entity, properties);
+}
+
+/// Whether \p entity describes the content around it. It draws nothing, and neither does anything
+/// in it.
+bool IsDescriptive(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<ElementTypeComponent>(entity);
+  return type && (type->type() == ElementType::Title || type->type() == ElementType::Desc ||
+                  type->type() == ElementType::Metadata);
+}
+
+/**
+ * Whether \p root's subtree holds only elements whose layout is known to be the same in every
+ * viewport: a `<symbol>` with groups and shapes in absolute lengths. Descriptive elements are
+ * passed over together with their children. Everything else counts as dependent. The clip and the
+ * position of the symbol are read from the viewport for every draw. Stops at the first dependent
+ * element, and visits each one at most once, which is less than the layout of the whole document
+ * that it avoids or precedes.
+ */
+bool IsSubtreeSizeIndependent(const Registry& registry, RenderTreeState& renderState, Entity root,
+                              bool isViewportRoot) {
+  std::vector<Entity> pending{root};
+  while (!pending.empty()) {
+    const Entity entity = pending.back();
+    pending.pop_back();
+    ++renderState.counters.sizeIndependenceVisits;
+    if (IsDescriptive(registry, entity)) {
+      continue;
+    }
+    if (!IsSizeIndependent(registry, entity, isViewportRoot && entity == root)) {
+      return false;
+    }
+    for (Entity child = registry.get<donner::components::TreeComponent>(entity).firstChild();
+         child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+      pending.push_back(child);
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether the layout of \p subtree also holds in \p viewport. Decided from the current content for
+ * every draw in another size, so there is nothing to forget when the content changes; a document
+ * with pending changes or animations is laid out again.
+ */
+bool KeepsLayoutInViewport(const Registry& registry, RenderTreeState& renderState,
+                           const RetainedSubtree& subtree, const std::optional<Box2d>& viewport) {
+  const bool compatibleViewport = viewport
+                                      ? (subtree.layout && subtree.layout->viewport &&
+                                         subtree.layout->viewport->topLeft == viewport->topLeft)
+                                      : (subtree.layout && !subtree.layout->viewport);
+  return compatibleViewport && !renderState.needsFullRebuild &&
+         !renderState.needsFullStyleRecompute &&
+         registry.view<const DirtyFlagsComponent>().empty() &&
+         registry.view<const AnimationTimingComponent>().empty() &&
+         registry.view<const AnimatedValuesComponent>().empty() &&
+         IsSubtreeSizeIndependent(registry, renderState, subtree.root, viewport.has_value());
+}
+
 /**
  * Lay out \p occurrence's subtree again if its retained layout is not for \p viewport, which
  * percentages in it refer to. A target with a `viewBox` has its own coordinate system, so its
- * content depends on that instead of the viewport.
+ * content depends on that instead of the viewport. Content in absolute lengths depends on neither.
+ *
+ * @return True if the retained layout was kept for a different viewport because the subtree is
+ *   size-independent.
  */
-void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
-                                      const RenderTreeState& renderState,
+bool InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
+                                      RenderTreeState& renderState,
                                       ExternalUseStyleContext& occurrence,
-                                      const std::optional<Box2d>& viewport) {
+                                      const std::optional<Box2d>& viewport,
+                                      const std::optional<Box2d>& hostViewport,
+                                      bool rootTransformUsesViewBox) {
   const auto entry =
       std::find_if(state.subtrees.begin(), state.subtrees.end(),
                    [&](const RetainedSubtree& s) { return s.root == occurrence.root; });
   if (entry == state.subtrees.end()) {
-    return;
+    return false;
   }
   const LayoutInputs inputs{.viewport = viewport,
+                            .hostViewport = hostViewport,
                             .viewBox = PresentedViewBox(registry, occurrence.root)};
+  if (entry->layout && !entry->layout->holdsFor(inputs, rootTransformUsesViewBox) &&
+      !rootTransformUsesViewBox && KeepsLayoutInViewport(registry, renderState, *entry, viewport)) {
+    // Keep the record: it names what the subtree is laid out for.
+    return true;
+  }
   const std::optional<LayoutInputs> previous = std::exchange(entry->layout, inputs);
-  if (!previous || previous->holdsFor(inputs)) {
-    return;
+  if (!previous || previous->holdsFor(inputs, rootTransformUsesViewBox)) {
+    return false;
   }
   InvalidateSubtree(registry, occurrence.root);
   if (viewport) {
@@ -355,6 +530,7 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
                                /*restylingCurrent=*/true);
   // The restyle finds any refusal of the occurrence's inherited resources again.
   occurrence.unsupportedResource = false;
+  return false;
 }
 
 /**
@@ -366,10 +542,11 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
 void InstallOtherViewports(Registry& registry, const ExternalUseRetainedState& state,
                            Entity current) {
   for (const RetainedSubtree& other : state.subtrees) {
-    if (other.root != current && other.inputs && other.layout && other.layout->viewport &&
-        registry.valid(other.root)) {
-      registry.emplace_or_replace<ComputedShadowSizedElementComponent>(other.root,
-                                                                       *other.layout->viewport);
+    if (other.root != current && other.inputs && other.layout && registry.valid(other.root)) {
+      if (const std::optional<Box2d> box =
+              other.layout->viewport ? other.layout->viewport : other.layout->hostViewport) {
+        registry.emplace_or_replace<ComputedShadowSizedElementComponent>(other.root, *box);
+      }
     }
   }
 }
@@ -549,6 +726,32 @@ bool HasUnexpandedUse(Registry& registry, Entity root) {
   return false;
 }
 
+/// Whether the transform of \p root, as of the last build, depends on the size of the viewBox
+/// around the `<use>`. Without a computed transform it may.
+bool RootTransformUsesViewBox(const Registry& registry, Entity root) {
+  const auto* transform = registry.try_get<ComputedLocalTransformComponent>(root);
+  return transform == nullptr || transform->usesViewBox;
+}
+
+/// The host viewport around the external `<use>` being drawn, if one is active.
+std::optional<Box2d> HostViewportOf(const Registry& registry) {
+  const auto* instance = ExternalUseInstance(registry);
+  return instance ? std::optional<Box2d>(instance->hostViewport) : std::nullopt;
+}
+
+/// Whether the retained render tree instances can be reused for \p occurrence without rebuilding.
+bool CanReuseRenderTree(const ExternalUseRetainedState& state,
+                        const ExternalUseStyleContext& occurrence,
+                        const std::optional<Box2d>& viewport,
+                        const std::optional<Box2d>& hostViewport, bool retain,
+                        bool rootTransformUsesViewBox, bool keptForOtherViewport) {
+  if (!retain || !state.renderTree || !state.renderTree->matches(occurrence, viewport)) {
+    return false;
+  }
+  const bool hostViewportMatters = rootTransformUsesViewBox || (!viewport && !keptForOtherViewport);
+  return !hostViewportMatters || state.renderTree->hostViewport == hostViewport;
+}
+
 }  // namespace
 
 void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
@@ -582,11 +785,20 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
   }
   const auto* sized = registry.try_get<ComputedShadowSizedElementComponent>(occurrence.root);
   const std::optional<Box2d> viewport = sized ? std::optional<Box2d>(sized->bounds) : std::nullopt;
+  const std::optional<Box2d> hostViewport = HostViewportOf(registry);
   auto& renderState = GetOrEmplaceContext<RenderTreeState>(registry);
-  InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport);
+  const bool rootTransformUsesViewBox = RootTransformUsesViewBox(registry, occurrence.root);
+  const bool keptForOtherViewport = InvalidateLayoutForOtherViewport(
+      registry, *state, renderState, occurrence, viewport, hostViewport, rootTransformUsesViewBox);
   InstallOtherViewports(registry, *state, occurrence.root);
   const bool retain = state->unretainedRoot == entt::null;
-  if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport)) {
+  if (CanReuseRenderTree(*state, occurrence, viewport, hostViewport, retain,
+                         rootTransformUsesViewBox, keptForOtherViewport)) {
+    if (viewport) {
+      // An edit may make the root transform depend on the host viewport; this draw then builds the
+      // instances for this size.
+      state->renderTree->hostViewport = hostViewport;
+    }
     return;
   }
   renderState.needsInstanceRebuild = true;
@@ -596,6 +808,7 @@ void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
                                              .fill = occurrence.fill,
                                              .stroke = occurrence.stroke,
                                              .viewport = viewport,
+                                             .hostViewport = hostViewport,
                                              .hostFontKey = occurrence.hostFontKey};
   }
   if (HasUnexpandedUse(registry, occurrence.root)) {

@@ -22,7 +22,7 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [entrypoint] $*"
 }
 
-FUZZ_REPO_URL="${FUZZ_REPO_URL:-https://github.com/jwmcglynn/donner.git}"
+FUZZ_REPO_URL="${FUZZ_REPO_URL:-https://github.com/jwmcglynn/donner-svg.git}"
 
 # Clone on first start, then fetch+reset on subsequent iterations
 ensure_repo() {

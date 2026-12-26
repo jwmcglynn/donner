@@ -39,8 +39,8 @@ class PagesArtifactTest(unittest.TestCase):
                 "id": 123,
                 "head_branch": "main",
                 "head_sha": "a" * 40,
-                "repository_id": 321,
-                "head_repository_id": 321,
+                "repository_id": 161747980,
+                "head_repository_id": 161747980,
             },
         }
         self.run = {
@@ -52,7 +52,7 @@ class PagesArtifactTest(unittest.TestCase):
             "head_sha": "a" * 40,
             "status": "completed",
             "conclusion": "success",
-            "repository": {"id": 321, "full_name": "jwmcglynn/donner"},
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner"},
         }
 
     def _write_archive(self, name: str, contents: bytes, *, symlink: bool = False,
@@ -87,6 +87,16 @@ class PagesArtifactTest(unittest.TestCase):
         self.run["path"] = ".github/workflows/unreviewed_docs.yaml"
         with self.assertRaisesRegex(ValueError, "successful main"):
             pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
+
+    def test_source_repository_is_known_by_its_id_under_either_name(self) -> None:
+        for name in ("jwmcglynn/donner", "jwmcglynn/donner-svg"):
+            self.run["repository"] = {"id": 161747980, "full_name": name}
+            pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
+            for repository in ({"id": 1, "full_name": name}, {"full_name": name}, None):
+                self.run["repository"] = repository
+                with self.subTest(repository=repository), \
+                     self.assertRaisesRegex(ValueError, "another repository"):
+                    pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
 
     def test_rejects_wrong_run_attempt_or_branch(self) -> None:
         self.run["run_attempt"] = 2
@@ -174,6 +184,24 @@ class PagesArtifactTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "successful main docs build"):
             self._verify_command({artifact: self.artifact, run: self.run},
                                  self._selection_environment())
+
+    def test_a_named_branch_replaces_main_in_every_check(self) -> None:
+        selected = {"artifact_id": 456, "run_id": 123, "attempt": 1,
+                    "source_commit": self.run["head_sha"],
+                    "artifact_digest": self.artifact["digest"]}
+        release = "release/v0.8.1"
+        for run, artifact, branch, accepted in (
+                ("main", "main", "main", True), (release, release, release, True),
+                ("main", release, release, False), (release, "main", release, False),
+                ("main", "main", release, False), (release, release, "main", False)):
+            with self.subTest(run=run, artifact=artifact, branch=branch):
+                self.run["head_branch"] = run
+                self.artifact["workflow_run"]["head_branch"] = artifact
+                if accepted:
+                    pages_artifact.verify_metadata(self.artifact, self.run, selected, branch)
+                else:
+                    with self.assertRaisesRegex(ValueError, "docs build|Pages artifact does not"):
+                        pages_artifact.verify_metadata(self.artifact, self.run, selected, branch)
 
     def test_verify_fetches_nothing_for_a_noncanonical_selection(self) -> None:
         environ = {**self._selection_environment(), "DOC_ARTIFACT_ID": "0456"}

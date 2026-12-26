@@ -26,6 +26,10 @@ namespace donner::svg::components {
 
 namespace {
 
+FontSourceVerdict AcceptAnyFont(const css::FontFaceSource& /*source*/) {
+  return FontSourceVerdict::Font;
+}
+
 constexpr std::string_view kTinyPngDataUrl =
     "data:image/png;base64,"
     "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mP4z8DwH4QZYAwAR8oH+"
@@ -888,7 +892,7 @@ TEST_F(LayoutSystemTest, ImageIntrinsicSizingBranches) {
 
   auto& registry = document.registry();
   ParseWarningSink warningSink;
-  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink);
+  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink, AcceptAnyFont);
   StyleSystem().computeAllStyles(registry, warningSink);
   layoutSystem.instantiateAllComputedComponents(registry, warningSink);
 
@@ -919,7 +923,7 @@ TEST_F(LayoutSystemTest, ImageCssWideDimensionKeepsIntrinsicAspectRatio) {
 
   auto& registry = document.registry();
   ParseWarningSink warningSink;
-  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink);
+  registry.ctx().get<ResourceManagerContext>().loadResources(warningSink, AcceptAnyFont);
   StyleSystem().computeAllStyles(registry, warningSink);
   layoutSystem.instantiateAllComputedComponents(registry, warningSink);
 
@@ -1325,58 +1329,43 @@ TEST_F(LayoutSystemTest, NestedSvgDownscalingViewBox) {
 // --- Zero-size viewBox ---
 
 /**
- * A viewBox with zero width and height is an edge case. The system should handle it
- * gracefully without crashing (no divide-by-zero assertion failures).
+ * A viewBox with a zero width or height disables rendering, so there is no content to scale. The
+ * content transform must still be finite, because geometry queries read it.
  */
-TEST_F(LayoutSystemTest, ZeroSizeViewBoxDoesNotCrash) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <svg id="inner" x="0" y="0" width="100" height="100" viewBox="0 0 0 0">
-        <rect width="50" height="50"/>
+TEST_F(LayoutSystemTest, ZeroSizeViewBoxHasFiniteContentTransform) {
+  for (std::string_view viewBox : {"0 0 0 0", "0 0 0 50", "0 0 50 0"}) {
+    SCOPED_TRACE(viewBox);
+    auto document = ParseSVG(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <svg id="inner" x="10" y="20" width="100" height="100" viewBox=")" +
+                             std::string(viewBox) + R"(">
+          <rect width="50" height="50"/>
+        </svg>
       </svg>
-    </svg>
-  )");
+    )");
 
-  auto innerHandle = document.querySelector("#inner")->entityHandle();
-
-  // The primary goal is no crash. The resulting transform may contain inf/NaN but must not abort.
-  auto contentTransform = layoutSystem.getEntityContentFromEntityTransform(innerHandle);
-  // Just verify we survived; the exact value is not meaningful for a degenerate viewBox.
-  (void)contentTransform;
+    auto innerHandle = document.querySelector("#inner")->entityHandle();
+    EXPECT_THAT(layoutSystem.getEntityContentFromEntityTransform(innerHandle),
+                TransformIs(1, 0, 0, 1, 10, 20));
+  }
 }
 
 /**
- * viewBox with zero width but nonzero height should also not crash.
+ * A zero-size viewBox on the root has no aspect ratio, so the default sizing applies.
  */
-TEST_F(LayoutSystemTest, ZeroWidthViewBoxDoesNotCrash) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <svg id="inner" x="0" y="0" width="100" height="100" viewBox="0 0 0 50">
-        <rect width="50" height="50"/>
-      </svg>
-    </svg>
-  )");
-
-  auto innerHandle = document.querySelector("#inner")->entityHandle();
-  auto contentTransform = layoutSystem.getEntityContentFromEntityTransform(innerHandle);
-  (void)contentTransform;
-}
-
-/**
- * viewBox with zero height but nonzero width should also not crash.
- */
-TEST_F(LayoutSystemTest, ZeroHeightViewBoxDoesNotCrash) {
-  auto document = ParseSVG(R"(
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-      <svg id="inner" x="0" y="0" width="100" height="100" viewBox="0 0 50 0">
-        <rect width="50" height="50"/>
-      </svg>
-    </svg>
-  )");
-
-  auto innerHandle = document.querySelector("#inner")->entityHandle();
-  auto contentTransform = layoutSystem.getEntityContentFromEntityTransform(innerHandle);
-  (void)contentTransform;
+TEST_F(LayoutSystemTest, ZeroSizeRootViewBoxDoesNotSizeTheDocument) {
+  for (std::string_view viewBox : {"0 0 0 0", "0 0 0 50", "0 0 50 0"}) {
+    SCOPED_TRACE(viewBox);
+    auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox=")" +
+                             std::string(viewBox) + R"("/>)");
+    EXPECT_THAT(layoutSystem.intrinsicAspectRatio(document.rootEntityHandle()),
+                testing::Eq(std::nullopt));
+    EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()),
+                testing::Eq(Vector2i(512, 512)));
+    document.setCanvasSize(300, 200);
+    EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()),
+                testing::Eq(Vector2i(300, 200)));
+  }
 }
 
 TEST_F(LayoutSystemTest, CssTransformDoesNotMutateSharedPrototypeOrPersistAfterClassRemoval) {
@@ -1976,7 +1965,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   SVGDocument document = std::move(parsed).result();
   Registry& registry = document.registry();
 
-  registry.ctx().get<ResourceManagerContext>().loadResources(warnings);
+  registry.ctx().get<ResourceManagerContext>().loadResources(warnings, AcceptAnyFont);
   StyleSystem().computeAllStyles(registry, warnings);
   EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(registry),
               testing::Optional(Vector2Eq(80, 40)));
@@ -2011,7 +2000,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   ASSERT_THAT(parsedCascade, NoParseError());
   SVGDocument cascadeDocument = std::move(parsedCascade).result();
   Registry& cascadeRegistry = cascadeDocument.registry();
-  cascadeRegistry.ctx().get<ResourceManagerContext>().loadResources(cascadeWarnings);
+  cascadeRegistry.ctx().get<ResourceManagerContext>().loadResources(cascadeWarnings, AcceptAnyFont);
   StyleSystem().computeAllStyles(cascadeRegistry, cascadeWarnings);
   layoutSystem.instantiateAllComputedComponents(cascadeRegistry, cascadeWarnings);
   EXPECT_THAT(cascadeWarnings.warnings(), testing::IsEmpty());
@@ -2040,7 +2029,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   xmlAutoDoc.querySelector("#edited")->setAttribute("width", "auto");
   Registry& xmlAutoRegistry = xmlAutoDoc.registry();
   ParseWarningSink layoutWarnings;
-  xmlAutoRegistry.ctx().get<ResourceManagerContext>().loadResources(layoutWarnings);
+  xmlAutoRegistry.ctx().get<ResourceManagerContext>().loadResources(layoutWarnings, AcceptAnyFont);
   StyleSystem().computeAllStyles(xmlAutoRegistry, layoutWarnings);
   layoutSystem.instantiateAllComputedComponents(xmlAutoRegistry, layoutWarnings);
   EXPECT_THAT(layoutWarnings.warnings(), testing::IsEmpty());

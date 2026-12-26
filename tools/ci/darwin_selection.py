@@ -138,9 +138,19 @@ def variant(label):
     raise ValueError(f"Expected a main-repository rule label, got {label!r}")
 
 
+def _affected_targets(environ):
+    if environ.get("TARGETS_AFFECTED_OVERFLOW") == "true":
+        runner_temp = environ["RUNNER_TEMP"]
+        with open(os.path.join(runner_temp, "affected-targets", "affected-targets.txt"),
+                  encoding="utf-8") as handle:
+            return handle.read()
+    return environ["TARGETS_AFFECTED"]
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["query"]:
-        print(root_query(os.environ["TARGETS_FALLBACK"] == "true", os.environ["TARGETS_AFFECTED"]))
+        fallback = os.environ["TARGETS_FALLBACK"] == "true"
+        print(root_query(fallback, "" if fallback else _affected_targets(os.environ)))
     elif sys.argv[1:] == ["variants"]:
         incremental_pr = (
             os.environ.get("GITHUB_EVENT_NAME") == "pull_request"

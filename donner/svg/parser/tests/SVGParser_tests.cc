@@ -1386,6 +1386,10 @@ TEST(SVGParser, SecureStaticModeParsesDataSubDocuments) {
 
 namespace {
 
+FontSourceVerdict AcceptAnyFont(const css::FontFaceSource& /*source*/) {
+  return FontSourceVerdict::Font;
+}
+
 std::string SvgDataUrl(std::string_view source) {
   constexpr char kHex[] = "0123456789ABCDEF";
   std::string result = "data:image/svg+xml,";
@@ -1412,7 +1416,8 @@ protected:
 
   SVGDocumentHandle loadChild(SVGDocument& document) {
     const DocumentWriteAccess access = document.writeAccess();
-    document.registry().ctx().get<components::ResourceManagerContext>().loadResources(warnings_);
+    document.registry().ctx().get<components::ResourceManagerContext>().loadResources(
+        warnings_, AcceptAnyFont);
     auto image = document.querySelector("#image");
     if (!image) {
       ADD_FAILURE() << "The parent image must survive parsing";

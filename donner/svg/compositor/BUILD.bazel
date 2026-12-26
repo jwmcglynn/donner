@@ -80,6 +80,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components",
         "//donner/svg/components:reference_invalidation",
         "//donner/svg/components/filter:components",
+        "//donner/svg/components/resources:components",
         "//donner/svg/components/style:style_system",
         "//donner/svg/renderer:pixel_format_utils",
         "//donner/svg/renderer:renderer_driver",
@@ -214,12 +215,16 @@ donner_cc_test(
     shard_count = 4,
     defines = _COMPOSITOR_GOLDEN_TEST_DEFINES,
     opens_gpu_device = True,
+    # Compiles with DONNER_COMPOSITOR_TEST_GEODE in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
 )
 
 donner_cc_test(
     name = "compositor_geode_splash_tests",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     # Runs in the hosted macOS Geode editor lane, whose paravirtual GPU is several times slower
     # than local hardware.
     size = "medium",
@@ -256,6 +261,8 @@ donner_cc_test(
         "manual",
         "perf",
     ],
+    # Compiles with DONNER_COMPOSITOR_TEST_GEODE in geode.
+    variant_neutral = False,
     deps = _COMPOSITOR_GOLDEN_TEST_DEPS,
 )
 

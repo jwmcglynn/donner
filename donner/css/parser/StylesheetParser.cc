@@ -262,11 +262,20 @@ bool ChargeDeclarations(Stylesheet::SecurityStats& stylesheetStats,
   return true;
 }
 
+/// Remove the white space in front of the first component that is not white space.
+std::span<const ComponentValue> SkipLeadingSpace(std::span<const ComponentValue> values) {
+  while (!values.empty() && values.front().isToken<Token::Whitespace>()) {
+    values = values.subspan(1);
+  }
+  return values;
+}
+
 std::optional<RcString> FirstFunctionString(const Function& function) {
-  if (function.values.empty()) {
+  const std::span<const ComponentValue> values = SkipLeadingSpace(function.values);
+  if (values.empty()) {
     return std::nullopt;
   }
-  const Token* token = std::get_if<Token>(&function.values.front().value);
+  const Token* token = std::get_if<Token>(&values.front().value);
   if (!token) {
     return std::nullopt;
   }
@@ -341,7 +350,8 @@ void AppendFontFaceSources(std::span<const ComponentValue> values, FontFace& fon
     if (!atEnd && (!token || !token->is<Token::Comma>())) {
       continue;
     }
-    if (auto source = ParseFontFaceSourceItem(values.subspan(itemStart, i - itemStart))) {
+    if (auto source =
+            ParseFontFaceSourceItem(SkipLeadingSpace(values.subspan(itemStart, i - itemStart)))) {
       fontFace.sources.push_back(std::move(*source));
     }
     itemStart = i + 1;
@@ -452,6 +462,161 @@ void ApplyFontFaceWidth(std::span<const ComponentValue> values, FontFace& fontFa
   fontFace.fontStretchDeclared = true;
 }
 
+std::optional<uint32_t> ParseHexCodepoint(std::string_view hex) {
+  if (hex.empty() || hex.size() > 6) {
+    return std::nullopt;
+  }
+  uint32_t value = 0;
+  for (const char ch : hex) {
+    uint32_t digit = 0;
+    if (ch >= '0' && ch <= '9') {
+      digit = static_cast<uint32_t>(ch - '0');
+    } else if (ch >= 'a' && ch <= 'f') {
+      digit = static_cast<uint32_t>(10 + (ch - 'a'));
+    } else if (ch >= 'A' && ch <= 'F') {
+      digit = static_cast<uint32_t>(10 + (ch - 'A'));
+    } else {
+      return std::nullopt;
+    }
+    value = (value << 4) | digit;
+  }
+  return value;
+}
+
+bool AppendUnicodeRangeToken(const ComponentValue& item, std::string& body) {
+  if (const auto* delim = item.tryGetToken<Token::Delim>()) {
+    if (delim->value != '+' && delim->value != '-' && delim->value != '?') {
+      return false;
+    }
+    body.push_back(delim->value);
+    return true;
+  }
+  if (const auto* ident = item.tryGetToken<Token::Ident>()) {
+    body.append(ident->value);
+    return true;
+  }
+  if (const auto* number = item.tryGetToken<Token::Number>()) {
+    if (std::string_view(number->valueString).find('.') != std::string_view::npos) {
+      return false;
+    }
+    body.append(number->valueString);
+    return true;
+  }
+  if (const auto* dim = item.tryGetToken<Token::Dimension>()) {
+    if (std::string_view(dim->valueString).find('.') != std::string_view::npos) {
+      return false;
+    }
+    body.append(dim->valueString);
+    body.append(dim->suffixString);
+    return true;
+  }
+  return false;
+}
+
+std::optional<UnicodeRange> ParseWildcardUnicodeRange(std::string_view spec, std::size_t qPos) {
+  constexpr uint32_t kMaxUnicodeCodepoint = 0x10FFFF;
+  if (spec.size() > 6) {
+    return std::nullopt;
+  }
+  if (spec.substr(qPos).find_first_not_of('?') != std::string_view::npos) {
+    return std::nullopt;
+  }
+  std::string minHex(spec);
+  std::string maxHex(spec);
+  std::fill(minHex.begin() + static_cast<std::ptrdiff_t>(qPos), minHex.end(), '0');
+  std::fill(maxHex.begin() + static_cast<std::ptrdiff_t>(qPos), maxHex.end(), 'F');
+  const auto start = ParseHexCodepoint(minHex);
+  const auto end = ParseHexCodepoint(maxHex);
+  if (!start || !end || *start > kMaxUnicodeCodepoint) {
+    return std::nullopt;
+  }
+  return UnicodeRange{*start, std::min(*end, kMaxUnicodeCodepoint)};
+}
+
+std::optional<UnicodeRange> ParseDashUnicodeRange(std::string_view spec, std::size_t dashPos) {
+  constexpr uint32_t kMaxUnicodeCodepoint = 0x10FFFF;
+  const auto start = ParseHexCodepoint(spec.substr(0, dashPos));
+  const auto end = ParseHexCodepoint(spec.substr(dashPos + 1));
+  if (!start || !end || *start > *end || *end > kMaxUnicodeCodepoint) {
+    return std::nullopt;
+  }
+  return UnicodeRange{*start, *end};
+}
+
+std::optional<UnicodeRange> ParseUnicodeRangeBody(std::string_view body) {
+  constexpr uint32_t kMaxUnicodeCodepoint = 0x10FFFF;
+  if (body.size() < 2 || body.front() != '+') {
+    return std::nullopt;
+  }
+  const std::string_view spec = body.substr(1);
+  if (const std::size_t qPos = spec.find('?'); qPos != std::string_view::npos) {
+    return ParseWildcardUnicodeRange(spec, qPos);
+  }
+  if (const std::size_t dashPos = spec.find('-'); dashPos != std::string_view::npos) {
+    return ParseDashUnicodeRange(spec, dashPos);
+  }
+  const auto single = ParseHexCodepoint(spec);
+  return single && *single <= kMaxUnicodeCodepoint ? std::optional(UnicodeRange{*single, *single})
+                                                   : std::nullopt;
+}
+
+std::optional<UnicodeRange> ParseUnicodeRangeItem(std::span<const ComponentValue> values) {
+  values = SkipLeadingSpace(values);
+  while (!values.empty() && values.back().isToken<Token::Whitespace>()) {
+    values = values.first(values.size() - 1);
+  }
+  if (values.size() < 2) {
+    return std::nullopt;
+  }
+  const auto* prefix = values.front().tryGetToken<Token::Ident>();
+  if (!prefix || !prefix->value.equalsLowercase("u")) {
+    return std::nullopt;
+  }
+  std::string body;
+  for (const ComponentValue& item : values.subspan(1)) {
+    if (!AppendUnicodeRangeToken(item, body)) {
+      return std::nullopt;
+    }
+  }
+  return ParseUnicodeRangeBody(body);
+}
+
+void ApplyFontFaceUnicodeRange(std::span<const ComponentValue> values, FontFace& fontFace) {
+  std::vector<UnicodeRange> parsed;
+  std::size_t itemStart = 0;
+  for (std::size_t i = 0; i <= values.size(); ++i) {
+    const bool atEnd = i == values.size();
+    const Token* token = atEnd ? nullptr : std::get_if<Token>(&values[i].value);
+    if (!atEnd && (!token || !token->is<Token::Comma>())) {
+      continue;
+    }
+    auto item = ParseUnicodeRangeItem(values.subspan(itemStart, i - itemStart));
+    if (!item) {
+      return;
+    }
+    parsed.push_back(*item);
+    itemStart = i + 1;
+  }
+  if (!parsed.empty()) {
+    fontFace.unicodeRange = std::move(parsed);
+  }
+}
+
+void ApplyFontFaceDisplay(std::span<const ComponentValue> values, FontFace& fontFace) {
+  values = SkipLeadingSpace(values);
+  while (!values.empty() && values.back().isToken<Token::Whitespace>()) {
+    values = values.first(values.size() - 1);
+  }
+  if (values.size() != 1) {
+    return;
+  }
+  constexpr std::array<std::string_view, 5> kDisplays = {"auto", "block", "swap", "fallback",
+                                                         "optional"};
+  if (const auto display = ParseFontFaceKeyword(values.front(), kDisplays, 0)) {
+    fontFace.fontDisplay = static_cast<FontDisplay>(*display);
+  }
+}
+
 void ApplyFontFaceMatchingDescriptor(FontFaceDescriptor descriptor, const Declaration& declaration,
                                      FontFace& fontFace) {
   if (declaration.important) {
@@ -463,6 +628,14 @@ void ApplyFontFaceMatchingDescriptor(FontFaceDescriptor descriptor, const Declar
   }
   if (descriptor == FontFaceDescriptor::Width) {
     ApplyFontFaceWidth(declaration.values, fontFace);
+    return;
+  }
+  if (descriptor == FontFaceDescriptor::UnicodeRange) {
+    ApplyFontFaceUnicodeRange(declaration.values, fontFace);
+    return;
+  }
+  if (descriptor == FontFaceDescriptor::Display) {
+    ApplyFontFaceDisplay(declaration.values, fontFace);
     return;
   }
   if (declaration.values.size() != 1) {

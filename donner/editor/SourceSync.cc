@@ -177,6 +177,7 @@ bool CanRecoverWithEditorParser(const std::optional<xml::XMLParser::Options>& so
   const auto editorOptions = EditorParseOptions();
   xml::XMLParser::Options expected;
   expected.parseCustomEntities = true;
+  expected.parseProcessingInstructions = true;
   expected.maximumInputSize = editorOptions.maximumInputSize;
   expected.maxElements = editorOptions.maximumTreeNodes;
   expected.maxNestingDepth = static_cast<int>(std::min(

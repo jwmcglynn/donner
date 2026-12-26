@@ -2345,6 +2345,77 @@ private:
 
     return std::nullopt;
   }
+
+  static bool HasPseudoAttributeName(const std::vector<XMLParser::XMLPseudoAttribute>& attrs,
+                                     const RcString& name) {
+    for (const XMLParser::XMLPseudoAttribute& existing : attrs) {
+      if (existing.name == name) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool IsPredefinedOrNumericEntity(std::string_view entity) {
+    if (entity.starts_with('#')) {
+      return entity.size() >= 2;
+    }
+    return entity == "amp" || entity == "lt" || entity == "gt" || entity == "quot" ||
+           entity == "apos";
+  }
+
+  /// W3C `xml-stylesheet` PseudoAttValue forbids literal `<` and unknown/custom entity references.
+  static bool HasValidPseudoAttrRawValue(std::string_view rawValue) {
+    if (rawValue.find('<') != std::string_view::npos) {
+      return false;
+    }
+    for (std::size_t pos = rawValue.find('&'); pos != std::string_view::npos;
+         pos = rawValue.find('&', pos + 1)) {
+      const std::size_t semi = rawValue.find(';', pos + 1);
+      if (semi == std::string_view::npos ||
+          !IsPredefinedOrNumericEntity(rawValue.substr(pos + 1, semi - pos - 1))) {
+        return false;
+      }
+      pos = semi;
+    }
+    return true;
+  }
+
+public:
+  std::optional<std::vector<XMLParser::XMLPseudoAttribute>> parsePseudoAttributes(
+      std::size_t maxAttributes) {
+    std::vector<XMLParser::XMLPseudoAttribute> result;
+    skipWhitespace(remaining_);
+    while (!remaining_.empty()) {
+      if (result.size() >= maxAttributes) {
+        return std::nullopt;
+      }
+      ParseResult<std::optional<ParsedAttribute>> maybeAttr = parseNextAttribute();
+      if (maybeAttr.hasError() || !maybeAttr.result().has_value()) {
+        return std::nullopt;
+      }
+      const ParsedAttribute& attr = maybeAttr.result().value();
+      const std::size_t valStart = attr.valueRange.start.offset.value_or(0);
+      const std::size_t valEnd = attr.valueRange.end.offset.value_or(valStart);
+      if (!attr.name.namespacePrefix.empty() ||
+          !HasValidPseudoAttrRawValue(str_.substr(valStart, valEnd - valStart))) {
+        return std::nullopt;
+      }
+      const RcString attrName(attr.name.name);
+      if (HasPseudoAttributeName(result, attrName)) {
+        return std::nullopt;
+      }
+      result.push_back(XMLParser::XMLPseudoAttribute{.name = attrName, .value = attr.value});
+
+      const std::size_t remainingBeforeWs = remaining_.size();
+      skipWhitespace(remaining_);
+      if (!remaining_.empty() && remaining_.size() == remainingBeforeWs) {
+        // W3C xml-stylesheet requires whitespace between adjacent pseudo-attributes.
+        return std::nullopt;
+      }
+    }
+    return result;
+  }
 };
 
 /// Removes \p prefix from the start of \p text, if it is there.
@@ -2397,6 +2468,17 @@ ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, ParseWarningSink
 
   XMLParserImpl parser(utf8Source, options, detectedEncoding, &warningSink);
   return parser.parse();
+}
+
+std::optional<std::vector<XMLParser::XMLPseudoAttribute>> XMLParser::ParsePseudoAttributes(
+    std::string_view data, std::size_t maxAttributes) {
+  Options options;
+  options.parseCustomEntities = false;
+  if (data.size() > options.maximumInputSize || ValidateXmlSource(data).has_value()) {
+    return std::nullopt;
+  }
+  XMLParserImpl parser(data, options, DetectedInputEncoding::Utf8);
+  return parser.parsePseudoAttributes(maxAttributes);
 }
 
 namespace internal {

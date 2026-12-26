@@ -1453,8 +1453,7 @@ void InstallVisibleReleaseCoverage(RenderCoordinator& coordinator, EditorApp& ap
 }
 
 /// Composes the worker's emitted tiles in the requested visible raster for strict pixel checks.
-svg::RendererBitmap RasterizeReleasedTiles(const RenderResult& result) {
-  svg::Renderer renderer;
+svg::RendererBitmap RasterizeReleasedTiles(svg::Renderer& renderer, const RenderResult& result) {
   const auto& raster = result.rasterViewport;
   renderer.beginFrame(svg::RenderViewport{Vector2d(raster.outputSizePx)});
   for (const auto& tile : result.compositedPreview->tiles) {
@@ -1509,7 +1508,7 @@ TEST(RenderCoordinatorTest, TranslationReleaseRendersVisiblePixelsBeforeRefreshi
   ASSERT_THAT(settled, testing::Optional(testing::_));
   ASSERT_THAT(settled->compositedPreview, testing::Optional(testing::_));
   EXPECT_THAT(settled->version, testing::Eq(version));
-  const auto pixels = RasterizeReleasedTiles(*settled);
+  const auto pixels = RasterizeReleasedTiles(coordinator.renderer(), *settled);
   ASSERT_THAT(pixels.empty(), testing::IsFalse());
 
   svg::Renderer freshRenderer;

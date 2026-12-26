@@ -76,6 +76,7 @@
 #include "donner/svg/renderer/OpenTypeSvgGlyphRenderer.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextEngineHelpers.h"
 #include "donner/svg/text/TextLayoutParams.h"
@@ -334,11 +335,19 @@ bool IsBgraTextureFormat(gpu::TextureFormat format) {
 // DONNER_TEXT_ENABLED region.
 
 #ifdef DONNER_TEXT_ENABLED
+struct PreparedColrLayer {
+  Path path;
+  std::optional<css::RGBA> color;
+  double foregroundAlpha = 1.0;
+};
+
 using PreparedSvgGlyphRun = std::vector<std::shared_ptr<const PreparedOpenTypeSvgGlyph>>;
+using PreparedColrGlyphRun = std::vector<std::vector<PreparedColrLayer>>;
 using PreparedBitmapGlyphRun = std::vector<std::optional<TextBackend::BitmapGlyph>>;
 
 struct PreparedColorGlyphRun {
   PreparedSvgGlyphRun svg;
+  PreparedColrGlyphRun colr;
   PreparedBitmapGlyphRun bitmap;
 };
 
@@ -364,6 +373,130 @@ private:
   FontVariationSettings applied_;
 };
 
+std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
+    const FontManager::GlyphOutlineComplexity& complexity, std::size_t expansion = 1u);
+
+Path BuildGeodeColrLayerPath(TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph,
+                             const GlyphFaceScale& face, const ColrGlyphLayer& layer,
+                             const Transform2d& localFromGlyph) {
+  const float glyphScale = face.scale * glyph.fontSizeScale;
+  Path raw = textEngine.glyphOutline(face.font, layer.glyphIndex, glyphScale,
+                                     glyph.allowSyntheticOblique, run.fontVariationSettings);
+  if (raw.empty()) {
+    return raw;
+  }
+  if (layer.glyphFromLayer.isIdentity()) {
+    return TransformPath(raw, localFromGlyph);
+  }
+  Transform2d pixelFromDesign;
+  pixelFromDesign.data[0] = layer.glyphFromLayer.data[0];
+  pixelFromDesign.data[1] = -layer.glyphFromLayer.data[1];
+  pixelFromDesign.data[2] = -layer.glyphFromLayer.data[2];
+  pixelFromDesign.data[3] = layer.glyphFromLayer.data[3];
+  pixelFromDesign.data[4] = layer.glyphFromLayer.data[4] * glyphScale;
+  pixelFromDesign.data[5] = -layer.glyphFromLayer.data[5] * glyphScale;
+  return raw.transformed(pixelFromDesign * localFromGlyph);
+}
+
+bool ReserveGeodeColrPredecode(const FontManager& fontManager, const TextEngine& textEngine,
+                               const TextRun& run, FontHandle font, int layerGlyphIndex,
+                               RendererTextMaterializationBudget& budget, bool& hasComplexity) {
+  const auto complexity =
+      textEngine.glyphOutlineComplexity(font, layerGlyphIndex, run.fontVariationSettings);
+  hasComplexity = complexity.has_value();
+  if (hasComplexity) {
+    const auto cost = GlyphPredecodeCost(*complexity);
+    return cost.has_value() && budget.reserve(*cost);
+  }
+  if (!fontManager.isTrustedFont(font)) {
+    budget.reject();
+    return false;
+  }
+  return true;
+}
+
+bool ReserveGeodeColrLayerPath(const Path& layerPath, bool hasComplexity,
+                               RendererTextMaterializationBudget& budget) {
+  if (!hasComplexity) {
+    const auto retainedBytes = layerPath.retainedBytes();
+    if (!retainedBytes.has_value() || !budget.reserve({.uniqueOutlines = 1,
+                                                       .commands = layerPath.commands().size(),
+                                                       .points = layerPath.points().size(),
+                                                       .bytes = *retainedBytes})) {
+      return false;
+    }
+  }
+  return budget.reservePathCopy(layerPath);
+}
+
+std::vector<PreparedColrLayer> PrepareGeodeColrLayers(const FontManager& fontManager,
+                                                      TextEngine& textEngine, const TextRun& run,
+                                                      const TextGlyph& glyph,
+                                                      const GlyphFaceScale& face,
+                                                      RendererTextMaterializationBudget& budget,
+                                                      bool& rejected) {
+  rejected = false;
+  const auto colrLayers = QueryColrGlyphLayers(fontManager, face.font, glyph.glyphIndex);
+  if (!colrLayers) {
+    return {};
+  }
+  std::vector<PreparedColrLayer> built;
+  built.reserve(colrLayers->size());
+  const Transform2d localFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph);
+  for (const ColrGlyphLayer& layer : *colrLayers) {
+    bool hasComplexity = false;
+    if (!ReserveGeodeColrPredecode(fontManager, textEngine, run, face.font, layer.glyphIndex,
+                                   budget, hasComplexity)) {
+      rejected = true;
+      return {};
+    }
+    Path layerPath = BuildGeodeColrLayerPath(textEngine, run, glyph, face, layer, localFromGlyph);
+    if (layerPath.empty()) {
+      continue;
+    }
+    if (!ReserveGeodeColrLayerPath(layerPath, hasComplexity, budget)) {
+      rejected = true;
+      return {};
+    }
+    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+  }
+  return built;
+}
+
+bool PrepareSingleColorGlyph(
+    RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
+    const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
+    const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
+    RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
+    OpenTypeSvgGlyphTextCache& cache, std::size_t glyphIndex, PreparedColorGlyphRun& result) {
+  const TextGlyph& glyph = run.glyphs[glyphIndex];
+  const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
+  const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
+  result.svg[glyphIndex] = cache.prepare(renderer, registry, fontManager, face.font,
+                                         glyph.glyphIndex, run.usedFontSizePx * glyph.fontSizeScale,
+                                         deviceFromGlyph, contextPaint, textBudget, shouldCancel);
+  if (shouldCancel && shouldCancel()) {
+    return false;
+  }
+  if (result.svg[glyphIndex]) {
+    return true;
+  }
+  bool colrRejected = false;
+  result.colr[glyphIndex] =
+      PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face, textBudget, colrRejected);
+  if (colrRejected) {
+    return false;
+  }
+  if (!result.colr[glyphIndex].empty()) {
+    return true;
+  }
+  bool rejected = false;
+  const float glyphScale = face.scale * glyph.fontSizeScale;
+  result.bitmap[glyphIndex] =
+      AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale, textBudget, rejected);
+  return !rejected;
+}
+
 std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     bool supported, RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
     const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
@@ -371,6 +504,7 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
     OpenTypeSvgGlyphTextCache& cache) {
   PreparedColorGlyphRun result{.svg = PreparedSvgGlyphRun(run.glyphs.size()),
+                               .colr = PreparedColrGlyphRun(run.glyphs.size()),
                                .bitmap = PreparedBitmapGlyphRun(run.glyphs.size())};
   if (shouldCancel && shouldCancel()) {
     return std::nullopt;
@@ -379,27 +513,12 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     return result;
   }
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
-    const TextGlyph& glyph = run.glyphs[glyphIndex];
-    if (glyph.glyphIndex == 0) {
+    if (run.glyphs[glyphIndex].glyphIndex == 0) {
       continue;
     }
-    const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
-    const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
-    result.svg[glyphIndex] =
-        cache.prepare(renderer, registry, fontManager, face.font, glyph.glyphIndex,
-                      run.usedFontSizePx * glyph.fontSizeScale, deviceFromGlyph, contextPaint,
-                      textBudget, shouldCancel);
-    if (shouldCancel && shouldCancel()) {
-      return std::nullopt;
-    }
-    if (result.svg[glyphIndex]) {
-      continue;
-    }
-    bool rejected = false;
-    const float glyphScale = face.scale * glyph.fontSizeScale;
-    result.bitmap[glyphIndex] =
-        AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale, textBudget, rejected);
-    if (rejected) {
+    if (!PrepareSingleColorGlyph(renderer, registry, fontManager, run, textEngine, runScale,
+                                 runBitmapOnly, contextPaint, deviceFromLocal, textBudget,
+                                 shouldCancel, cache, glyphIndex, result)) {
       return std::nullopt;
     }
   }
@@ -412,15 +531,16 @@ double TextRunOpacity(const components::ComputedTextComponent& text, std::size_t
 
 /// Whether this occurrence still needs its scalable outline after intrinsic resource selection.
 bool ShouldMaterializeVectorGlyph(const PreparedSvgGlyphRun& svgGlyphs,
+                                  const PreparedColrGlyphRun& colrGlyphs,
                                   const PreparedBitmapGlyphRun& bitmapGlyphs,
                                   std::size_t glyphIndex, const TextGlyph& glyph,
                                   const GlyphFaceScale& face) {
-  return !svgGlyphs[glyphIndex] && !bitmapGlyphs[glyphIndex] && glyph.glyphIndex != 0 &&
-         !face.bitmapOnly;
+  return !svgGlyphs[glyphIndex] && colrGlyphs[glyphIndex].empty() && !bitmapGlyphs[glyphIndex] &&
+         glyph.glyphIndex != 0 && !face.bitmapOnly;
 }
 
 std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
-    const FontManager::GlyphOutlineComplexity& complexity, std::size_t expansion = 1u) {
+    const FontManager::GlyphOutlineComplexity& complexity, std::size_t expansion) {
   const std::size_t kCommandCopiesPerVertex = 6u * expansion;
   const std::size_t kPointCopiesPerVertex = 9u * expansion;
   if (complexity.maximumVertices >
@@ -519,17 +639,18 @@ inline Lengthd coerceGradientLength(Lengthd value, bool numbersArePercent) {
 
 /// Resolve a `(x, y)` pair of gradient coordinates against the reference
 /// bounds (unit box for objectBoundingBox, viewBox for userSpaceOnUse).
-Vector2d resolveGradientCoords(Lengthd x, Lengthd y, const Box2d& bounds, bool numbersArePercent) {
-  return Vector2d(coerceGradientLength(x, numbersArePercent)
-                      .toPixels(bounds, FontMetrics(), Lengthd::Extent::X),
-                  coerceGradientLength(y, numbersArePercent)
-                      .toPixels(bounds, FontMetrics(), Lengthd::Extent::Y));
+Vector2d resolveGradientCoords(Lengthd x, Lengthd y, const Box2d& bounds, bool numbersArePercent,
+                               const FontMetrics& fontMetrics) {
+  return Vector2d(
+      coerceGradientLength(x, numbersArePercent).toPixels(bounds, fontMetrics, Lengthd::Extent::X),
+      coerceGradientLength(y, numbersArePercent).toPixels(bounds, fontMetrics, Lengthd::Extent::Y));
 }
 
 /// Resolve a single gradient coordinate (used for the radial `r` and `fr`
 /// attributes, which are isotropic and don't carry an X/Y axis hint).
-inline double resolveGradientCoord(Lengthd value, const Box2d& bounds, bool numbersArePercent) {
-  return coerceGradientLength(value, numbersArePercent).toPixels(bounds, FontMetrics());
+inline double resolveGradientCoord(Lengthd value, const Box2d& bounds, bool numbersArePercent,
+                                   const FontMetrics& fontMetrics) {
+  return coerceGradientLength(value, numbersArePercent).toPixels(bounds, fontMetrics);
 }
 
 /// Whether a radial gradient's start and end circles count as identical, the one case in which a
@@ -564,13 +685,13 @@ bool IsFiniteGradientTransform(const Transform2d& destFromSource) {
 /// Mirrors the logic in the software renderer.
 std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
-    const Box2d& viewBox) {
+    const Box2d& viewBox, const FontMetrics& fontMetrics) {
   if (maybeTransformComponent == nullptr) {
     return Transform2d();
   }
   const Vector2d origin = maybeTransformComponent->transformOrigin;
   const std::optional<Transform2d> maybeParentFromEntity =
-      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, FontMetrics());
+      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, fontMetrics);
   if (!maybeParentFromEntity.has_value()) {
     return std::nullopt;
   }
@@ -597,10 +718,11 @@ struct ResolvedGradientFrame {
 
 std::optional<Transform2d> resolveGradientPathTransform(
     const EntityHandle handle, bool objectBoundingBox, const Box2d& referenceBounds,
-    const Box2d& viewBox, const std::optional<components::PaintContextRemap>& contextRemap) {
+    const Box2d& viewBox, const std::optional<components::PaintContextRemap>& contextRemap,
+    const FontMetrics& fontMetrics) {
   const Box2d gradientBounds = objectBoundingBox ? kUnitPathBounds : viewBox;
   const std::optional<Transform2d> maybeGradientFrameFromGradient = resolveGradientTransform(
-      handle.try_get<components::ComputedLocalTransformComponent>(), gradientBounds);
+      handle.try_get<components::ComputedLocalTransformComponent>(), gradientBounds, fontMetrics);
   if (!maybeGradientFrameFromGradient.has_value()) {
     return std::nullopt;
   }
@@ -661,8 +783,10 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   //                    = Scale(size) · Translate(topLeft) · gradientTransform
   // (post-multiply because the gradientTransform is applied first in the
   // gradient's own local frame.)
-  const std::optional<Transform2d> maybePathFromGradient = resolveGradientPathTransform(
-      handle, objectBoundingBox, referenceBounds, viewBox, contextRemap);
+  const Box2d& userSpaceViewBox = computedGradient.userSpaceViewBox.value_or(viewBox);
+  const std::optional<Transform2d> maybePathFromGradient =
+      resolveGradientPathTransform(handle, objectBoundingBox, referenceBounds, userSpaceViewBox,
+                                   contextRemap, computedGradient.fontMetrics);
   if (!maybePathFromGradient.has_value()) {
     return std::nullopt;
   }
@@ -677,7 +801,7 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
     return std::nullopt;
   }
-  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   frame.numbersArePercent = objectBoundingBox;
   return frame;
 }
@@ -830,9 +954,11 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   }
 
   const Vector2d startGrad =
-      resolveGradientCoords(linear->x1, linear->y1, frame->coordBounds, frame->numbersArePercent);
+      resolveGradientCoords(linear->x1, linear->y1, frame->coordBounds, frame->numbersArePercent,
+                            computedGradient->fontMetrics);
   const Vector2d endGrad =
-      resolveGradientCoords(linear->x2, linear->y2, frame->coordBounds, frame->numbersArePercent);
+      resolveGradientCoords(linear->x2, linear->y2, frame->coordBounds, frame->numbersArePercent,
+                            computedGradient->fontMetrics);
 
   if (computedGradient->stops.empty() || !charge.admit(computedGradient->stops.size())) {
     return std::nullopt;
@@ -953,10 +1079,10 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
     return ResolvedRadialGradient{};
   }
 
-  const double radius =
-      resolveGradientCoord(radial->r, frame->coordBounds, frame->numbersArePercent);
-  const double focalRadius =
-      resolveGradientCoord(radial->fr, frame->coordBounds, frame->numbersArePercent);
+  const double radius = resolveGradientCoord(
+      radial->r, frame->coordBounds, frame->numbersArePercent, computedGradient->fontMetrics);
+  const double focalRadius = resolveGradientCoord(
+      radial->fr, frame->coordBounds, frame->numbersArePercent, computedGradient->fontMetrics);
   if (!AdmitRadialGradient(radius, focalRadius, computedGradient->stops.size(), charge)) {
     return ResolvedRadialGradient{};
   }
@@ -969,13 +1095,14 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   }
 
   const Vector2d center =
-      resolveGradientCoords(radial->cx, radial->cy, frame->coordBounds, frame->numbersArePercent);
+      resolveGradientCoords(radial->cx, radial->cy, frame->coordBounds, frame->numbersArePercent,
+                            computedGradient->fontMetrics);
   // SVG 2: if `fx` / `fy` aren't specified, they coincide with `cx` / `cy`.
   // Resolved on the spot - keeps the geometry resolution local to the
   // shader's coordinate system.
-  const Vector2d focalCenter =
-      resolveGradientCoords(radial->fx.value_or(radial->cx), radial->fy.value_or(radial->cy),
-                            frame->coordBounds, frame->numbersArePercent);
+  const Vector2d focalCenter = resolveGradientCoords(
+      radial->fx.value_or(radial->cx), radial->fy.value_or(radial->cy), frame->coordBounds,
+      frame->numbersArePercent, computedGradient->fontMetrics);
 
   // A start circle that contains the end circle still paints the whole plane: the circles are
   // nested, so the radial `t` solve in the gradient shaders finds exactly one root with a
@@ -7068,11 +7195,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     PaintFillAndStroke(decorationPaint.paintOrder, fillDecoration, strokeDecoration);
   }
 
-  /// Draw intrinsic SVG or bitmap resources in the half-open glyph range.
+  /// Draw intrinsic SVG, COLR, or bitmap resources in the half-open glyph range.
   bool drawColorGlyphRange(RendererInterface& renderer, const TextRun& run,
                            const PreparedSvgGlyphRun& svgGlyphs,
-                           PreparedBitmapGlyphRun& bitmapGlyphs, double opacity, std::size_t first,
-                           std::size_t end) {
+                           const PreparedColrGlyphRun& colrGlyphs,
+                           PreparedBitmapGlyphRun& bitmapGlyphs, bool hasFill,
+                           const css::RGBA& spanFill, bool foregroundHasSpanOpacity, double opacity,
+                           std::size_t first, std::size_t end) {
+    // COLR foreground layers (palette index 0xFFFF) currently paint solid fills only on Geode;
+    // gradient/pattern foreground paint servers fall back to the resolved solid color if present.
+    const std::optional<css::RGBA> foregroundFill =
+        hasFill ? std::optional<css::RGBA>(spanFill) : std::nullopt;
     for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
       const TextGlyph& glyph = run.glyphs[glyphIndex];
       if (svgGlyphs[glyphIndex]) {
@@ -7081,11 +7214,41 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                           OpenTypeSvgGlyphPlacementTransform(glyph), opacity)) {
           return false;
         }
+      } else if (!colrGlyphs[glyphIndex].empty()) {
+        drawColrGlyphLayers(colrGlyphs[glyphIndex], foregroundFill, foregroundHasSpanOpacity,
+                            opacity);
       } else if (bitmapGlyphs[glyphIndex]) {
         drawBitmapGlyph(glyph, std::move(*bitmapGlyphs[glyphIndex]), opacity);
       }
     }
     return true;
+  }
+
+  void drawColrGlyphLayers(std::span<const PreparedColrLayer> layers,
+                           const std::optional<css::RGBA>& foregroundFill,
+                           bool foregroundHasSpanOpacity, double opacity) {
+    if (opacity <= 0.0) {
+      return;
+    }
+    const double clampedOpacity = std::clamp(opacity, 0.0, 1.0);
+    flushPendingBatch();
+    syncTransform();
+    for (const PreparedColrLayer& layer : layers) {
+      std::optional<css::RGBA> resolved = layer.color;
+      if (resolved) {
+        resolved->a =
+            static_cast<uint8_t>(std::lround(static_cast<double>(resolved->a) * clampedOpacity));
+      } else if (foregroundFill) {
+        resolved = foregroundFill;
+        const double alphaScale = std::clamp(layer.foregroundAlpha, 0.0, 1.0) *
+                                  (foregroundHasSpanOpacity ? 1.0 : clampedOpacity);
+        resolved->a =
+            static_cast<uint8_t>(std::lround(static_cast<double>(resolved->a) * alphaScale));
+      }
+      if (resolved && resolved->a != 0) {
+        emitSolidFill(layer.path, *resolved, FillRule::NonZero, nullptr, nullptr);
+      }
+    }
   }
 
   /// Draw a decoded bitmap strike as a textured quad without GPU readback.
@@ -11280,6 +11443,16 @@ void RendererGeode::popMask() {
 }
 
 bool RendererGeode::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
+  return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
+}
+
+bool RendererGeode::beginPatternWindow(const Box2d& windowRect, const Transform2d& targetFromWindow,
+                                       const Vector2i& rasterSize) {
+  return beginPatternRaster(windowRect, targetFromWindow, rasterSize);
+}
+
+bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d& targetFromPattern,
+                                       const std::optional<Vector2i>& rasterSize) {
   if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr ||
       impl_->rejectedFilterDepth != 0 || !impl_->device || !impl_->pipeline) {
     return false;
@@ -11287,7 +11460,7 @@ bool RendererGeode::beginPatternTile(const Box2d& tileRect, const Transform2d& t
 
   const Transform2d deviceFromPattern = targetFromPattern * impl_->deviceFromLocalTransform;
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
-      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern);
+      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
     return false;
   }
@@ -12164,11 +12337,14 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       return;
     }
     const PreparedSvgGlyphRun& svgGlyphs = colorGlyphs->svg;
+    const PreparedColrGlyphRun& colrGlyphs = colorGlyphs->colr;
     PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
     const double spanOpacity = TextRunOpacity(text, runIndex);
 
+    const bool foregroundHasSpanOpacity = spanOverridesFill;
     const auto drawColors = [&](std::size_t first, std::size_t end) {
-      return impl_->drawColorGlyphRange(*this, run, svgGlyphs, bitmapGlyphs, spanOpacity, first,
+      return impl_->drawColorGlyphRange(*this, run, svgGlyphs, colrGlyphs, bitmapGlyphs, hasFill,
+                                        spanFill, foregroundHasSpanOpacity, spanOpacity, first,
                                         end);
     };
     if (RunPaintsOnlyColorGlyphs(hasFill || usePatternFill || fillIsGradient, hasStrokePaint,
@@ -12212,7 +12388,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       const TextGlyph& glyph = geometryGlyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, runBitmapOnly);
-      if (!ShouldMaterializeVectorGlyph(svgGlyphs, bitmapGlyphs, glyphIndex, glyph, face)) {
+      if (!ShouldMaterializeVectorGlyph(svgGlyphs, colrGlyphs, bitmapGlyphs, glyphIndex, glyph,
+                                        face)) {
         // Supported color resources replace the outline and spend no outline budget.
         continue;
       }

@@ -412,6 +412,28 @@ TEST_F(DonnerControllerTest, FindIntersectingOverUseTargetsTheUseElement) {
   EXPECT_THAT(controller.findAllIntersecting(Vector2d(5, 5)), ElementsAre(use, base));
 }
 
+/// @test Content that a zero-size `viewBox` disables is not hit, and is hit again without one.
+TEST_F(DonnerControllerTest, FindIntersectingSkipsContentUnderZeroSizeViewBox) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <rect id="base" width="16" height="16" fill="green"/>
+      <svg id="inner" width="16" height="16" viewBox="0 0 0 16">
+        <rect id="content" width="16" height="16" fill="blue"/>
+      </svg>
+    </svg>
+  )");
+  DonnerController controller(document);
+  const SVGElement base = *document.querySelector("#base");
+  const SVGElement content = *document.querySelector("#content");
+  EXPECT_THAT(controller.findAllIntersecting(Vector2d(5, 5)), ElementsAre(base));
+
+  document.querySelector("#inner")->setAttribute("viewBox", "0 0 16 16");
+  EXPECT_THAT(controller.findAllIntersecting(Vector2d(5, 5)), ElementsAre(content, base));
+
+  document.svgElement().setAttribute("viewBox", "0 0 16 0");
+  EXPECT_THAT(controller.findIntersecting(Vector2d(5, 5)), Eq(std::nullopt));
+}
+
 /// @test Overlapping shapes instantiated by one `<use>` report that `<use>` element once.
 TEST_F(DonnerControllerTest, FindAllIntersectingReportsAUseElementOnce) {
   SVGDocument document = ParseSVG(R"(

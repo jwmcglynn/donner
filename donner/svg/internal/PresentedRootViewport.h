@@ -22,7 +22,8 @@ namespace donner::svg::internal {
  * transform includes both. Code that edits the document uses the authored value.
  *
  * @param document Document to read.
- * @return The presented viewBox, or `std::nullopt` when neither the root nor the view has one.
+ * @return The presented viewBox (including a zero-size viewBox, which disables rendering), or
+ *   `std::nullopt` when neither the root nor the view has one.
  */
 std::optional<Box2d> PresentedRootViewBox(const SVGDocument& document);
 

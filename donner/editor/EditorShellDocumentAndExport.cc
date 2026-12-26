@@ -46,7 +46,6 @@
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
-#include "donner/editor/DocumentPresentationCompositor.h"
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
@@ -87,9 +86,7 @@
 #include "donner/editor/WholeAppWorkerBridge.h"
 #include "donner/editor/XmlAutocomplete.h"
 #include "donner/editor/gui/EditorWindow.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
-#endif
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
@@ -102,13 +99,11 @@
 #include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
-#include "donner/svg/renderer/RendererInterface.h"
-#ifdef DONNER_EDITOR_WGPU
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCheckerboardPipeline.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
-#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/resources/FontManager.h"
 #include "embed_resources/FiraCodeFont.h"
 #include "embed_resources/RobotoFont.h"
@@ -237,10 +232,8 @@ void EditorShell::createPendingNewDocument() {
   pendingNewDocument_ = false;
   pendingSampleLoadNeedsConfirmation_ = false;
   pendingSampleLoadDiscardConfirmed_ = false;
-#ifdef DONNER_EDITOR_WGPU
   // INVARIANT: Detach the installed draw callback before releasing its old presentation resources.
   window_.setWgpuDirectRenderCallback({});
-#endif
   // INVARIANT: A previous render can still publish after releasing the DOM. Drop its result
   // so it cannot cover the replacement.
   renderCoordinator_.renderWorker().cancelInFlight();
@@ -268,10 +261,8 @@ void EditorShell::applyPendingSampleDocument() {
     return;
   }
 
-#ifdef DONNER_EDITOR_WGPU
   // INVARIANT: Detach the installed draw callback before releasing its old presentation resources.
   window_.setWgpuDirectRenderCallback({});
-#endif
   // INVARIANT: A previous render can still publish after releasing the DOM. Drop its result
   // so it cannot cover the replacement.
   renderCoordinator_.renderWorker().cancelInFlight();
@@ -330,9 +321,7 @@ void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalS
   pendingStyleSourceAnnotations_.reset();
 #endif
   foregroundPresentationObligation_.reset();
-#ifdef DONNER_EDITOR_WGPU
   window_.clearLastFullyPresentedDocumentFrame();
-#endif
   documentSyncController_.resetForLoadedDocument(std::string(canonicalSource));
   app_.setCleanSourceText(canonicalSource);
   lastHighlightedSelection_.clear();
@@ -618,7 +607,6 @@ void EditorShell::startSessionRecording() {
       }
     }
   }
-#ifdef DONNER_EDITOR_WGPU
   constexpr double cell = geode::kTransparencyCheckerboardCellLogicalPx;
   const auto shade = [](const auto& c) {
     return css::RGBA(std::lround(c[0] * 255), std::lround(c[1] * 255), std::lround(c[2] * 255), 255)
@@ -628,7 +616,6 @@ void EditorShell::startSessionRecording() {
       R"svg(<pattern id="session-checkerboard" patternUnits="userSpaceOnUse" width="{0}" height="{0}"><rect width="{0}" height="{0}" fill="{1}"/><path fill="{2}" d="M0 0h{3}v{3}H0z M{3} {3}h{3}v{3}H{3}z"/></pattern>)svg",
       cell * 2, shade(geode::kTransparencyCheckerboardDarkColor),
       shade(geode::kTransparencyCheckerboardLightColor), cell);
-#endif
   nativeCursorCache_.clear();
   sessionRecording_.setUiDefinitions(std::move(definitions));
   sessionUiTextures_.clear();
@@ -807,9 +794,7 @@ void EditorShell::appendSessionVectorFrame(SessionSvgRecording::Time elapsed,
       .chrome = std::move(overlay),
       .controls = std::move(sessionControlsSvg_),
       .pointer = captureSessionPointer(region),
-#ifdef DONNER_EDITOR_WGPU
       .checkerboard = true,
-#endif
   };
   if (!sessionRecording_.appendFrame(elapsed, std::move(sample))) {
     stopSessionRecording(std::chrono::steady_clock::now());
@@ -2048,7 +2033,6 @@ void EditorShell::initializeSampleThumbnailSlots(std::size_t sampleCount) {
 }
 
 bool EditorShell::sampleThumbnailPresentationPending() {
-#ifdef DONNER_EDITOR_WGPU
   if (sampleThumbnailPresentationAdmission_.has_value()) {
     if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
       // The admission wake brings the next frame; a timer would only spin while frames stall.
@@ -2057,7 +2041,6 @@ bool EditorShell::sampleThumbnailPresentationPending() {
     }
     sampleThumbnailPresentationAdmission_.reset();
   }
-#endif
   const bool registrationPending =
       std::ranges::any_of(visibleSamplePreviewIndices_, [this](std::size_t index) {
         return index < sampleThumbnailRegistrationPending_.size() &&
@@ -2077,10 +2060,8 @@ SampleThumbnailRenderRequest EditorShell::makeSampleThumbnailRequest(const Edito
       .fontWakeRevision = store ? store->wakeRevision() : 0,
       .source = std::string(source.text()),
       .dimensions = Vector2i(192, 120),
-#ifdef DONNER_EDITOR_WGPU
       .requireTextureSnapshot = true,
       .captureTextureSnapshotForTesting = captureSampleThumbnailPixelsForTesting_,
-#endif
   };
 #ifndef __EMSCRIPTEN__
   request.nativeRenderer = &renderCoordinator_.renderer();
@@ -2108,13 +2089,11 @@ void EditorShell::ensureSampleThumbnails() {
     publishSampleThumbnailStats();
     return;
   }
-#ifdef DONNER_EDITOR_WGPU
   if (!HasUiTextureRegistry()) {
     sampleThumbnailRetryPending_ = true;
     publishSampleThumbnailStats();
     return;
   }
-#endif
   const auto next = nextEligibleSampleThumbnail(samples);
   if (!next) {
     publishSampleThumbnailStats();
@@ -2305,13 +2284,9 @@ bool& EditorShell::sampleThumbnailRegistrationAvailableForCurrentFrame() {
   const int frame = ImGui::GetFrameCount();
   if (sampleThumbnailRegistrationFrame_ != frame) {
     sampleThumbnailRegistrationFrame_ = frame;
-#ifdef DONNER_EDITOR_WGPU
     sampleThumbnailRegistrationAvailable_ =
         !sampleThumbnailPresentationAdmission_.has_value() ||
         window_.completedPresentationAdmissionSequence() >= *sampleThumbnailPresentationAdmission_;
-#else
-    sampleThumbnailRegistrationAvailable_ = true;
-#endif
   }
   return sampleThumbnailRegistrationAvailable_;
 }
@@ -2373,11 +2348,9 @@ void EditorShell::applySampleThumbnailRegistration(
   if (texture.contentAccepted) {
     sampleThumbnailReady_[index] = true;
     sampleThumbnailRegistrationPending_[index] = false;
-#ifdef DONNER_EDITOR_WGPU
     // Only the GPU presentation path admits and completes submission fences.
     sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
     window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
-#endif
   }
 }
 
