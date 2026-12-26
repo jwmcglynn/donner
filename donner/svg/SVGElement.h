@@ -679,6 +679,37 @@ public:
   std::optional<SVGElement> viewportElement() const;
 
   /**
+   * Copy this element, matching the DOM `cloneNode`. The copy belongs to the same document and has
+   * no parent, so it is not rendered until it is inserted.
+   *
+   * The copy has the same attributes, including `id`, which the caller usually changes to keep ids
+   * unique. A value that was set through a typed setter, such as
+   * \ref donner::svg::SVGRectElement::setWidth, is copied too. If the attribute of such a value
+   * still has the old value, that is also true for the copy. Inserting a copied
+   * \ref xml_line below an element that is in the source sets its coordinates from the attributes
+   * again.
+   *
+   * An element that is being animated is copied with its values from before the animation. Begin
+   * and end times that were added through calls such as
+   * \ref donner::svg::SVGAnimationElement::beginElement are not copied, and neither is a frame that
+   * is bound with \ref donner::svg::SVGForeignObjectElement::setRenderTarget.
+   *
+   * Inserting the copy below an element that is in the source writes its tag names as they are, so
+   * their prefixes must be declared at that place. A stylesheet that would exceed the resource
+   * limits of the document is copied without its text.
+   *
+   * Comments and processing instructions are not copied. The text of elements that never render it,
+   * such as \ref xml_g, is copied and written when the copy is inserted below an element that is in
+   * the source. An XML element that has no \ref SVGElement, for example one that was added through
+   * \ref donner::xml::XMLNode to an element outside the document, is not copied.
+   *
+   * @param deep If true, copy the text and all descendants too. If false, the copy has no children
+   * and no text.
+   * @return The copy.
+   */
+  SVGElement cloneNode(bool deep = false) const;
+
+  /**
    * Insert \p newNode as a child, before \p referenceNode. If \p referenceNode is std::nullopt,
    * append the child.
    *
@@ -729,6 +760,36 @@ public:
    * document's root \ref SVGDocument::svgElement.
    */
   void remove();
+
+  /**
+   * Get the text of this element and all its descendants in document order, as the DOM's
+   * `textContent` does. CDATA sections count, comments and processing instructions do not.
+   *
+   * Text directly inside elements that do not use it, such as `<g>`, `<svg>`, unknown elements or a
+   * `<style>` that is not CSS, is not included. This also applies to the white space between child
+   * elements there.
+   */
+  RcString textContent() const;
+
+  /**
+   * Replace all children of this element with \p text, as the DOM's `textContent` does. This
+   * removes child elements, comments, processing instructions and CDATA sections. Removed elements
+   * that have a handle stay valid, as after \ref removeChild. An empty \p text leaves no children.
+   *
+   * If this element is in the source text of the document, the source is updated too. Nothing
+   * changes if \p text is already the only content of this element.
+   *
+   * The text cannot be set in these cases. The DOM accepts the text in the first two:
+   * - \p text is not empty, and this element is not a `<text>`, `<tspan>`, `<textPath>`, `<a>`,
+   *   `<title>`, `<desc>`, `<metadata>` or CSS `<style>` element.
+   * - The source is updated, and \p text has characters that XML cannot hold, such as U+0000.
+   * - \p text exceeds a limit of the document.
+   *
+   * @param text New text, not escaped.
+   * @return `OperationError` if the text cannot be set. The element, its children and the source
+   * are then unchanged.
+   */
+  Expected<void, DomError> setTextContent(std::string_view text);
 
   /**
    * Returns true if the two SVGElement handles reference the same underlying element.

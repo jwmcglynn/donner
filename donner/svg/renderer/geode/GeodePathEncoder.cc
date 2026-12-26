@@ -1112,9 +1112,173 @@ EncodedPath EncodeBoundedPath(const Path& path, double tolerance, GeodePathEncod
 
 }  // namespace
 
+/// Returns true when \p c is a constant-X line segment spanning \p y0 and \p y1.
+bool IsVerticalSegment(const EncodedPath::Curve& c, float y0, float y1) {
+  const bool constantX = c.p0x == c.p1x && c.p1x == c.p2x;
+  const bool spansY = (c.p0y == y0 && c.p2y == y1) || (c.p0y == y1 && c.p2y == y0);
+  return constantX && spansY;
+}
+
+/// Returns true when \p c is a constant-Y line segment spanning \p x0 and \p x1.
+bool IsHorizontalSegment(const EncodedPath::Curve& c, float x0, float x1) {
+  const bool constantY = c.p0y == c.p1y && c.p1y == c.p2y;
+  const bool spansX = (c.p0x == x0 && c.p2x == x1) || (c.p0x == x1 && c.p2x == x0);
+  return constantY && spansX;
+}
+
+/// Returns true when \p encoded represents a single closed axis-aligned rectangle `[x0, x1] x
+/// [y0, y1]` with positive area, whose exact edges live in `curves[0..1]` and `vCurves[0..1]`.
+bool IsSingleAxisAlignedRect(const EncodedPath& encoded) {
+  if (encoded.curves.size() != 2u || encoded.vCurves.size() != 2u) {
+    return false;
+  }
+  const EncodedPath::Curve& h0 = encoded.curves[0];
+  const EncodedPath::Curve& h1 = encoded.curves[1];
+  const EncodedPath::Curve& v0 = encoded.vCurves[0];
+  const EncodedPath::Curve& v1 = encoded.vCurves[1];
+  if (h0.p0x == h1.p0x || v0.p0y == v1.p0y) {
+    return false;
+  }
+  const float x0 = std::min(h0.p0x, h1.p0x);
+  const float x1 = std::max(h0.p0x, h1.p0x);
+  const float y0 = std::min(v0.p0y, v1.p0y);
+  const float y1 = std::max(v0.p0y, v1.p0y);
+  if (!IsVerticalSegment(h0, y0, y1) || !IsVerticalSegment(h1, y0, y1) ||
+      !IsHorizontalSegment(v0, x0, x1) || !IsHorizontalSegment(v1, x0, x1)) {
+    return false;
+  }
+  return h0.p0y != h1.p0y && v0.p0x != v1.p0x;
+}
+
+bool IsClosedQuadCommandList(std::span<const Path::Command> commands) {
+  if (commands.size() < 5u || commands.size() > 6u) {
+    return false;
+  }
+  if (commands.front().verb != Path::Verb::MoveTo ||
+      commands.back().verb != Path::Verb::ClosePath) {
+    return false;
+  }
+  for (std::size_t i = 1u; i + 1u < commands.size(); ++i) {
+    if (commands[i].verb != Path::Verb::LineTo) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ExtractFiniteQuadVertices(const Path& path, std::array<Vector2d, 5>& verts,
+                               std::size_t& count) {
+  const auto commands = path.commands();
+  const auto points = path.points();
+  count = 0u;
+  for (std::size_t i = 0u; i + 1u < commands.size(); ++i) {
+    if (commands[i].pointIndex >= points.size()) {
+      return false;
+    }
+    const Vector2d pt = points[commands[i].pointIndex];
+    if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) {
+      return false;
+    }
+    verts[count++] = pt;
+  }
+  return true;
+}
+
+bool PointsWithinTolerance(const Vector2d& a, const Vector2d& b, double eps) {
+  return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps;
+}
+
+bool SnapQuadVertices(const std::array<Vector2d, 5>& verts, const Vector2d& minPt,
+                      const Vector2d& maxPt, double eps, std::array<Vector2d, 4>& snapped) {
+  const double midX = 0.5 * (minPt.x + maxPt.x);
+  const double midY = 0.5 * (minPt.y + maxPt.y);
+  bool needsSnap = false;
+  for (std::size_t i = 0u; i < 4u; ++i) {
+    const double targetX = verts[i].x < midX ? minPt.x : maxPt.x;
+    const double targetY = verts[i].y < midY ? minPt.y : maxPt.y;
+    const double dx = std::abs(verts[i].x - targetX);
+    const double dy = std::abs(verts[i].y - targetY);
+    if (!(dx <= eps) || !(dy <= eps)) {
+      return false;
+    }
+    if (dx > 0.0 || dy > 0.0) {
+      needsSnap = true;
+    }
+    snapped[i] = Vector2d(targetX, targetY);
+  }
+  return needsSnap;
+}
+
+bool IsSimpleAxisAlignedCycle(const std::array<Vector2d, 4>& snapped) {
+  if (snapped[0] == snapped[2] || snapped[1] == snapped[3]) {
+    return false;
+  }
+  for (std::size_t i = 0u; i < 4u; ++i) {
+    const Vector2d& a = snapped[i];
+    const Vector2d& b = snapped[(i + 1u) % 4u];
+    if ((a.x == b.x) == (a.y == b.y)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// If \p path is a single closed 4-corner axis-aligned rectangle whose vertices carry tiny
+/// floating-point rotation residuals (for example `cos(pi/2) = 6.12e-17` from a 90-degree CPU
+/// transform), returns an equivalent path with snapped exact `[x0, x1] x [y0, y1]` corners so it
+/// enters the axis-aligned rectangle corner-coverage path identically to an unrotated rectangle.
+std::optional<Path> TrySnapAxisAlignedRect(const Path& path) {
+  if (!IsClosedQuadCommandList(path.commands())) {
+    return std::nullopt;
+  }
+  std::array<Vector2d, 5> verts{};
+  std::size_t count = 0u;
+  if (!ExtractFiniteQuadVertices(path, verts, count)) {
+    return std::nullopt;
+  }
+
+  Vector2d minPt = verts[0];
+  Vector2d maxPt = verts[0];
+  for (std::size_t i = 1u; i < 4u; ++i) {
+    minPt.x = std::min(minPt.x, verts[i].x);
+    maxPt.x = std::max(maxPt.x, verts[i].x);
+    minPt.y = std::min(minPt.y, verts[i].y);
+    maxPt.y = std::max(maxPt.y, verts[i].y);
+  }
+  const double width = maxPt.x - minPt.x;
+  const double height = maxPt.y - minPt.y;
+  const double scale = std::max(width, height);
+  if (!(width > 0.0) || !(height > 0.0) || !std::isfinite(scale)) {
+    return std::nullopt;
+  }
+  const double eps = scale * 1e-6;
+  if (count == 5u && !PointsWithinTolerance(verts[4], verts[0], eps)) {
+    return std::nullopt;
+  }
+
+  std::array<Vector2d, 4> snapped{};
+  if (!SnapQuadVertices(verts, minPt, maxPt, eps, snapped) || !IsSimpleAxisAlignedCycle(snapped)) {
+    return std::nullopt;
+  }
+
+  PathBuilder builder;
+  builder.moveTo(snapped[0]);
+  builder.lineTo(snapped[1]);
+  builder.lineTo(snapped[2]);
+  builder.lineTo(snapped[3]);
+  builder.closePath();
+  return builder.build();
+}
+
 EncodedPath GeodePathEncoder::encode(const Path& path, FillRule /*fillRule*/, double tolerance,
                                      Limits limits) {
-  return EncodeBoundedPath(path, tolerance, limits);
+  const std::optional<Path> snappedRect = TrySnapAxisAlignedRect(path);
+  EncodedPath result =
+      EncodeBoundedPath(snappedRect.has_value() ? *snappedRect : path, tolerance, limits);
+  if (result.outcome == EncodedPath::Outcome::Ready) {
+    result.isAxisAlignedRect = IsSingleAxisAlignedRect(result);
+  }
+  return result;
 }
 
 }  // namespace donner::geode

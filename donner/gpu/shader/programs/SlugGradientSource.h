@@ -817,17 +817,135 @@ fn pixel_part_in_clip(pixel_center: vec2f, clip: vec4f) -> PixelPart {
   return part;
 }
 
-fn sample_in_clip_polygon(pixel_pos: vec2f) -> bool {
-  if (uniforms.hasClipPolygon == 0u) {
-    return true;
+fn mapping_is_axis_aligned(mapping: vec4f) -> bool {
+  let scale = max(max(abs(mapping.x), abs(mapping.y)), max(abs(mapping.z), abs(mapping.w)));
+  let eps = scale * 1e-6;
+  return (abs(mapping.y) <= eps && abs(mapping.z) <= eps) ||
+         (abs(mapping.x) <= eps && abs(mapping.w) <= eps);
+}
+
+fn axis_aligned_rect_coverage(sample: vec2f, mapping: vec4f, rect_min: vec2f, rect_max: vec2f,
+                              antialias: u32) -> f32 {
+  if (antialias == 0u) {
+    return select(0.0, 1.0,
+                  sample.x >= rect_min.x && sample.x < rect_max.x &&
+                  sample.y >= rect_min.y && sample.y < rect_max.y);
   }
+  let span = abs(mapping.xy) + abs(mapping.zw);
+  let left = (sample - rect_min) / span + vec2f(0.5);
+  let right = (rect_max - sample) / span + vec2f(0.5);
+  let frac = saturate(min(left, vec2f(1.0)) + min(right, vec2f(1.0)) - vec2f(1.0));
+  return frac.x * frac.y;
+}
+
+struct ClipPolygonPart {
+  state: u32,
+  count: u32,
+  area: f32,
+  centroid: vec2f,
+  verts: array<vec2f, 8>,
+};
+
+fn clip_box_against_polygon(pixel_center: vec2f, box_lo: vec2f,
+                            box_hi: vec2f) -> ClipPolygonPart {
+  var result: ClipPolygonPart;
+  result.state = 1u;
+  result.count = 0u;
+  result.area = (box_hi.x - box_lo.x) * (box_hi.y - box_lo.y);
+  result.centroid = (box_lo + box_hi) * 0.5;
+  if (uniforms.hasClipPolygon == 0u) {
+    return result;
+  }
+
+  let center = result.centroid;
+  let half = (box_hi - box_lo) * 0.5;
+  var all_inside = true;
   for (var i = 0u; i < 4u; i = i + 1u) {
     let plane = uniforms.clipPolygonPlanes[i];
-    if (plane.x * pixel_pos.x + plane.y * pixel_pos.y + plane.z < -1e-4) {
-      return false;
+    let d_center = plane.x * (pixel_center.x + center.x) +
+                   plane.y * (pixel_center.y + center.y) + plane.z;
+    let radius = abs(plane.x) * half.x + abs(plane.y) * half.y;
+    if (d_center <= -radius) {
+      result.state = 0u;
+      result.area = 0.0;
+      return result;
+    }
+    if (d_center < radius) {
+      all_inside = false;
     }
   }
-  return true;
+  if (all_inside) {
+    return result;
+  }
+
+  var verts: array<vec2f, 8>;
+  verts[0] = vec2f(box_lo.x, box_lo.y);
+  verts[1] = vec2f(box_hi.x, box_lo.y);
+  verts[2] = vec2f(box_hi.x, box_hi.y);
+  verts[3] = vec2f(box_lo.x, box_hi.y);
+  var count: u32 = 4u;
+
+  for (var i = 0u; i < 4u; i = i + 1u) {
+    let plane = uniforms.clipPolygonPlanes[i];
+    let d_origin = plane.x * pixel_center.x + plane.y * pixel_center.y + plane.z;
+    var out_verts: array<vec2f, 8>;
+    var out_count: u32 = 0u;
+    var prev = verts[count - 1u];
+    var prev_d = plane.x * prev.x + plane.y * prev.y + d_origin;
+    for (var j = 0u; j < count; j = j + 1u) {
+      let curr = verts[j];
+      let curr_d = plane.x * curr.x + plane.y * curr.y + d_origin;
+      let prev_in = prev_d >= 0.0;
+      let curr_in = curr_d >= 0.0;
+      if (prev_in != curr_in) {
+        let denom = prev_d - curr_d;
+        let t = select(0.0, prev_d / denom, abs(denom) > 1e-12);
+        if (out_count < 8u) {
+          out_verts[out_count] = mix(prev, curr, clamp(t, 0.0, 1.0));
+          out_count = out_count + 1u;
+        }
+      }
+      if (curr_in) {
+        if (out_count < 8u) {
+          out_verts[out_count] = curr;
+          out_count = out_count + 1u;
+        }
+      }
+      prev = curr;
+      prev_d = curr_d;
+    }
+    if (out_count < 3u) {
+      result.state = 0u;
+      result.area = 0.0;
+      return result;
+    }
+    verts = out_verts;
+    count = out_count;
+  }
+
+  var twice_area: f32 = 0.0;
+  var cx_acc: f32 = 0.0;
+  var cy_acc: f32 = 0.0;
+  for (var j = 0u; j < count; j = j + 1u) {
+    let a = verts[j];
+    let b = verts[(j + 1u) % count];
+    let cross = a.x * b.y - b.x * a.y;
+    twice_area = twice_area + cross;
+    cx_acc = cx_acc + (a.x + b.x) * cross;
+    cy_acc = cy_acc + (a.y + b.y) * cross;
+  }
+  let area = abs(twice_area) * 0.5;
+  if (area <= 1e-7) {
+    result.state = 0u;
+    result.area = 0.0;
+    return result;
+  }
+  result.state = 2u;
+  result.count = count;
+  result.area = area;
+  result.centroid = vec2f(cx_acc, cy_acc) / (3.0 * twice_area);
+  result.verts = verts;
+  return result;
 }
 
 struct FragOutput {
@@ -843,42 +961,111 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     discard;
   }
   let sample = path_position_of_pixel(pixel_center);
+  let base_mapping = uniforms.pathFromPixel;
+  var box_lo = vec2f(-0.5, -0.5);
+  var box_hi = vec2f(0.5, 0.5);
   // Paint is taken at the pixel center, coverage over the part of the pixel inside the clip.
   var coverage_sample = sample;
-  var mapping = uniforms.pathFromPixel;
+  var mapping = base_mapping;
   var part_area: f32 = 1.0;
   if (uniforms.hasFractionalClip != 0u) {
     let part = pixel_part_in_clip(pixel_center, uniforms.clipRect);
     if (part.size.x <= 0.0 || part.size.y <= 0.0) {
       discard;
     }
+    box_lo = part.offset - part.size * 0.5;
+    box_hi = part.offset + part.size * 0.5;
     coverage_sample = sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
     mapping = vec4f(mapping.xy * part.size.x, mapping.zw * part.size.y);
     part_area = part.size.x * part.size.y;
   }
-  // Pixels per path unit, per axis: the reciprocal of the mapping's `fwidth`.
-  let ppem = 1.0 / (abs(mapping.xy) + abs(mapping.zw));
 
-  var hCov = empty_ray();
-  if (uniforms.hBandCount > 0u) {
-    let hi = clamp(i32((coverage_sample.y - uniforms.yBase) / uniforms.hStride),
-                   0, i32(uniforms.hBandCount) - 1);
-    hCov = accumulateHoriz(hBandGrid[hi], coverage_sample, ppem.x,
-                           uniforms.fillRule == 0u && uniforms.antialias != 0u);
+  let poly = clip_box_against_polygon(pixel_center, box_lo, box_hi);
+  if (poly.state == 0u) {
+    discard;
   }
 
-  var vCov = empty_ray();
-  if (uniforms.vBandCount > 0u) {
-    let vj = clamp(i32((coverage_sample.x - uniforms.xBase) / uniforms.vStride),
-                   0, i32(uniforms.vBandCount) - 1);
-    vCov = accumulateVert(vBandGrid[vj], coverage_sample, ppem.y,
-                           uniforms.fillRule == 0u && uniforms.antialias != 0u);
-  }
+  let fill_rule = uniforms.fillRule & 1u;
+  let is_rect = (uniforms.fillRule & 2u) != 0u;
+  var coverage: f32 = 0.0;
 
-  var coverage = fill_coverage(hCov, vCov, uniforms.fillRule, uniforms.antialias);
+  if (is_rect && poly.state != 2u && mapping_is_axis_aligned(mapping)) {
+    let rx0 = curveData[0u];
+    let rx1 = curveData[6u];
+    let ry0 = vCurveData[1u];
+    let ry1 = vCurveData[7u];
+    coverage = axis_aligned_rect_coverage(coverage_sample, mapping,
+                                          vec2f(min(rx0, rx1), min(ry0, ry1)),
+                                          vec2f(max(rx0, rx1), max(ry0, ry1)),
+                                          uniforms.antialias);
+  } else {
+    var h_sample = coverage_sample;
+    var v_sample = coverage_sample;
+    // Pixels per path unit, per axis: the reciprocal of the mapping's `fwidth`.
+    var ppem = 1.0 / (abs(mapping.xy) + abs(mapping.zw));
+    if (poly.state == 2u) {
+      var q_verts: array<vec2f, 8>;
+      for (var j = 0u; j < poly.count; j = j + 1u) {
+        let v = poly.verts[j];
+        q_verts[j] = sample + base_mapping.xy * v.x + base_mapping.zw * v.y;
+      }
+      let q_center = sample + base_mapping.xy * poly.centroid.x +
+                     base_mapping.zw * poly.centroid.y;
+      var qx_min: f32 = q_center.x;
+      var qx_max: f32 = q_center.x;
+      var qy_min: f32 = q_center.y;
+      var qy_max: f32 = q_center.y;
+      for (var j = 0u; j < poly.count; j = j + 1u) {
+        let a = q_verts[j];
+        let b = q_verts[(j + 1u) % poly.count];
+        if ((a.y <= q_center.y && b.y >= q_center.y) ||
+            (b.y <= q_center.y && a.y >= q_center.y)) {
+          let dy = b.y - a.y;
+          if (abs(dy) > 1e-12) {
+            let ix = a.x + ((q_center.y - a.y) / dy) * (b.x - a.x);
+            qx_min = min(qx_min, ix);
+            qx_max = max(qx_max, ix);
+          } else {
+            qx_min = min(qx_min, min(a.x, b.x));
+            qx_max = max(qx_max, max(a.x, b.x));
+          }
+        }
+        if ((a.x <= q_center.x && b.x >= q_center.x) ||
+            (b.x <= q_center.x && a.x >= q_center.x)) {
+          let dx = b.x - a.x;
+          if (abs(dx) > 1e-12) {
+            let iy = a.y + ((q_center.x - a.x) / dx) * (b.y - a.y);
+            qy_min = min(qy_min, iy);
+            qy_max = max(qy_max, iy);
+          } else {
+            qy_min = min(qy_min, min(a.y, b.y));
+            qy_max = max(qy_max, max(a.y, b.y));
+          }
+        }
+      }
+      h_sample = vec2f(0.5 * (qx_min + qx_max), q_center.y);
+      v_sample = vec2f(q_center.x, 0.5 * (qy_min + qy_max));
+      ppem = vec2f(1.0 / max(qx_max - qx_min, 1e-6), 1.0 / max(qy_max - qy_min, 1e-6));
+      part_area = poly.area;
+    }
 
-  if (!sample_in_clip_polygon(pixel_center)) {
-    coverage = 0.0;
+    var hCov = empty_ray();
+    if (uniforms.hBandCount > 0u) {
+      let hi = clamp(i32((h_sample.y - uniforms.yBase) / uniforms.hStride),
+                     0, i32(uniforms.hBandCount) - 1);
+      hCov = accumulateHoriz(hBandGrid[hi], h_sample, ppem.x,
+                             fill_rule == 0u && uniforms.antialias != 0u);
+    }
+
+    var vCov = empty_ray();
+    if (uniforms.vBandCount > 0u) {
+      let vj = clamp(i32((v_sample.x - uniforms.xBase) / uniforms.vStride),
+                     0, i32(uniforms.vBandCount) - 1);
+      vCov = accumulateVert(vBandGrid[vj], v_sample, ppem.y,
+                             fill_rule == 0u && uniforms.antialias != 0u);
+    }
+
+    coverage = fill_coverage(hCov, vCov, fill_rule, uniforms.antialias);
   }
 
   var clipCoverage: f32 = 1.0;
