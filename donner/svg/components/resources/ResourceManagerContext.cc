@@ -1141,7 +1141,9 @@ void ResourceManagerContext::commitFetchedExternalResources(
     } else if (const auto* bytes = std::get_if<std::vector<uint8_t>>(&result)) {
       fetchSecurityStats_.cachedBytes += bytes->size();
       remainingResourceBytes_ -= bytes->size();
-      prechargedExternalBytes_.insertOrAssign(url, bytes->size());
+      if (!bytes->empty()) {
+        prechargedExternalBytes_.insertOrAssign(url, bytes->size());
+      }
     }
     externalFetchCache_.tryEmplace(std::move(url), std::move(result));
   }
@@ -1348,6 +1350,9 @@ std::variant<UrlLoader::Result, RcString> ResourceManagerContext::fetchStyleshee
   // charged by the fetch that admitted them, and data URLs are part of the document text.
   auto& loaded = std::get<UrlLoader::Result>(result);
   const bool newFetch = fetchSecurityStats_.attempts != attemptsBefore;
+  if (external && !newFetch) {
+    ErasePrechargedCredit(&prechargedExternalBytes_, url);
+  }
   // The pass allowance is also enforced by the import loader; checking it here keeps an oversized
   // result from being handed back at all.
   if ((newFetch && !ChargeAggregateBytes(remainingResourceBytes_, loaded.data.size())) ||

@@ -49,6 +49,33 @@ namespace donner::svg {
 
 namespace {
 
+/// Holds \ref DocumentWriteAccess guards and releases them in strict LIFO order.
+/// `std::vector` element destruction order is library-defined (forward on libstdc++), which
+/// violates `~DocumentWriteAccess`'s innermost-lock assertion when multiple documents are locked.
+class ScopedDocumentWriteAccessList {
+public:
+  explicit ScopedDocumentWriteAccessList(std::size_t capacity) { guards_.reserve(capacity); }
+
+  ScopedDocumentWriteAccessList(const ScopedDocumentWriteAccessList&) = delete;
+  ScopedDocumentWriteAccessList& operator=(const ScopedDocumentWriteAccessList&) = delete;
+  ScopedDocumentWriteAccessList(ScopedDocumentWriteAccessList&&) = delete;
+  ScopedDocumentWriteAccessList& operator=(ScopedDocumentWriteAccessList&&) = delete;
+
+  ~ScopedDocumentWriteAccessList() {
+    while (!guards_.empty()) {
+      guards_.pop_back();
+    }
+  }
+
+  void pushBack(DocumentWriteAccess&& guard) {
+    UTILS_RELEASE_ASSERT(guards_.size() < guards_.capacity());
+    guards_.push_back(std::move(guard));
+  }
+
+private:
+  std::vector<DocumentWriteAccess> guards_;
+};
+
 class ScopedFrameResourceScope {
 public:
   explicit ScopedFrameResourceScope(RendererInterface& renderer) : renderer_(renderer) {
@@ -1050,12 +1077,11 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
                                              return document->handle()->currentThreadHasAccess();
                                            });
 
-  std::vector<DocumentWriteAccess> accessGuards;
+  std::optional<ScopedDocumentWriteAccessList> accessGuards;
   for (;;) {
-    accessGuards.clear();
-    accessGuards.reserve(lockOrder.size());
+    accessGuards.emplace(lockOrder.size());
     for (SVGDocument* document : lockOrder) {
-      accessGuards.emplace_back(document->writeAccess());
+      accessGuards->pushBack(document->writeAccess());
     }
     if (anyCallerLocked) {
       break;
@@ -1070,10 +1096,8 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
       if (pending.urls.empty()) {
         continue;
       }
-      // Release all document locks in LIFO order before invoking ResourceLoader.
-      while (!accessGuards.empty()) {
-        accessGuards.pop_back();
-      }
+      // Release all document locks in strict LIFO order before invoking ResourceLoader.
+      accessGuards.reset();
       auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending);
       {
         DocumentWriteAccess commitAccess = document->writeAccess();
