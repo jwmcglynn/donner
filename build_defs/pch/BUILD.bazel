@@ -1,0 +1,122 @@
+load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("//build_defs:performance.bzl", "native_speed_copts")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
+load(":pch.bzl", "donner_cc_pch")
+load(":pch_tests.bzl", "pch_test_suite")
+
+package(default_visibility = ["//visibility:public"])
+
+# Precompiled header mode for eligible Donner C++ targets:
+#   off         - disabled (default for external BCR consumers and missing-include CI builds)
+#   stdlib_entt - C++20 standard library + EnTT headers only (enabled via .bazelrc)
+string_flag(
+    name = "mode",
+    build_setting_default = "off",
+    values = [
+        "off",
+        "stdlib_entt",
+    ],
+)
+
+# Linux PCHs compile with -fPIC (matching Bazel's fastbuild/dbg PIC compiles and
+# --force_pic opt compiles). Plain `-c opt` without `--force_pic` compiles non-PIC
+# objects for binaries/tests, so keep Linux PCH off there to avoid Clang PICLevel mismatches.
+config_setting(
+    name = "mode_stdlib_entt_linux_fastbuild",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {
+        ":mode": "stdlib_entt",
+        "//build_defs:llvm_latest": "1",
+        "//donner/base:threading": "true",
+    },
+    values = {
+        "collect_code_coverage": "false",
+        "compilation_mode": "fastbuild",
+    },
+)
+
+config_setting(
+    name = "mode_stdlib_entt_linux_dbg",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {
+        ":mode": "stdlib_entt",
+        "//build_defs:llvm_latest": "1",
+        "//donner/base:threading": "true",
+    },
+    values = {
+        "collect_code_coverage": "false",
+        "compilation_mode": "dbg",
+    },
+)
+
+config_setting(
+    name = "mode_stdlib_entt_linux_opt_pic",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {
+        ":mode": "stdlib_entt",
+        "//build_defs:llvm_latest": "1",
+        "//donner/base:threading": "true",
+    },
+    values = {
+        "collect_code_coverage": "false",
+        "compilation_mode": "opt",
+        "force_pic": "true",
+    },
+)
+
+selects.config_setting_group(
+    name = "mode_stdlib_entt_linux",
+    match_any = [
+        ":mode_stdlib_entt_linux_fastbuild",
+        ":mode_stdlib_entt_linux_dbg",
+        ":mode_stdlib_entt_linux_opt_pic",
+    ],
+)
+
+config_setting(
+    name = "mode_stdlib_entt_macos",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {
+        ":mode": "stdlib_entt",
+        "//donner/base:threading": "true",
+    },
+    values = {"collect_code_coverage": "false"},
+)
+
+config_setting(
+    name = "fastbuild_mode",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_O1_FASTBUILD_COPTS = select({
+    ":fastbuild_mode": ["-O1"],
+    "//conditions:default": [],
+})
+
+_OPT_O2_COPTS = native_speed_copts("O2")
+
+donner_cc_pch(
+    name = "stdlib_entt_default",
+    hdr = "stdlib_entt.h",
+    deps = ["@entt"],
+)
+
+donner_cc_pch(
+    name = "stdlib_entt_o1",
+    copts = _O1_FASTBUILD_COPTS,
+    hdr = "stdlib_entt.h",
+    deps = ["@entt"],
+)
+
+donner_cc_pch(
+    name = "stdlib_entt_opt_o2",
+    copts = _OPT_O2_COPTS,
+    hdr = "stdlib_entt.h",
+    opt_feature = True,
+    deps = ["@entt"],
+)
+
+pch_test_suite(name = "pch_tests")
+
+ci_darwin_targets()

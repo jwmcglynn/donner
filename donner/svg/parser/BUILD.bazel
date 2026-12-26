@@ -18,6 +18,7 @@ donner_cc_library(
     name = "parser",
     srcs = ["SVGParser.cc"],
     copts = _PARSER_FASTBUILD_COPTS,
+    pch_profile = "o1",
     visibility = ["//visibility:public"],
     deps = [
         ":attribute_parser",
@@ -86,6 +87,7 @@ donner_cc_library(
     srcs = ["AttributeParser.cc"],
     hdrs = ["AttributeParser.h"],
     copts = _PARSER_FASTBUILD_COPTS,
+    pch_profile = "o1",
     deps = [
         ":parser_core",
         ":parser_details",

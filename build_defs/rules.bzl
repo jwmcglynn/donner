@@ -14,6 +14,7 @@ load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUT
 load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("//build_defs:performance.bzl", "native_speed_copts")
+load("//build_defs/pch:pch.bzl", "PchInfo", "pch_cc_library_args", "pch_cc_test_args", "pch_perf_sensitive_select")
 load("//build_defs:sanitizer_variants.bzl", "SANITIZER_VARIANTS", "SANITIZER_VARIANT_PACKAGES")
 load("//build_defs:threading_variants.bzl", "THREADING_DISABLED_VARIANT_TESTS")
 load("//build_defs:variant_neutral.bzl", "variant_neutral_srcs", "variant_neutral_test_lib")
@@ -1050,6 +1051,7 @@ def donner_cc_test(
         opens_gpu_device = False,
         remote_parallel_ci = False,
         variant_neutral = None,
+        pch = None,
         **kwargs):
     """
     Create a cc_test with donner-specific defaults.
@@ -1080,6 +1082,8 @@ def donner_cc_test(
         `//donner/svg/renderer/geode`). Set `variant_neutral = False` with a
         comment naming the variant if the test's compile depends on a product
         variant.
+      pch: Optional bool overriding precompiled header eligibility for this test
+        (set `False` to opt out).
       **kwargs: Additional arguments, matching the implementation of cc_test.
     """
     ci_darwin_targets()
@@ -1088,6 +1092,18 @@ def donner_cc_test(
 
     test_srcs = srcs
     test_deps = deps + libc_compat_deps() + test_crash_handler_deps()
+    pch_copts, pch_inputs = pch_cc_test_args(
+        package = native.package_name(),
+        srcs = srcs,
+        copts = kwargs.get("copts") or [],
+        defines = kwargs.get("defines") or [],
+        local_defines = kwargs.get("local_defines") or [],
+        pch = pch,
+    )
+    if pch_copts != None:
+        kwargs = dict(kwargs)
+        kwargs["copts"] = (kwargs.get("copts") or []) + pch_copts
+        kwargs["additional_compiler_inputs"] = (kwargs.get("additional_compiler_inputs") or []) + pch_inputs
     if variant_neutral == None:
         variant_neutral = variant_neutral_default(native.package_name())
     if variant_neutral:
@@ -1230,7 +1246,7 @@ DONNER_THREADING_COPTS = select({
     "//conditions:default": [],
 })
 
-def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibility = None, variant_neutral = None, **kwargs):
+def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibility = None, variant_neutral = None, pch = None, pch_profile = "default", **kwargs):
     """
     Create a cc_library with donner-specific defaults.
 
@@ -1250,6 +1266,10 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
         variant changes what the compile sees; such a library sets `variant_neutral = False`
         with a comment naming the variant it depends on, or `variant_neutral = "text_full"` if
         it builds only in the full text tier and is independent of the renderer backend.
+      pch: Optional bool overriding precompiled header eligibility for this library
+        (set `False` to opt out).
+      pch_profile: Precompiled header optimization profile matching this library's
+        fastbuild flags (`"default"` or `"o1"`).
       **kwargs: Additional arguments, matching the implementation of cc_library.
     """
     ci_darwin_targets()
@@ -1276,6 +1296,19 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
     # module keep it so downstream include paths are unchanged.
     include_prefix = None if native.repository_name() in ["@", "@@"] else "/".join(package_path)
     threading_copts = DONNER_THREADING_COPTS if srcs else []
+    pch_copts, pch_inputs = pch_cc_library_args(
+        package = native.package_name(),
+        srcs = srcs,
+        copts = copts,
+        defines = kwargs.get("defines") or [],
+        local_defines = kwargs.get("local_defines") or [],
+        pch = pch,
+        pch_profile = pch_profile,
+    )
+    effective_copts = copts + ["-I."] + threading_copts + (pch_copts if pch_copts != None else [])
+    if pch_inputs != None:
+        kwargs = dict(kwargs)
+        kwargs["additional_compiler_inputs"] = (kwargs.get("additional_compiler_inputs") or []) + pch_inputs
     library_srcs = srcs
     if variant_neutral == None:
         variant_neutral = variant_neutral_default(native.package_name())
@@ -1285,7 +1318,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
             srcs = srcs,
             hdrs = hdrs,
             include_prefix = include_prefix,
-            copts = copts + ["-I."] + threading_copts,
+            copts = effective_copts,
             mode = _variant_neutral_mode(variant_neutral),
             **kwargs
         )
@@ -1295,7 +1328,7 @@ def donner_cc_library(name, srcs = [], hdrs = [], copts = [], tags = [], visibil
         srcs = library_srcs,
         hdrs = hdrs,
         include_prefix = include_prefix,
-        copts = copts + ["-I."] + threading_copts,
+        copts = effective_copts,
         tags = tags,
         visibility = visibility,
         **kwargs
@@ -1591,6 +1624,14 @@ def _donner_perf_sensitive_cc_library_impl(ctx):
 
     compilation_contexts = [dep[CcInfo].compilation_context for dep in ctx.attr.deps]
     implementation_contexts = [dep[CcInfo].compilation_context for dep in ctx.attr.implementation_deps]
+    compile_flags = list(ctx.attr.copts)
+    compile_inputs = []
+    if ctx.attr.pch != None:
+        pch_info = ctx.attr.pch[PchInfo]
+        if ctx.attr.pch_proc_cwd:
+            compile_flags.append("-working-directory=/proc/self/cwd")
+        compile_flags.extend(["-include-pch", pch_info.pch.path])
+        compile_inputs = pch_info.inputs.to_list()
     compilation_context, compilation_outputs = cc_common.compile(
         name = ctx.label.name,
         actions = ctx.actions,
@@ -1606,7 +1647,8 @@ def _donner_perf_sensitive_cc_library_impl(ctx):
         defines = ctx.attr.defines,
         local_defines = ctx.attr.local_defines,
         public_hdrs = ctx.files.hdrs,
-        user_compile_flags = ctx.attr.copts,
+        user_compile_flags = compile_flags,
+        additional_inputs = compile_inputs,
         compilation_contexts = compilation_contexts + implementation_contexts,
     )
     if implementation_contexts:
@@ -1680,11 +1722,13 @@ _donner_perf_sensitive_cc_library = rule(
         "native_optimization_level": attr.string(default = ""),
         "linkopts": attr.string_list(default = []),  # Optional link options
         "alwayslink": attr.bool(default = False),  # Whole-archive inclusion
+        "pch": attr.label(providers = [PchInfo]),
+        "pch_proc_cwd": attr.bool(default = False),
     },
     fragments = ["cpp"],
 )
 
-def donner_perf_sensitive_cc_library(name, allow_debug_builds_config = None, target_compatible_with = None, optimization_level = "O2", **kwargs):
+def donner_perf_sensitive_cc_library(name, allow_debug_builds_config = None, target_compatible_with = None, optimization_level = "O2", pch = None, **kwargs):
     """
     Compiles its own native sources for speed, independently of global size flags.
 
@@ -1706,6 +1750,8 @@ def donner_perf_sensitive_cc_library(name, allow_debug_builds_config = None, tar
       target_compatible_with: Optional platform compatibility constraints, propagated
         to all generated sub-targets.
       optimization_level: Native speed level, O2 by default or O3 for measured kernels.
+      pch: Optional bool overriding precompiled header eligibility for this library
+        (set `False` to opt out).
       **kwargs: Additional arguments, matching the implementation of cc_library.
     """
     ci_darwin_targets()
@@ -1715,12 +1761,28 @@ def donner_perf_sensitive_cc_library(name, allow_debug_builds_config = None, tar
         kwargs["target_compatible_with"] = target_compatible_with
 
     speed_copts = native_speed_copts(optimization_level)
+    caller_copts = kwargs.get("copts") or []
     if kwargs.get("srcs", []):
-        kwargs["copts"] = kwargs.get("copts", []) + DONNER_THREADING_COPTS
+        kwargs["copts"] = caller_copts + DONNER_THREADING_COPTS
     optimized_kwargs = dict(kwargs)
     if kwargs.get("srcs", []):
-        optimized_kwargs["copts"] = kwargs.get("copts", []) + speed_copts
+        optimized_kwargs["copts"] = kwargs["copts"] + speed_copts
         optimized_kwargs["native_optimization_level"] = optimization_level
+        pch_sel = pch_perf_sensitive_select(
+            package = native.package_name(),
+            srcs = kwargs.get("srcs") or [],
+            optimization_level = optimization_level,
+            copts = caller_copts,
+            defines = kwargs.get("defines") or [],
+            local_defines = kwargs.get("local_defines") or [],
+            pch = pch,
+        )
+        if pch_sel != None:
+            optimized_kwargs["pch"] = pch_sel
+            optimized_kwargs["pch_proc_cwd"] = select({
+                Label("//build_defs/pch:mode_stdlib_entt_linux"): True,
+                "//conditions:default": False,
+            })
 
     if allow_debug_builds_config != None:
         _donner_perf_sensitive_cc_library(

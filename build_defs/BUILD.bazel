@@ -391,6 +391,7 @@ without_linux_graphics_test(name = "without_linux_graphics_test")
 string_flag(
     name = "llvm_latest",
     build_setting_default = "0",
+    visibility = ["//build_defs/pch:__pkg__"],
 )
 
 bool_flag(

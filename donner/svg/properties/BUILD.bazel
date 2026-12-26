@@ -32,6 +32,7 @@ donner_cc_library(
     ],
     copts = _PROPERTIES_FASTBUILD_COPTS,
     implementation_deps = [":paint_attribute_fast_parse"],
+    pch_profile = "o1",
     visibility = [
         "//donner/editor:__pkg__",
         "//donner/svg:__subpackages__",
@@ -88,6 +89,7 @@ donner_cc_library(
     srcs = ["PaintAttributeFastParse.cc"],
     hdrs = ["PaintAttributeFastParse.h"],
     copts = _PROPERTIES_FASTBUILD_COPTS,
+    pch_profile = "o1",
     visibility = [
         "//donner/editor:__pkg__",
         "//donner/svg:__subpackages__",
