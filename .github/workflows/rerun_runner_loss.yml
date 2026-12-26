@@ -7,7 +7,7 @@ env:
 
 # A GitHub-hosted runner can die mid-job: the service reports that it lost communication, or the
 # runner's own log and step-script writes fail with `Illegal byte sequence`. Neither is a result
-# of the code under test. When a main push run of CI or Editor WASM fails on its first attempt,
+# of the code under test. When a main push run of CI fails on its first attempt,
 # tools/ci_runner_loss_rerun.py classifies every failed job and reruns the failed jobs once, only
 # when each one carries a runner-loss signature. Any other failure leaves the run red. The step
 # summary lists every job with its signature or the reason it is not eligible, so recoveries stay
@@ -23,7 +23,7 @@ env:
 # and writes the same summary, with a read-only token and no rerun.
 on:
   workflow_run:
-    workflows: ["CI", "Editor WASM"]
+    workflows: ["CI"]
     types: [completed]
     branches: [main]
   workflow_dispatch:

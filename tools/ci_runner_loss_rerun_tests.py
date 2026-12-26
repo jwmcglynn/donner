@@ -370,11 +370,15 @@ class ClassifierTests(unittest.TestCase):
                 self.assertTrue(decision.gate_failures)
                 self.assertTrue(decision.jobs[0].eligible)
 
-    def test_editor_wasm_runs_are_in_scope(self):
+    def test_editor_wasm_runs_are_out_of_scope(self):
         decision = classify(run(39165844515, path=".github/workflows/editor_wasm.yml"),
                             [LOST_IN_BUILD], {117788702573: LOST_IN_BUILD_ANNOTATIONS})
 
-        self.assertTrue(decision.eligible)
+        self.assertFalse(decision.eligible)
+        self.assertEqual(
+            ["workflow '.github/workflows/editor_wasm.yml' is not a rerun workflow"],
+            decision.gate_failures,
+        )
 
     def test_a_failed_run_without_a_failed_job_is_not_rerun(self):
         decision = classify(run(39000000008), PASSING, {})

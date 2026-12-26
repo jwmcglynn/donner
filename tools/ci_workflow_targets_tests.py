@@ -66,12 +66,23 @@ class WorkflowTargetsTest(unittest.TestCase):
     def test_filtered_workflows_include_their_ci_metadata(self):
         resolver = runfiles.Create()
         directory = Path(resolver.Rlocation("donner/.github/workflows/main.yml")).parent
+        ci_build = Path(resolver.Rlocation("donner/tools/ci/BUILD.bazel")).read_text(
+            encoding="utf-8"
+        )
+        local_bzls = sorted(
+            f"tools/ci/{name}"
+            for name in re.findall(r'(?m)^load\(":([^"]+\.bzl)"', ci_build)
+        )
         for path in sorted(directory.glob("*.yml")) + sorted(directory.glob("*.yaml")):
             source = path.read_text(encoding="utf-8")
             header = source.split("\njobs:", 1)[0]
             if "//tools/ci:" in source and re.search(r"(?m)^\s+paths:\s*$", header):
                 with self.subTest(workflow=path.name):
-                    self.assertIn('"tools/ci/**"', header)
+                    if '"tools/ci/**"' in header:
+                        continue
+                    self.assertIn('"tools/ci/BUILD.bazel"', header)
+                    for bzl in local_bzls:
+                        self.assertIn(f'"{bzl}"', header)
 
     def test_required_pr_workflows_admit_stacked_base_branches(self):
         resolver = runfiles.Create()
