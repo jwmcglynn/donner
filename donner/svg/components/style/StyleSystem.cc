@@ -1950,7 +1950,8 @@ struct StyleSystem::RuleTraces {
   std::vector<RuleTrace> entries;
 
   bool collectRootChain(const Registry& view, Entity entity, std::vector<Entity>& chain) {
-    while (entity != entt::null) {
+    while (entity != entt::null && (view.all_of<ElementTypeComponent>(entity) ||
+                                    view.all_of<ShadowEntityComponent>(entity))) {
       const auto* slot = view.try_get<ComputedStyleComponent>(entity);
       if (slot && slot->style) {
         break;

@@ -1930,6 +1930,15 @@ DomError OperationErrorFromEditResult(const xml::ApplySourceEditResult& result,
                   result.diagnostic ? result.diagnostic->reason : RcString(fallback)};
 }
 
+std::optional<DomError> RemoveElementCheckingSource(SVGDocument& document, const SVGElement& child,
+                                                    bool wasInSource, std::string_view fallback) {
+  const xml::ApplySourceEditResult res = document.removeElement(child);
+  if (!res.applied && (wasInSource || res.diagnostic.has_value())) {
+    return OperationErrorFromEditResult(res, fallback);
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
@@ -2004,12 +2013,13 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
     if (!insertResult.applied) {
       return Unexpected(OperationErrorFromEditResult(insertResult, "Replacement was refused"));
     }
-    const xml::ApplySourceEditResult removeResult = document.removeElement(oldChild);
-    if (!removeResult.applied) {
+    if (std::optional<DomError> removeError = RemoveElementCheckingSource(
+            document, oldChild, SVGDocument::IsInSource(oldChild.handle_),
+            "Replacement was refused")) {
       if (!newChildWasInSource) {
         (void)document.removeElement(newChild);
       }
-      return Unexpected(OperationErrorFromEditResult(removeResult, "Replacement was refused"));
+      return Unexpected(std::move(*removeError));
     }
     return {};
   }
@@ -2030,9 +2040,9 @@ Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
   }
   SVGDocument document = ownerDocument();
   if (document.hasSourceStore()) {
-    const xml::ApplySourceEditResult res = document.removeElement(child);
-    if (!res.applied) {
-      return Unexpected(OperationErrorFromEditResult(res, "Removal was refused"));
+    if (std::optional<DomError> removeError = RemoveElementCheckingSource(
+            document, child, SVGDocument::IsInSource(child.handle_), "Removal was refused")) {
+      return Unexpected(std::move(*removeError));
     }
     return {};
   }

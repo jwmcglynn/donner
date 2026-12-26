@@ -2486,9 +2486,7 @@ xml::ApplySourceEditResult SVGDocument::removeElement(const SVGElement& element)
     MarkChildRemoved(parent->entityHandle());
   }
   components::TreeMutation::Remove(element.handle_);
-  xml::ApplySourceEditResult result;
-  result.applied = true;
-  return result;
+  return xml::ApplySourceEditResult();
 }
 
 namespace {
