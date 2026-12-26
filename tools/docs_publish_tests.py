@@ -2643,9 +2643,9 @@ class DocsPublishTest(unittest.TestCase):
         current = {"current": "f" * 64, "pending": "a" * 64}
         with mock.patch.object(publish.store, "index", return_value=current), \
              mock.patch.object(publish, "_live_identity") as live:
-            with self.assertRaisesRegex(ValueError, "unfinished automatic publication"):
+            with self.assertRaisesRegex(ValueError, "unfinished publication"):
                 publish._preflight_record({"base_snapshot_commit": "c" * 40}, "f" * 64, self.root, self.api)
-            with self.assertRaisesRegex(ValueError, "unfinished automatic publication"):
+            with self.assertRaisesRegex(ValueError, "unfinished publication"):
                 publish.rollback_preflight("b" * 64, "c" * 40, "f" * 64, self.root / "rollback", self.api)
         live.assert_not_called()
 
@@ -3175,6 +3175,525 @@ class DocsPublishTest(unittest.TestCase):
              mock.patch.object(publish, "github_json", side_effect=[run_attempt_2, zero_attempt_artifacts]), \
              self.assertRaisesRegex(ValueError, "missing or ambiguous"):
             publish._fetch_auto_composition("a" * 64, self.root / "zero-attempt-rerun")
+
+
+    def _manual_release_transaction(self):
+        import copy
+        work, record, plan, _, restore = self.transaction()
+        rel_080 = {
+            "version": "0.8.0", "source_commit": "1" * 40,
+            "run_id": 100, "attempt": 1, "archive_sha256": "2" * 64,
+        }
+        rel_081 = {
+            "version": "0.8.1", "source_commit": "3" * 40,
+            "run_id": 101, "attempt": 1, "archive_sha256": "4" * 64,
+        }
+        main_prior = {
+            "version": "0.8.0", "source_commit": "5" * 40,
+            "run_id": 102, "attempt": 1, "archive_sha256": "6" * 64,
+        }
+        main_next = {
+            "version": "0.8.1", "source_commit": "7" * 40,
+            "run_id": 103, "attempt": 1, "archive_sha256": "8" * 64,
+        }
+        prior_releases = {"0.8.0": {"identity": rel_080, "archive": {"sha256": "2" * 64}}}
+        next_releases = {
+            **prior_releases,
+            "0.8.1": {"identity": rel_081, "archive": {"sha256": "4" * 64}},
+        }
+        selected = {
+            "base_snapshot_commit": "a" * 40,
+            "previous_composition": plan["prior"],
+            "releases": next_releases,
+            "source_inputs": {"0.8.0": rel_080, "0.8.1": rel_081, "main": main_next},
+            "bootstrap": None,
+        }
+        (work / "payload/selection.json").write_bytes(site.canonical(selected))
+        record.update(
+            run_id=456, attempt=1, previous_composition=plan["prior"], bootstrap=None,
+            payload_files={k: v for k, v in site.inventory(work / "payload").items()
+                           if k != "composition.json"},
+        )
+        (work / "payload/composition.json").write_bytes(site.canonical(record))
+        plan["current"] = {
+            "schema": 1, "releases": copy.deepcopy(prior_releases),
+            "current": plan["prior"], "previous": None,
+        }
+        prior_manifest = {
+            "versions": {"0.8.0": {"identity": rel_080}, "main": {"identity": main_prior}},
+            "stable": "0.8.0",
+        }
+        candidate_manifest = {
+            "versions": {
+                "0.8.0": {"identity": rel_080},
+                "0.8.1": {"identity": rel_081},
+                "main": {"identity": main_next},
+            },
+            "stable": "0.8.1",
+        }
+        origin = {
+            "id": 456, "run_attempt": 1, "path": publish.WORKFLOW, "event": "workflow_dispatch",
+            "head_branch": "main", "head_sha": record["workflow_commit"],
+            "status": "completed", "conclusion": "success",
+            "repository": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"},
+        }
+        marker = site.verify_site(work / "site")
+        prior_record = {**record, "archive_sha256": plan["prior"], "manifest_sha256": "9" * 64}
+
+        def restore_pair(api, snapshot, target, output):
+            (output / "pages").mkdir(parents=True, exist_ok=True)
+            (output / "pages/artifact.tar").write_bytes(b"pages")
+            path = output / "site/_docs"
+            path.mkdir(parents=True, exist_ok=True)
+            if target == record["archive_sha256"]:
+                (path / "versions.json").write_bytes(site.canonical(candidate_manifest))
+                return record, selected
+            (path / "versions.json").write_bytes(site.canonical(prior_manifest))
+            return prior_record, {**selected, "releases": prior_releases}
+
+        return (work, record, plan, selected, origin, marker, restore, restore_pair,
+                prior_manifest, candidate_manifest)
+
+    def test_manual_sha_timeout_recovers_on_next_run_without_losing_releases(self):
+        import copy
+        (work, record, plan, selected, origin, marker, restore, restore_pair,
+         _, candidate_manifest) = self._manual_release_transaction()
+        saved = []
+
+        def save(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            return ("e" if len(saved) == 1 else "f") * 40
+
+        def sha_timeout(artifact_id, execution_commit, api, wait=None, receipt=None,
+                        before_post=None):
+            before_post()
+            receipt.write_bytes(site.canonical({
+                "deployment_id": execution_commit,
+                "artifact_id": artifact_id,
+                "execution_commit": execution_commit,
+                "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            }))
+            raise ValueError("Pages deployment timeout")
+
+        with mock.patch.object(publish.store, "commit", side_effect=save), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "deploy", side_effect=sha_timeout), \
+             self.assertRaisesRegex(ValueError, "inspect result.json"):
+            publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[0]["current"], plan["prior"])
+        self.assertEqual(saved[0]["releases"], plan["current"]["releases"])
+        result = site.read_json(work / "result.json")
+        self.assertEqual(result["status"], "recovery-required")
+        self.assertEqual(result["pending_snapshot_commit"], "e" * 40)
+
+        # Once the site becomes healthy, reconciliation activates it with the new release roster.
+        def verify_site_pair(site_dir, expected_manifest):
+            return marker if expected_manifest == record["manifest_sha256"] else {"manifest_sha256": expected_manifest}
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release") as verify_release, \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live") as verify_live, \
+             mock.patch.object(publish.store, "index", return_value=saved[0]), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40) as activate, \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, saved[0], work / "next")
+
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["previous"], plan["prior"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertIn("0.8.1", activated["releases"])
+        self.assertNotIn("pending", activated)
+        self.assertEqual(verify_release.call_count, 2)
+        verify_live.assert_called_once_with(record["manifest_sha256"], marker)
+        activate.assert_called_once()
+        self.assertEqual(activate.call_args.args[3], activated)
+        deploy.assert_not_called()
+        self.assertEqual(site.read_json(work / "recovery.json"), {
+            "status": "activated",
+            "candidate": record["archive_sha256"],
+            "prior": plan["prior"],
+            "snapshot_commit": "f" * 40,
+        })
+
+        # After activation, subsequent manual, automatic, and rollback preflights all proceed.
+        def previous_ok(api, snap, prior, output):
+            (output / "previous-pages").mkdir(parents=True, exist_ok=True)
+            (output / "previous-pages/artifact.tar").write_bytes(b"prior")
+            path = output / "prior-proof/site/_docs"
+            path.mkdir(parents=True, exist_ok=True)
+            (path / "versions.json").write_bytes(site.canonical(candidate_manifest))
+            return marker, {"kind": "composition", "marker": marker}
+
+        next_manual = {
+            **record, "base_snapshot_commit": "f" * 40,
+            "previous_composition": activated["current"],
+        }
+        (work / "next-manual").mkdir()
+        with mock.patch.object(publish.store, "index", return_value=activated), \
+             mock.patch.object(publish, "_previous", side_effect=previous_ok), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish._preflight_record(
+                next_manual, activated["current"], work / "next-manual", self.api)
+            self.assertEqual(
+                publish._read_preflight_plan(work / "next-manual")["current"]["releases"],
+                selected["releases"])
+
+        with mock.patch.object(publish.store, "index", return_value=activated), \
+             mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "_require_current_address"), \
+             mock.patch.object(publish, "_previous", side_effect=previous_ok), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish.rollback_preflight(
+                plan["prior"], "f" * 40, activated["current"], work / "next-rollback", self.api)
+            self.assertEqual(
+                publish._read_preflight_plan(work / "next-rollback")["current"]["releases"],
+                selected["releases"])
+
+        auto_record = {
+            **record, "archive_sha256": "d" * 64, "base_snapshot_commit": "f" * 40,
+            "previous_composition": activated["current"],
+        }
+        auto_selected = {
+            **selected, "base_snapshot_commit": "f" * 40,
+            "previous_composition": activated["current"],
+            "source_inputs": {**selected["source_inputs"], "main": {
+                "version": "0.8.1", "source_commit": "c" * 40,
+                "run_id": 200, "attempt": 1, "archive_sha256": "d" * 64,
+            }},
+        }
+
+        def fetch_auto(expected, output):
+            (output / "payload").mkdir(parents=True, exist_ok=True)
+            (output / "payload/selection.json").write_bytes(site.canonical(auto_selected))
+            return auto_record
+
+        self.api.tip.return_value = "f" * 40
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch_auto), \
+             mock.patch.object(publish.store, "index", return_value=activated), \
+             mock.patch.object(publish, "_previous", side_effect=previous_ok), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_live_identity", return_value=True):
+            publish.preflight_auto("c" * 64, work / "next-auto", self.api)
+            self.assertEqual(
+                publish._read_preflight_plan(work / "next-auto")["current"]["releases"],
+                selected["releases"])
+
+    def test_healthy_manual_publication_with_failed_activation_recovers_with_releases(self):
+        import copy
+        (work, record, plan, selected, origin, marker, restore, restore_pair,
+         _, _) = self._manual_release_transaction()
+        saved = []
+
+        def commit_then_fail(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            if len(saved) == 1:
+                return "e" * 40
+            raise ValueError("HTTP 500")
+
+        with mock.patch.object(publish.store, "commit", side_effect=commit_then_fail), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(publish, "deploy", return_value="91"), \
+             mock.patch.object(publish, "_wait_for_live"), \
+             self.assertRaisesRegex(ValueError, "inspect result.json"):
+            publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[0]["releases"], plan["current"]["releases"])
+        result = site.read_json(work / "result.json")
+        self.assertEqual(result["status"], "recovery-required")
+        self.assertIn("snapshot activation unconfirmed", result["error"])
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live"), \
+             mock.patch.object(publish.store, "index", return_value=saved[0]), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40), \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, saved[0], work / "next")
+
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertNotIn("pending", activated)
+        deploy.assert_not_called()
+
+    def test_manual_pending_unmatched_live_site_and_invalid_state_are_refused(self):
+        (work, record, plan, selected, origin, marker, _, restore_pair,
+         prior_manifest, _) = self._manual_release_transaction()
+        pending_state = {**plan["current"], "pending": record["archive_sha256"]}
+
+        # Unmatched live site is refused without activating or calling Pages.
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live", side_effect=ValueError("live composition differs")), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaises(publish.PendingRecoveryBlocked):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "unmatched")
+        activate.assert_not_called()
+        self.api.call.assert_not_called()
+        recovery = site.read_json(work / "recovery.json")
+        self.assertEqual(recovery["status"], "recovery-required")
+        self.assertEqual(recovery["reason"], "pending-manual-live-mismatch")
+
+        # Failed workflow_dispatch origin is refused.
+        failed_origin = {**origin, "conclusion": "failure"}
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=failed_origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "successful trusted-main manual attempt"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "failed-origin")
+        activate.assert_not_called()
+
+        # Dropping an existing release is refused.
+        dropped_selected = {
+            **selected,
+            "releases": {"0.8.1": selected["releases"]["0.8.1"]},
+            "source_inputs": {
+                "0.8.1": selected["source_inputs"]["0.8.1"],
+                "main": selected["source_inputs"]["main"],
+            },
+        }
+
+        def restore_dropped(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            return (rec, dropped_selected) if target == record["archive_sha256"] else (rec, sel)
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_dropped), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "existing release"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "dropped-release")
+        activate.assert_not_called()
+
+        # Candidate manifest differing from signed selection is refused.
+        def restore_mismatched_manifest(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(prior_manifest))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_mismatched_manifest), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "pending manual manifest differs"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bad-manifest")
+        activate.assert_not_called()
+
+        # Bootstrap manual pending record is refused.
+        def restore_bootstrap(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                return {**rec, "bootstrap": self.approval()}, sel
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_bootstrap), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "cannot bootstrap"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bootstrap-pending")
+        activate.assert_not_called()
+
+        # Stale previous_composition is refused.
+        def restore_stale_previous(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                return ({**rec, "previous_composition": "0" * 64},
+                        {**sel, "previous_composition": "0" * 64})
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_stale_previous), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "assembly provenance differs"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "stale-previous")
+        activate.assert_not_called()
+
+        # Malformed releases shape raises ValueError cleanly before indexing.
+        def restore_malformed_releases(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target == record["archive_sha256"]:
+                return rec, {**sel, "releases": "not-a-dict"}
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_malformed_releases), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "invalid releases"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bad-releases-type")
+        activate.assert_not_called()
+
+        # Prior manifest release identity differing from snapshot index releases is refused.
+        def restore_drifted_prior_manifest(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target != record["archive_sha256"]:
+                drifted = {
+                    "versions": {
+                        "0.8.0": {"identity": {"version": "0.8.0", "source_commit": "0" * 40}},
+                        "main": prior_manifest["versions"]["main"],
+                    }
+                }
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(drifted))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_drifted_prior_manifest), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "prior manifest differs from snapshot index"):
+            publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "drifted-prior")
+        activate.assert_not_called()
+
+    def test_terminal_manual_recovery_clears_pending_without_redeploying(self):
+        import copy
+        original_root = self.root
+        for outcome in ("unchanged", "restored"):
+            with self.subTest(outcome=outcome):
+                self.root = original_root / outcome
+                self.root.mkdir()
+                (work, record, plan, _, _, _, restore, _, _, _) = self._manual_release_transaction()
+                saved = []
+
+                def save(api, expected, folder, state):
+                    saved.append(copy.deepcopy(state))
+                    return "e" * 40
+
+                with mock.patch.object(publish.store, "commit", side_effect=save), \
+                     mock.patch.object(publish.store, "restore", side_effect=restore), \
+                     mock.patch.object(publish, "deploy", side_effect=ValueError("failed")) as deploy, \
+                     mock.patch.object(publish, "_recover", return_value={"status": outcome}), \
+                     self.assertRaisesRegex(ValueError, "promotion did not publish"):
+                    publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+                self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+                self.assertEqual(saved[0]["releases"], plan["current"]["releases"])
+                self.assertEqual(saved[1], plan["current"])
+                self.assertEqual(site.read_json(work / "result.json")["status"], outcome)
+                self.assertEqual(deploy.call_count, 1)
+        self.root = original_root
+
+    def test_manual_pending_after_rollback_preserves_retained_release_roster(self):
+        (work, record, plan, selected, origin, marker, _, restore_pair,
+         prior_manifest, _) = self._manual_release_transaction()
+        # Simulate state after rollback() to an older composition: snapshot index retains 0.8.1,
+        # while the live prior manifest only contains 0.8.0.
+        rolled_back_state = {
+            **plan["current"],
+            "releases": selected["releases"],
+            "pending": record["archive_sha256"],
+        }
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release") as verify_release, \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live"), \
+             mock.patch.object(publish.store, "index", return_value=rolled_back_state), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40) as activate, \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "after-rollback")
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertNotIn("pending", activated)
+        self.assertEqual(verify_release.call_count, 2)
+        activate.assert_called_once()
+        deploy.assert_not_called()
+
+        # Dropping a retained-only release (present in current["releases"] after rollback, absent
+        # from the rolled-back prior manifest) must still be refused.
+        retained_dropped_selected = {
+            **selected,
+            "releases": {"0.8.0": selected["releases"]["0.8.0"]},
+            "source_inputs": {
+                "0.8.0": selected["source_inputs"]["0.8.0"],
+                "main": selected["source_inputs"]["main"],
+            },
+        }
+
+        def restore_dropped_retained(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            return (rec, retained_dropped_selected) if target == record["archive_sha256"] else (rec, sel)
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_dropped_retained), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "removed an existing snapshot release"):
+            publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "drop-retained")
+        activate.assert_not_called()
+
+        # A prior manifest release missing from or differing from current["releases"] is refused.
+        def restore_extra_prior(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target != record["archive_sha256"]:
+                extra = {
+                    **prior_manifest,
+                    "versions": {
+                        **prior_manifest["versions"],
+                        "0.8.2": {"identity": {"version": "0.8.2"}},
+                    },
+                }
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(extra))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_extra_prior), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "prior manifest differs from snapshot index"):
+            publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "extra-prior")
+        activate.assert_not_called()
+
+    def test_manual_sha_timeout_activates_immediately_when_candidate_already_live(self):
+        import copy
+        (work, record, plan, selected, _, marker, restore, _, _, _) = self._manual_release_transaction()
+        saved = []
+
+        def save(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            return ("e" if len(saved) == 1 else "f") * 40
+
+        def sha_timeout(artifact_id, execution_commit, api, wait=None, receipt=None,
+                        before_post=None):
+            before_post()
+            receipt.write_bytes(site.canonical({
+                "deployment_id": execution_commit,
+                "artifact_id": artifact_id,
+                "execution_commit": execution_commit,
+                "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            }))
+            raise ValueError("Pages deployment timeout")
+
+        candidate_identity = {"kind": "composition", "marker": marker}
+        with mock.patch.object(publish.store, "commit", side_effect=save), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(
+                 publish, "_live_identity",
+                 side_effect=lambda identity: identity == candidate_identity,
+             ) as live, \
+             mock.patch.object(publish, "deploy", side_effect=sha_timeout):
+            result = publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[1]["current"], record["archive_sha256"])
+        self.assertEqual(saved[1]["releases"], selected["releases"])
+        self.assertNotIn("pending", saved[1])
+        live.assert_called_once_with(candidate_identity)
+        self.api.call.assert_not_called()
 
 
 if __name__ == "__main__":
