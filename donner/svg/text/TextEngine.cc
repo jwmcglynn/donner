@@ -1244,9 +1244,10 @@ void ResolvePseudoSpanLineHeight(const PropertyRegistry& properties, const Box2d
     }
   } else if (lh.isNumber()) {
     const double mult = lh.number.evaluate(viewBox, fm, LengthExtent::Y);
-    if (std::isfinite(mult) && mult >= 0.0) {
-      span.pseudoLineHeightPx = mult * fm.fontSize;
-      fm.lhPx = *span.pseudoLineHeightPx;
+    const double px = mult * fm.fontSize;
+    if (std::isfinite(mult) && mult >= 0.0 && std::isfinite(px)) {
+      span.pseudoLineHeightPx = px;
+      fm.lhPx = px;
     }
   }
 }
@@ -4458,6 +4459,11 @@ void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engi
         return *alive
                    ? engine.resolveEntityFontMetrics(entity, viewBox, /*recordDependencies=*/false)
                    : FontMetrics();
+      },
+      [&engine, alive = engine.alive_](const Registry&, Entity entity,
+                                       const PropertyRegistry& properties, const Box2d& viewBox) {
+        return *alive ? engine.resolveFontMetricsForProperties(entity, properties, viewBox)
+                      : FontMetrics();
       }});
 }
 
@@ -7551,19 +7557,18 @@ const PropertyRegistry* TryEntityStyleProperties(const Registry& registry, Entit
   return (style && style->properties()) ? &*style->properties() : nullptr;
 }
 
-ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
-                                   Entity target, const Box2d& viewBox, double fontSizePx,
-                                   bool vertical) {
-  const PropertyRegistry* properties = TryEntityStyleProperties(registry, target);
-  const TextOrientation orientation =
-      properties ? properties->textOrientation.get().value() : TextOrientation::Mixed;
+ResolvedFaceUnits MeasureFaceUnitsForProperties(const TextEngine& engine,
+                                                const PropertyRegistry& properties,
+                                                const Box2d& viewBox, double fontSizePx,
+                                                bool vertical) {
+  const TextOrientation orientation = properties.textOrientation.get().value();
   ResolvedFaceUnits units;
   units.chInEm = FallbackChInEm(vertical, orientation);
-  if (target == entt::null || !registry.valid(target) || !(fontSizePx > 0.0)) {
+  if (!(fontSizePx > 0.0)) {
     return units;
   }
   const auto [resolved, variations] = engine.resolveUsedInstance(
-      EntityHandle(registry, target), viewBox, FontMetrics::DefaultsWithFontSize(fontSizePx));
+      properties, viewBox, FontMetrics::DefaultsWithFontSize(fontSizePx));
   if (!resolved.font) {
     return units;
   }
@@ -7577,6 +7582,18 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
   units.icInEm = cached.icInEm;
   units.normalLhInEm = cached.normalLhInEm;
   return units;
+}
+
+ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
+                                   Entity target, const Box2d& viewBox, double fontSizePx,
+                                   bool vertical) {
+  const PropertyRegistry* properties = TryEntityStyleProperties(registry, target);
+  if (properties == nullptr || target == entt::null || !registry.valid(target)) {
+    ResolvedFaceUnits units;
+    units.chInEm = FallbackChInEm(vertical, TextOrientation::Mixed);
+    return units;
+  }
+  return MeasureFaceUnitsForProperties(engine, *properties, viewBox, fontSizePx, vertical);
 }
 
 bool IsEntityVerticalWritingMode(const Registry& registry, Entity target) {
@@ -7892,6 +7909,69 @@ FontMetrics TextEngine::resolveEntityFontMetrics(Entity entity, const Box2d& vie
     return result;
   }
   return resolveMetrics();
+}
+
+namespace {
+
+double ResolveLineHeightPxForEvalMetrics(const PropertyRegistry& properties, const Box2d& viewBox,
+                                         const FontMetrics& evalMetrics, double fontSizePx,
+                                         double normalLhPx) {
+  const LineHeight lh = properties.lineHeight.get().value();
+  if (lh.isLength()) {
+    const double px = lh.length.toPixels(viewBox, evalMetrics, Lengthd::Extent::Y);
+    return (std::isfinite(px) && px >= 0.0) ? px : normalLhPx;
+  }
+  if (lh.isNumber()) {
+    const double mult = lh.number.evaluate(viewBox, evalMetrics, LengthExtent::Y);
+    const double px = mult * fontSizePx;
+    return (std::isfinite(mult) && mult >= 0.0 && std::isfinite(px)) ? px : normalLhPx;
+  }
+  return normalLhPx;
+}
+
+}  // namespace
+
+FontMetrics TextEngine::resolveFontMetricsForProperties(Entity entity,
+                                                        const PropertyRegistry& properties,
+                                                        const Box2d& viewBox) const {
+  const auto* docCtx = registry_.ctx().find<components::SVGDocumentContext>();
+  const Entity rootEntity =
+      (docCtx && registry_.valid(docCtx->rootEntity)) ? docCtx->rootEntity : entity;
+  std::optional<Vector2d> viewportSize =
+      components::StyleSystem::resolveAutomaticViewportSize(registry_);
+  if (!viewportSize && !viewBox.isEmpty()) {
+    viewportSize = viewBox.size();
+  }
+
+  const double rootFontSizePx = GetEntityFontSizePx(registry_, rootEntity);
+  const bool rootVertical = IsEntityVerticalWritingMode(registry_, rootEntity);
+  const ResolvedFaceUnits rootUnits = MeasureFaceUnits(*backend_, *this, registry_, rootEntity,
+                                                       viewBox, rootFontSizePx, rootVertical);
+  LineHeightResolveContext lhCtx{*backend_,      *this,
+                                 registry_,      rootEntity,
+                                 viewBox,        viewportSize,
+                                 rootFontSizePx, rootUnits,
+                                 rootVertical,   rootUnits.normalLhInEm * rootFontSizePx};
+  const double rootLhPx = ResolveEntityLineHeightPx(lhCtx, rootEntity, 0);
+  lhCtx.rootLhPx = rootLhPx;
+  lhCtx.hasResolvedRootLh = true;
+
+  const double rawFontSizePx = properties.fontSize.get().value().value;
+  const double fontSizePx =
+      (std::isfinite(rawFontSizePx) && rawFontSizePx >= 0.0) ? rawFontSizePx : 12.0;
+  const WritingMode wm = properties.writingMode.get().value();
+  const bool vertical = (wm == WritingMode::VerticalRl || wm == WritingMode::VerticalLr);
+  const ResolvedFaceUnits faceUnits =
+      MeasureFaceUnitsForProperties(*this, properties, viewBox, fontSizePx, vertical);
+  const double normalLhPx = faceUnits.normalLhInEm * fontSizePx;
+
+  const FontMetrics evalMetrics =
+      BuildLineHeightEvalMetrics(fontSizePx, rootFontSizePx, faceUnits, rootUnits, rootVertical,
+                                 normalLhPx, rootLhPx, viewportSize);
+  FontMetrics result = evalMetrics;
+  result.lhPx =
+      ResolveLineHeightPxForEvalMetrics(properties, viewBox, evalMetrics, fontSizePx, normalLhPx);
+  return result;
 }
 
 namespace {

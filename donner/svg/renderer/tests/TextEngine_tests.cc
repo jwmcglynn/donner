@@ -6534,6 +6534,73 @@ TEST(TextEngineTest, FirstLineLargerFontSizeExpandsFirstLineHeight) {
   EXPECT_NEAR(runs[1].glyphs.front().yPosition - runs[0].glyphs.front().yPosition, 36.0, 1e-3);
 }
 
+TEST(TextEngineTest, FirstLetterDistinctFontFamilyMeasuresPseudoFaceForChUnit) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-family: NarrowFace; font-size: 20px; }
+          text::first-letter { font-family: WideFace; letter-spacing: 1ch; }
+        </style>
+        <text id="t">Abc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  auto& fontManager = registry.ctx().emplace<FontManager>(registry);
+  fontManager.addFontFace(LoadResvgFontFace("NotoSans-Regular.ttf", "NarrowFace"));
+  fontManager.addFontFace(LoadResvgFontFace("NotoSans-Bold.ttf", "WideFace"));
+  const FontHandle narrowFont = fontManager.findFont(RcString("NarrowFace"));
+  const FontHandle wideFont = fontManager.findFont(RcString("WideFace"));
+  ASSERT_TRUE(narrowFont);
+  ASSERT_TRUE(wideFont);
+
+  class PerFaceZeroAdvanceBackend final : public ScriptedTextBackend {
+  public:
+    FontHandle narrowFont;
+    FontHandle wideFont;
+
+    ShapedRun shapeRun(FontHandle font, float sizePx, std::string_view text, size_t start,
+                       size_t length, bool isVertical, FontVariant variant,
+                       bool forceLogicalOrder) const override {
+      ShapedRun run = ScriptedTextBackend::shapeRun(font, sizePx, text, start, length, isVertical,
+                                                    variant, forceLogicalOrder);
+      if (text.substr(start, length) == "0" && run.glyphs.size() == 1) {
+        if (font == narrowFont) {
+          run.glyphs[0].xAdvance = static_cast<double>(sizePx) * 0.4;
+        } else if (font == wideFont) {
+          run.glyphs[0].xAdvance = static_cast<double>(sizePx) * 0.9;
+        }
+      }
+      return run;
+    }
+  };
+
+  auto backend = std::make_unique<PerFaceZeroAdvanceBackend>();
+  backend->narrowFont = narrowFont;
+  backend->wideFont = wideFont;
+  auto& engine = registry.ctx().emplace<TextEngine>(fontManager, registry, std::move(backend));
+  TextEngine::installFontMetricsProvider(registry, engine);
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  ASSERT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(text.spans[0].pseudoStyle->letterSpacing.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, DoubleNear(18.0, 1e-6)))));
+  EXPECT_NEAR(text.spans[0].letterSpacingPx, 18.0, 1e-6);
+}
+
 }  // namespace
 
 }  // namespace donner::svg

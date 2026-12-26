@@ -10,6 +10,8 @@
 
 namespace donner::svg {
 
+class PropertyRegistry;
+
 /**
  * Registry context callback that computes full CSS Values 4 `FontMetrics` for an entity,
  * including font-table-derived units (`ex`, `cap`, `ch`, `ic`, `lh` and their `r*` root variants).
@@ -21,9 +23,14 @@ struct FontMetricsProvider {
   using ResolveFn = std::function<FontMetrics(Registry&, Entity, const Box2d& viewBox)>;
   using ResolveReadOnlyFn =
       std::function<FontMetrics(const Registry&, Entity, const Box2d& viewBox)>;
+  using ResolveForPropertiesReadOnlyFn = std::function<FontMetrics(
+      const Registry&, Entity, const PropertyRegistry&, const Box2d& viewBox)>;
 
   ResolveFn resolve;  ///< Resolves complete FontMetrics and records font dependencies.
   ResolveReadOnlyFn resolveReadOnly;  ///< Resolves complete FontMetrics without mutating Registry.
+  /// Optional read-only resolver that measures an explicit PropertyRegistry (e.g. a text
+  /// pseudo-element's effective font properties) rather than reading `entity`'s ComputedStyle.
+  ResolveForPropertiesReadOnlyFn resolveForPropertiesReadOnly = {};
 };
 
 /// Registry context flag recording whether any element declared a font-metric-dependent `font-size`

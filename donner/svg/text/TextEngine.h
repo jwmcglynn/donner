@@ -172,6 +172,10 @@ public:
   /// on \p entity so font refreshes invalidate cached shapes, transforms, and sizing.
   FontMetrics resolveEntityFontMetrics(Entity entity, const Box2d& viewBox,
                                        bool recordDependencies = true) const;
+  /// Compute full CSS Values 4 `FontMetrics` using an explicit \p properties set (for example a
+  /// text pseudo-element's effective font properties) without mutating the registry.
+  FontMetrics resolveFontMetricsForProperties(Entity entity, const PropertyRegistry& properties,
+                                              const Box2d& viewBox) const;
 
   /// Return vertical font metrics for \p font.
   FontVMetrics fontVMetrics(FontHandle font) const;
