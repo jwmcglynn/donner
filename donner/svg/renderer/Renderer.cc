@@ -968,7 +968,11 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   }
 
   SVGDocument document = element.ownerDocument();
-  DocumentWriteAccess access = document.writeAccess();
+  std::optional<DocumentWriteAccess> access =
+      RendererDriver::acquireWriteAccessWithPrefetchedResources(document);
+  if (!access) {
+    return RendererImage{};
+  }
   Registry& registry = document.registry();
   // Text bounds load fonts, which discards layout. Do it before the state is saved and prepared.
   if (!registry.ctx().contains<FontMetricsProvider>()) {
@@ -1026,6 +1030,85 @@ void Renderer::draw(SVGDocument& document, ParseWarningSink& warningSink) {
   impl_->draw(document, warningSink);
 }
 
+namespace {
+
+bool AnyDocumentCallerLocked(std::span<SVGDocument* const> documents) {
+  return std::any_of(documents.begin(), documents.end(), [](const SVGDocument* document) {
+    return document->handle()->currentThreadHasAccess();
+  });
+}
+
+std::pair<SVGDocument*, components::ResourceManagerContext::PendingExternalFetches>
+FindPendingAtlasDocument(std::span<SVGDocument* const> documents) {
+  for (SVGDocument* document : documents) {
+    if (document->threadingMode() != ThreadingMode::ConcurrentDom) {
+      continue;
+    }
+    auto pending = RendererDriver::collectPendingExternalResources(*document);
+    if (!pending.urls.empty()) {
+      return {document, std::move(pending)};
+    }
+  }
+  return {nullptr, {}};
+}
+
+void FetchAndCommitAtlasDocument(
+    SVGDocument& document,
+    const components::ResourceManagerContext::PendingExternalFetches& pending) {
+  size_t attemptedCount = 0;
+  auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending, {},
+                                                                                   &attemptedCount);
+  DocumentWriteAccess commitAccess = document.writeAccess();
+  if (auto* resourceManager =
+          document.registry().ctx().find<components::ResourceManagerContext>()) {
+    if (pending.attemptsReserved) {
+      resourceManager->releaseUnusedFetchAttempts(
+          pending.cacheGeneration, pending.urls.size() - attemptedCount, attemptedCount);
+    }
+    resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                    std::move(fetched), pending.attemptsReserved);
+  }
+}
+
+std::vector<SVGDocument*> CollectAtlasLockOrder(std::span<SVGDocument* const> tileDocuments) {
+  std::vector<SVGDocument*> lockOrder(tileDocuments.begin(), tileDocuments.end());
+  const auto byDocumentState = [](const SVGDocument* lhs, const SVGDocument* rhs) {
+    return std::less<const DocumentState*>{}(lhs->handle().get(), rhs->handle().get());
+  };
+  std::sort(lockOrder.begin(), lockOrder.end(), byDocumentState);
+  lockOrder.erase(std::unique(lockOrder.begin(), lockOrder.end(),
+                              [](const SVGDocument* lhs, const SVGDocument* rhs) {
+                                return lhs->handle().get() == rhs->handle().get();
+                              }),
+                  lockOrder.end());
+  return lockOrder;
+}
+
+void AcquireAtlasWriteLocksWithPrefetch(
+    std::span<SVGDocument* const> lockOrder,
+    std::optional<ScopedDocumentWriteAccessList>& accessGuards) {
+  const bool anyCallerLocked = AnyDocumentCallerLocked(lockOrder);
+  for (;;) {
+    accessGuards.emplace(lockOrder.size());
+    for (SVGDocument* document : lockOrder) {
+      accessGuards->pushBack(document->writeAccess());
+    }
+    if (anyCallerLocked) {
+      break;
+    }
+    auto [pendingDoc, pending] = FindPendingAtlasDocument(lockOrder);
+    if (pendingDoc == nullptr) {
+      // All locks in lockOrder remain held directly into rendering with no TOCTOU gap.
+      break;
+    }
+    // Release all document locks in strict LIFO order before invoking ResourceLoader.
+    accessGuards.reset();
+    FetchAndCommitAtlasDocument(*pendingDoc, pending);
+  }
+}
+
+}  // namespace
+
 RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
                                           std::span<const AtlasDocumentPlacement> placements,
                                           Vector2i atlasSizePx) {
@@ -1057,21 +1140,9 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
   // Acquire write access for every unique placed document in canonical DocumentState
   // address order and hold all guards through endFrame()/snapshot so concurrent atlas
   // passes cannot deadlock and GPU backends retain document-owned buffers until submission.
-  std::vector<SVGDocument*> lockOrder = tileDocuments;
-  const auto byDocumentState = [](const SVGDocument* lhs, const SVGDocument* rhs) {
-    return std::less<const DocumentState*>{}(lhs->handle().get(), rhs->handle().get());
-  };
-  std::sort(lockOrder.begin(), lockOrder.end(), byDocumentState);
-  lockOrder.erase(std::unique(lockOrder.begin(), lockOrder.end(),
-                              [](const SVGDocument* lhs, const SVGDocument* rhs) {
-                                return lhs->handle().get() == rhs->handle().get();
-                              }),
-                  lockOrder.end());
-
-  ScopedDocumentWriteAccessList accessGuards(lockOrder.size());
-  for (SVGDocument* document : lockOrder) {
-    accessGuards.pushBack(document->writeAccess());
-  }
+  const std::vector<SVGDocument*> lockOrder = CollectAtlasLockOrder(tileDocuments);
+  std::optional<ScopedDocumentWriteAccessList> accessGuards;
+  AcquireAtlasWriteLocksWithPrefetch(lockOrder, accessGuards);
 
   renderer.beginFrame(viewport);
   RendererDriver driver(renderer);
@@ -1117,7 +1188,11 @@ std::vector<RendererImage> Renderer::renderElements(std::span<const SVGElement> 
 
   SVGElement firstElement = elements.front();
   SVGDocument document = firstElement.ownerDocument();
-  const DocumentWriteAccess access = document.writeAccess();
+  std::optional<DocumentWriteAccess> access =
+      RendererDriver::acquireWriteAccessWithPrefetchedResources(document);
+  if (!access) {
+    return std::vector<RendererImage>(elements.size());
+  }
   // Each image restores the state it found, so prepare the document here for all of them.
   const ScopedRenderInvalidationRestore restoreInvalidation(document.registry());
   ParseWarningSink warnings;

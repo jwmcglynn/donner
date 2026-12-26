@@ -814,7 +814,7 @@ private:
   OptionalBox measureMarkers(EntityHandle element, const Path& path,
                              const Transform2d& targetFromElement,
                              const BoundingBoxOptions& options) {
-    if (path.commands().size() < 2) {
+    if (path.empty()) {
       return std::nullopt;
     }
     const PropertyRegistry& properties = style(element);

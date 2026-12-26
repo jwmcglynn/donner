@@ -833,6 +833,75 @@
       "max_pixels": 0
     },
     {
+      "id": "marker-orient-repeated-closepath",
+      "paths": [
+        "painting/marker/orient=auto-on-M-L-L-Z-Z-Z.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare with a rendering that gives each repeated closepath a marker vertex and turns the ends of the closed subpath as SVG 2 describes.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/base/tests/Path_tests.cc",
+        "https://www.w3.org/TR/SVG2/painting.html#RenderingMarkers"
+      ],
+      "removal_criteria": "Switch to the adjacent image if it turns the ends of the closed subpath half way between their segments and marks each repeated closepath.",
+      "reference_provenance": "Donner rendering; the archived image has no markers for the repeated closepaths.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-marker-orient-M-L-L-Z-Z-Z.png"
+      }
+    },
+    {
+      "id": "marker-on-rounded-rect",
+      "paths": [
+        "painting/marker/marker-on-rounded-rect.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare with a rendering that stacks two markers, the start and the end marker, on the start point of the rounded rect.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/base/tests/Path_tests.cc",
+        "https://www.w3.org/TR/SVG2/painting.html#VertexMarkerProperties"
+      ],
+      "removal_criteria": "Switch to the adjacent image if it stacks two markers on the start point of the rounded rect.",
+      "reference_provenance": "Donner rendering; the archived image stacks a third marker there.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-marker-on-rounded-rect.png"
+      }
+    },
+    {
+      "id": "marker-orient-closed-line",
+      "paths": [
+        "painting/marker/orient=auto-on-M-L-Z.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare with a rendering that turns the ends of the closed subpath half way between the closing segment and the first one.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/base/tests/Path_tests.cc",
+        "https://www.w3.org/TR/SVG2/painting.html#RenderingMarkers"
+      ],
+      "removal_criteria": "Switch to the adjacent image if it turns the ends of the closed subpath half way between their segments.",
+      "reference_provenance": "Donner rendering; the archived image gives the ends the direction of one segment.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-marker-orient-M-L-Z.png"
+      }
+    },
+    {
       "id": "miter-clip",
       "paths": [
         "painting/stroke-linejoin/miter-clip.svg"

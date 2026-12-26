@@ -215,6 +215,34 @@ WASM_CHECKS = {
 )}
 
 
+_VARIANT_SUFFIXES = ("_tiny", "_text_full", "_geode", "_basic", "_full", "_none")
+_VARIANT_FUZZER_TAGS = frozenset({"fuzz_geode", "fuzz_text_full"})
+
+
+def _base_label(label):
+    package, name = label.split(":", 1)
+    return f"{package}:{name.removeprefix('ci_darwin_')}"
+
+
+def _wrapper_candidates(label):
+    package, name = label.split(":", 1)
+    candidates = [label]
+    if name.endswith("_impl"):
+        candidates.append(f"{package}:{name.removesuffix('_impl')}")
+    elif "_impl_" in name:
+        candidates.append(f"{package}:{name.replace('_impl_', '_', 1)}")
+    return candidates
+
+
+def _has_passing_variant(label, by_base_passed):
+    for candidate in _wrapper_candidates(label):
+        if candidate != label and candidate in by_base_passed:
+            return True
+        if any(f"{candidate}{suffix}" in by_base_passed for suffix in _VARIANT_SUFFIXES):
+            return True
+    return False
+
+
 def _ordinary_built(evidence, selected):
     missing = {label for label in selected if evidence.targets.get(label) not in ("built", "incompatible")}
     compatible = {label for label in selected if evidence.targets.get(label) == "built"}
@@ -222,6 +250,36 @@ def _ordinary_built(evidence, selected):
     if missing:
         raise ValueError(f"Selected target did not finish: {sorted(missing)}")
     return compatible
+
+
+def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed):
+    darwin = by_base_ordinary.get(label)
+    if not darwin or evidence.targets.get(label) != "incompatible":
+        return False
+    if evidence.targets.get(darwin) != "incompatible":
+        return False
+    if label not in evidence.test_rules and darwin not in evidence.test_rules:
+        return False
+    tags = evidence.tags.get(label, set()) | evidence.tags.get(darwin, set())
+    if "fuzz_target" in tags and bool(tags & _VARIANT_FUZZER_TAGS):
+        return False
+    return not _has_passing_variant(label, by_base_passed)
+
+
+def _check_no_paired_skips(evidence, ordinary, linux, passed_labels):
+    """Fail when a test selected on both Linux and Darwin is skipped as incompatible on both."""
+    by_base_ordinary = {_base_label(label): label for label in ordinary}
+    by_base_passed = {_base_label(label) for label in passed_labels}
+    skipped_both = [
+        label
+        for label in sorted(linux)
+        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed)
+    ]
+    if skipped_both:
+        raise ValueError(
+            "Targets incompatible in both Linux and Darwin lanes "
+            f"(no runnable variant executed): {skipped_both}"
+        )
 
 
 def _qualification_runs(evidence):
@@ -277,6 +335,7 @@ def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=F
     if summary_labels != expected or cached_required or unpassed:
         raise ValueError(f"Test label mismatch {sorted(expected ^ summary_labels)}, "
                          f"incomplete remote shards {sorted(cached_required | unpassed)}")
+    _check_no_paired_skips(evidence, selected, set(linux), summary_labels)
     if output_root is not None:
         _verify_declared_logs(evidence, compatible, output_root)
     print(f"{len(expected)} native tests passed across {len(evidence.passed['remote'])} uncached "

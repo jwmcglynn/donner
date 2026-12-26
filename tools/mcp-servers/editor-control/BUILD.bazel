@@ -109,6 +109,8 @@ editor_cc_fuzzer(
     srcs = ["EditorControlMcp_fuzzer.cc"],
     corpus = "fuzz_corpus",
     renderer_backend = EDITOR_RENDERER_BACKEND,
+    # Depends on Geode-only editor libraries through :editor_control_session.
+    variant_neutral = False,
     deps = [
         ":editor_control_mcp_protocol",
         ":editor_control_session",
@@ -123,7 +125,10 @@ donner_cc_test(
         "//:donner_splash.svg",
     ],
     opens_gpu_device = True,
+    shard_count = 4,
     target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
+    # Depends on Geode-only editor libraries through :editor_control_session.
+    variant_neutral = False,
     deps = [
         ":editor_control_mcp_protocol",
         ":editor_control_session",
@@ -156,6 +161,8 @@ donner_cc_test(
     # tests share a shard, so measure the slowest shard again when adding a test.
     shard_count = 8,
     target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
+    # Depends on Geode-only editor libraries through :editor_control_session.
+    variant_neutral = False,
     deps = [
         ":editor_control_session",
         "//donner/base:base_test_utils",

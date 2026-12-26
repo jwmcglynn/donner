@@ -1836,6 +1836,31 @@ TEST(EditorAppTest, PathUnionReplacesSelectionWithBooleanPath) {
             std::string_view::npos);
 }
 
+TEST(EditorAppTest, PathOperationOnEqualPathsKeepsTheirPathData) {
+  for (const PathOperationKind operation :
+       {PathOperationKind::Union, PathOperationKind::Intersect}) {
+    for (const std::string d :
+         {"M 50 50 L 150 50 L 150 150 Z L 50 150", "M 50 50 L 150 50 L 150 150 Z Z",
+          "M 50 50 L 150 50 L 150 150 Z M 50 50 L 50 150", "M 50 50 L 150 50 L 150 150 Z"}) {
+      SCOPED_TRACE(d);
+      EditorApp app;
+      // The transform makes the operation map the points to the document and back.
+      const std::string paths = R"(<path id="a" d=")" + d + R"("/><path id="b" d=")" + d + R"("/>)";
+      ASSERT_THAT(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg"
+                                     R"svg(<g transform="translate(10 20)">)svg" +
+                                     paths + "</g></svg>"),
+                  ::testing::IsTrue());
+      app.setSelection(
+          std::vector<svg::SVGElement>{*app.document().document().querySelector("#a"),
+                                       *app.document().document().querySelector("#b")});
+      ASSERT_THAT(app.applyPathOperation(operation), ::testing::IsTrue());
+      ASSERT_THAT(app.selectedElements(), ::testing::SizeIs(1));
+      EXPECT_THAT(std::string(app.selectedElements().front().cast<svg::SVGPathElement>().d()),
+                  ::testing::Eq(d));
+    }
+  }
+}
+
 TEST(EditorAppTest, PathOperationRecordsStructuralUndo) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));
@@ -2395,6 +2420,20 @@ TEST(EditorAppTest, HitTestRectUsesFilledShapeIntersectionNotAabb) {
 
   auto hits = app.hitTestRect(Box2d::FromXYWH(5.0, 5.0, 20.0, 20.0));
   EXPECT_THAT(ElementIds(hits), ::testing::ElementsAre("triangle"));
+}
+
+TEST(EditorAppTest, MarqueeEndsAtTheEdgeOfAScaledFill) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <path id="notch" d="M 1 1 H 3 V 2 H 2 V 3 H 1 Z" fill="red" transform="scale(100)"/>
+    </svg>)svg"),
+              testing::IsTrue());
+
+  // The marquees are in the notch, whose edge is at y = 200.
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(250, 205, 20, 20)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(250, 199, 20, 20))),
+              testing::ElementsAre("notch"));
 }
 
 TEST(EditorAppTest, HitTestRectDoesNotSelectShapeThatContainsMarquee) {
