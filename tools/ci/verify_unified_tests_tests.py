@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -411,7 +412,9 @@ class UnifiedTest(unittest.TestCase):
             with self.subTest(impl=impl, platform="none"):
                 records = (list(events()) + self._skipped_pair(impl, darwin_impl)
                            + self._skipped_pair(wrapper, darwin_wrapper))
-                with self.assertRaisesRegex(ValueError, "incompatible in both Linux and Darwin"):
+                with self.assertRaisesRegex(
+                    ValueError, f"incompatible in both Linux and Darwin.*{re.escape(impl)}"
+                ):
                     verify(records, [SUITE, METAL],
                            ordinary=[darwin_impl, darwin_wrapper], linux=[impl, wrapper])
 
@@ -429,18 +432,28 @@ class UnifiedTest(unittest.TestCase):
                ordinary=[darwin_impl], linux=[impl])
 
     def test_variant_fuzzer_tags_exempt_only_tagged_fuzzers(self):
+        linux_label = "//donner/svg/renderer/geode:geode_svg_geometry_budget_fuzzer"
+        darwin_label = "//donner/svg/renderer/geode:ci_darwin_geode_svg_geometry_budget_fuzzer"
         for tag in ("fuzz_geode", "fuzz_text_full"):
-            linux_label = "//donner/svg/renderer/geode:geode_svg_geometry_budget_fuzzer"
-            darwin_label = "//donner/svg/renderer/geode:ci_darwin_geode_svg_geometry_budget_fuzzer"
             with self.subTest(tag=tag):
                 records = list(events()) + self._skipped_pair(
-                    linux_label, darwin_label, tags=(tag,))
+                    linux_label, darwin_label, tags=("fuzz_target", tag))
                 verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+        non_fuzzer_linux = "//donner/svg/renderer/geode:non_fuzzer_variant_tag_test"
+        non_fuzzer_darwin = "//donner/svg/renderer/geode:ci_darwin_non_fuzzer_variant_tag_test"
+        records = list(events()) + self._skipped_pair(
+            non_fuzzer_linux, non_fuzzer_darwin, tags=("fuzz_geode",))
+        with self.assertRaisesRegex(
+            ValueError, f"incompatible in both Linux and Darwin.*{re.escape(non_fuzzer_linux)}"
+        ):
+            verify(records, [SUITE, METAL], ordinary=[non_fuzzer_darwin], linux=[non_fuzzer_linux])
         untagged_linux = "//tools/mcp-servers/editor-control:editor_control_mcp_fuzzer"
         untagged_darwin = "//tools/mcp-servers/editor-control:ci_darwin_editor_control_mcp_fuzzer"
         records = list(events()) + self._skipped_pair(
             untagged_linux, untagged_darwin, tags=("fuzz_target", "fuzz_ubsan"))
-        with self.assertRaisesRegex(ValueError, "incompatible in both Linux and Darwin"):
+        with self.assertRaisesRegex(
+            ValueError, f"incompatible in both Linux and Darwin.*{re.escape(untagged_linux)}"
+        ):
             verify(records, [SUITE, METAL], ordinary=[untagged_darwin], linux=[untagged_linux])
 
 

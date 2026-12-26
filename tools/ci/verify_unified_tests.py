@@ -234,11 +234,11 @@ def _wrapper_candidates(label):
     return candidates
 
 
-def _has_built_variant(label, by_base_built):
+def _has_passing_variant(label, by_base_passed):
     for candidate in _wrapper_candidates(label):
-        if candidate != label and candidate in by_base_built:
+        if candidate != label and candidate in by_base_passed:
             return True
-        if any(f"{candidate}{suffix}" in by_base_built for suffix in _VARIANT_SUFFIXES):
+        if any(f"{candidate}{suffix}" in by_base_passed for suffix in _VARIANT_SUFFIXES):
             return True
     return False
 
@@ -252,7 +252,7 @@ def _ordinary_built(evidence, selected):
     return compatible
 
 
-def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built):
+def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed):
     darwin = by_base_ordinary.get(label)
     if not darwin or evidence.targets.get(label) != "incompatible":
         return False
@@ -261,19 +261,19 @@ def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built):
     if label not in evidence.test_rules and darwin not in evidence.test_rules:
         return False
     tags = evidence.tags.get(label, set()) | evidence.tags.get(darwin, set())
-    if tags & _VARIANT_FUZZER_TAGS:
+    if "fuzz_target" in tags and bool(tags & _VARIANT_FUZZER_TAGS):
         return False
-    return not _has_built_variant(label, by_base_built)
+    return not _has_passing_variant(label, by_base_passed)
 
 
-def _check_no_paired_skips(evidence, ordinary, linux, built):
+def _check_no_paired_skips(evidence, ordinary, linux, passed_labels):
     """Fail when a test selected on both Linux and Darwin is skipped as incompatible on both."""
     by_base_ordinary = {_base_label(label): label for label in ordinary}
-    by_base_built = {_base_label(label) for label in built}
+    by_base_passed = {_base_label(label) for label in passed_labels}
     skipped_both = [
         label
         for label in sorted(linux)
-        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built)
+        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed)
     ]
     if skipped_both:
         raise ValueError(
