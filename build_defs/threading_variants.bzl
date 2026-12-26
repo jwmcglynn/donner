@@ -11,11 +11,12 @@ THREADING_DISABLED_VARIANT_TESTS = {
     "donner/base/tasks": ("default_task_scheduler_tests", "scheduler_api_tests"),
     "donner/benchmarks": ("css_cascade_renderer_options_tests",),
     "donner/editor/tests": (
+        # Geode-only render_worker_{tests,compositing_tests,e2e_tests,coordinator_tests} depend on
+        # Geode presentation libraries (requiring //donner/base:geode_requires_threading since
+        # #3728). Threaded runs of render_worker_{tests,compositing_tests,coordinator_tests} still
+        # parameterize RenderThreadMode::Inline; compiled-out threading=false coverage lives in
+        # these TinySkia tests.
         "render_worker_inline_tests",
-        "render_worker_tests",
-        "render_worker_compositing_tests",
-        "render_worker_e2e_tests",
-        "render_worker_coordinator_tests",
         "rnr_replay_tests",
     ),
     "donner/svg/renderer/tests": ("renderer_options_tests",),

@@ -218,6 +218,24 @@ WASM_CHECKS = {
 _VARIANT_SUFFIXES = ("_tiny", "_text_full", "_geode", "_basic", "_full", "_none")
 _VARIANT_FUZZER_TAGS = frozenset({"fuzz_geode", "fuzz_text_full"})
 
+# Suite-executed Darwin Geode targets that have no ordinary Linux or Darwin variant.
+# Mapped explicitly by exact label rather than stripping the `ci_darwin_geode_` prefix in general.
+_DARWIN_GEODE_SUITE_VARIANTS = {
+    "//donner/svg/compositor:compositor_geode_splash_tests": (
+        "//donner/svg/compositor:ci_darwin_geode_compositor_geode_splash_tests"
+    ),
+}
+
+# Tests constrained to linux+x86_64 that cannot run on ARM64 Linux or Darwin CI.
+# Each entry names the x86_64 workflow job that executes it. Verification fails if
+# an entry stops being skipped in both ARM64 lanes or disappears from a full-graph run.
+_X86_64_LINUX_ONLY_TESTS = {
+    "//donner/editor/wasm/tests:linux_browser_archive_tests": (
+        "main.yml linux (ubuntu-26.04 x86_64)"
+    ),
+    "//tools:native_delivery_elf_tests": "main.yml linux (ubuntu-26.04 x86_64)",
+}
+
 
 def _base_label(label):
     package, name = label.split(":", 1)
@@ -234,7 +252,10 @@ def _wrapper_candidates(label):
     return candidates
 
 
-def _has_passing_variant(label, by_base_passed):
+def _has_passing_variant(label, by_base_passed, passed_labels):
+    geode_variant = _DARWIN_GEODE_SUITE_VARIANTS.get(label)
+    if geode_variant and geode_variant in passed_labels:
+        return True
     for candidate in _wrapper_candidates(label):
         if candidate != label and candidate in by_base_passed:
             return True
@@ -252,28 +273,51 @@ def _ordinary_built(evidence, selected):
     return compatible
 
 
-def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed):
+def _is_skipped_in_both_lanes(evidence, label, by_base_ordinary):
     darwin = by_base_ordinary.get(label)
     if not darwin or evidence.targets.get(label) != "incompatible":
         return False
     if evidence.targets.get(darwin) != "incompatible":
         return False
-    if label not in evidence.test_rules and darwin not in evidence.test_rules:
+    return label in evidence.test_rules or darwin in evidence.test_rules
+
+
+def _check_x86_64_only_entries(evidence, by_base_ordinary, linux, full_graph):
+    stale = []
+    for label in sorted(_X86_64_LINUX_ONLY_TESTS):
+        if label in linux or label in by_base_ordinary:
+            if not _is_skipped_in_both_lanes(evidence, label, by_base_ordinary):
+                stale.append(label)
+        elif full_graph:
+            stale.append(label)
+    if stale:
+        raise ValueError(
+            "Stale x86_64-only paired-skip entries (no longer skipped in both ARM64 lanes "
+            f"or absent from full-graph selection): {stale}"
+        )
+
+
+def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed, passed_labels):
+    if not _is_skipped_in_both_lanes(evidence, label, by_base_ordinary):
         return False
+    if label in _X86_64_LINUX_ONLY_TESTS:
+        return False
+    darwin = by_base_ordinary[label]
     tags = evidence.tags.get(label, set()) | evidence.tags.get(darwin, set())
     if "fuzz_target" in tags and bool(tags & _VARIANT_FUZZER_TAGS):
         return False
-    return not _has_passing_variant(label, by_base_passed)
+    return not _has_passing_variant(label, by_base_passed, passed_labels)
 
 
-def _check_no_paired_skips(evidence, ordinary, linux, passed_labels):
+def _check_no_paired_skips(evidence, ordinary, linux, passed_labels, full_graph=False):
     """Fail when a test selected on both Linux and Darwin is skipped as incompatible on both."""
     by_base_ordinary = {_base_label(label): label for label in ordinary}
+    _check_x86_64_only_entries(evidence, by_base_ordinary, linux, full_graph)
     by_base_passed = {_base_label(label) for label in passed_labels}
     skipped_both = [
         label
         for label in sorted(linux)
-        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed)
+        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_passed, passed_labels)
     ]
     if skipped_both:
         raise ValueError(
@@ -335,7 +379,7 @@ def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=F
     if summary_labels != expected or cached_required or unpassed:
         raise ValueError(f"Test label mismatch {sorted(expected ^ summary_labels)}, "
                          f"incomplete remote shards {sorted(cached_required | unpassed)}")
-    _check_no_paired_skips(evidence, selected, set(linux), summary_labels)
+    _check_no_paired_skips(evidence, selected, set(linux), summary_labels, full_graph)
     if output_root is not None:
         _verify_declared_logs(evidence, compatible, output_root)
     print(f"{len(expected)} native tests passed across {len(evidence.passed['remote'])} uncached "
