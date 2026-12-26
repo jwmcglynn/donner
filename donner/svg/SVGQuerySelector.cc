@@ -111,17 +111,20 @@ public:
     return state != nullptr && state->focusVisible;
   }
 
-  bool isFocusWithin() const {
-    if (isFocused()) {
-      return true;
-    }
+  bool isFocusWithin(css::SelectorTraversalBudget* budget = nullptr) const {
     for (const auto [entity, state] :
          registry_->view<const components::PseudoClassStateComponent>().each()) {
+      if (budget != nullptr && !budget->consume()) {
+        return false;
+      }
       if (!state.focused) {
         continue;
       }
       for (Entity current = entity; IsTraversableElement(*registry_, current);
            current = tree(current).parent()) {
+        if (budget != nullptr && !budget->consume()) {
+          return false;
+        }
         if (current == entity_) {
           return true;
         }

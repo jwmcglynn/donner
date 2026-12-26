@@ -16,6 +16,10 @@ namespace donner::svg::components {
 /**
  * Host-supplied interactive and link pseudo-class state for an element (`:hover`, `:active`,
  * `:focus`, `:focus-visible`, `:visited`).
+ *
+ * Mutating or emplacing this component does not automatically invalidate cached computed styles.
+ * Callers must call \ref StyleSystem::invalidateComputed on the mutated element, and also on its
+ * ancestor chain whenever `focused` changes (so `:focus-within` matches recompute).
  */
 struct PseudoClassStateComponent {
   bool hovered = false;       //!< Element matches `:hover`.

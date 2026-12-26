@@ -1069,8 +1069,16 @@ public:
     return std::nullopt;
   }
 
+  /// Maximum pseudo-attributes admitted in a single `<?xml-stylesheet?>` PI. W3C defines 6
+  /// standard pseudo-attributes; bounding the count prevents quadratic duplicate checks on
+  /// untrusted inputs.
+  static constexpr std::size_t kMaxXmlStylesheetPseudoAttrs = 64;
+
   static bool RecordXmlStylesheetAttr(RawXmlStylesheetAttrs& attrs, std::string_view name,
                                       RcString value) {
+    if (attrs.seenNames.size() >= kMaxXmlStylesheetPseudoAttrs) {
+      return false;
+    }
     if (std::find(attrs.seenNames.begin(), attrs.seenNames.end(), name) != attrs.seenNames.end()) {
       return false;
     }

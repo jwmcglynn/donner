@@ -898,19 +898,22 @@ struct ShadowedElementAdapter {
     return state != nullptr && state->focusVisible;
   }
 
-  bool isFocusWithin() const {
+  bool isFocusWithin(css::SelectorTraversalBudget* budget = nullptr) const {
     observeOccurrence();
-    if (isFocused()) {
-      return true;
-    }
     for (const auto [entity, state] :
          registry_.get().view<const PseudoClassStateComponent>().each()) {
+      if (budget != nullptr && !budget->consume()) {
+        return false;
+      }
       if (!state.focused) {
         continue;
       }
       for (Entity current = entity; current != entt::null;
            current = StyleParentElement(registry_.get(), current)) {
-        if (current == treeEntity_ || current == dataEntity_) {
+        if (budget != nullptr && !budget->consume()) {
+          return false;
+        }
+        if (current == treeEntity_) {
           return true;
         }
       }

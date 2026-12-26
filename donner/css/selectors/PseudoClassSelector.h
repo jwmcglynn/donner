@@ -192,7 +192,8 @@ private:
                                                       const SelectorMatchOptions<T>& options) const;
 
   template <ElementLike T>
-  std::optional<PseudoMatchResult> matchesInteractiveState(const T& element) const;
+  std::optional<PseudoMatchResult> matchesInteractiveState(
+      const T& element, SelectorTraversalBudget* traversalBudget) const;
 
   template <ElementLike T>
   std::optional<PseudoMatchResult> matchesTypeState(const T& element,

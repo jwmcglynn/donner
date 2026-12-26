@@ -289,7 +289,7 @@ std::optional<RcString> ResolveElementLanguage(const T& element,
 
 template <ElementLike T>
 std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::matchesInteractiveState(
-    const T& element) const {
+    const T& element, SelectorTraversalBudget* traversalBudget) const {
   if (ident.equalsLowercase("link")) {
     return IsHyperlinkElement(element) && !IsVisitedLinkElement(element);
   }
@@ -328,8 +328,12 @@ std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::match
   }
   if (ident.equalsLowercase("focus-within")) {
     if constexpr (requires {
-                    { element.isFocusWithin() } -> std::same_as<bool>;
+                    { element.isFocusWithin(traversalBudget) } -> std::same_as<bool>;
                   }) {
+      return element.isFocusWithin(traversalBudget);
+    } else if constexpr (requires {
+                           { element.isFocusWithin() } -> std::same_as<bool>;
+                         }) {
       return element.isFocusWithin();
     }
     return IsFocusedElement(element);
@@ -375,7 +379,7 @@ std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::match
   if (ident.equalsLowercase("defined")) {
     return element.isKnownType();
   }
-  return matchesInteractiveState(element);
+  return matchesInteractiveState(element, options.traversalBudget);
 }
 
 template <ElementLike T>

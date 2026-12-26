@@ -4905,6 +4905,63 @@ TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
             PaintServer::Solid(css::Color(css::RGBA(255, 255, 0, 255))));
 }
 
+TEST_F(StyleSystemTest, FocusWithinDoesNotLeakIntoUseShadowTreeAndRespectsBudget) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        g { fill: blue; }
+        g:focus-within { fill: red; }
+      </style>
+      <defs>
+        <g id="def"><rect id="inner"/></g>
+      </defs>
+      <use id="inst" href="#def"/>
+    </svg>
+  )");
+
+  const auto defGroup = document.querySelector("#def");
+  const auto inner = document.querySelector("#inner");
+  const auto inst = document.querySelector("#inst");
+  ASSERT_THAT(defGroup, testing::Optional(testing::_));
+  ASSERT_THAT(inner, testing::Optional(testing::_));
+  ASSERT_THAT(inst, testing::Optional(testing::_));
+
+  {
+    auto access = document.writeAccess();
+    inner->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = true});
+    styleSystem.invalidateComputed(inner->entityHandle());
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+
+    auto& shadowTree = inst->entityHandle().get_or_emplace<ComputedShadowTreeComponent>();
+    ParseWarningSink warnings;
+    ShadowTreeSystem().populateInstance(inst->entityHandle(), shadowTree, ShadowBranchType::Main,
+                                        defGroup->entityHandle().entity(), RcString("#def"),
+                                        warnings);
+    ASSERT_THAT(shadowTree.mainBranch, testing::Optional(testing::_));
+    ASSERT_THAT(shadowTree.mainBranch->shadowEntities, testing::Not(testing::IsEmpty()));
+
+    // Main-tree ancestor matches `:focus-within`, while the `<use>` shadow instance does not.
+    EXPECT_EQ(defGroup->getComputedStyle().fill.get(),
+              PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+    EntityHandle shadowRoot(access.registry(), shadowTree.mainBranch->shadowEntities.front());
+    const auto& shadowProps = styleSystem.computeStyle(shadowRoot, warnings).properties();
+    ASSERT_THAT(shadowProps, NotNull());
+    EXPECT_EQ(shadowProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+
+    // Exhausting the selector traversal budget causes `:focus-within` to fail closed.
+    access.registry().ctx().erase<StyleResourceBudget>();
+    auto& budget = access.registry().ctx().emplace<StyleResourceBudget>(
+        StyleResourceBudget::Limits{.selectorTraversalSteps = 2});
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+    const auto& budgetedProps =
+        styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
+    ASSERT_THAT(budgetedProps, NotNull());
+    EXPECT_TRUE(budget.selectorTraversal().rejected());
+    EXPECT_EQ(budgetedProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255))));
+  }
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(

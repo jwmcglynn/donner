@@ -234,11 +234,17 @@ TEST(FilterReferenceStages, OverflowedHueRotateRendersAsZeroRotation) {
 }
 
 TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhere) {
+  auto renderWithRootFontSize = [](std::string_view body) {
+    SVGDocument doc = instantiateSubtree(body, {}, Vector2i(64, 64));
+    doc.svgElement().setAttribute("font-size", "20px");
+    return RenderDocumentWithBackend(doc, ActiveRendererBackend());
+  };
+
   // Root font-size is 20px, element font-size is 10px (neither equals the 16px default).
   // Filter region and primitive subregion resolve em against their owning elements and rem
   // against the root.
   {
-    SVGDocument actualDoc = instantiateSubtree(R"svg(
+    const RendererBitmap actual = renderWithRootFontSize(R"svg(
       <g font-size="20px">
         <defs>
           <filter id="f" font-size="10px" filterUnits="userSpaceOnUse"
@@ -249,21 +255,25 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
         </defs>
         <rect x="0" y="0" width="64" height="64" fill="blue" filter="url(#f)"/>
       </g>
-    )svg",
-                                               {}, Vector2i(64, 64));
-    actualDoc.svgElement().setAttribute("font-size", "20px");
-    const RendererBitmap actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    )svg");
+    const RendererBitmap expected = renderWithRootFontSize(R"svg(
+      <g font-size="20px">
+        <defs>
+          <filter id="f" filterUnits="userSpaceOnUse"
+                  x="10" y="10" width="30" height="40">
+            <feFlood x="16" y="20" width="16" height="20" flood-color="red"/>
+          </filter>
+        </defs>
+        <rect x="0" y="0" width="64" height="64" fill="blue" filter="url(#f)"/>
+      </g>
+    )svg");
     ASSERT_FALSE(actual.empty());
-    // feFlood subregion: x=2*8=16, y=1*20=20, width=2*8=16, height=1*20=20, clipped to filter
-    // region (10, 10, 30, 40) -> (16, 20, 16, 20).
-    EXPECT_THAT(test::PixelAt(actual, 24, 30), test::RgbaEq(255, 0, 0, 255));
-    EXPECT_THAT(test::PixelAt(actual, 12, 30), test::RgbaEq(0, 0, 0, 0));
-    EXPECT_THAT(test::PixelAt(actual, 36, 30), test::RgbaEq(0, 0, 0, 0));
+    ExpectBitmapsIdentical(actual, expected, "filter_region_and_subregion_em_rem");
   }
 
   // Mask region resolves em/rem against the <mask> element and root font-size.
   {
-    SVGDocument actualDoc = instantiateSubtree(R"svg(
+    const RendererBitmap actual = renderWithRootFontSize(R"svg(
       <defs>
         <mask id="m" font-size="10px" maskUnits="userSpaceOnUse"
               x="1em" y="1rem" width="2em" height="1rem">
@@ -271,20 +281,22 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
         </mask>
       </defs>
       <rect x="0" y="0" width="64" height="64" fill="green" mask="url(#m)"/>
-    )svg",
-                                               {}, Vector2i(64, 64));
-    actualDoc.svgElement().setAttribute("font-size", "20px");
-    const RendererBitmap actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    )svg");
+    const RendererBitmap expected = renderWithRootFontSize(R"svg(
+      <defs>
+        <mask id="m" maskUnits="userSpaceOnUse" x="10" y="20" width="20" height="20">
+          <rect x="0" y="0" width="64" height="64" fill="white"/>
+        </mask>
+      </defs>
+      <rect x="0" y="0" width="64" height="64" fill="green" mask="url(#m)"/>
+    )svg");
     ASSERT_FALSE(actual.empty());
-    // Mask region: x=10, y=20, width=20, height=20 -> [10..30] x [20..40].
-    EXPECT_THAT(test::PixelAt(actual, 20, 30), test::RgbaEq(0, 128, 0, 255));
-    EXPECT_THAT(test::PixelAt(actual, 5, 30), test::RgbaEq(0, 0, 0, 0));
-    EXPECT_THAT(test::PixelAt(actual, 35, 30), test::RgbaEq(0, 0, 0, 0));
+    ExpectBitmapsIdentical(actual, expected, "mask_region_em_rem");
   }
 
   // Marker size and reference point resolve em/rem against the <marker> element and root.
   {
-    SVGDocument actualDoc = instantiateSubtree(R"svg(
+    const RendererBitmap actual = renderWithRootFontSize(R"svg(
       <defs>
         <marker id="mk" font-size="10px" markerUnits="userSpaceOnUse"
                 markerWidth="2em" markerHeight="1rem" refX="1em" refY="0.5rem">
@@ -292,20 +304,23 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
         </marker>
       </defs>
       <path d="M 30 30 L 50 30" stroke="none" marker-start="url(#mk)"/>
-    )svg",
-                                               {}, Vector2i(64, 64));
-    actualDoc.svgElement().setAttribute("font-size", "20px");
-    const RendererBitmap actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    )svg");
+    const RendererBitmap expected = renderWithRootFontSize(R"svg(
+      <defs>
+        <marker id="mk" markerUnits="userSpaceOnUse"
+                markerWidth="20" markerHeight="20" refX="10" refY="10">
+          <rect x="0" y="0" width="20" height="20" fill="red"/>
+        </marker>
+      </defs>
+      <path d="M 30 30 L 50 30" stroke="none" marker-start="url(#mk)"/>
+    )svg");
     ASSERT_FALSE(actual.empty());
-    // Marker: 20x20 centered at (30,30) via refX=10, refY=10 -> covers [20..40] x [20..40].
-    EXPECT_THAT(test::PixelAt(actual, 30, 30), test::RgbaEq(255, 0, 0, 255));
-    EXPECT_THAT(test::PixelAt(actual, 22, 22), test::RgbaEq(255, 0, 0, 255));
-    EXPECT_THAT(test::PixelAt(actual, 15, 30), test::RgbaEq(0, 0, 0, 0));
+    ExpectBitmapsIdentical(actual, expected, "marker_em_rem");
   }
 
   // Linear gradient coordinates resolve em/rem against the <linearGradient> element and root.
   {
-    SVGDocument actualDoc = instantiateSubtree(R"svg(
+    const RendererBitmap actual = renderWithRootFontSize(R"svg(
       <defs>
         <linearGradient id="lg" font-size="10px" gradientUnits="userSpaceOnUse"
                         x1="2em" y1="0" x2="2rem" y2="0">
@@ -314,14 +329,19 @@ TEST(FilterReferenceStages, FontRelativeUnitsResolveAgainstOwningElementEverywhe
         </linearGradient>
       </defs>
       <rect x="0" y="0" width="64" height="64" fill="url(#lg)"/>
-    )svg",
-                                               {}, Vector2i(64, 64));
-    actualDoc.svgElement().setAttribute("font-size", "20px");
-    const RendererBitmap actual = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
+    )svg");
+    const RendererBitmap expected = renderWithRootFontSize(R"svg(
+      <defs>
+        <linearGradient id="lg" gradientUnits="userSpaceOnUse"
+                        x1="20" y1="0" x2="40" y2="0">
+          <stop offset="0" stop-color="red"/>
+          <stop offset="1" stop-color="blue"/>
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="64" height="64" fill="url(#lg)"/>
+    )svg");
     ASSERT_FALSE(actual.empty());
-    // x1=20, x2=40: x=10 is pure red, x=50 is pure blue.
-    EXPECT_THAT(test::PixelAt(actual, 10, 32), test::RgbaEq(255, 0, 0, 255));
-    EXPECT_THAT(test::PixelAt(actual, 50, 32), test::RgbaEq(0, 0, 255, 255));
+    ExpectBitmapsIdentical(actual, expected, "linear_gradient_em_rem");
   }
 }
 

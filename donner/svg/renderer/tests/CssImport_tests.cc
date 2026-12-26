@@ -1014,5 +1014,30 @@ TEST_F(CssImportTest, XmlStylesheetAndHtmlLinkLoadInDocumentOrder) {
   }
 }
 
+TEST_F(CssImportTest, XmlStylesheetRejectsExcessivePseudoAttributes) {
+  respond("pi.css", "rect { fill: red; }");
+
+  std::string pi = "<?xml-stylesheet type='text/css' href='pi.css'";
+  for (int i = 0; i < 200; ++i) {
+    pi += " a" + std::to_string(i) + "='1'";
+  }
+  pi += "?>";
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      pi + "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+           "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(state_->requests, IsEmpty());
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
 }  // namespace
 }  // namespace donner::svg

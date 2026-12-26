@@ -4087,7 +4087,7 @@ xml_data_formats	feat:xml-stylesheet/pseudo-attribute-parsing	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-href	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-type	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-title	missing	low	S	no
-xml_data_formats	feat:xml-stylesheet/pa-media	missing	low	S	no
+xml_data_formats	feat:xml-stylesheet/pa-media	conformant	-	-	no
 xml_data_formats	feat:xml-stylesheet/pa-charset	missing	low	S	no
 xml_data_formats	feat:xml-stylesheet/pa-alternate	missing	low	S	no
 xml_data_formats	feat:xml-stylesheet/processing-order	missing	low	M	no
