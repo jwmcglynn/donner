@@ -1094,10 +1094,8 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   const lane = readFileSync(path.join(repositoryRoot, "tools/ci/editor_wasm_lane.sh"), "utf8");
   const normalizedLane = lane.replace(/\\\s*\n\s*/g, " ").replace(/\s+/g, " ");
   assert.ok(
-    workflow.includes(
-      "PAYLOAD_BUDGET_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'report' || 'enforce' }}",
-    ),
-    "only a main-branch push may report rather than enforce numeric size ceilings",
+    workflow.includes("PAYLOAD_BUDGET_MODE: enforce"),
+    "the nightly and manual Editor WASM workflow must enforce numeric size ceilings",
   );
   assert.ok(lane.includes("budget_suite=//tools/ci:hosted_wasm_budgets"));
   assert.ok(lane.includes("report) budget_suite+=_report"));
