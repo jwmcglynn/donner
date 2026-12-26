@@ -523,6 +523,19 @@ private:
 };
 
 /**
+ * Parse \p params into the property of \p properties called \p name: `x`, `y`, `width` or `height`.
+ * Any other name is ignored.
+ *
+ * @param properties Properties to update. They are not changed if there is an error.
+ * @param name Property name.
+ * @param params Value and specificity.
+ * @return The parse error, if any.
+ */
+std::optional<ParseDiagnostic> ParseSizedElementProperty(
+    SizedElementProperties& properties, std::string_view name,
+    const parser::PropertyParseFnParams& params);
+
+/**
  * Parse presentation attributes for sized elements (SVG, Use, Image), such as x, y, width, height.
  */
 ParseResult<bool> ParseSizedElementPresentationAttribute(

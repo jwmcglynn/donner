@@ -373,4 +373,54 @@ TEST(SVGEllipseElementTests, CssUnitlessLengthsRejectedForInlineAndStylesheet) {
   }
 }
 
+/// @test A negative math function result is zero, while a negative literal radius is `auto`.
+TEST(SVGEllipseElementTests, NegativeCalcRadiusIsZero) {
+  for (const char* ellipse :
+       {R"svg(<ellipse rx="calc(-5px)" ry="calc(1px - 2px)"/>)svg",
+        R"svg(<ellipse rx="9" ry="9" style="rx: calc(-5px); ry: calc(1px - 2px)"/>)svg"}) {
+    SCOPED_TRACE(ellipse);
+    auto fragment = instantiateSubtreeElementAs<SVGEllipseElement>(ellipse);
+    EXPECT_THAT(fragment->computedRx(), LengthIs(0.0, Lengthd::Unit::Px));
+    EXPECT_THAT(fragment->computedRy(), LengthIs(0.0, Lengthd::Unit::Px));
+  }
+
+  const auto draw = [](std::string_view attributes) {
+    return RendererTestUtils::renderToAsciiImage(R"(<ellipse cx="8" cy="8" )" +
+                                                 std::string(attributes) + "/>")
+        .generated;
+  };
+  const std::string empty = RendererTestUtils::renderToAsciiImage("").generated;
+  const std::string circle = draw(R"(rx="5" ry="5")");
+  ASSERT_THAT(circle, testing::Ne(empty));
+  EXPECT_THAT(draw(R"svg(rx="calc(-5px)" ry="5")svg"), Eq(empty));
+  EXPECT_THAT(draw(R"svg(rx="5" style="ry: calc(-5px)")svg"), Eq(empty));
+  EXPECT_THAT(draw(R"svg(rx="var(--r)" ry="5" style="--r: calc(-5px)")svg"), Eq(empty));
+  EXPECT_THAT(draw(R"(rx="-5" ry="5")"), Eq(circle));
+
+  const auto drawInstance = [](std::string_view rx) {
+    return RendererTestUtils::renderToAsciiImage(R"(<defs><ellipse id="e" ry="5" rx=")" +
+                                                 std::string(rx) +
+                                                 R"("/></defs><use href="#e" x="8" y="8"/>)")
+        .generated;
+  };
+  EXPECT_THAT(drawInstance("5"), Eq(circle));
+  EXPECT_THAT(drawInstance("calc(-5px)"), Eq(empty));
+}
+
+/// @test The clamp applies once percentages and font units are known.
+TEST(SVGEllipseElementTests, NegativeCalcRadiusIsZeroAfterResolvingUnits) {
+  const auto bounds = [](std::string_view svgAttributes, std::string_view rx) {
+    SVGDocument document = instantiateSubtree(R"(<svg height="20" )" + std::string(svgAttributes) +
+                                              R"(><ellipse cx="50" cy="10" ry="5" rx=")" +
+                                              std::string(rx) + R"("/></svg>)");
+    return document.querySelector("ellipse")->cast<SVGEllipseElement>().worldBounds();
+  };
+  EXPECT_THAT(bounds(R"(width="100")", "calc(10% - 20px)"), Eq(std::nullopt));
+  EXPECT_THAT(bounds(R"(width="400")", "calc(10% - 20px)"),
+              Optional(BoxEq(Vector2Near(30, 5), Vector2Near(70, 15))));
+  EXPECT_THAT(bounds(R"(width="100" font-size="10")", "calc(1em - 20px)"), Eq(std::nullopt));
+  EXPECT_THAT(bounds(R"(width="100" font-size="30")", "calc(1em - 20px)"),
+              Optional(BoxEq(Vector2Near(40, 5), Vector2Near(60, 15))));
+}
+
 }  // namespace donner::svg

@@ -143,6 +143,48 @@ TEST_F(RendererDriverTest, DrawResolvesStrokeAndDashesAgainstComputedLineHeight)
   driver.draw(document);
 }
 
+/// Attributes of a dashed path whose author path length gives distances that overflow.
+struct ExtremePathLengthCase {
+  std::string attributes;
+};
+
+std::ostream& operator<<(std::ostream& os, const ExtremePathLengthCase& testCase) {
+  return os << testCase.attributes;
+}
+
+TEST_F(RendererDriverTest, DashesStayFiniteForExtremeAuthorPathLengths) {
+  const std::vector<ExtremePathLengthCase> cases = {
+      // The length of this path is not finite itself.
+      {R"(d="M0 0H1e300" pathLength="1e-15" stroke-dasharray="1 1")"},
+      // The length of these paths is finite, but the scaled dashes are not.
+      {R"(d="M0 0H1e150" pathLength="1e-300" stroke-dasharray="1 1")"},
+      {R"(d="M0 0H1e150" pathLength="1e-300" stroke-dasharray="0 1" stroke-dashoffset="1")"},
+      {R"(d="M0 0H1e150" pathLength="1e-15" stroke-dasharray="1 1e200")"},
+      {R"(d="M0 0H1e150" pathLength="1e-15" stroke-dasharray="0 1" stroke-dashoffset="1e200")"},
+      {R"svg(d="M0 0H1e150" pathLength="1e-15" stroke-dasharray="1 1e200")svg"
+       R"svg( transform="scale(2 3)" vector-effect="non-scaling-stroke")svg"},
+      {R"(d="M0 0H1e150" pathLength="0" stroke-dasharray="0 1")"},
+      {R"(d="M0 0H1e150" pathLength="0" stroke-dasharray="10% 1" stroke-dashoffset="1%")"},
+  };
+  for (const ExtremePathLengthCase& testCase : cases) {
+    SCOPED_TRACE(testCase);
+    SVGDocument document =
+        makeDocument("<path fill=\"none\" stroke=\"black\" " + testCase.attributes + "/>");
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .Times(AtLeast(1))
+        .WillRepeatedly([](const PathShape&, const StrokeParams& stroke) {
+          EXPECT_THAT(stroke.dashArray,
+                      testing::Each(testing::ResultOf(
+                          [](double dash) { return std::isfinite(dash); }, testing::IsTrue())));
+          EXPECT_THAT(stroke.dashOffset,
+                      testing::ResultOf([](double offset) { return std::isfinite(offset); },
+                                        testing::IsTrue()));
+        });
+    driver.draw(document);
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
 TEST_F(RendererDriverTest, MiterRangeBoundsIncludeTheTip) {
   auto document = makeDocument(R"svg(
     <path id="stroke" d="M20 36 L32 20 L44 36" fill="none" stroke="green"

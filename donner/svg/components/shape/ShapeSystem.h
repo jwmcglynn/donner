@@ -149,6 +149,14 @@ public:
   /// Prepare pending styles, layout and dependent shape paths for a synchronous DOM query.
   static void preparePendingGeometryForPublicQuery(Registry& registry);
 
+  /**
+   * As \ref preparePendingGeometryForPublicQuery(Registry&), and also recompute the path of
+   * \p handle if a style edit limited to some elements changed its style after the last render.
+   *
+   * @param handle Element that the query is about.
+   */
+  static void preparePendingGeometryForPublicQuery(EntityHandle handle);
+
   /// Recompute the prepared authored and instance paths whose styles changed in a retained edit.
   /// @param registry Document registry with freshly computed styles.
   /// @param entities Entities selected by the retained update plan.

@@ -28,6 +28,7 @@ SVGLineElement SVGLineElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
   handle.emplace<components::RenderingBehaviorComponent>(
       components::RenderingBehavior::NoTraverseChildren);
+  handle.emplace<components::LineComponent>();
   return SVGLineElement(handle);
 }
 

@@ -29,6 +29,18 @@ ParseDiagnostic AtOffset(ParseDiagnostic error, size_t offset) {
   return error;
 }
 
+/// Parses \p value with the CSS parser.
+ParseResult<Lengthd> ParseCssLength(std::string_view value, double minClamp) {
+  const std::string_view source = SkipSurroundingComments(value);
+  const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(source);
+  auto result = ParseLengthPercentage(components, /*allowUserUnits=*/true,
+                                      /*allowPercentage=*/true, minClamp);
+  if (result.hasError()) {
+    return AtOffset(std::move(result.error()), OffsetIn(value, source));
+  }
+  return result;
+}
+
 }  // namespace
 
 std::string_view SkipSurroundingComments(std::string_view value) {
@@ -65,14 +77,7 @@ bool IsKeyword(std::string_view value, std::string_view keyword) {
 
 ParseResult<Lengthd> ParseLengthAttributeValue(std::string_view value, double minClamp) {
   if (value.find_first_of("(\\") != std::string_view::npos) {
-    const std::string_view source = SkipSurroundingComments(value);
-    const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(source);
-    auto result = ParseLengthPercentage(components, /*allowUserUnits=*/true,
-                                        /*allowPercentage=*/true, minClamp);
-    if (result.hasError()) {
-      return AtOffset(std::move(result.error()), OffsetIn(value, source));
-    }
-    return result;
+    return ParseCssLength(value, minClamp);
   }
 
   using donner::parser::LengthParser;
@@ -85,7 +90,9 @@ ParseResult<Lengthd> ParseLengthAttributeValue(std::string_view value, double mi
 
   auto result = LengthParser::Parse(source, options);
   if (result.hasError()) {
-    return AtOffset(std::move(result.error()), offset);
+    // LengthParser refuses a number out of range, which CSS clamps.
+    auto clamped = ParseCssLength(value, minClamp);
+    return clamped.hasResult() ? std::move(clamped) : AtOffset(std::move(result.error()), offset);
   }
   if (result.result().consumedChars != source.size()) {
     ParseDiagnostic err;

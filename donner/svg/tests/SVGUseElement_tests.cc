@@ -9,6 +9,7 @@
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -807,6 +808,13 @@ TEST(SVGUseElementTests, NegativeUseSizeKeepsTheTargetSize) {
                                              std::string(attributes) + "/>");
     EXPECT_THAT(UseBox(zero).size(), Vector2Eq(0.0, 0.0));
   }
+
+  SVGDocument target = ParseVariableDocument(Symbol(R"svg(width="calc(-5px)" height="10")svg") +
+                                             R"svg(<use id="use" href="#target"/>)svg");
+  EXPECT_THAT(UseBox(target).size(), Vector2Eq(0.0, 0.0));
+  // The box above is empty for a negative width too, so check the stored value.
+  EXPECT_THAT(target.querySelector("#target")->cast<SVGSymbolElement>().width(),
+              Optional(LengthIs(0.0, Lengthd::Unit::Px)));
 
   SVGDocument position = ParseVariableDocument(
       symbol + R"svg(<use id="use" href="#target" x="calc(-5px)" y="calc(5px - 10px)"/>)svg");

@@ -40,15 +40,12 @@ namespace donner::svg::components {
 
 namespace {
 
-/// Resolve the target entity for an animation by href or parent.
+/// Resolve the target entity for an animation by href, or its parent if it has no href.
 Entity resolveTargetByHrefOrParent(Registry& registry, Entity animationEntity,
                                    const std::optional<std::string>& href,
                                    AnimationResourceBudget& budget) {
   if (href.has_value()) {
-    // A value without a '#' is taken as a bare id.
-    return href->find('#') == std::string::npos
-               ? FindAnimationReference(registry, *href, budget)
-               : FindAnimationReferenceByUrl(registry, *href, budget);
+    return FindAnimationReferenceByUrl(registry, *href, budget);
   }
 
   if (auto* tree = registry.try_get<donner::components::TreeComponent>(animationEntity)) {
@@ -329,6 +326,14 @@ bool ContainsContextAttribute(std::span<const std::string_view> attributes,
   return std::find(attributes.begin(), attributes.end(), attribute) != attributes.end();
 }
 
+/// Whether \p type is a basic shape or a path, which are the elements that have `pathLength`.
+bool IsShapeElement(ElementType type) {
+  static constexpr std::array kShapes = {
+      ElementType::Circle,  ElementType::Ellipse,  ElementType::Line, ElementType::Path,
+      ElementType::Polygon, ElementType::Polyline, ElementType::Rect};
+  return std::find(kShapes.begin(), kShapes.end(), type) != kShapes.end();
+}
+
 bool ElementNeedsInstanceValueContext(ElementType type, std::string_view attribute) {
   static constexpr std::array<std::string_view, 6> kRect = {"x",      "y",  "width",
                                                             "height", "rx", "ry"};
@@ -366,6 +371,9 @@ bool NeedsInstanceValueContext(Registry& registry, Entity target, std::string_vi
   if (registry.all_of<FilterPrimitiveComponent>(target) &&
       (attribute == "x" || attribute == "y" || attribute == "width" || attribute == "height")) {
     return true;
+  }
+  if (attribute == "pathLength") {
+    return IsShapeElement(type->type());
   }
   return ElementNeedsInstanceValueContext(type->type(), attribute);
 }
@@ -502,7 +510,13 @@ std::shared_ptr<const ContextualLengthRecipe> BuildFrozenContextualUnderlying(
   return result;
 }
 
-std::optional<std::string> RebuildFrozenUnderlyingValue(
+/// Value beneath an animation layer.
+struct UnderlyingValue {
+  std::string value;      ///< Serialized value.
+  bool combined = false;  ///< Whether \ref IsCombinedAnimationValue holds for the value.
+};
+
+std::optional<UnderlyingValue> RebuildFrozenUnderlyingValue(
     Registry& registry, std::span<const Entity> documentAnimations, Entity upperAnimation,
     const AnimationSamplePosition& upperSample, Entity target, std::string_view attribute,
     const std::string& base, const AnimationValueContext& context, AnimationResourceBudget& budget,
@@ -517,10 +531,10 @@ std::optional<std::string> RebuildFrozenUnderlyingValue(
   if (!lowerLayers) {
     return std::nullopt;
   }
-  std::string underlying = base;
+  UnderlyingValue underlying{base};
   for (const auto& layer : *lowerLayers) {
     const auto& timing = registry.get<AnimationTimingComponent>(layer.entity);
-    std::string layerUnderlying = underlying;
+    UnderlyingValue layerUnderlying = underlying;
     if (IsPartialFrozenToOnly(layer.sample, timing, layer.value)) {
       auto frozen =
           RebuildFrozenUnderlyingValue(registry, documentAnimations, layer.entity, layer.sample,
@@ -536,7 +550,7 @@ std::optional<std::string> RebuildFrozenUnderlyingValue(
     }
     const auto sampled =
         SampleAnimationValue(layer.sample.progress, layer.sample.iteration, layer.set, layer.value,
-                             layer.transform, layerUnderlying, context, &budget);
+                             layer.transform, layerUnderlying.value, context, &budget);
     if (budget.rejected()) {
       return std::nullopt;
     }
@@ -549,7 +563,8 @@ std::optional<std::string> RebuildFrozenUnderlyingValue(
     if (!budget.reserveOutput(sampled->second.size())) {
       return std::nullopt;
     }
-    underlying = sampled->second;
+    underlying = {sampled->second, IsCombinedAnimationValue(layer.value, layer.sample.iteration,
+                                                            layerUnderlying.combined)};
   }
   return underlying;
 }
@@ -585,7 +600,7 @@ bool UsesContextualValue(Registry& registry, Entity target, std::string_view att
   return (set || value) && NeedsInstanceValueContext(registry, target, attribute);
 }
 
-std::optional<std::string> ResolveOrdinaryUnderlying(
+std::optional<UnderlyingValue> ResolveOrdinaryUnderlying(
     Registry& registry, std::span<const Entity> documentAnimations, Entity entity,
     const AnimationSamplePosition& sample, const AnimationTimingComponent& timing, Entity target,
     std::string_view attribute, const AnimateValueComponent* valueComp,
@@ -598,8 +613,13 @@ std::optional<std::string> ResolveOrdinaryUnderlying(
   if (budget.rejected()) {
     return std::nullopt;
   }
-  if (!underlying || !IsPartialFrozenToOnly(sample, timing, valueComp)) {
-    return underlying;
+  if (!underlying) {
+    return std::nullopt;
+  }
+  if (!IsPartialFrozenToOnly(sample, timing, valueComp)) {
+    const auto* values = registry.try_get<AnimatedValuesComponent>(target);
+    return UnderlyingValue{std::move(*underlying),
+                           values && values->combined.contains(std::string(attribute))};
   }
   const auto base = BaseAnimationValue(registry, target, attribute, context, budget);
   if (budget.rejected() || !base) {
@@ -632,7 +652,7 @@ std::optional<std::pair<std::string, std::string>> SampleOrdinaryOverride(
 
 bool StoreAnimationOverride(Registry& registry, Entity target,
                             std::optional<std::pair<std::string, std::string>> sampled,
-                            AnimationResourceBudget& budget) {
+                            bool combined, AnimationResourceBudget& budget) {
   if (budget.rejected()) {
     return false;
   }
@@ -645,8 +665,13 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
   if (!budget.reserveOutput(sampled->second.size())) {
     return false;
   }
-  registry.get_or_emplace<AnimatedValuesComponent>(target).overrides[std::string(sampled->first)] =
-      std::move(sampled->second);
+  auto& values = registry.get_or_emplace<AnimatedValuesComponent>(target);
+  if (combined) {
+    values.combined.insert(sampled->first);
+  } else {
+    values.combined.erase(sampled->first);
+  }
+  values.overrides[std::move(sampled->first)] = std::move(sampled->second);
   return true;
 }
 
@@ -701,20 +726,29 @@ bool ProcessAnimation(Registry& registry, Entity entity, double documentTime,
   if (!underlyingValue) {
     return !resourceBudget.rejected();
   }
-  auto sampled = SampleOrdinaryOverride(registry, entity, state.targetEntity, *sample, setComp,
-                                        valueComp, transformComp, motionComp, *underlyingValue,
-                                        context, motionBases, resourceBudget);
-  return StoreAnimationOverride(registry, state.targetEntity, std::move(sampled), resourceBudget);
+  auto sampled = SampleOrdinaryOverride(
+      registry, entity, state.targetEntity, *sample, setComp, valueComp, transformComp, motionComp,
+      underlyingValue->value, context, motionBases, resourceBudget);
+  return StoreAnimationOverride(
+      registry, state.targetEntity, std::move(sampled),
+      IsCombinedAnimationValue(valueComp, sample->iteration, underlyingValue->combined),
+      resourceBudget);
 }
 
 void ClearSampledAnimationValues(Registry& registry, VectorSet<Entity>* invalidatedText = nullptr) {
+  bool hadPathLength = false;
   for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
     const bool hadContextualValues = !values.contextualLengths.empty();
+    hadPathLength |= values.contextualLengths.contains("pathLength");
     values.overrides.clear();
+    values.combined.clear();
     values.contextualLengths.clear();
     if (hadContextualValues && (!invalidatedText || invalidatedText->insert(entity))) {
       InvalidateAnimatedText(registry, entity);
     }
+  }
+  if (hadPathLength) {
+    InvalidateAllTextPaths(registry);
   }
 }
 
@@ -724,9 +758,11 @@ void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
   if (budget.rejected()) {
     return;
   }
+  bool hasPathLength = false;
   for (auto& [target, attributes] : recipes) {
     auto& values = registry.get_or_emplace<AnimatedValuesComponent>(target);
     for (auto& [attribute, samples] : attributes) {
+      hasPathLength |= attribute == "pathLength";
       const auto recipe = ContextualLengthRecipe::Create(std::move(samples));
       if (!recipe) {
         ClearSampledAnimationValues(registry, &invalidatedText);
@@ -736,6 +772,19 @@ void PublishContextualRecipes(Registry& registry, ContextualRecipes& recipes,
       if (invalidatedText.insert(target)) {
         InvalidateAnimatedText(registry, target);
       }
+    }
+  }
+  if (hasPathLength) {
+    InvalidateAllTextPaths(registry);
+  }
+}
+
+/// Higher layers add to the unclamped value, so this runs after the last one.
+void ClampCombinedOverrides(Registry& registry) {
+  for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
+    for (const std::string& name : values.combined) {
+      std::string& value = values.overrides.at(name);
+      value = ClampCombinedAnimationValue(name, std::move(value));
     }
   }
 }
@@ -1120,6 +1169,7 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   }
 
   PublishContextualRecipes(registry, recipes, resourceBudget, invalidatedText);
+  ClampCombinedOverrides(registry);
   RemoveEmptyAnimationValues(registry);
 }
 

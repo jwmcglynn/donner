@@ -40,7 +40,8 @@ constexpr std::array<std::pair<std::string_view, CirclePresentationAttributePars
            return Parse(
                params,
                [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
+                 return parser::ParseLengthPercentage(params.components(), params.allowUserUnits(),
+                                                      /*allowPercentage=*/true, /*minClamp=*/0.0);
                },
                &properties.r);
          }},

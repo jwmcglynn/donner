@@ -109,6 +109,37 @@ TEST(SVGAnimationElementTests, TargetElementIsReferenceOrParent) {
   EXPECT_THAT(TargetId(AnimationById(document, "#empty")), Eq(std::nullopt));
 }
 
+/// @test The target is the element that the `href` names by a fragment of the same document. Any
+/// other value has no target, not even the parent.
+TEST(SVGAnimationElementTests, TargetElementIsNamedByAFragment) {
+  const std::vector<std::pair<std::string_view, std::optional<std::string>>> cases = {
+      {"#b", "b"},
+      {" #b ", "b"},
+      {"#%62", "b"},
+      {"#a%20b", "a b"},
+      {"b", std::nullopt},
+      {"%62", std::nullopt},
+      {"other.svg", std::nullopt},
+      {"other.svg#b", std::nullopt},
+      {"#", std::nullopt},
+      {" ", std::nullopt},
+      {"", std::nullopt},
+      {"#missing", std::nullopt},
+  };
+  for (const std::string_view element : {"animate", "set", "animateTransform", "animateMotion"}) {
+    for (const std::string_view attribute : {"href", "xlink:href"}) {
+      for (const auto& [href, target] : cases) {
+        SCOPED_TRACE(testing::Message() << element << " " << attribute << "=\"" << href << "\"");
+        auto document =
+            ParseContent(R"(<rect id="b"/><rect id="a b"/><rect id="parent"><)" +
+                         std::string(element) + R"( id="animation" )" + std::string(attribute) +
+                         "=\"" + std::string(href) + "\"/></rect>");
+        EXPECT_THAT(TargetId(AnimationById(document, "#animation")), Eq(target));
+      }
+    }
+  }
+}
+
 /// @test The target follows edits to the attribute and the tree.
 TEST(SVGAnimationElementTests, TargetElementFollowsMutations) {
   auto document = ParseContent(R"(
@@ -123,6 +154,39 @@ TEST(SVGAnimationElementTests, TargetElementFollowsMutations) {
   EXPECT_THAT(TargetId(animation), Optional(StrEq("parent")));
   document.querySelector("#parent")->remove();
   EXPECT_THAT(TargetId(animation), Eq(std::nullopt));
+}
+
+/// @test Only the element that `href` names has an animated value, also after an edit, and an
+/// element that gets the id later is found.
+TEST(SVGAnimationElementTests, AnimatedValueFollowsHref) {
+  auto document = ParseContent(R"(
+    <rect id="b"/><rect class="later"/>
+    <rect id="parent"><set id="a" href="b" attributeName="fill" to="red"/></rect>)");
+  const auto animated = [&document] {
+    components::AnimationSystem().advance(document.registry(), 1.0);
+    std::vector<std::string> result;
+    for (const std::string selector : {"#b", ".later", "#parent"}) {
+      const Entity entity = document.querySelector(selector).value().entityHandle().entity();
+      const auto* values = document.registry().try_get<components::AnimatedValuesComponent>(entity);
+      if (values != nullptr &&
+          (values->overrides.contains("fill") || values->contextualLengths.contains("fill"))) {
+        result.push_back(selector);
+      }
+    }
+    return result;
+  };
+  SVGAnimationElement animation = AnimationById(document, "#a");
+
+  EXPECT_THAT(animated(), testing::IsEmpty());
+  animation.setAttribute("href", "#b");
+  EXPECT_THAT(animated(), ElementsAre("#b"));
+  animation.setAttribute("href", "b");
+  EXPECT_THAT(animated(), testing::IsEmpty());
+
+  animation.setAttribute("href", "#c");
+  EXPECT_THAT(animated(), testing::IsEmpty());
+  document.querySelector(".later")->setAttribute("id", "c");
+  EXPECT_THAT(animated(), ElementsAre(".later"));
 }
 
 /// @test The start time is that of the active interval, or else of the next one, at any time.

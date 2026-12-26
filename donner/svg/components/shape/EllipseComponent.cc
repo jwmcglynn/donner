@@ -37,23 +37,11 @@ constexpr std::array<std::pair<std::string_view, EllipsePresentationAttributePar
          }},
         {"rx",
          [](EllipseProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentageOrAuto(params.components(),
-                                                            params.allowUserUnits());
-               },
-               &properties.rx);
+           return Parse(params, parser::ParseNonNegativeLengthOrAuto, &properties.rx);
          }},
         {"ry",
          [](EllipseProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentageOrAuto(params.components(),
-                                                            params.allowUserUnits());
-               },
-               &properties.ry);
+           return Parse(params, parser::ParseNonNegativeLengthOrAuto, &properties.ry);
          }},
     }};
 

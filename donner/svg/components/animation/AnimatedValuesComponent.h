@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
@@ -28,6 +29,9 @@ struct AnimationStyleContext {
 struct AnimatedValuesComponent {
   /// Map from attribute name to its animated value (as a raw string).
   std::unordered_map<std::string, std::string> overrides;
+  /// Names in \ref overrides whose top layer computes its value from an offset. They are brought
+  /// into the range of the property after the last layer.
+  std::unordered_set<std::string> combined;
   /// Immutable recipes for fields whose units depend on the final referencing instance.
   std::unordered_map<std::string, std::shared_ptr<const ContextualLengthRecipe>> contextualLengths;
 };

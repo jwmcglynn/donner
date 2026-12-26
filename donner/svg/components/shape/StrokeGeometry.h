@@ -49,10 +49,22 @@ struct ShapeStrokeLengths {
 };
 
 /**
+ * Resolves the author's length of a geometry element's path in user units, or `std::nullopt` if
+ * there is none. The CSS `path-length` property, including `none`, overrides the `pathLength`
+ * attribute.
+ *
+ * @param dataHandle Element that owns the geometry and the `pathLength` attribute.
+ * @param styleHandle Element whose computed style is \p properties.
+ * @param properties Computed style of \p styleHandle.
+ */
+std::optional<double> ResolveAuthorPathLength(EntityHandle dataHandle, EntityHandle styleHandle,
+                                              const PropertyRegistry& properties);
+
+/**
  * Resolves a shape's `stroke-width`, `stroke-dasharray` and `stroke-dashoffset` the way the
  * renderer strokes it.
  *
- * Dash lengths and the dash offset are scaled by the `pathLength` attribute, except percentages.
+ * Dash lengths and the dash offset are scaled by the author path length, except percentages.
  * For `vector-effect: non-scaling-stroke` drawn in \ref NonScalingStrokeMode::ScaledLocal, all
  * three lengths are divided by the CTM's scale so the stroke reaches its authored size once the CTM
  * applies.
@@ -62,7 +74,7 @@ struct ShapeStrokeLengths {
  *   instance, whose viewport and font the lengths refer to.
  * @param properties Computed style of \p styleHandle.
  * @param computedPath The element's computed geometry, or null when it has none. Its length is
- *   measured only when `pathLength` is set.
+ *   measured only when a dashed stroke has an author path length.
  * @param mode How the stroke is realized under the CTM.
  * @param worldFromEntity The element's CTM.
  */

@@ -3,11 +3,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
+using testing::Eq;
 using testing::Ne;
 
 namespace donner::svg {
@@ -371,6 +375,36 @@ TEST(SVGSymbolElementViewportTests, AdditiveXY) {
     ................
     ................
   )"));
+}
+
+/// `auto` on a `use` keeps the size of the symbol, and `auto` on a symbol is 100% of the viewport.
+TEST(SVGSymbolElementViewportTests, AutoSizeAttributes) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <symbol id="sized" width="8" height="6"><rect width="100%" height="100%"/></symbol>
+      <symbol id="full" width="auto" height=" AUTO "><rect width="100%" height="100%"/></symbol>
+      <use id="target" href="#sized" width="auto" height="auto"/>
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  SVGDocument document = std::move(parsed).result();
+  const SVGElement target = *document.querySelector("#target");
+  const auto drawnBox = [&] {
+    return document.querySelector("#target")->cast<SVGGraphicsElement>().getBBox();
+  };
+  EXPECT_THAT(drawnBox(), BoxEq(Vector2d(0, 0), Vector2d(8, 6)));
+
+  EXPECT_THAT(document.setElementAttribute(target, "width", "4").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(drawnBox(), BoxEq(Vector2d(0, 0), Vector2d(4, 6)));
+  EXPECT_THAT(document.setElementAttribute(target, "width", "auto").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(drawnBox(), BoxEq(Vector2d(0, 0), Vector2d(8, 6)));
+  document.querySelector("#target")->removeAttribute("width");
+  EXPECT_THAT(drawnBox(), BoxEq(Vector2d(0, 0), Vector2d(8, 6)));
+
+  EXPECT_THAT(document.setElementAttribute(target, "href", "#full").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(drawnBox(), BoxEq(Vector2d(0, 0), Vector2d(16, 16)));
 }
 
 /**

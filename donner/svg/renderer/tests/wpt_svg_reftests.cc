@@ -89,16 +89,6 @@ private:
 /// still run, and fail once they are identical to it so that the entry is removed.
 const std::map<std::string_view, std::string_view>& KnownFailures() {
   static const std::map<std::string_view, std::string_view> kFailures = {
-      {"path/distance/path-length-css-overrides-presentation-attribute.tentative",
-       "Bug: path-length lengths and zero path lengths (#3373)"},
-      {"path/distance/path-length-css-property.tentative",
-       "Bug: path-length lengths and zero path lengths (#3373)"},
-      {"path/distance/path-length-css-zero.tentative",
-       "Bug: path-length lengths and zero path lengths (#3373)"},
-      {"path/distance/pathlength-path-zero",
-       "Bug: path-length lengths and zero path lengths (#3373)"},
-      {"text/reftests/textpath-pathlength-css-display-none.tentative",
-       "Bug: path-length lengths and zero path lengths (#3373)"},
       {"painting/reftests/marker-units-strokewidth-non-scaling-stroke",
        "Bug: markers scale with a non-scaling stroke (#3342)"},
       {"painting/reftests/marker-units-strokewidth-non-scaling-stroke-bounds",
@@ -149,7 +139,6 @@ const std::map<std::string_view, std::string_view>& KnownFailures() {
       {"path/bearing/absolute", "Not in SVG 2: the path bearing command"},
       {"path/bearing/relative", "Not in SVG 2: the path bearing command"},
       {"path/bearing/zero", "Not in SVG 2: the path bearing command"},
-      {"path/distance/path-length-css-zoom.tentative", "Not in SVG 2: the CSS zoom property"},
       {"styling/image-sizing-min-content.tentative", "Not in SVG 2: min-content for image sizes"},
       {"pservers/reftests/gradient-inheritance-not-in-rendertree-01.tentative",
        "Not in SVG 2: ignoring a paint server because of its parent"},

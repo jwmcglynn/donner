@@ -1,9 +1,14 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <optional>
+#include <ostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
@@ -40,6 +45,7 @@
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
@@ -69,6 +75,30 @@
 
 namespace donner::svg {
 namespace {
+
+/// A 2x2 image in one color.
+constexpr std::string_view kTinyPngDataUrl =
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mP4z8DwH4QZYAwAR8oH+"
+    "Rq28akAAAAASUVORK5CYII=";
+
+/// An animated element, and one without animation that is drawn the same at \ref time.
+struct AnimatedAutoCase {
+  std::string name;
+  std::string animated;
+  std::string expected;
+  double time = 1.0;
+
+  friend std::ostream& operator<<(std::ostream& os, const AnimatedAutoCase& item) {
+    return os << item.name;
+  }
+};
+
+class RendererAnimatedAuto : public testing::TestWithParam<AnimatedAutoCase> {};
+
+std::string AnimatedAutoCaseName(const testing::TestParamInfo<AnimatedAutoCase>& info) {
+  return info.param.name;
+}
 
 /// Parse an animated fragment through the default parser on a 16x16 canvas.
 SVGDocument parseAnimated(std::string_view fragment) {
@@ -151,6 +181,270 @@ TEST(RendererAnimation, AnimatedKeywordsAcceptCssTokens) {
     EXPECT_EQ(textPath.method, TextPathMethod::Stretch);
     EXPECT_EQ(textPath.spacing, TextPathSpacing::Auto);
   }
+}
+
+TEST(RendererAnimation, AnimatedNumbersAcceptMathFunctions) {
+  using namespace components;
+  using testing::Field;
+  using testing::Pointee;
+  auto document = parseAnimated(
+      "<linearGradient><stop id='stop'>" + SetTo("offset", "calc(20% + 30%)") +
+      "</stop></linearGradient><path id='path' d='M0 9H16'>" +
+      SetTo("pathLength", "/**/calc(10 + 20)") + "</path><path id='negative' d='M0 9H16'>" +
+      SetTo("pathLength", "-1") + "</path><polygon id='polygon' points='0 0'>" +
+      SetTo("points", "0 0 calc(4 + 4) 0 8 8") + "</polygon><symbol id='symbol'>" +
+      SetTo("viewBox", "0 0 calc(4 + 4) 9") + "</symbol>");
+  document.setTime(1);
+  (void)RendererTestUtils::renderToAsciiImage(document);
+  const auto element = [&](std::string_view id) {
+    return document.querySelector("#" + std::string(id))->entityHandle();
+  };
+
+  EXPECT_THAT(element("stop").try_get<AnimatedStopComponent>(),
+              Pointee(Field(&AnimatedStopComponent::offset, testing::FloatEq(0.5f))));
+  const auto* pathStyle = element("path").try_get<ComputedStyleComponent>();
+  ASSERT_NE(pathStyle, nullptr);
+  ASSERT_NE(pathStyle->properties(), nullptr);
+  EXPECT_THAT(pathStyle->properties()->pathLength.get(),
+              testing::Optional(LengthIs(30.0, Lengthd::Unit::Px)));
+  const auto* negativeStyle = element("negative").try_get<ComputedStyleComponent>();
+  ASSERT_NE(negativeStyle, nullptr);
+  ASSERT_NE(negativeStyle->properties(), nullptr);
+  EXPECT_THAT(negativeStyle->properties()->pathLength.get(), testing::Eq(std::nullopt));
+  EXPECT_THAT(element("polygon").try_get<AnimatedPolyComponent>(),
+              Pointee(Field(&AnimatedPolyComponent::points,
+                            testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0), Vector2d(8, 8)))));
+  EXPECT_THAT(element("symbol").try_get<AnimatedViewBoxComponent>(),
+              Pointee(Field(&AnimatedViewBoxComponent::viewBox, Box2d({0, 0}, {8, 9}))));
+}
+
+/// An animated attribute that the element itself does not have, and markup that draws the same. The
+/// members refer to string literals.
+struct MissingAttributeCase {
+  std::string_view name;      ///< Test name.
+  std::string_view animated;  ///< Element with the id `e` and its animation.
+  std::string_view expected;  ///< Markup without an animation.
+  /// Attribute that `e` has at first and that is removed while the animation runs.
+  std::string_view removed = {};
+};
+
+/// Print the name in test output.
+void PrintTo(const MissingAttributeCase& test, std::ostream* os) {
+  *os << test.name;
+}
+
+class AnimatedMissingAttribute : public testing::TestWithParam<MissingAttributeCase> {};
+
+/// @test An animation applies to an attribute that is missing or gets removed.
+TEST_P(AnimatedMissingAttribute, DrawsLikeTheAttribute) {
+  const MissingAttributeCase& test = GetParam();
+  auto document = parseAnimated(test.animated);
+  if (!test.removed.empty()) {
+    document.setTime(0.5);
+    (void)RenderDocumentWithActiveBackend(document);
+    document.querySelector("#e")->removeAttribute(test.removed);
+  }
+  document.setTime(1);
+  auto expected = parseAnimated(test.expected);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                       RenderDocumentWithActiveBackend(expected), test.name,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RendererAnimation, AnimatedMissingAttribute,
+    testing::Values(
+        MissingAttributeCase{
+            "PolygonSet",
+            "<polygon id='e'><set attributeName='points' to='1 1 9 1 9 9'/></polygon>",
+            "<polygon points='1 1 9 1 9 9'/>"},
+        MissingAttributeCase{
+            "PolygonAnimate",
+            "<polygon id='e'><animate attributeName='points' dur='2s' from='1 1 7 1 7 7' to='1 1 "
+            "11 1 11 11'/></polygon>",
+            "<polygon points='1 1 9 1 9 9'/>"},
+        MissingAttributeCase{
+            "PolygonRemoved",
+            "<polygon id='e' points='0 0 4 0 4 4'><set attributeName='points' to='1 1 9 1 9 "
+            "9'/></polygon>",
+            "<polygon points='1 1 9 1 9 9'/>", "points"},
+        MissingAttributeCase{
+            "PolylineSet",
+            "<polyline id='e' fill='none' stroke='red'><set attributeName='points' to='1 1 9 1 9 "
+            "9'/></polyline>",
+            "<polyline fill='none' stroke='red' points='1 1 9 1 9 9'/>"},
+        MissingAttributeCase{
+            "PolylineAnimate",
+            "<polyline id='e' fill='none' stroke='red'><animate attributeName='points' dur='2s' "
+            "values='1 1 7 1 7 7;1 1 11 1 11 11'/></polyline>",
+            "<polyline fill='none' stroke='red' points='1 1 9 1 9 9'/>"},
+        MissingAttributeCase{
+            "LineSet",
+            "<line id='e' stroke='red' stroke-width='4'><set attributeName='x2' to='9'/><set "
+            "attributeName='y1' to='4'/><set attributeName='y2' to='4'/></line>",
+            "<line stroke='red' stroke-width='4' x2='9' y1='4' y2='4'/>"},
+        MissingAttributeCase{"PathSet",
+                             "<path id='e'><set attributeName='d' to='M1 1H9V9Z'/></path>",
+                             "<path d='M1 1H9V9Z'/>"},
+        MissingAttributeCase{
+            "PathRemoved",
+            "<path id='e' d='M0 0H4V4Z'><set attributeName='d' to='M1 1H9V9Z'/></path>",
+            "<path d='M1 1H9V9Z'/>", "d"},
+        MissingAttributeCase{"UseSet",
+                             "<defs><rect id='r' width='8' height='8'/></defs><use id='e'><set "
+                             "attributeName='href' to='#r'/></use>",
+                             "<rect width='8' height='8'/>"},
+        MissingAttributeCase{
+            "UseRemoved",
+            "<defs><rect id='r' width='8' height='8'/></defs><use id='e' href='#none'><set "
+            "attributeName='href' to='#r'/></use>",
+            "<rect width='8' height='8'/>", "href"},
+        MissingAttributeCase{
+            "ImageSet",
+            "<image id='e' width='8' height='8'><set attributeName='href' "
+            "to='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%228%22 "
+            "height=%228%22%3E%3Crect width=%228%22 height=%228%22/%3E%3C/svg%3E'/></image>",
+            "<rect width='8' height='8'/>"},
+        MissingAttributeCase{
+            "SvgViewBoxSet",
+            "<svg id='e' width='16' height='16'><set attributeName='viewBox' to='0 0 8 8'/><rect "
+            "width='4' height='4'/></svg>",
+            "<rect width='8' height='8'/>"},
+        MissingAttributeCase{
+            "SvgViewBoxRemoved",
+            "<svg id='e' width='16' height='16' viewBox='0 0 32 32'><set attributeName='viewBox' "
+            "to='0 0 8 8'/><rect width='4' height='4'/></svg>",
+            "<rect width='8' height='8'/>", "viewBox"},
+        MissingAttributeCase{
+            "SymbolViewBoxSet",
+            "<symbol id='e'><set attributeName='viewBox' to='0 0 8 8'/><rect width='4' "
+            "height='4'/></symbol><use href='#e' width='16' height='16'/>",
+            "<rect width='8' height='8'/>"}),
+    [](const testing::TestParamInfo<MissingAttributeCase>& info) {
+      return std::string(info.param.name);
+    });
+
+/// An animation of an attribute that a shape does not have, and how the animation ends.
+struct EndedAnimationCase {
+  std::string_view name;       ///< Test name.
+  std::string_view shape;      ///< Name of the element.
+  std::string_view attribute;  ///< Animated attribute.
+  std::string_view value;      ///< Animated value.
+  bool removeElement = false;  ///< Whether the `<set>` is removed while it runs.
+};
+
+/// Print the name in test output.
+void PrintTo(const EndedAnimationCase& test, std::ostream* os) {
+  *os << test.name;
+}
+
+class EndedAnimationOfMissingAttribute : public testing::TestWithParam<EndedAnimationCase> {
+protected:
+  /// The shape beside a rectangle in a group, with \p attributes and \p content.
+  static SVGDocument Shape(const std::string& attributes, const std::string& content) {
+    const std::string shape(GetParam().shape);
+    return parseAnimated("<g id='group'><" + shape +
+                         " id='shape' stroke='red' stroke-width='4' stroke-linecap='square' " +
+                         attributes + ">" + content + "</" + shape +
+                         "><rect x='4' y='5' width='6' height='7' fill='blue'/></g>");
+  }
+
+  /// The computed points or end points of the shape.
+  static std::vector<Vector2d> ComputedPoints(SVGDocument& document) {
+    const SVGElement shape = document.querySelector("#shape").value();
+    if (shape.isa<SVGPolygonElement>()) {
+      return shape.cast<SVGPolygonElement>().computedPoints();
+    }
+    if (shape.isa<SVGPolylineElement>()) {
+      return shape.cast<SVGPolylineElement>().computedPoints();
+    }
+    const auto line = shape.cast<SVGLineElement>();
+    return {Vector2d(line.computedX1().value, line.computedY1().value),
+            Vector2d(line.computedX2().value, line.computedY2().value)};
+  }
+
+  /// Expects the picture, the box of the group and the computed geometry of \p expected.
+  static void ExpectLike(SVGDocument& document, SVGDocument& expected, std::string_view phase) {
+    SCOPED_TRACE(phase);
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                         RenderDocumentWithActiveBackend(expected), phase,
+                                         editor::tests::PixelmatchIdentityParams());
+    const auto box = [](SVGDocument& source) {
+      return source.querySelector("#group")->cast<SVGGraphicsElement>().getBBox();
+    };
+    const auto spline = [](SVGDocument& source) {
+      return source.querySelector("#shape")->cast<SVGGeometryElement>().computedSpline();
+    };
+    EXPECT_THAT(box(document), testing::Eq(box(expected)));
+    EXPECT_THAT(spline(document), testing::Eq(spline(expected)));
+    EXPECT_THAT(ComputedPoints(document), testing::ElementsAreArray(ComputedPoints(expected)));
+  }
+};
+
+/// @test After the animation, the shape is again like one that never had the attribute.
+TEST_P(EndedAnimationOfMissingAttribute, LeavesNothingBehind) {
+  const EndedAnimationCase& test = GetParam();
+  const std::string attribute(test.attribute);
+  const std::string value(test.value);
+  auto document = Shape("", "<set id='set' attributeName='" + attribute + "' to='" + value +
+                                "' begin='1s' dur='1s'/>");
+  auto without = Shape("", "");
+  auto with = Shape(attribute + "='" + value + "'", "");
+
+  document.setTime(0.5);
+  ExpectLike(document, without, "before");
+  document.setTime(1.5);
+  ExpectLike(document, with, "during");
+  if (test.removeElement) {
+    document.querySelector("#set")->remove();
+  } else {
+    document.setTime(2.5);
+  }
+  ExpectLike(document, without, "after");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RendererAnimation, EndedAnimationOfMissingAttribute,
+    testing::Values(
+        EndedAnimationCase{"PolygonEnds", "polygon", "points", "1 1 14 1 14 9"},
+        EndedAnimationCase{"PolygonSetRemoved", "polygon", "points", "1 1 14 1 14 9", true},
+        EndedAnimationCase{"PolylineEnds", "polyline", "points", "1 1 14 1 14 9"},
+        EndedAnimationCase{"PolylineSetRemoved", "polyline", "points", "1 1 14 1 14 9", true},
+        EndedAnimationCase{"LineEnds", "line", "x2", "14"},
+        EndedAnimationCase{"LineSetRemoved", "line", "x2", "14", true}),
+    [](const testing::TestParamInfo<EndedAnimationCase>& info) {
+      return std::string(info.param.name);
+    });
+
+/// @test Shapes without points draw nothing, not even a marker or a cap, and cause no warning.
+TEST(RendererAnimation, ShapesWithoutPointsDrawNothing) {
+  constexpr std::string_view kMarker =
+      "<marker id='m' markerUnits='userSpaceOnUse' overflow='visible'>"
+      "<rect width='8' height='8'/></marker>";
+  constexpr std::string_view kStyle =
+      " stroke='red' stroke-width='8' stroke-linecap='square' marker='url(#m)'/>";
+  auto emptyDocument = parseAnimated("<g/>");
+  const RendererBitmap empty = RenderDocumentWithActiveBackend(emptyDocument);
+  for (std::string_view shape : {"<polygon", "<polyline", "<polygon points=''"}) {
+    auto document = parseAnimated(std::string(kMarker) + std::string(shape) + std::string(kStyle));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), empty, shape,
+                                         editor::tests::PixelmatchIdentityParams());
+    ParseWarningSink warnings;
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    EXPECT_THAT(warnings.warnings(), testing::IsEmpty()) << shape;
+  }
+}
+
+/// @test A `<line>` without coordinates is a zero-length line at the origin. Square caps extend it
+/// to a square.
+TEST(RendererAnimation, LineWithoutCoordinatesDrawsItsCaps) {
+  auto document = parseAnimated(
+      "<g transform='translate(8 8)'><line stroke='red' stroke-width='8' "
+      "stroke-linecap='square'/><line stroke='blue' stroke-width='8'/></g>");
+  auto expected = parseAnimated("<rect x='4' y='4' width='8' height='8' fill='red'/>");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                       RenderDocumentWithActiveBackend(expected), "line caps",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererAnimation, AnimatedLengthsAcceptCssTokens) {
@@ -265,8 +559,10 @@ TEST(RendererAnimation, LastAnimatedNumberAcceptsComments) {
       SCOPED_TRACE(time);
       document.setTime(time);
       (void)RendererTestUtils::renderToAsciiImage(document);
-      EXPECT_THAT(ElementComponent<AnimatedPathLengthComponent>(document, "path").value,
-                  testing::Eq(expected));
+      const auto& pathStyle = ElementComponent<ComputedStyleComponent>(document, "path");
+      ASSERT_NE(pathStyle.properties(), nullptr);
+      EXPECT_THAT(pathStyle.properties()->pathLength.get(),
+                  Optional(LengthIs(expected, Lengthd::Unit::Px)));
       EXPECT_THAT(ElementComponent<AnimatedFEOffsetComponent>(document, "offset").dx,
                   Optional(expected));
       EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
@@ -289,6 +585,165 @@ TEST(RendererAnimation, AuthoredNumberAcceptsComments) {
     const auto blur = ElementComponent<FEGaussianBlurComponent>(document, "blur");
     EXPECT_THAT((std::pair{blur.stdDeviationX, blur.stdDeviationY}), testing::Pair(3.0, 3.0));
   }
+}
+
+TEST(RendererAnimation, AnimatedLengthsAcceptEscapesInUnits) {
+  using namespace components;
+  for (const std::string& animation : {
+           SetTo("NAME", "5\\px"),
+           std::string("<animate attributeName='NAME' from='1\\px' to='/**/9\\70 x' dur='2s'/>"),
+       }) {
+    SCOPED_TRACE(animation);
+    const auto animate = [&](std::string_view name) {
+      std::string result = animation;
+      return result.replace(result.find("NAME"), 4, name);
+    };
+    auto document = parseAnimated("<linearGradient id='linear'>" + animate("x2") +
+                                  "</linearGradient><pattern id='pattern'>" + animate("width") +
+                                  "</pattern><mask id='mask'>" + animate("x") +
+                                  "</mask><filter id='filter'>" + animate("y") +
+                                  "</filter><symbol id='symbol'>" + animate("refX") + "</symbol>");
+    document.setTime(1);
+    (void)RendererTestUtils::renderToAsciiImage(document);
+
+    const auto fivePixels = testing::Optional(LengthIs(5.0, Lengthd::Unit::Px));
+    EXPECT_THAT(ElementComponent<AnimatedLinearGradientComponent>(document, "linear").x2,
+                fivePixels);
+    EXPECT_THAT(ElementComponent<AnimatedPatternComponent>(document, "pattern").width, fivePixels);
+    EXPECT_THAT(ElementComponent<AnimatedMaskComponent>(document, "mask").x, fivePixels);
+    EXPECT_THAT(ElementComponent<AnimatedFilterComponent>(document, "filter").y, fivePixels);
+    EXPECT_THAT(ElementComponent<AnimatedSymbolComponent>(document, "symbol").refX, fivePixels);
+  }
+}
+
+TEST(RendererAnimation, AnimatedTextListsAcceptEscapesInUnits) {
+  const auto draw = [](std::string_view attributes, const std::string& animations) {
+    auto document = parseAnimated("<text y='12' font-size='10' " + std::string(attributes) + ">" +
+                                  animations + "ll</text>");
+    document.setTime(1);
+    return RendererTestUtils::renderToAsciiImage(document).generated;
+  };
+  const std::string expected = draw("x='2px 9px' dy='-2px'", "");
+  EXPECT_THAT(draw("x='0'", ""), testing::Ne(expected));
+  EXPECT_THAT(draw("x='0'", SetTo("x", "2\\px,9\\px") + SetTo("dy", "-2\\px")),
+              testing::Eq(expected));
+}
+
+TEST(RendererAnimation, AnimatedReferencePointKeywordsAcceptCssTokens) {
+  using namespace components;
+  for (const auto spell : {&WithComments, &WithEscape}) {
+    SCOPED_TRACE(spell("center"));
+    auto document = parseAnimated("<symbol id='a'>" + SetTo("refX", spell("center")) +
+                                  SetTo("refY", spell("bottom")) + "</symbol><symbol id='b'>" +
+                                  SetTo("refX", spell("right")) + SetTo("refY", spell("top")) +
+                                  "</symbol><symbol id='c'>" + SetTo("refX", spell("left")) +
+                                  SetTo("refY", spell("left")) + "</symbol>");
+    document.setTime(1);
+    (void)RendererTestUtils::renderToAsciiImage(document);
+
+    const auto percent = [](double value) {
+      return testing::Optional(LengthIs(value, Lengthd::Unit::Percent));
+    };
+    const auto a = ElementComponent<AnimatedSymbolComponent>(document, "a");
+    EXPECT_THAT(a.refX, percent(50));
+    EXPECT_THAT(a.refY, percent(100));
+    const auto b = ElementComponent<AnimatedSymbolComponent>(document, "b");
+    EXPECT_THAT(b.refX, percent(100));
+    EXPECT_THAT(b.refY, percent(0));
+    const auto c = ElementComponent<AnimatedSymbolComponent>(document, "c");
+    EXPECT_THAT(c.refX, percent(0));
+    EXPECT_THAT(c.refY, testing::Eq(std::nullopt)) << "refY has no keyword left";
+  }
+}
+
+TEST(RendererAnimation, NumbersOutOfRangeAreIgnoredAsInTheAttribute) {
+  using namespace components;
+  using Numbers = std::vector<double>;
+  const std::string animated =
+      "<linearGradient><stop id='stop' offset='0.25'>$</stop>"
+      "</linearGradient><filter><feGaussianBlur id='blur' "
+      "stdDeviation='3'>%</feGaussianBlur><feComponentTransfer>"
+      "<feFuncR id='func' type='table' tableValues='1 0'>&</feFuncR>"
+      "</feComponentTransfer></filter>";
+  const auto parse = [&](const std::string& animation) {
+    std::string source = animated;
+    for (const auto& [mark, name] : {std::pair{'$', "offset"}, std::pair{'%', "stdDeviation"},
+                                     std::pair{'&', "tableValues"}}) {
+      source.replace(source.find(mark), 1,
+                     animation + " attributeName='" + name + "' dur='10s' fill='freeze'/>");
+    }
+    return parseAnimated(source);
+  };
+
+  for (const std::string animation :
+       {"<animate values='0;1e400'", "<animate values='1e400;0'", "<animate values='0;1e400;1'",
+        "<animate values='0;-1e400'", "<animate from='0' to='1e400'", "<animate by='1e400'",
+        "<animate values='0 0;1 1e400'", "<set to='1e400'"}) {
+    SCOPED_TRACE(animation);
+    auto document = parse(animation);
+    for (const double time : {0.0, 2.0, 5.0, 9.0, 10.0, 20.0}) {
+      SCOPED_TRACE(time);
+      document.setTime(time);
+      (void)RendererTestUtils::renderToAsciiImage(document);
+      EXPECT_FALSE(document.querySelector("#stop")->entityHandle().all_of<AnimatedStopComponent>());
+      EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
+                  testing::Eq(std::nullopt));
+      EXPECT_THAT(ElementComponent<AnimatedFEFuncComponent>(document, "func").tableValues,
+                  testing::Eq(std::nullopt));
+    }
+  }
+
+  auto inRange = parse("<animate values='0;1e308'");
+  inRange.setTime(20);
+  (void)RendererTestUtils::renderToAsciiImage(inRange);
+  EXPECT_EQ(ElementComponent<AnimatedStopComponent>(inRange, "stop").offset, 1.0f);
+  EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(inRange, "blur").stdDeviation,
+              testing::Optional(Vector2d(1e308, 1e308)));
+  EXPECT_THAT(ElementComponent<AnimatedFEFuncComponent>(inRange, "func").tableValues,
+              testing::Optional(Numbers{1e308}));
+
+  auto authored = parseAnimated(
+      "<linearGradient><stop id='stop' offset='1e400'/></linearGradient><filter>"
+      "<feGaussianBlur id='blur' stdDeviation='1e400'/><feComponentTransfer><feFuncR id='func' "
+      "type='table' tableValues='0 1e400'/></feComponentTransfer></filter>");
+  EXPECT_EQ(ElementComponent<StopComponent>(authored, "stop").properties.offset, 0.0f);
+  const auto blur = ElementComponent<FEGaussianBlurComponent>(authored, "blur");
+  EXPECT_THAT(Vector2d(blur.stdDeviationX, blur.stdDeviationY), testing::Eq(Vector2d()));
+  EXPECT_THAT(authored.querySelector("#func")->entityHandle().get<FEFuncComponent>().tableValues,
+              testing::IsEmpty());
+}
+
+TEST(RendererAnimation, LengthsOutOfRangeAreClampedAsInTheAttribute) {
+  using namespace components;
+  constexpr double kMax = std::numeric_limits<double>::max();
+  const auto largest = testing::Optional(LengthIs(kMax, Lengthd::Unit::None));
+  const auto x2At = [](SVGDocument& document, double time) {
+    document.setTime(time);
+    (void)RendererTestUtils::renderToAsciiImage(document);
+    return ElementComponent<AnimatedLinearGradientComponent>(document, "a").x2;
+  };
+  const auto parse = [](const std::string& animation) {
+    return parseAnimated("<linearGradient id='a' x2='7'>" + animation +
+                         " attributeName='x2' dur='10s' fill='freeze'/></linearGradient>"
+                         "<rect width='16' height='16' fill='url(#a)'/>");
+  };
+
+  auto animated = parse("<animate values='0;1e400'");
+  EXPECT_THAT(x2At(animated, 0), testing::Optional(LengthIs(0, Lengthd::Unit::None)));
+  EXPECT_THAT(x2At(animated, 5),
+              testing::Optional(LengthIs(testing::DoubleEq(kMax / 2), Lengthd::Unit::None)));
+  EXPECT_THAT(x2At(animated, 10), largest);
+  EXPECT_THAT(x2At(animated, 20), largest);
+  auto set = parse("<set to='1e400'");
+  EXPECT_THAT(x2At(set, 5), largest);
+  EXPECT_THAT(x2At(set, 20), largest);
+
+  auto authored = parseAnimated(
+      "<linearGradient id='a' x2='1e400'/><rect width='16' height='16' fill='url(#a)'/>"
+      "<svg id='b' width='1e400' height='9'><rect width='9' height='9'/></svg>");
+  (void)RendererTestUtils::renderToAsciiImage(authored);
+  EXPECT_THAT(authored.querySelector("#a")->cast<SVGLinearGradientElement>().x2(), largest);
+  EXPECT_THAT(authored.querySelector("#b")->cast<SVGSVGElement>().width(), largest);
 }
 
 TEST(RendererAnimation, MotionRetainsSmallOffsetsOnLargeCoordinates) {
@@ -1898,6 +2353,410 @@ TEST(RendererAnimation, UseInstanceViewportAnimatesFromXmlVariable) {
   EXPECT_THAT(width(0.0), testing::DoubleNear(4.0, 1e-9));
   EXPECT_THAT(width(1.0), testing::DoubleNear(8.0, 1e-9));
   EXPECT_THAT(width(3.0), testing::DoubleNear(4.0, 1e-9));
+}
+
+/// `auto` is a value of `width`, `height`, `rx` and `ry`. SVG 2 has no value between `auto` and a
+/// length, so an animation between them is discrete.
+TEST_P(RendererAnimatedAuto, DrawsLikeTheAttribute) {
+  const AnimatedAutoCase& item = GetParam();
+  auto document = parseAnimated(item.animated);
+  document.setTime(item.time);
+  auto expected = parseAnimated(item.expected);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                       RenderDocumentWithActiveBackend(expected), item.name,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Set, RendererAnimatedAuto,
+    testing::Values(
+        AnimatedAutoCase{"RectWidth",
+                         "<rect width='4' height='9'><set attributeName='width' to='auto'/></rect>",
+                         ""},
+        AnimatedAutoCase{
+            "RectHeight",
+            "<rect width='4' height='9'><set attributeName='height' to='auto'/></rect>", ""},
+        AnimatedAutoCase{"RectAfterTheEnd",
+                         "<rect width='4' height='9'>"
+                         "<set attributeName='width' to='auto' dur='2s'/></rect>",
+                         "<rect width='4' height='9'/>", 3.0},
+        AnimatedAutoCase{"RectImportantStyle",
+                         "<rect height='9' style='width: 4px !important'>"
+                         "<set attributeName='width' to='auto'/></rect>",
+                         "<rect width='4' height='9'/>"},
+        AnimatedAutoCase{"RectInUse",
+                         "<defs><rect id='r' width='4' height='9'>"
+                         "<set attributeName='width' to='auto'/></rect></defs><use href='#r'/>",
+                         ""},
+        AnimatedAutoCase{"RectOtherSpelling",
+                         "<rect width='4' height='9'><set attributeName='width' to=' AUTO '/>"
+                         "</rect>",
+                         ""},
+        AnimatedAutoCase{"UseWidth",
+                         "<symbol id='s' width='8' height='6'><rect width='16' height='16'/>"
+                         "</symbol><use href='#s' width='4' height='4'>"
+                         "<set attributeName='width' to='auto'/></use>",
+                         "<rect width='8' height='4'/>"},
+        AnimatedAutoCase{"UseHeight",
+                         "<symbol id='s' width='8' height='6'><rect width='16' height='16'/>"
+                         "</symbol><use href='#s' width='4' height='4'>"
+                         "<set attributeName='height' to=' AUTO '/></use>",
+                         "<rect width='4' height='6'/>"},
+        AnimatedAutoCase{"SvgWidth",
+                         "<svg width='4' height='4'><set attributeName='width' to='auto'/>"
+                         "<rect width='100%' height='100%'/></svg>",
+                         "<rect width='16' height='4'/>"},
+        AnimatedAutoCase{"SvgHeight",
+                         "<svg width='4' height='4'><set attributeName='height' to='auto'/>"
+                         "<rect width='100%' height='100%'/></svg>",
+                         "<rect width='4' height='16'/>"},
+        AnimatedAutoCase{"SvgAfterTheEnd",
+                         "<svg width='4' height='4'>"
+                         "<set attributeName='width' to='auto' dur='2s'/>"
+                         "<rect width='100%' height='100%'/></svg>",
+                         "<rect width='4' height='4'/>", 3.0},
+        AnimatedAutoCase{"ImageWidth",
+                         "<image width='8' height='4' href='" + std::string(kTinyPngDataUrl) +
+                             "'><set attributeName='width' to='auto'/></image>",
+                         "<image height='4' href='" + std::string(kTinyPngDataUrl) + "'/>"},
+        AnimatedAutoCase{"ImageHeight",
+                         "<image width='4' height='8' href='" + std::string(kTinyPngDataUrl) +
+                             "'><set attributeName='height' to='auto'/></image>",
+                         "<image width='4' href='" + std::string(kTinyPngDataUrl) + "'/>"},
+        AnimatedAutoCase{"RectRx",
+                         "<rect width='16' height='16' rx='1' ry='8'>"
+                         "<set attributeName='rx' to='auto'/></rect>",
+                         "<rect width='16' height='16' rx='8' ry='8'/>"},
+        AnimatedAutoCase{"RectRy",
+                         "<rect width='16' height='16' rx='8' ry='1'>"
+                         "<set attributeName='ry' to='auto'/></rect>",
+                         "<rect width='16' height='16' rx='8' ry='8'/>"},
+        AnimatedAutoCase{"RectRxFollowsAnimatedRy",
+                         "<rect width='16' height='16' rx='1' ry='2'>"
+                         "<set attributeName='rx' to='auto'/><set attributeName='ry' to='8'/>"
+                         "</rect>",
+                         "<rect width='16' height='16' rx='8' ry='8'/>"},
+        AnimatedAutoCase{"RectBothRadii",
+                         "<rect width='16' height='16' rx='8' ry='8'>"
+                         "<set attributeName='rx' to='auto'/><set attributeName='ry' to='auto'/>"
+                         "</rect>",
+                         "<rect width='16' height='16'/>"},
+        AnimatedAutoCase{"EllipseRx",
+                         "<ellipse cx='8' cy='8' rx='2' ry='6'>"
+                         "<set attributeName='rx' to='auto'/></ellipse>",
+                         "<ellipse cx='8' cy='8' rx='6' ry='6'/>"},
+        AnimatedAutoCase{"EllipseRy",
+                         "<ellipse cx='8' cy='8' rx='6' ry='2'>"
+                         "<set attributeName='ry' to='auto'/></ellipse>",
+                         "<ellipse cx='8' cy='8' rx='6' ry='6'/>"},
+        AnimatedAutoCase{"InvalidForRectX",
+                         "<rect x='3' width='4' height='9'><set attributeName='x' to='auto'/>"
+                         "</rect>",
+                         "<rect x='3' width='4' height='9'/>"},
+        AnimatedAutoCase{"InvalidForSvgX",
+                         "<svg x='3' width='4' height='4'><set attributeName='x' to='auto'/>"
+                         "<rect width='100%' height='100%'/></svg>",
+                         "<rect x='3' width='4' height='4'/>"},
+        AnimatedAutoCase{"InvalidForCircleR",
+                         "<circle cx='8' cy='8' r='4'><set attributeName='r' to='auto'/></circle>",
+                         "<circle cx='8' cy='8' r='4'/>"}),
+    AnimatedAutoCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Animate, RendererAnimatedAuto,
+    testing::Values(
+        AnimatedAutoCase{"RectListFirst",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' values='8;auto;4' dur='6s'/></rect>",
+                         "<rect width='8' height='9'/>", 1.0},
+        AnimatedAutoCase{"RectListSecond",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' values='8;auto;4' dur='6s'/></rect>",
+                         "", 3.0},
+        AnimatedAutoCase{"RectListThird",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' values='8;auto;4' dur='6s'/></rect>",
+                         "<rect width='4' height='9'/>", 5.0},
+        AnimatedAutoCase{"SvgListFirst",
+                         "<svg width='2' height='4'>"
+                         "<animate attributeName='width' values='8;auto;4' dur='6s'/>"
+                         "<rect width='100%' height='100%'/></svg>",
+                         "<rect width='8' height='4'/>", 1.0},
+        AnimatedAutoCase{"SvgListSecond",
+                         "<svg width='2' height='4'>"
+                         "<animate attributeName='width' values='8;auto;4' dur='6s'/>"
+                         "<rect width='100%' height='100%'/></svg>",
+                         "<rect width='16' height='4'/>", 3.0},
+        AnimatedAutoCase{"RectFromLengthFirstHalf",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' from='8' to='auto' dur='4s'/></rect>",
+                         "<rect width='8' height='9'/>", 1.0},
+        AnimatedAutoCase{"RectFromLengthSecondHalf",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' from='8' to='auto' dur='4s'/></rect>",
+                         "", 3.0},
+        AnimatedAutoCase{"RectFromAutoFirstHalf",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' from='auto' to='8' dur='4s'/></rect>",
+                         "", 1.0},
+        AnimatedAutoCase{"RectFromAutoSecondHalf",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' from='auto' to='8' dur='4s'/></rect>",
+                         "<rect width='8' height='9'/>", 3.0},
+        // A discrete `to` animation shows the underlying value for the first half.
+        AnimatedAutoCase{"RectToAutoFirstHalf",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' to='auto' dur='4s'/></rect>",
+                         "<rect width='2' height='9'/>", 1.0},
+        AnimatedAutoCase{"RectToAutoSecondHalf",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' to='auto' dur='4s'/></rect>",
+                         "", 3.0},
+        AnimatedAutoCase{"SvgToLengthFromAutoFirstHalf",
+                         "<svg width='auto' height='4'><rect width='100%' height='100%'/>"
+                         "<animate attributeName='width' to='8' dur='4s'/></svg>",
+                         "<rect width='16' height='4'/>", 1.0},
+        AnimatedAutoCase{"SvgToLengthFromAutoSecondHalf",
+                         "<svg width='auto' height='4'><rect width='100%' height='100%'/>"
+                         "<animate attributeName='width' to='8' dur='4s'/></svg>",
+                         "<rect width='8' height='4'/>", 3.0},
+        AnimatedAutoCase{"RectByAutoIsInvalid",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' from='8' by='auto' dur='4s'/></rect>",
+                         "<rect width='2' height='9'/>", 1.0},
+        AnimatedAutoCase{"RectAdditiveAutoReplaces",
+                         "<rect width='2' height='9'><animate attributeName='width' "
+                         "values='8;auto' additive='sum' dur='4s'/></rect>",
+                         "", 3.0},
+        AnimatedAutoCase{"RectAccumulatesLengthOnly",
+                         "<rect width='2' height='9'><animate attributeName='width' "
+                         "values='auto;4' accumulate='sum' dur='4s' repeatCount='2'/></rect>",
+                         "<rect width='8' height='9'/>", 7.0},
+        AnimatedAutoCase{"RectByAboveAuto",
+                         "<rect width='2' height='9'><set attributeName='width' to='auto'/>"
+                         "<animate attributeName='width' by='8' dur='2s'/></rect>",
+                         "<rect width='4' height='9'/>", 1.0},
+        AnimatedAutoCase{"RectAutoAboveLength",
+                         "<rect width='2' height='9'>"
+                         "<animate attributeName='width' by='8' dur='2s'/>"
+                         "<set attributeName='width' to='auto'/></rect>",
+                         "", 1.0},
+        // The radius starts from the 4 that `auto` stands for.
+        AnimatedAutoCase{"RadiusByAboveAuto",
+                         "<rect width='16' height='16' rx='1' ry='4'>"
+                         "<set attributeName='rx' to='auto'/>"
+                         "<animate attributeName='rx' by='4' dur='2s'/></rect>",
+                         "<rect width='16' height='16' rx='6' ry='4'/>", 1.0}),
+    AnimatedAutoCaseName);
+
+/// The computed size is `auto` too, on the elements where it depends on something else.
+TEST(RendererAnimation, ComputedSizeFollowsAnimatedAuto) {
+  auto document = parseAnimated(R"svg(
+    <svg id="svg" width="4" height="4"><set attributeName="width" to="auto" dur="2s"/></svg>
+    <use id="use" width="4" height="4"><set attributeName="width" to="auto" dur="2s"/></use>
+    <image id="image" width="4" height="4"><set attributeName="width" to="auto" dur="2s"/></image>
+    <foreignObject id="object" width="4" height="4">
+      <set attributeName="width" to="auto" dur="2s"/>
+    </foreignObject>)svg");
+  const auto widths = [&] {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    return std::vector<std::optional<Lengthd>>{
+        document.querySelector("#svg")->cast<SVGSVGElement>().computedWidth(),
+        document.querySelector("#use")->cast<SVGUseElement>().computedWidth(),
+        document.querySelector("#image")->cast<SVGImageElement>().computedWidth(),
+        document.querySelector("#object")->cast<SVGForeignObjectElement>().computedWidth()};
+  };
+  document.setTime(1.0);
+  EXPECT_THAT(widths(), testing::Each(testing::Eq(std::nullopt)));
+  document.setTime(3.0);
+  EXPECT_THAT(widths(), testing::Each(testing::Optional(LengthIs(4.0, Lengthd::Unit::None))));
+}
+
+/// The animated position and size accept what the attributes accept: comments, escapes in a unit,
+/// and nothing after the value.
+TEST(RendererAnimation, AnimatedSizeUsesTheAttributeSyntax) {
+  const auto animate = [](std::string_view element, std::string_view value) {
+    std::string source = "<" + std::string(element) + " id='a' x='4' y='4' width='4' height='4'>";
+    for (const std::string_view name : {"x", "y", "width", "height"}) {
+      source += "<set attributeName='" + std::string(name) + "' to='" + std::string(value) + "'/>";
+    }
+    return parseAnimated(source + "</" + std::string(element) + ">");
+  };
+  const auto lengths = [](SVGDocument document) {
+    document.setTime(1.0);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    const auto read = [](auto element) {
+      return std::vector<std::optional<Lengthd>>{element.computedX(), element.computedY(),
+                                                 element.computedWidth(), element.computedHeight()};
+    };
+    const SVGElement element = document.querySelector("#a").value();
+    if (element.isa<SVGSVGElement>()) {
+      return read(element.cast<SVGSVGElement>());
+    }
+    return element.isa<SVGUseElement>() ? read(element.cast<SVGUseElement>())
+                                        : read(element.cast<SVGImageElement>());
+  };
+  for (const std::string_view element : {"svg", "use", "image"}) {
+    SCOPED_TRACE(element);
+    EXPECT_THAT(lengths(animate(element, R"(9\mm)")),
+                testing::Each(testing::Optional(LengthIs(9.0, Lengthd::Unit::Mm))));
+    EXPECT_THAT(lengths(animate(element, "/**/9")),
+                testing::Each(testing::Optional(LengthIs(9.0, Lengthd::Unit::None))));
+    EXPECT_THAT(lengths(animate(element, "9 foo")),
+                testing::Each(testing::Optional(LengthIs(4.0, Lengthd::Unit::None))));
+  }
+}
+
+/// A root size of `auto` fills the canvas.
+TEST(RendererAnimation, RootSizeFollowsAnimatedAuto) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
+      <set attributeName="width" to="auto" dur="2s"/>
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  document.setTime(1.0);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(document.svgElement().computedWidth(), testing::Eq(std::nullopt));
+  document.setTime(3.0);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(document.svgElement().computedWidth(),
+              testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+}
+
+/// An element whose \p attribute is animated from \p base, and the static value that draws the
+/// same.
+struct AnimatedRangeCase {
+  std::string open;          ///< Element up to the animated attribute.
+  std::string attribute;     ///< Animated attribute.
+  std::string base;          ///< Value without animation.
+  std::string expected;      ///< Static value that the animation draws like at its end.
+  std::string animation;     ///< Attributes of the `animate` element.
+  std::string content = "";  ///< Other children of the element.
+  std::string after = "";    ///< Markup after the element.
+};
+
+/// \ref AnimatedRangeCase::expected applies when all layers are combined. A value from an offset is
+/// brought into the range of the property; an invalid literal is not.
+/// See https://www.w3.org/TR/css-values-4/#combining-range.
+TEST(RendererAnimation, CombinedValueIsClampedToTheRangeOfTheProperty) {
+  const std::string line = "<path d='M2 8H14' stroke='black' fill='none' ";
+  const std::string bend = "<path d='M3 13L8 5L13 13' stroke='black' stroke-width='3' fill='none' ";
+  const std::string rect = "<rect width='12' height='12' ry='5' ";
+  const std::string ellipse = "<ellipse cx='8' cy='8' rx='6' ";
+  const std::string image =
+      "<image height='4' preserveAspectRatio='none' href='" + std::string(kTinyPngDataUrl) + "' ";
+  const std::string gradient =
+      "<radialGradient id='g' gradientUnits='userSpaceOnUse' cx='8' cy='8' ";
+  const std::string stops = "<stop stop-color='white'/><stop offset='1' stop-color='gray'/>";
+  const std::string gradientUser = "<rect width='16' height='16' fill='url(#g)'/>";
+  const std::string marker = "<marker id='m' markerUnits='userSpaceOnUse' ";
+  const std::string markerContent = "<rect width='2' height='2'/>";
+  const std::string markerUser = "<path d='M4 4H12' stroke='none' marker-start='url(#m)'/>";
+  const AnimatedRangeCase cases[] = {
+      {line, "stroke-width", "4", "0", "by='-10'"},
+      {line, "stroke-width", "4", "0", "from='4' by='-10'"},
+      {line, "stroke-width", "4", "0", "values='-10;-10' additive='sum'"},
+      {line, "stroke-width", "4", "4", "from='4' to='-10'"},
+      {bend, "stroke-miterlimit", "4", "0", "by='-10'"},
+      {line + "stroke-width='4' ", "stroke-dasharray", "4 2", "0 3", "by='-10 1'"},
+      {rect, "rx", "5", "0", "by='-10'"},
+      {rect, "rx", "5", "-10", "from='5' to='-10'"},
+      {ellipse, "ry", "3", "0", "by='-10'"},
+      {"<circle cx='8' cy='8' ", "r", "5", "0", "by='-10'"},
+      {"<rect height='4' ", "width", "9", "0", "by='-20'"},
+      {image, "width", "9", "0", "by='-20'"},
+      {"<rect width='4' height='4' ", "x", "8", "-2", "by='-10'"},
+      {line, "stroke-width", "4", "0", "values='4;-3' accumulate='sum' repeatCount='2'"},
+      {gradient, "r", "7", "0", "by='-10'", stops, gradientUser},
+      {gradient + "r='7' ", "fr", "3", "0", "by='-10'", stops, gradientUser},
+      {marker, "markerWidth", "2", "0", "by='-10'", markerContent, markerUser},
+      {marker, "markerHeight", "2", "0", "by='-10'", markerContent, markerUser},
+  };
+  const auto draw = [](const AnimatedRangeCase& item, const std::string& value,
+                       const std::string& children) {
+    const std::string tag = item.open.substr(1, item.open.find(' ') - 1);
+    SVGDocument document = parseAnimated(item.open + item.attribute + "='" + value + "'>" +
+                                         children + item.content + "</" + tag + ">" + item.after);
+    document.setTime(2.0);
+    return RenderDocumentWithActiveBackend(document);
+  };
+  const auto animate = [](const AnimatedRangeCase& item, const std::string& attributes) {
+    return "<animate attributeName='" + item.attribute + "' dur='1s' fill='freeze' " + attributes +
+           "/>";
+  };
+  auto countChangedPixels = editor::tests::PixelmatchIdentityParams();
+  countChangedPixels.maxMismatchedPixels = std::numeric_limits<int>::max();
+  for (const AnimatedRangeCase& item : cases) {
+    SCOPED_TRACE(item.open + item.attribute + " " + item.animation);
+    editor::tests::CompareBitmapToBitmap(
+        draw(item, item.base, animate(item, item.animation)), draw(item, item.expected, ""),
+        "animated-range-" + item.attribute, editor::tests::PixelmatchIdentityParams());
+    if (item.expected == "0") {
+      int changedPixels = 0;
+      editor::tests::CompareBitmapToBitmap(draw(item, item.base, ""), draw(item, item.expected, ""),
+                                           "animated-range-base-" + item.attribute,
+                                           countChangedPixels, &changedPixels);
+      EXPECT_THAT(changedPixels, testing::Gt(0)) << "the value without animation draws differently";
+    }
+  }
+  SVGDocument lastStop = parseAnimated("<rect width='16' height='16' fill='gray'/>");
+  editor::tests::CompareBitmapToBitmap(
+      draw({gradient, "r", "7", "", "", stops, gradientUser}, "7",
+           "<animate attributeName='r' by='-10' dur='1s' fill='freeze'/>"),
+      RenderDocumentWithActiveBackend(lastStop), "animated-range-last-stop",
+      editor::tests::PixelmatchIdentityParams());
+  // A higher layer adds to the unclamped value.
+  for (const AnimatedRangeCase& item : {cases[0], cases[6], cases[8], cases[11]}) {
+    SCOPED_TRACE(item.attribute + " in two layers");
+    const std::string sum = std::to_string(std::stoi(item.base) - 2);
+    editor::tests::CompareBitmapToBitmap(
+        draw(item, item.base, animate(item, "by='-20'") + animate(item, "by='18'")),
+        draw(item, sum, ""), "animated-range-layers-" + item.attribute,
+        editor::tests::PixelmatchIdentityParams());
+  }
+  // Halfway between a layer below zero and its own value, a `to` animation can be below zero too.
+  for (const AnimatedRangeCase& item : cases) {
+    if (!item.animation.starts_with("by=") || item.attribute == "x" ||
+        item.attribute == "stroke-dasharray") {
+      continue;
+    }
+    for (const std::string_view upper :
+         {"begin='1s' dur='2s'", "begin='1s' dur='2s' end='2s' fill='freeze'"}) {
+      SCOPED_TRACE(item.open + item.attribute + " below a to animation with " + std::string(upper));
+      const std::string to = "<animate attributeName='" + item.attribute + "' to='" + item.base +
+                             "' " + std::string(upper) + "/>";
+      editor::tests::CompareBitmapToBitmap(
+          draw(item, item.base, animate(item, "by='-40'") + to), draw(item, "0", ""),
+          "animated-range-to-" + item.attribute, editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// \see CombinedValueIsClampedToTheRangeOfTheProperty
+TEST(RendererAnimation, CombinedFontSizeIsClampedToZero) {
+  const auto draw = [](std::string_view animations) {
+    SVGDocument document = parseAnimated("<g font-size='14'>" + std::string(animations) +
+                                         "<rect width='1em' height='4'/></g>");
+    document.setTime(2.0);
+    return RendererTestUtils::renderToAsciiImage(document).generated;
+  };
+  const std::string empty = RendererTestUtils::renderToAsciiImage("").generated;
+  const std::string by = "<animate attributeName='font-size' by='-40' dur='1s' fill='freeze'/>";
+  EXPECT_THAT(draw(""), testing::Ne(empty));
+  EXPECT_THAT(draw(by), testing::Eq(empty));
+  const std::string to = "<animate attributeName='font-size' to='14' begin='1s' dur='2s'/>";
+  EXPECT_THAT(draw(by + to), testing::Eq(empty));
+  // Halfway from 14 - 40 to 14 is -6, and the last layer adds 10.
+  SVGDocument four = parseAnimated("<rect width='4' height='4'/>");
+  EXPECT_THAT(
+      draw(by + to +
+           "<animate attributeName='font-size' by='10' begin='1s' dur='1s' fill='freeze'/>"),
+      testing::Eq(RendererTestUtils::renderToAsciiImage(four).generated));
 }
 
 }  // namespace donner::svg

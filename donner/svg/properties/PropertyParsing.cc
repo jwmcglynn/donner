@@ -125,17 +125,22 @@ bool IsRollbackKeyword(std::string_view value) {
 }
 
 ParseResult<std::optional<Lengthd>> ParseLengthPercentageOrAuto(
-    std::span<const css::ComponentValue> components, bool allowUserUnits) {
+    std::span<const css::ComponentValue> components, bool allowUserUnits, double minClamp) {
   using ReturnType = std::optional<Lengthd>;
 
   if (auto maybeIdent = TryGetSingleIdent(components);
       maybeIdent && maybeIdent->equalsLowercase("auto")) {
     return ReturnType(std::nullopt);
   } else {
-    return ParseLengthPercentage(components, allowUserUnits).map<ReturnType>([](Lengthd value) {
-      return value;
-    });
+    return ParseLengthPercentage(components, allowUserUnits, /*allowPercentage=*/true, minClamp)
+        .map<ReturnType>([](Lengthd value) { return value; });
   }
+}
+
+ParseResult<std::optional<Lengthd>> ParseNonNegativeLengthOrAuto(
+    const PropertyParseFnParams& params) {
+  return ParseLengthPercentageOrAuto(params.components(), params.allowUserUnits(),
+                                     /*minClamp=*/0.0);
 }
 
 ParseResult<double> ParseAlphaValue(std::span<const css::ComponentValue> components) {

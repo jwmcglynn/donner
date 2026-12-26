@@ -2010,7 +2010,44 @@ TEST_F(RendererRegressionTests, ReferenceContractRadialNegativeRadiiDoNotPaint) 
   }
   const auto zeroRadius = RenderReferenceRadial(R"(r="0")");
   ExpectBitmapsDiffer(zeroRadius, expected, "zero_radius_last_stop_control");
-  EXPECT_THAT(PixelAt(zeroRadius, 32, 32), testing::ElementsAre(0, 0, 255, 255));
+  const auto lastStopExpected = RenderReferenceContract(
+      R"svg(<rect x="8" y="8" width="48" height="48" fill="blue"/>
+      <rect x="1" y="1" width="3" height="3" fill="lime"/>)svg");
+  ExpectBitmapsIdentical(zeroRadius, lastStopExpected, "zero_radius_last_stop_blue");
+}
+
+TEST_F(RendererRegressionTests, ReferenceContractRadialNegativeCalcRadiiAreZero) {
+  const auto render = [](std::string_view attributes) {
+    return RenderReferenceRadial(R"(gradientUnits="userSpaceOnUse" cx="32" cy="32" )" +
+                                 std::string(attributes));
+  };
+  const auto zeroRadius = render(R"(r="0")");
+  const auto lastStopExpected = RenderReferenceContract(
+      R"svg(<rect x="8" y="8" width="48" height="48" fill="blue"/>
+      <rect x="1" y="1" width="3" height="3" fill="lime"/>)svg");
+  editor::tests::CompareBitmapToBitmap(zeroRadius, lastStopExpected, "zero_radius_last_stop_blue",
+                                       editor::tests::PixelmatchIdentityParams());
+  const auto zeroFocalRadius = render(R"(r="24" fr="0")");
+  auto countChangedPixels = editor::tests::PixelmatchIdentityParams();
+  countChangedPixels.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int changedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(zeroFocalRadius, zeroRadius, "gradient_visible",
+                                       countChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0)) << "the gradient is visible";
+
+  // The viewport is 64 wide and high, so 10% is 6.4.
+  for (std::string_view value : {"calc(-5px)", "calc(-5)", "calc(-10%)", "calc(10% - 20px)"}) {
+    SCOPED_TRACE(value);
+    const std::string quoted = "\"" + std::string(value) + "\"";
+    editor::tests::CompareBitmapToBitmap(render("r=" + quoted), zeroRadius, "negative_calc_radius",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(render("r=\"24\" fr=" + quoted), zeroFocalRadius,
+                                         "negative_calc_focal_radius",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  editor::tests::CompareBitmapToBitmap(render(R"svg(r="24" fr="calc(10% - 2.4px)")svg"),
+                                       render(R"(r="24" fr="4")"), "positive_calc_focal_radius",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractRadialSingleStopNegativeRadiiDoNotPaint) {
@@ -2759,6 +2796,108 @@ TEST_F(RendererRegressionTests,
         ASSERT_THAT(PixelAt(bmp, x, y), testing::ElementsAre(0, 0, 0, 0));
       }
     }
+  }
+}
+
+TEST_F(RendererRegressionTests, NegativeFilterRegionAndSubregionDrawNothing) {
+  const auto render = [](std::string_view filterAttributes, std::string_view primitiveAttributes) {
+    SVGDocument document =
+        ParseSvg("<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><filter id='f' " +
+                 std::string(filterAttributes) + "><feFlood flood-color='green' " +
+                 std::string(primitiveAttributes) +
+                 "/></filter><rect width='32' height='32' filter='url(#f)'/></svg>");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  constexpr std::string_view kWholeRegion =
+      "filterUnits='userSpaceOnUse' x='0' y='0' width='32' height='32'";
+  const RendererBitmap empty = render(kWholeRegion, "width='0'");
+  auto countChangedPixels = editor::tests::PixelmatchIdentityParams();
+  countChangedPixels.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int changedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(
+      render("filterUnits='userSpaceOnUse' x='16' y='0' width='9'", ""), empty,
+      "positive_filter_region", countChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0)) << "a positive region is visible";
+  changedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(render(kWholeRegion, "x='16' width='9'"), empty,
+                                       "positive_subregion", countChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0)) << "a positive subregion is visible";
+
+  for (const std::string_view size : {"-9", "calc(-9px)"}) {
+    for (const std::string_view name : {"width", "height"}) {
+      SCOPED_TRACE(testing::Message() << name << "=" << size);
+      const std::string attributes =
+          "x='16' y='16' " + std::string(name) + "='" + std::string(size) + "'";
+      editor::tests::CompareBitmapToBitmap(render("filterUnits='userSpaceOnUse' " + attributes, ""),
+                                           empty, "negative_filter_region",
+                                           editor::tests::PixelmatchIdentityParams());
+      editor::tests::CompareBitmapToBitmap(render(kWholeRegion, attributes), empty,
+                                           "negative_subregion",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+  editor::tests::CompareBitmapToBitmap(render("x='50%' width='-25%'", ""), empty,
+                                       "negative_bounding_box_region",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, NegativeAnimatedAndInheritedFilterRegionsDrawNothing) {
+  const auto render = [](std::string_view filter) {
+    SVGDocument document =
+        ParseSvg("<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>" +
+                 std::string(filter) + "<rect width='32' height='32' filter='url(#f)'/></svg>");
+    document.setTime(1.0);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const auto primitive = [&](std::string_view attributes, std::string_view animation) {
+    return render(
+        "<filter id='f' filterUnits='userSpaceOnUse' width='32' height='32'><feFlood "
+        "flood-color='green' y='8' " +
+        std::string(attributes) + ">" + std::string(animation) + "</feFlood></filter>");
+  };
+  const auto region = [&](std::string_view size, std::string_view animation) {
+    return render("<filter id='f' filterUnits='userSpaceOnUse' x='16' y='16' " + std::string(size) +
+                  ">" + std::string(animation) + "<feFlood flood-color='green'/></filter>");
+  };
+  const auto inherited = [&](std::string_view width) {
+    return render("<filter id='base' filterUnits='userSpaceOnUse' x='16' y='16' width='" +
+                  std::string(width) +
+                  "' height='9'><feFlood flood-color='green'/></filter>"
+                  "<filter id='f' href='#base'/>");
+  };
+  constexpr std::string_view kMoveX =
+      "<animate attributeName='x' from='16' to='20' dur='2s' fill='freeze'/>";
+  constexpr std::string_view kMoveY =
+      "<animate attributeName='y' from='16' to='20' dur='2s' fill='freeze'/>";
+
+  const RendererBitmap empty = render("<filter id='f'/>");
+  auto countChangedPixels = editor::tests::PixelmatchIdentityParams();
+  countChangedPixels.maxMismatchedPixels = std::numeric_limits<int>::max();
+  const std::pair<std::string_view, RendererBitmap> visible[] = {
+      {"primitive_x", primitive("x='16' width='9'", kMoveX)},
+      {"primitive_width", primitive("x='16'", "<set attributeName='width' to='9'/>")},
+      {"region_width", region("height='9'", "<set attributeName='width' to='9'/>")},
+      {"region_href", inherited("9")},
+  };
+  for (const auto& [label, bitmap] : visible) {
+    int changedPixels = 0;
+    editor::tests::CompareBitmapToBitmap(bitmap, empty, "visible_" + std::string(label),
+                                         countChangedPixels, &changedPixels);
+    EXPECT_THAT(changedPixels, testing::Gt(0)) << label;
+  }
+
+  const std::pair<std::string_view, RendererBitmap> negative[] = {
+      {"primitive_x", primitive("x='16' width='-9'", kMoveX)},
+      {"primitive_y", primitive("x='16' height='-9'", kMoveY)},
+      {"primitive_width", primitive("x='16' width='9'", "<set attributeName='width' to='-9'/>")},
+      {"primitive_height", primitive("x='16' height='9'", "<set attributeName='height' to='-9'/>")},
+      {"region_width", region("width='9' height='9'", "<set attributeName='width' to='-9'/>")},
+      {"region_height", region("width='9' height='9'", "<set attributeName='height' to='-9'/>")},
+      {"region_href", inherited("-9")},
+  };
+  for (const auto& [label, bitmap] : negative) {
+    editor::tests::CompareBitmapToBitmap(bitmap, empty, "negative_" + std::string(label),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -10845,6 +10984,104 @@ TEST_F(RendererRegressionTests, GifImageUncoveredFirstFramePixelsRemainTranspare
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// The stroke of one shape that must draw like another stroke.
+struct PathLengthStrokeCase {
+  std::string name;
+  std::string shape;           //!< Shape element without its end.
+  std::string stroke;          //!< Attributes under test.
+  std::string expectedStroke;  //!< Attributes without an author path length.
+};
+
+// SVG 2 section 9.6: the author path length scales dashes and the dash offset, except percentages.
+// Zero scales by infinity, a negative number is ignored, and `path-length` takes a length.
+TEST_F(RendererRegressionTests, AuthorPathLengthScalesDashes) {
+  const std::string line = R"(<path d="M10 20H110")";
+  const std::string box = R"(<path d="M10 10H90V70H10Z")";
+  const std::string rect = R"(<rect x="10" y="10" width="80" height="60")";
+  // A non-scaling stroke is drawn in local space under a similarity, otherwise in host space.
+  const std::string similar =
+      R"svg(<path d="M0.5 1H5.5" transform="scale(20)" vector-effect="non-scaling-stroke")svg";
+  const std::string stretched =
+      R"svg(<path d="M0.5 1H5.5" transform="scale(20 40)" vector-effect="non-scaling-stroke")svg";
+  const std::vector<PathLengthStrokeCase> cases = {
+      // An infinite offset draws a solid stroke, as browsers do.
+      {"zero_offset", line, R"(pathLength="0" stroke-dasharray="1 1" stroke-dashoffset="1")", ""},
+      {"zero_negative_offset", line,
+       R"(pathLength="0" stroke-dasharray="1 1" stroke-dashoffset="-1")", ""},
+      {"zero_offset_odd", line, R"(pathLength="0" stroke-dasharray="0 1 1" stroke-dashoffset="1")",
+       ""},
+      {"zero_offset_percentages", line,
+       R"(pathLength="0" stroke-dasharray="10% 10%" stroke-dashoffset="1")", ""},
+      // The join at the start of a closed path is not cut.
+      {"zero_closed", box, R"(pathLength="0" stroke-dasharray="1 1")", ""},
+      {"zero_closed_offset", box, R"(pathLength="0" stroke-dasharray="1 1" stroke-dashoffset="1")",
+       ""},
+      {"zero_closed_css", box, R"(style="path-length: 0" stroke-dasharray="1 1")", ""},
+      {"zero_closed_percentage_offset", box,
+       R"(pathLength="0" stroke-dasharray="1 1" stroke-dashoffset="10%")", ""},
+      // Zero and percentages stay as they are, and the rest becomes infinite.
+      {"zero_dash_only_gaps", line,
+       R"(pathLength="0" stroke-dasharray="0 1" stroke-linecap="round")",
+       R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
+      {"zero_dash_only_gaps_offset", line,
+       R"(pathLength="0" stroke-dasharray="0 1" stroke-dashoffset="1" stroke-linecap="round")",
+       R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
+      {"zero_percentage_dash", line, R"(pathLength="0" stroke-dasharray="10% 1")",
+       R"(stroke-dasharray="10% 1000")"},
+      {"zero_percentage_gap", line,
+       R"(pathLength="0" stroke-dasharray="1 10%" stroke-dashoffset="-5%")",
+       R"(stroke-dasharray="1000 10%" stroke-dashoffset="-5%")"},
+      {"zero_dash_only_gaps_similar_ctm", similar,
+       R"(pathLength="0" stroke-dasharray="0 1" stroke-linecap="round")",
+       R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
+      {"zero_dash_only_gaps_stretched_ctm", stretched,
+       R"(pathLength="0" stroke-dasharray="0 1" stroke-linecap="round")",
+       R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
+      {"zero_percentage_dash_similar_ctm", similar, R"(pathLength="0" stroke-dasharray="10% 1")",
+       R"(stroke-dasharray="10% 1000")"},
+      {"zero_percentage_dash_stretched_ctm", stretched,
+       R"(pathLength="0" stroke-dasharray="10% 1")", R"(stroke-dasharray="10% 1000")"},
+      {"zero_large_gap", line,
+       R"(pathLength="0" stroke-dasharray="0 1 1e40" stroke-linecap="round")",
+       R"(stroke-dasharray="0 1000" stroke-linecap="round")"},
+      // Too many dashes stop at the same limit as without an author path length.
+      {"dash_limit", line, R"(pathLength="1e9" stroke-dasharray="1 1")",
+       R"(stroke-dasharray="1e-7 1e-7")"},
+      {"none_overrides_zero", line,
+       R"(pathLength="0" style="path-length: none" stroke-dasharray="10 5")",
+       R"(stroke-dasharray="10 5")"},
+      {"negative", line, R"(pathLength="-10" stroke-dasharray="10 5" stroke-dashoffset="3")",
+       R"(stroke-dasharray="10 5" stroke-dashoffset="3")"},
+      {"offset", line, R"(pathLength="50" stroke-dasharray="10 5" stroke-dashoffset="4")",
+       R"(stroke-dasharray="20 10" stroke-dashoffset="8")"},
+      {"css_px_over_attribute", rect,
+       R"(pathLength="7" style="path-length: 28px" stroke-dasharray="1 1")",
+       R"(stroke-dasharray="10 10")"},
+      {"css_em", rect, R"(style="font-size: 7px; path-length: 4em" stroke-dasharray="1 1")",
+       R"(stroke-dasharray="10 10")"},
+      {"css_number_is_invalid", line, R"(style="path-length: 50" stroke-dasharray="10 5")",
+       R"(stroke-dasharray="10 5")"},
+  };
+  const auto draw = [](const PathLengthStrokeCase& testCase, const std::string& stroke,
+                       RendererBackend backend) {
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120")"
+        R"( height="80" fill="white"/>)" +
+        testCase.shape + R"( fill="none" stroke="black" stroke-width="8" )" + stroke + "/></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const PathLengthStrokeCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      editor::tests::CompareBitmapToBitmap(draw(testCase, testCase.stroke, backend),
+                                           draw(testCase, testCase.expectedStroke, backend),
+                                           "author_path_length_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, PatternTileContentIsNotCulledAgainstTheCanvas) {
   struct Case {
     std::string name;
@@ -10878,6 +11115,27 @@ TEST_F(RendererRegressionTests, PatternTileContentIsNotCulledAgainstTheCanvas) {
                                            "pattern_tile_culling_" + testCase.name,
                                            editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+// Motion animation progresses by fractions of the path, so an author path length has no effect.
+TEST_F(RendererRegressionTests, AuthorPathLengthDoesNotChangeMotion) {
+  for (const std::string_view pathLength :
+       {R"(pathLength="5")", R"(pathLength="0")", R"(style="path-length: 5px")"}) {
+    SCOPED_TRACE(pathLength);
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16"><path id="route" )"
+        R"(d="M0 0H20" )" +
+        std::string(pathLength) +
+        R"(/><rect width="4" height="16"><animateMotion dur="2s"><mpath href="#route"/>)"
+        R"(</animateMotion></rect></svg>)");
+    document.setTime(1);
+    SVGDocument expected =
+        ParseSvg(R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16">)"
+                 R"(<rect x="10" width="4" height="16"/></svg>)");
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+        "author_path_length_motion", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -11501,7 +11759,7 @@ TEST_F(RendererRegressionTests, PathLengthCssCascadePercentageDashZeroAndTextPat
           "css_path_length_100_overrides_attr_50",
           R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
             <rect width="120" height="40" fill="white"/>
-            <style>path { path-length: 100; }</style>
+            <style>path { path-length: 100px; }</style>
             <path d="M 10 20 L 110 20" pathLength="50" fill="none" stroke="black"
                   stroke-width="8" stroke-dasharray="10 10"/>
           </svg>)svg",
@@ -11580,6 +11838,187 @@ TEST_F(RendererRegressionTests, PathLengthCssCascadePercentageDashZeroAndTextPat
             <rect width="160" height="60" fill="white"/>
             <defs><path id="p" d="M 10 40 L 110 40"/></defs>
             <text fill="black"><textPath href="#p" startOffset="25">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_css_length_on_hidden_path",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" style="display: none; path-length: 10px"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="50">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_css_em_length",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" style="font-size: 5px; path-length: 4em"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="10">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="50">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_moves_text_off_the_path",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_keeps_zero_offset",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="0">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="0">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_tiny_path_length_is_not_zero",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="1e-17"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5e-18">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="50">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_scale_overflow_keeps_zero_offset",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="1e-320"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="0">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="0">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_negative_path_length_is_ignored",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40" pathLength="-10"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="60" fill="white"/>
+            <defs><path id="p" d="M 10 40 L 110 40"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5">Hi</textPath></text>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_on_closed_path",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+            <defs><circle id="p" cx="80" cy="80" r="40" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_on_closed_path_negative",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+            <defs><circle id="p" cx="80" cy="80" r="40" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="-5">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_on_closed_path_stretch",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+            <defs><circle id="p" cx="80" cy="80" r="40" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="5" method="stretch">Hi</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_negative_offset_long_text",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+            <defs><path id="p" d="M 10 80 H 60" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="-5">A long text that is longer than the path</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+          </svg>)svg",
+          true,
+      },
+      {
+          "textpath_zero_path_length_negative_offset_long_text_stretch",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
+            <defs><path id="p" d="M 10 80 H 60" pathLength="0"/></defs>
+            <text fill="black"><textPath href="#p" startOffset="-5" method="stretch">A long text that is longer than the path</textPath></text>
+          </svg>)svg",
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"
+                     font-family="Noto Sans" font-size="20">
+            <rect width="160" height="160" fill="white"/>
           </svg>)svg",
           true,
       },

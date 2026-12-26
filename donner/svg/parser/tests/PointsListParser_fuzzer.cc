@@ -20,7 +20,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (result.hasResult() && result.result().size() > PointsListParser::kMaximumPoints) {
     std::abort();
   }
-  if (limitMarker && !result.hasError()) {
+  const auto attribute =
+      PointsListParser::ParseAttribute(limitMarker ? std::string_view(generated) : input);
+  if (attribute.hasResult() && attribute.result().size() > PointsListParser::kMaximumPoints) {
+    std::abort();
+  }
+  if (limitMarker && (!result.hasError() || !attribute.hasError())) {
     std::abort();
   }
 

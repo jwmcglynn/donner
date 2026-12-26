@@ -25,7 +25,8 @@ public:
    * <min-x>,? <min-y>,? <width>,? <height>
    * ```
    *
-   * Each parameter is a "<number>" type, as parsed by \ref donner::parser::NumberParser.
+   * Each parameter is a "<number>" type, as parsed by \ref donner::parser::NumberParser, or a CSS
+   * math function such as `calc()`.
    * "<width>" and "<height>" must be positive, but the caller must ensure that they are non-zero;
    * a value of zero should disable rendering of the element.
    *

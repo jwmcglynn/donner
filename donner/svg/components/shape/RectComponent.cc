@@ -14,6 +14,12 @@ namespace {
 using RectPresentationAttributeParseFn = std::optional<ParseDiagnostic> (*)(
     RectProperties& properties, const parser::PropertyParseFnParams& params);
 
+/// Parses `width` or `height` of a rect, where `auto` is zero.
+ParseResult<Lengthd> ParseRectDimension(const parser::PropertyParseFnParams& params) {
+  return parser::ParseNonNegativeLengthOrAuto(params).map<Lengthd>(
+      [](std::optional<Lengthd> value) { return value.value_or(Lengthd()); });
+}
+
 constexpr std::array<std::pair<std::string_view, RectPresentationAttributeParseFn>, 6>
     kPropertyEntries{{
         {"x",
@@ -36,65 +42,23 @@ constexpr std::array<std::pair<std::string_view, RectPresentationAttributeParseF
          }},
         {"width",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
-               },
-               &properties.width);
+           return Parse(params, ParseRectDimension, &properties.width);
          }},
         {"height",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
-               },
-               &properties.height);
+           return Parse(params, ParseRectDimension, &properties.height);
          }},
         {"rx",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentageOrAuto(params.components(),
-                                                            params.allowUserUnits());
-               },
-               &properties.rx);
+           return Parse(params, parser::ParseNonNegativeLengthOrAuto, &properties.rx);
          }},
         {"ry",
          [](RectProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(
-               params,
-               [](const parser::PropertyParseFnParams& params) {
-                 return parser::ParseLengthPercentageOrAuto(params.components(),
-                                                            params.allowUserUnits());
-               },
-               &properties.ry);
+           return Parse(params, parser::ParseNonNegativeLengthOrAuto, &properties.ry);
          }},
     }};
 
 DONNER_CONSTEXPR_MAP auto kProperties = makeCompileTimeMap(kPropertyEntries);
-
-std::optional<ParseDiagnostic> ParseRectCssDimension(Property<Lengthd>& destination,
-                                                     const parser::PropertyParseFnParams& params) {
-  if (destination.isSpecified() && params.specificity < destination.specificity) {
-    return std::nullopt;
-  }
-  if (params.explicitState == PropertyState::NotSet) {
-    if (const auto ident = parser::TryGetSingleIdent(params.components());
-        ident && ident->equalsLowercase("auto")) {
-      destination.set(PropertyState::ExplicitInitial, params.specificity);
-      return std::nullopt;
-    }
-  }
-  return Parse(
-      params,
-      [](const parser::PropertyParseFnParams& input) {
-        return parser::ParseLengthPercentage(input.components(), input.allowUserUnits());
-      },
-      &destination);
-}
 
 }  // namespace
 
@@ -107,15 +71,11 @@ ComputedRectComponent::ComputedRectComponent(
     const std::string_view propertyName(name);
     const auto params =
         parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default);
-    std::optional<ParseDiagnostic> maybeError;
-    if (!property.variableFromPresentation &&
-        (propertyName == "width" || propertyName == "height")) {
-      maybeError = ParseRectCssDimension(
-          propertyName == "width" ? properties.width : properties.height, params);
-    } else if (const RectPresentationAttributeParseFn* parseFn = kProperties.find(propertyName)) {
-      maybeError = (*parseFn)(properties, params);
+    const RectPresentationAttributeParseFn* parseFn = kProperties.find(propertyName);
+    if (!parseFn) {
+      continue;
     }
-    if (maybeError) {
+    if (std::optional<ParseDiagnostic> maybeError = (*parseFn)(properties, params)) {
       warningSink.add(std::move(maybeError.value()));
     }
   }

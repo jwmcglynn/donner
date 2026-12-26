@@ -17,12 +17,14 @@ namespace donner::svg::parser {
 
 /**
  * Concept requiring a type to be invocable with a \ref css::ComponentValue and its source text, and
- * return void. Used to constrain the callback function for ListParser.
+ * return void, or a bool that is false to stop. Used to constrain the callback function for
+ * ListParser.
  */
 template <typename F>
 concept ListParserItemCallback =
     std::invocable<F, const css::ComponentValue&, std::string_view> &&
-    std::same_as<std::invoke_result_t<F, const css::ComponentValue&, std::string_view>, void>;
+    (std::same_as<std::invoke_result_t<F, const css::ComponentValue&, std::string_view>, void> ||
+     std::same_as<std::invoke_result_t<F, const css::ComponentValue&, std::string_view>, bool>);
 
 /**
  * Parses an attribute whose SVG 2 grammar is a CSS list such as `[ <number>+ ]#`: items separated
@@ -57,7 +59,8 @@ public:
    * Parses the comma-or-space separated list from the given \c std::string_view.
    *
    * @tparam Fn Type of the function to call for each list item, with signature
-   * `void(const css::ComponentValue&, std::string_view)`.
+   * `void(const css::ComponentValue&, std::string_view)`. It may return `bool` instead; false ends
+   * the parse with success, and the rest of \p value is not read.
    * @param value The string_view containing the list to parse.
    * @param fn The function to call for each parsed item, with the item and its text in \p value.
    * @return std::nullopt on success, or a ParseDiagnostic containing the reason and position of the
@@ -98,13 +101,29 @@ public:
 
       pendingComma.reset();
       ++itemCount;
-      fn(item, value.substr(offset.offset.value(), tokenizer.endOffset() - offset.offset.value()));
+      if (!Deliver(
+              fn, item,
+              value.substr(offset.offset.value(), tokenizer.endOffset() - offset.offset.value()))) {
+        return std::nullopt;
+      }
     }
 
     if (pendingComma) {
       return ParseDiagnostic::Error("Unexpected trailing comma", *pendingComma);
     }
     return std::nullopt;
+  }
+
+private:
+  /// Calls \p fn for one item. Returns false if the parse stops here.
+  template <ListParserItemCallback Fn>
+  static bool Deliver(Fn& fn, const css::ComponentValue& item, std::string_view source) {
+    if constexpr (std::is_void_v<decltype(fn(item, source))>) {
+      fn(item, source);
+      return true;
+    } else {
+      return fn(item, source);
+    }
   }
 };
 

@@ -269,12 +269,14 @@ TEST(SVGLineElementTests, ComputedSplineDegenerate) {
 }
 
 /**
- * Verify that a default line (all zeros) produces no spline, since it is degenerate with no
- * visible geometry.
+ * Verify that a line without attributes is a zero-length line at the origin, since the initial
+ * value of its coordinates is 0. Square and round caps make such a line visible.
  */
 TEST(SVGLineElementTests, ComputedSplineDefaults) {
-  auto fragment = instantiateSubtreeElementAs<SVGLineElement>("<line />");
-  EXPECT_THAT(fragment.element.computedSpline(), Eq(std::nullopt));
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGLineElement>("<line />"),
+              ComputedSplineIs(PointsAndCommandsAre(
+                  ElementsAre(Vector2d(0, 0), Vector2d(0, 0)),  //
+                  ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1}))));
 }
 
 namespace {

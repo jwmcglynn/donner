@@ -4507,7 +4507,8 @@ TEST(PropertyRegistry, PathLengthProperty) {
     EXPECT_EQ(registry.pathLength.get(), std::nullopt);
   }
 
-  for (const std::string_view invalid : {"-1", "-0.5", "10px", "50%", "auto"}) {
+  for (const std::string_view invalid :
+       {"100", "-1", "-1px", "50%", "calc(25 * 2)", "calc(50% + 1px)", "auto", "10px 10px"}) {
     SCOPED_TRACE(invalid);
     PropertyRegistry registry;
     const css::Declaration declaration =
@@ -4517,36 +4518,34 @@ TEST(PropertyRegistry, PathLengthProperty) {
     EXPECT_FALSE(registry.pathLength.isSpecified());
   }
 
-  {
+  const auto pathLengthOf = [](std::string_view value) {
     PropertyRegistry registry;
-    registry.parseStyle("path-length: 0");
-    EXPECT_TRUE(registry.pathLength.isSpecified());
-    EXPECT_THAT(registry.pathLength.get(), Optional(testing::DoubleNear(0.0, 1e-6)));
-  }
+    registry.parseStyle(std::string("path-length: ") + std::string(value));
+    return registry.pathLength.get();
+  };
+  // Zero is the only length that needs no unit.
+  EXPECT_THAT(pathLengthOf("0"), Optional(testing::Field(&Lengthd::value, Eq(0.0))));
+  EXPECT_THAT(pathLengthOf("0px"), Optional(Eq(Lengthd(0, Lengthd::Unit::Px))));
+  EXPECT_THAT(pathLengthOf("100px"), Optional(Eq(Lengthd(100, Lengthd::Unit::Px))));
+  EXPECT_THAT(pathLengthOf("1.5em"), Optional(Eq(Lengthd(1.5, Lengthd::Unit::Em))));
+  const auto pixelsOf = [&](std::string_view value) {
+    return pathLengthOf(value)->toPixels(Box2d(), FontMetrics());
+  };
+  EXPECT_THAT(pixelsOf("calc(25 * 2px)"), testing::DoubleEq(50.0));
+  EXPECT_THAT(pixelsOf("calc(-1px)"), testing::DoubleEq(0.0));
 
   {
+    // `path-length: none` overrides a prior length.
     PropertyRegistry registry;
-    registry.parseStyle("path-length: 100");
+    registry.parseStyle("path-length: 100px; path-length: none");
     EXPECT_TRUE(registry.pathLength.isSpecified());
-    EXPECT_THAT(registry.pathLength.get(), Optional(testing::DoubleNear(100.0, 1e-6)));
-
-    // `path-length: none` explicitly sets std::nullopt and overrides a prior number.
-    registry.parseStyle("path-length: none");
-    EXPECT_TRUE(registry.pathLength.isSpecified());
-    EXPECT_EQ(registry.pathLength.get(), std::nullopt);
-  }
-
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("path-length: calc(25 * 2)");
-    EXPECT_TRUE(registry.pathLength.isSpecified());
-    EXPECT_THAT(registry.pathLength.get(), Optional(testing::DoubleNear(50.0, 1e-6)));
+    EXPECT_THAT(registry.pathLength.get(), Eq(std::nullopt));
   }
 
   // `path-length` is not inherited by default.
   {
     PropertyRegistry parent;
-    parent.parseStyle("path-length: 50");
+    parent.parseStyle("path-length: 50px");
     PropertyRegistry child;
     const PropertyRegistry resolved = child.inheritFrom(parent);
     EXPECT_EQ(resolved.pathLength.get(), std::nullopt);

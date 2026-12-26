@@ -743,6 +743,44 @@ TEST(AttributeParserTest, CssComments) {
   EXPECT_THAT(textPath.startOffset, testing::Optional(Lengthd(5)));
 }
 
+/// @test Attributes that hold numbers accept CSS math functions, in the markup and in an edit.
+TEST(AttributeParserTest, MathFunctionsInNumberAttributes) {
+  ParseWarningSink warnings;
+  auto maybeDocument = SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 calc(4 + 4) 9">
+      <linearGradient><stop id="stop" offset="calc(20% + 30%)"/></linearGradient>
+      <path id="path" d="M0 0H10" pathLength="calc(10 + 20)"/>
+      <polygon id="polygon" points="0 0 calc(4 + 4) 0 8 8"/>
+      <polyline id="polyline" points="1 calc(1 + 1)"/>
+    </svg>)svg",
+                                           warnings);
+  ASSERT_THAT(maybeDocument, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  SVGDocument document = std::move(maybeDocument).result();
+  auto svg = document.svgElement();
+  auto stop = QueryElement<SVGStopElement>(document, "#stop");
+  auto path = QueryElement<SVGPathElement>(document, "#path");
+  auto polygon = QueryElement<SVGPolygonElement>(document, "#polygon");
+
+  EXPECT_THAT(svg.viewBox(), testing::Optional(Box2d({0, 0}, {8, 9})));
+  EXPECT_THAT(stop.offset(), FloatNear(0.5f, 1e-6f));
+  EXPECT_THAT(path.pathLength(), testing::Optional(30.0));
+  EXPECT_THAT(polygon.points(),
+              testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0), Vector2d(8, 8)));
+  EXPECT_THAT(QueryElement<SVGPolylineElement>(document, "#polyline").points(),
+              testing::ElementsAre(Vector2d(1, 2)));
+
+  svg.setAttribute("viewBox", "0 0 calc(2 * 3) 7");
+  stop.setAttribute("offset", "calc(1 / 4)");
+  path.setAttribute("pathLength", "calc(10 - 20)");
+  polygon.setAttribute("points", "calc(1) 2");
+
+  EXPECT_THAT(svg.viewBox(), testing::Optional(Box2d({0, 0}, {6, 7})));
+  EXPECT_THAT(stop.offset(), FloatNear(0.25f, 1e-6f));
+  EXPECT_THAT(path.pathLength(), testing::Optional(0.0));
+  EXPECT_THAT(polygon.points(), testing::ElementsAre(Vector2d(1, 2)));
+}
+
 /// @test Attributes with a CSS grammar accept escapes in keywords and units.
 TEST(AttributeParserTest, CssEscapes) {
   ParseWarningSink warnings;
@@ -927,6 +965,24 @@ TEST(AttributeParserTest, LengthUnitCm) {
 }
 
 // --- Invalid attribute values ---
+
+/// @test `auto` is only valid where the size is a CSS property, not in the other size attributes.
+TEST(AttributeParserTest, AutoSizeIsInvalidOutsideTheSizeProperties) {
+  for (const std::string_view element : {
+           R"(<pattern width="auto"/>)",
+           R"(<mask width="auto"/>)",
+           R"(<filter width="auto"/>)",
+           R"(<filter><feFlood width="auto"/></filter>)",
+           R"(<marker markerWidth="auto"/>)",
+       }) {
+    SCOPED_TRACE(element);
+    ParseWarningSink warnings;
+    auto maybeDocument = SVGParser::ParseSVG(
+        R"(<svg xmlns="http://www.w3.org/2000/svg">)" + std::string(element) + "</svg>", warnings);
+    ASSERT_THAT(maybeDocument, NoParseError());
+    EXPECT_THAT(warnings.warnings(), testing::SizeIs(1));
+  }
+}
 
 TEST(AttributeParserTest, InvalidLengthIgnored) {
   ParseWarningSink warningSink;

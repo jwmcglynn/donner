@@ -27,55 +27,84 @@ constexpr double kStrokeWidthFlattenFraction = 1e-3;
 /// on a large path does not exceed the stroke outline's point budget.
 constexpr double kRelativeFlattenFloor = 1e-6;
 
-/// Resolves the effective authored `path-length` for \p dataHandle, with CSS `path-length`
-/// (including `none`, `initial`, `unset`) overriding the `pathLength` XML attribute.
-std::optional<double> ResolveAuthoredPathLength(EntityHandle dataHandle,
-                                                const PropertyRegistry& properties) {
-  if (properties.pathLength.isSpecified()) {
-    return properties.pathLength.get();
-  }
-  return PresentedPathLength(*dataHandle.registry(), dataHandle.entity());
-}
-
-double SmallestPositiveNonPercentDash(double dashOffsetPx, bool dashOffsetIsPercent,
-                                      const std::optional<StrokeDasharray>& dashArray,
-                                      StrokeLengthResolver& toPixels) {
-  double minPositive = std::numeric_limits<double>::infinity();
-  if (!dashOffsetIsPercent && std::abs(dashOffsetPx) > 0.0) {
-    minPositive = std::min(minPositive, std::abs(dashOffsetPx));
-  }
-  if (!dashArray) {
-    return minPositive;
-  }
-  for (const Lengthd& dashLength : *dashArray) {
-    if (!dashLength.usesPercentage()) {
-      const double px = toPixels(dashLength);
-      if (px > 0.0) {
-        minPositive = std::min(minPositive, px);
-      }
+/// Returns true if \p dashArray has a dash, as opposed to a gap, that is not zero. An odd number of
+/// values is repeated once, so each value is a dash then.
+bool HasVisibleDash(const std::vector<double>& dashArray) {
+  const std::size_t step = dashArray.size() % 2 == 0 ? 2 : 1;
+  for (std::size_t i = 0; i < dashArray.size(); i += step) {
+    if (dashArray[i] > 0.0) {
+      return true;
     }
   }
-  return minPositive;
+  return false;
 }
 
-/// Computes the scaling factor applied to non-percentage stroke dash/offset lengths for
-/// \p authoredPathLength on a path of \p actualLength. Returns 1.0 when `pathLength` is `none`
-/// or the path has zero length. When `pathLength == 0`, returns a finite scale large enough that
-/// the smallest positive non-percentage distance exceeds \p actualLength while preserving relative
-/// proportions between dashes and `stroke-dashoffset`.
-double ComputeStrokePathLengthScale(std::optional<double> authoredPathLength, double actualLength,
-                                    double dashOffsetPx, bool dashOffsetIsPercent,
-                                    const std::optional<StrokeDasharray>& dashArray,
-                                    StrokeLengthResolver& toPixels) {
-  if (!authoredPathLength.has_value() || actualLength <= 0.0) {
-    return 1.0;
+/// Scales the dashes and the offset of \p lengths, except percentages, from the author path length
+/// \p authorLength to the path's \p actualLength. If the author path length is zero, every scaled
+/// distance except zero becomes infinite.
+void ApplyAuthorPathLength(ShapeStrokeLengths& lengths, const StrokeDasharray& dashArray,
+                           bool offsetIsPercent, double authorLength, double actualLength) {
+  const double scale =
+      authorLength > 0.0 ? actualLength / authorLength : std::numeric_limits<double>::infinity();
+  const auto scaled = [scale](double distance) { return distance == 0.0 ? 0.0 : distance * scale; };
+  if (!offsetIsPercent) {
+    lengths.dashOffset = scaled(lengths.dashOffset);
   }
-  if (*authoredPathLength > 0.0 && !NearZero(*authoredPathLength)) {
-    return actualLength / *authoredPathLength;
+  for (std::size_t i = 0; i < dashArray.size(); ++i) {
+    if (!dashArray[i].usesPercentage()) {
+      lengths.dashArray[i] = scaled(lengths.dashArray[i]);
+    }
   }
-  const double minPositive =
-      SmallestPositiveNonPercentDash(dashOffsetPx, dashOffsetIsPercent, dashArray, toPixels);
-  return std::isfinite(minPositive) ? (actualLength * 2.0 + 1.0) / minPositive : 1.0;
+}
+
+/// Returns true if a dash, a gap or the offset of \p lengths is not finite.
+bool HasInfiniteDash(const ShapeStrokeLengths& lengths) {
+  return !std::isfinite(lengths.dashOffset) ||
+         std::ranges::any_of(lengths.dashArray,
+                             [](double distance) { return !std::isfinite(distance); });
+}
+
+/// Replaces infinite distances in the dashes and the offset of \p lengths with finite ones that
+/// draw the same stroke.
+///
+/// \param lengths Lengths in the space the stroke is drawn in.
+/// \param pathLength Upper bound for the length of the path in that space.
+void ReplaceInfiniteDashes(ShapeStrokeLengths& lengths, double pathLength) {
+  if (!std::isfinite(lengths.dashOffset)) {
+    // SVG 2 does not define where an infinite offset starts in the pattern. Draw a solid stroke, as
+    // browsers do, unless the pattern has only gaps.
+    lengths.dashOffset = 0.0;
+    if (HasVisibleDash(lengths.dashArray)) {
+      lengths.dashArray.clear();
+      return;
+    }
+  }
+
+  // The offset is finite. If it starts in an infinite first dash, the stroke has no gap, so it is
+  // solid: a dash would leave a closed path without the join at its start.
+  const bool startsInInfiniteDash =
+      lengths.dashOffset >= 0.0 && !std::isfinite(lengths.dashArray.front());
+  // Otherwise the stroke ends before or in the first infinite dash or gap. This distance reaches
+  // past the end of the path from any point in the finite part of the pattern.
+  const double beyondPath = pathLength * 2.0 + std::abs(lengths.dashOffset) + 1.0;
+  if (startsInInfiniteDash || !std::isfinite(beyondPath)) {
+    lengths.dashArray.clear();
+    return;
+  }
+  for (double& dashLength : lengths.dashArray) {
+    dashLength = std::fmin(dashLength, beyondPath);
+  }
+}
+
+/// Upper bound for the length of a path of length \p localLength in the space its stroke is drawn
+/// in.
+double StrokedPathLengthBound(double localLength, NonScalingStrokeMode mode,
+                              const Transform2d& worldFromEntity) {
+  if (mode != NonScalingStrokeMode::HostSpace) {
+    return localLength;
+  }
+  const auto& m = worldFromEntity.data;
+  return localLength * std::hypot(std::hypot(m[0], m[1]), std::hypot(m[2], m[3]));
 }
 
 LineCap ToLineCap(StrokeLinecap cap) {
@@ -236,7 +265,45 @@ bool IsFinite(const Vector2d& point) {
   return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
+/// Resolves `stroke-dasharray` and `stroke-dashoffset` into \p lengths, including the author path
+/// length, which can make them infinite.
+void ResolveDashes(ShapeStrokeLengths& lengths, const StrokeDasharray& dashArray,
+                   EntityHandle dataHandle, EntityHandle styleHandle,
+                   const PropertyRegistry& properties, const ComputedPathComponent* computedPath,
+                   StrokeLengthResolver& toPixels) {
+  const Lengthd dashOffset = properties.strokeDashoffset.get().value();
+  lengths.dashOffset = toPixels(dashOffset);
+  lengths.dashArray.reserve(dashArray.size());
+  for (const Lengthd& dashLength : dashArray) {
+    lengths.dashArray.push_back(toPixels(dashLength));
+  }
+
+  const std::optional<double> authorLength =
+      ResolveAuthorPathLength(dataHandle, styleHandle, properties);
+  if (!authorLength || !computedPath) {
+    return;
+  }
+  const double actualLength = computedPath->localPathLength();
+  if (actualLength > 0.0 && std::isfinite(actualLength)) {
+    ApplyAuthorPathLength(lengths, dashArray, dashOffset.usesPercentage(), *authorLength,
+                          actualLength);
+  }
+}
+
 }  // namespace
+
+std::optional<double> ResolveAuthorPathLength(EntityHandle dataHandle, EntityHandle styleHandle,
+                                              const PropertyRegistry& properties) {
+  if (!properties.pathLength.isSpecified()) {
+    return AuthoredPathLength(*dataHandle.registry(), dataHandle.entity());
+  }
+  const std::optional<Lengthd> length = properties.pathLength.get();
+  if (!length) {
+    return std::nullopt;
+  }
+  StrokeLengthResolver toPixels(styleHandle, LayoutSystem().getViewBox(dataHandle));
+  return std::max(0.0, toPixels(*length));
+}
 
 double StrokeLengthResolver::operator()(const Lengthd& length) {
   if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
@@ -261,27 +328,11 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
   ShapeStrokeLengths lengths;
   lengths.width = toPixels(properties.strokeWidth.get().value());
 
-  const std::optional<double> authoredPathLength =
-      ResolveAuthoredPathLength(dataHandle, properties);
-  const double actualLength = (authoredPathLength.has_value() && computedPath != nullptr)
-                                  ? computedPath->localPathLength()
-                                  : 0.0;
-
-  const Lengthd rawDashOffset = properties.strokeDashoffset.get().value();
-  const double rawDashOffsetPx = toPixels(rawDashOffset);
-  const bool dashOffsetIsPercent = rawDashOffset.usesPercentage();
   const std::optional<StrokeDasharray> dashArray = properties.strokeDasharray.get();
-
-  const double pathLengthScale = ComputeStrokePathLengthScale(
-      authoredPathLength, actualLength, rawDashOffsetPx, dashOffsetIsPercent, dashArray, toPixels);
-
-  lengths.dashOffset = dashOffsetIsPercent ? rawDashOffsetPx : rawDashOffsetPx * pathLengthScale;
-  if (dashArray) {
-    lengths.dashArray.reserve(dashArray->size());
-    for (const Lengthd& dashLength : *dashArray) {
-      const double px = toPixels(dashLength);
-      lengths.dashArray.push_back(dashLength.usesPercentage() ? px : px * pathLengthScale);
-    }
+  if (!dashArray || dashArray->empty()) {
+    lengths.dashOffset = toPixels(properties.strokeDashoffset.get().value());
+  } else {
+    ResolveDashes(lengths, *dashArray, dataHandle, styleHandle, properties, computedPath, toPixels);
   }
 
   // `vector-effect: non-scaling-stroke` keeps the stroke geometry constant in host (root canvas)
@@ -303,6 +354,10 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
     }
   }
 
+  if (computedPath && !lengths.dashArray.empty() && HasInfiniteDash(lengths)) {
+    ReplaceInfiniteDashes(
+        lengths, StrokedPathLengthBound(computedPath->localPathLength(), mode, worldFromEntity));
+  }
   return lengths;
 }
 

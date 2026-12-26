@@ -296,28 +296,42 @@ TEST(SVGForeignObjectElementTests, CssAutoMatchesInitialAndZerosHitTestBox) {
   EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 }
 
-/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on
-/// `<foreignObject>`, and live `setAttribute` mutations apply the initial value for them.
-TEST(SVGForeignObjectElementTests, XmlWidthAndHeightAutoRejectedAndApplyInitialValue) {
+/// XML `width="auto"` and `height="auto"` are valid on `<foreignObject>`, in markup and in live
+/// edits.
+TEST(SVGForeignObjectElementTests, XmlWidthAndHeightAcceptAuto) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg">
-        <foreignObject id="bad" width="auto" height="AUTO" />
+        <foreignObject width="auto" height="AUTO" />
       </svg>)svg",
       warnings);
   ASSERT_THAT(parsed, NoParseError());
-  EXPECT_THAT(warnings.warnings(), testing::Each(ParseErrorIs("Invalid length or percentage")));
-  EXPECT_THAT(warnings.warnings(), testing::SizeIs(2));
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 
   auto valid = instantiateSubtreeElementAs<SVGForeignObjectElement>(
       R"(<foreignObject width="50" height="60" />)");
-  EXPECT_THAT(valid->trySetPresentationAttribute("width", "auto"),
-              ParseErrorIs("Invalid length or percentage"));
+  EXPECT_THAT(valid->trySetPresentationAttribute("width", "auto"), ParseResultIs(true));
   valid->setAttribute("height", "AUTO");
-  EXPECT_THAT(valid->width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->width(), Eq(std::nullopt));
   EXPECT_THAT(valid->height(), Eq(std::nullopt));
-  EXPECT_THAT(valid->computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedWidth(), Eq(std::nullopt));
   EXPECT_THAT(valid->computedHeight(), Eq(std::nullopt));
+}
+
+/// CSS Values 4 section 10.12: a negative `calc()` size is clamped to zero, in CSS as in an
+/// attribute.
+TEST(SVGForeignObjectElementTests, NegativeCalcSizeIsZero) {
+  const auto isZero = Optional(testing::Field("value", &Lengthd::value, 0.0));
+  for (const std::string_view attributes : {
+           R"svg(style="width: calc(-5px); height: calc(5px - 10px)")svg",
+           R"svg(width="calc(-5px)" height="calc(5px - 10px)")svg",
+       }) {
+    SCOPED_TRACE(attributes);
+    auto element = instantiateSubtreeElementAs<SVGForeignObjectElement>(
+        "<foreignObject " + std::string(attributes) + " />");
+    EXPECT_THAT(element->computedWidth(), isZero);
+    EXPECT_THAT(element->computedHeight(), isZero);
+  }
 }
 
 }  // namespace donner::svg

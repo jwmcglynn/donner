@@ -23,7 +23,7 @@ double SVGGeometryElement::computedPathLength() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
-  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(handle_);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* path =
@@ -62,7 +62,7 @@ std::optional<Path> SVGGeometryElement::computedSpline() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
-  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(handle_);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* computedPath =
@@ -83,7 +83,7 @@ std::optional<Box2d> SVGGeometryElement::worldBounds() const {
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
-  components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(handle_);
   return components::ShapeSystem().getShapeWorldBounds(handle_);
 }
 
@@ -100,7 +100,7 @@ GeometryQueryInputs PrepareGeometryQuery(EntityHandle handle) {
   if (!registry.ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(registry);
   }
-  components::ShapeSystem::preparePendingGeometryForPublicQuery(registry);
+  components::ShapeSystem::preparePendingGeometryForPublicQuery(handle);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle, disabledSink);
   GeometryQueryInputs inputs;

@@ -13,12 +13,10 @@
 
 #include "donner/base/StringUtils.h"
 #include "donner/base/Utils.h"
-#include "donner/base/parser/LengthParser.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/components/ElementTypeComponent.h"
-#include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationNumericAttributes.h"
@@ -44,6 +42,7 @@
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
+#include "donner/svg/parser/CssNumberParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
 #include "donner/svg/parser/ViewBoxParser.h"
@@ -1063,19 +1062,6 @@ bool IsViewBoxTarget(ElementType type) {
   }
 }
 
-bool IsGeometryTarget(ElementType type) {
-  switch (type) {
-    case ElementType::Circle:
-    case ElementType::Ellipse:
-    case ElementType::Rect:
-    case ElementType::Line:
-    case ElementType::Polyline:
-    case ElementType::Polygon:
-    case ElementType::Path: return true;
-    default: return false;
-  }
-}
-
 bool ApplyViewBoxOverride(Registry& registry, Entity entity, ElementType type,
                           std::string_view value) {
   if (!IsViewBoxTarget(type)) {
@@ -1116,21 +1102,6 @@ bool ApplyViewportGeometry(Registry& registry, Entity entity, std::string_view n
          ApplyPreserveAspectRatioOverride(registry, entity, type->type(), value);
 }
 
-bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view name,
-                          std::string_view value) {
-  const auto* type = registry.try_get<ElementTypeComponent>(entity);
-  if (name != "pathLength" || !type || !IsGeometryTarget(type->type())) {
-    return false;
-  }
-  const auto number = Number(value);
-  if (number) {
-    // Clamp after animation composition so a higher additive layer adds before clamping.
-    (void)EmplaceSeparatedField(registry, entity, &AnimatedPathLengthComponent::value,
-                                std::max(0.0, *number));
-  }
-  return true;
-}
-
 UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std::string_view name,
                                          std::string_view value) {
   if (ApplyLayoutLength(registry, entity, name, value) ||
@@ -1144,8 +1115,7 @@ UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std:
   }
   return ApplyTextPathAttribute(registry, entity, name, value) ||
          ApplyTextPathGeometry(registry, entity, name, value) ||
-         ApplyViewportGeometry(registry, entity, name, value) ||
-         ApplyPathCalibration(registry, entity, name, value);
+         ApplyViewportGeometry(registry, entity, name, value);
 }
 
 bool ApplyStdDeviation(Registry& registry, Entity entity, std::string_view name,
@@ -1170,19 +1140,11 @@ bool ApplyStopOffset(Registry& registry, Entity entity, std::string_view name,
   if (name != "offset" || !registry.all_of<StopComponent>(entity)) {
     return false;
   }
-  donner::parser::LengthParser::Options options;
-  options.unitOptional = true;
-  options.limitUnitToPercentage = true;
-  value = StringUtils::TrimCssWhitespace(parser::SkipSurroundingComments(value));
-  const auto parsed = donner::parser::LengthParser::Parse(value, options);
-  if (parsed.hasResult() && parsed.result().consumedChars == value.size()) {
-    const auto length = parsed.result().length;
-    const auto offset = static_cast<float>(std::clamp(
-        length.unit == Lengthd::Unit::Percent ? length.value / 100 : length.value, 0.0, 1.0));
-    if (SetSeparatedField<StopComponent, AnimatedStopComponent>(
-            registry, entity, &AnimatedStopComponent::offset, offset)) {
-      registry.remove<ComputedStopComponent>(entity);
-    }
+  const auto offset = parser::ParseFractionAttributeValue(value);
+  if (offset.hasResult() &&
+      SetSeparatedField<StopComponent, AnimatedStopComponent>(
+          registry, entity, &AnimatedStopComponent::offset, static_cast<float>(offset.result()))) {
+    registry.remove<ComputedStopComponent>(entity);
   }
   return true;
 }
@@ -1211,12 +1173,6 @@ void ApplyAttribute(Registry& registry, Entity entity, std::string_view name,
   }
 }
 
-void InvalidateAllTextPaths(Registry& registry) {
-  for (const Entity textPath : registry.view<TextPathComponent>()) {
-    InvalidateAnimatedText(registry, textPath);
-  }
-}
-
 template <typename AnimatedComponent>
 void ClearAnimatedComponentPool(Registry& registry, bool viewportChanged = false) {
   for (const Entity entity : registry.view<AnimatedComponent>()) {
@@ -1233,14 +1189,6 @@ void ClearAnimatedStopPool(Registry& registry) {
   registry.clear<AnimatedStopComponent>();
 }
 
-void ClearAnimatedPathLengthPool(Registry& registry) {
-  const bool anyPathLengths = !registry.view<AnimatedPathLengthComponent>().empty();
-  ClearAnimatedComponentPool<AnimatedPathLengthComponent>(registry);
-  if (anyPathLengths) {
-    InvalidateAllTextPaths(registry);
-  }
-}
-
 template <typename... AnimatedComponents>
 void ClearAnimatedComponentPools(Registry& registry, entt::type_list<AnimatedComponents...>) {
   (ClearAnimatedComponentPool<AnimatedComponents>(registry), ...);
@@ -1254,7 +1202,6 @@ bool RemoveAnimatedComponents(Registry& registry, Entity entity,
 }
 
 void ClearAllSeparatedAnimationAttributes(Registry& registry) {
-  ClearAnimatedPathLengthPool(registry);
   ClearAnimatedComponentPool<AnimatedPreserveAspectRatioComponent>(registry);
   ClearAnimatedComponentPool<AnimatedViewBoxComponent>(registry, /*viewportChanged=*/true);
   ClearAnimatedComponentPool<AnimatedSymbolComponent>(registry);
@@ -1273,18 +1220,16 @@ void ClearAllSeparatedAnimationAttributes(Registry& registry) {
 
 void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) {
   const bool hadViewBox = registry.all_of<AnimatedViewBoxComponent>(entity);
-  const bool hadPathLength = registry.all_of<AnimatedPathLengthComponent>(entity);
   const bool hadStop = registry.all_of<AnimatedStopComponent>(entity);
   const bool hadFilterParameters =
       RemoveAnimatedComponents(registry, entity, AnimatedFilterPrimitiveParameters{});
   const bool hadOther = RemoveAnimatedComponents(
       registry, entity,
-      entt::type_list<AnimatedPathLengthComponent, AnimatedPreserveAspectRatioComponent,
-                      AnimatedViewBoxComponent, AnimatedSymbolComponent, AnimatedPatternComponent,
-                      AnimatedGradientComponent, AnimatedLinearGradientComponent,
-                      AnimatedRadialGradientComponent, AnimatedStopComponent, AnimatedMaskComponent,
-                      AnimatedClipPathComponent, AnimatedMarkerComponent, AnimatedFilterComponent,
-                      AnimatedTextComponent>{});
+      entt::type_list<AnimatedPreserveAspectRatioComponent, AnimatedViewBoxComponent,
+                      AnimatedSymbolComponent, AnimatedPatternComponent, AnimatedGradientComponent,
+                      AnimatedLinearGradientComponent, AnimatedRadialGradientComponent,
+                      AnimatedStopComponent, AnimatedMaskComponent, AnimatedClipPathComponent,
+                      AnimatedMarkerComponent, AnimatedFilterComponent, AnimatedTextComponent>{});
   if (!hadFilterParameters && !hadOther) {
     return;
   }
@@ -1293,9 +1238,6 @@ void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) 
   }
   LayoutSystem().invalidate(EntityHandle(registry, entity), hadViewBox);
   InvalidateAnimatedText(registry, entity);
-  if (hadPathLength) {
-    InvalidateAllTextPaths(registry);
-  }
 }
 
 struct ChangedAttribute {
@@ -1369,11 +1311,6 @@ bool ApplyAnimationAttributes(Registry& registry) {
         return false;
       }
     }
-  }
-  // Only values that the budget accepted are stored, and the pool was empty before the loop. A
-  // rejected preparation clears the pool, which invalidates the same text.
-  if (!registry.view<AnimatedPathLengthComponent>().empty()) {
-    InvalidateAllTextPaths(registry);
   }
   return true;
 }

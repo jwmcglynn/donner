@@ -16,7 +16,6 @@
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
 #include "donner/base/StringUtils.h"
-#include "donner/base/parser/LengthParser.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/css/VariableSubstitution.h"
@@ -52,8 +51,8 @@
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/AnimationAttributeParser.h"
 #include "donner/svg/parser/ClockValueParser.h"
-#include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
+#include "donner/svg/parser/CssNumberParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -134,7 +133,7 @@ SmallVector<double, 1> ParseRotateListAttribute(SVGParserContext& context, std::
 
 /// Parses the `points` of `<polygon>` and `<polyline>`. After an error, the points before it apply.
 std::vector<Vector2d> ParsePoints(SVGParserContext& context, std::string_view value) {
-  auto points = PointsListParser::Parse(CssAttributeText(value).text());
+  auto points = PointsListParser::ParseAttribute(value);
   if (points.hasError()) {
     context.addSubparserWarning(std::move(points.error()), context.parserOriginFrom(value));
   }
@@ -174,37 +173,12 @@ std::optional<Lengthd> ParseSymbolRefAttribute(SVGParserContext& context, std::s
 }
 
 std::optional<float> ParseStopOffset(SVGParserContext& context, std::string_view value) {
-  using donner::parser::LengthParser;
-
-  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
-  // Since we want to both parse a number or percent, use a LengthParser and then filter the allowed
-  // suffixes.
-  LengthParser::Options options;
-  options.unitOptional = true;
-  options.limitUnitToPercentage = true;
-
-  auto maybeLengthResult = LengthParser::Parse(value, options);
-  if (maybeLengthResult.hasError()) {
-    context.addSubparserWarning(std::move(maybeLengthResult.error()),
-                                context.parserOriginFrom(value));
+  auto offset = ParseFractionAttributeValue(value);
+  if (offset.hasError()) {
+    context.addSubparserWarning(std::move(offset.error()), context.parserOriginFrom(value));
     return std::nullopt;
   }
-
-  if (maybeLengthResult.result().consumedChars != value.size()) {
-    ParseDiagnostic err;
-    err.reason = "Unexpected data at end of attribute";
-    err.range.start = FileOffset::Offset(maybeLengthResult.result().consumedChars);
-    context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
-    return std::nullopt;
-  }
-
-  // Convert to the [0, 1] range.
-  const Lengthd length = maybeLengthResult.result().length;
-  if (length.unit == Lengthd::Unit::Percent) {
-    return Clamp(NarrowToFloat(length.value / 100.0), 0.0f, 1.0f);
-  } else {
-    return Clamp(NarrowToFloat(length.value), 0.0f, 1.0f);
-  }
+  return NarrowToFloat(offset.result());
 }
 
 /**
@@ -262,9 +236,9 @@ bool ParseXYWidthHeight(SVGParserContext& context, T element, const XMLQualified
 }
 
 /**
- * Parses `width` and `height` values for elements whose `x` and `y` attributes participate in the
- * presentation-attribute cascade instead of typed `Override` setters. A negative `calc()` is
- * clamped to zero.
+ * Parses the `width` and `height` properties of `<use>` and `<symbol>`, which apply through typed
+ * `Override` setters instead of the presentation-attribute cascade. `auto` leaves the size to the
+ * referenced element. A negative `calc()` is clamped to zero.
  *
  * @tparam T Element type, which must provide `setWidth` and `setHeight` methods.
  * @param context The XML parser context.
@@ -276,16 +250,16 @@ bool ParseXYWidthHeight(SVGParserContext& context, T element, const XMLQualified
 template <typename T>
 bool ParseWidthHeight(SVGParserContext& context, T element, const XMLQualifiedNameRef& name,
                       std::string_view value) {
-  if (name == XMLQualifiedNameRef("width")) {
-    SetLengthOrDefault(element, &T::setWidth,
-                       ParseLengthAttribute(context, value, /*minClamp=*/0.0));
-  } else if (name == XMLQualifiedNameRef("height")) {
-    SetLengthOrDefault(element, &T::setHeight,
-                       ParseLengthAttribute(context, value, /*minClamp=*/0.0));
-  } else {
+  const bool isWidth = name == XMLQualifiedNameRef("width");
+  if (!isWidth && name != XMLQualifiedNameRef("height")) {
     return false;
   }
 
+  const bool isAuto =
+      StringUtils::EqualsLowercase(StringUtils::TrimCssWhitespace(value), std::string_view("auto"));
+  SetLengthOrDefault(
+      element, isWidth ? &T::setWidth : &T::setHeight,
+      isAuto ? std::nullopt : ParseLengthAttribute(context, value, /*minClamp=*/0.0));
   return true;
 }
 
@@ -568,12 +542,14 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
   if (name == XMLQualifiedNameRef("pathLength")) {
     // A value that is not a non-negative number leaves the path length unset, as if the attribute
     // were absent.
-    std::optional<double> maybeNumber = ParseNumberNoSuffix(SkipSurroundingComments(value));
-    if (!maybeNumber || *maybeNumber < 0.0) {
+    const auto number = ParseNumberAttributeValue(value, /*minClamp=*/0.0);
+    std::optional<double> maybeNumber;
+    if (number.hasResult() && number.result() >= 0.0) {
+      maybeNumber = number.result();
+    } else {
       ParseDiagnostic err;
       err.reason = "Invalid pathLength value '" + std::string(value) + "'";
       context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
-      maybeNumber.reset();
     }
     element.setPathLength(maybeNumber);
 
@@ -1335,7 +1311,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGRadialGradientElement>(
                        ParseLengthAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("r")) {
     SetLengthOrDefault(element, &SVGRadialGradientElement::setR,
-                       ParseLengthAttribute(context, value));
+                       ParseLengthAttribute(context, value, /*minClamp=*/0.0));
   } else if (name == XMLQualifiedNameRef("fx")) {
     SetLengthOrDefault(element, &SVGRadialGradientElement::setFx,
                        ParseLengthAttribute(context, value));
@@ -1344,7 +1320,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGRadialGradientElement>(
                        ParseLengthAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("fr")) {
     SetLengthOrDefault(element, &SVGRadialGradientElement::setFr,
-                       ParseLengthAttribute(context, value));
+                       ParseLengthAttribute(context, value, /*minClamp=*/0.0));
   } else {
     return parser::ParseGradientCommonAttribute(context, element, name, value);
   }
@@ -1598,7 +1574,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSymbolElement>(SVGParserContext
                                                                 std::string_view value) {
   if (IsVariableSizeAttribute(name, value)) {
     return ParseCommonAttribute(context, element, name, value);
-  } else if (ParseXYWidthHeight(context, element, name, value)) {
+  } else if (ParseWidthHeight(context, element, name, value) ||
+             ParseXYWidthHeight(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
   } else if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {

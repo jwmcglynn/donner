@@ -15,25 +15,9 @@ struct PathLengthComponent {
   double value;  ///< The user-overridden path length, in user units.
 };
 
-/**
- * Active SMIL animation override for an element's `pathLength` attribute.
- *
- * Stored separately from \ref PathLengthComponent so authored DOM getters (`pathLength()`) keep
- * returning the base value while stroke dash scaling and `<textPath>` calibration read the
- * presented value.
- */
-struct AnimatedPathLengthComponent {
-  double value = 0.0;  ///< Animated path length override, in user units.
-};
-
-/**
- * Return the active animated `pathLength` for \p entity if present, otherwise its authored
- * \ref PathLengthComponent value.
- */
-inline std::optional<double> PresentedPathLength(const Registry& registry, Entity entity) {
-  if (const auto* animated = registry.try_get<AnimatedPathLengthComponent>(entity)) {
-    return animated->value >= 0.0 ? std::make_optional(animated->value) : std::nullopt;
-  }
+/// Returns the authored `pathLength` of \p entity, or `std::nullopt` if it has none or it is
+/// negative.
+inline std::optional<double> AuthoredPathLength(const Registry& registry, Entity entity) {
   const auto* base = registry.try_get<PathLengthComponent>(entity);
   return base && base->value >= 0.0 ? std::make_optional(base->value) : std::nullopt;
 }

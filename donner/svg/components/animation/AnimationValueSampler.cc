@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/base/StringUtils.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/svg/components/animation/AnimationPathValue.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
@@ -478,7 +479,37 @@ bool AddRecipeSampleMetrics(const ContextualLengthSample& sample, RecipeMetrics&
   return AddFrozenUnderlyingMetrics(sample, metrics);
 }
 
+/// Clamp the final length of \p recipe if its attribute allows no negative value.
+void ClampRecipeLength(const ContextualLengthRecipe& recipe, Lengthd& length) {
+  const std::string& attribute = std::visit(
+      [](const auto& declaration) -> const std::string& { return declaration.attributeName; },
+      recipe.samples.back().declaration);
+  if (AnimationValueIsNonNegative(attribute)) {
+    length.value = std::max(0.0, length.value);
+  }
+}
+
+std::optional<std::pair<std::string, std::string>> SampleLengthLayer(
+    const ContextualLengthSample& sample, Lengthd lower, const AnimationValueContext& context) {
+  return SampleAnimationValue(sample.progress, sample.iteration,
+                              std::get_if<SetAnimationComponent>(&sample.declaration),
+                              std::get_if<AnimateValueComponent>(&sample.declaration), nullptr,
+                              lower.toRcString().str(), context);
+}
+
 }  // namespace
+
+bool IsCombinedAnimationValue(const AnimateValueComponent* value, double iteration,
+                              bool underlyingCombined) {
+  if (!value) {
+    return false;
+  }
+  if (value->values.empty() && !value->from && value->to) {
+    return underlyingCombined;
+  }
+  const bool byAnimation = value->values.empty() && !value->to && value->by;
+  return byAnimation || value->additive || (value->accumulate && iteration > 0);
+}
 
 std::optional<std::pair<std::string, std::string>> SampleAnimationValue(
     double progress, double iteration, const SetAnimationComponent* setComp,
@@ -567,18 +598,33 @@ std::optional<Lengthd> SampleContextualLengthRecipe(const ContextualLengthRecipe
                                                     Lengthd underlying,
                                                     const AnimationValueContext& context) {
   return SampleContextualAnimationRecipe(
-      recipe, underlying, [&](const ContextualLengthSample& sample, Lengthd lower) {
-        const auto value =
-            SampleAnimationValue(sample.progress, sample.iteration,
-                                 std::get_if<SetAnimationComponent>(&sample.declaration),
-                                 std::get_if<AnimateValueComponent>(&sample.declaration), nullptr,
-                                 lower.toRcString().str(), context);
+      recipe, underlying,
+      [&](const ContextualLengthSample& sample, Lengthd lower) -> std::optional<Lengthd> {
+        const auto value = SampleLengthLayer(sample, lower, context);
+        return value ? ParseAnimationLength(value->first, value->second) : std::nullopt;
+      },
+      [&](Lengthd& length) { ClampRecipeLength(recipe, length); });
+}
+
+std::optional<AnimatedLengthOrAuto> SampleContextualLengthOrAutoRecipe(
+    const ContextualLengthRecipe& recipe, Lengthd underlying, Lengthd autoLength,
+    const AnimationValueContext& context) {
+  return SampleContextualAnimationRecipe(
+      recipe, AnimatedLengthOrAuto{underlying},
+      [&](const ContextualLengthSample& sample,
+          const AnimatedLengthOrAuto& lower) -> std::optional<AnimatedLengthOrAuto> {
+        const auto value = SampleLengthLayer(sample, lower.length, context);
         if (!value) {
-          return std::optional<Lengthd>{};
+          return std::nullopt;
         }
-        const auto parsed = ParseAnimationLength(value->first, value->second);
-        return parsed ? std::optional(*parsed) : std::nullopt;
-      });
+        if (StringUtils::EqualsLowercase(StringUtils::TrimWhitespace(value->second),
+                                         std::string_view("auto"))) {
+          return AnimatedLengthOrAuto{autoLength, /*isAuto=*/true};
+        }
+        const auto length = ParseAnimationLength(value->first, value->second);
+        return length ? std::optional(AnimatedLengthOrAuto{*length}) : std::nullopt;
+      },
+      [&](AnimatedLengthOrAuto& value) { ClampRecipeLength(recipe, value.length); });
 }
 
 }  // namespace donner::svg::components

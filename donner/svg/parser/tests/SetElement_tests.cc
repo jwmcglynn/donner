@@ -101,8 +101,8 @@ TEST(SVGSetElement, IsAnimationTargetResolvesParentAndHref) {
   EXPECT_TRUE(system.isAnimationTarget(registry, EntityById(document, "#layer")))
       << "an animation with no href targets its parent";
   EXPECT_TRUE(system.isAnimationTarget(registry, EntityById(document, "#hashTarget")));
-  EXPECT_TRUE(system.isAnimationTarget(registry, EntityById(document, "#rawTarget")))
-      << "href without a leading '#' names the same element";
+  EXPECT_FALSE(system.isAnimationTarget(registry, EntityById(document, "#rawTarget")))
+      << "href without a '#' is the URL of another document";
   EXPECT_FALSE(system.isAnimationTarget(registry, EntityById(document, "#untouched")));
   EXPECT_FALSE(system.isAnimationTarget(registry, EntityById(document, "#r")));
   EXPECT_FALSE(system.isAnimationTarget(registry, entt::null));

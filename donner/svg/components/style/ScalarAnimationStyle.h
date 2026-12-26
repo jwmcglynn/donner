@@ -25,4 +25,21 @@ ComputedResourceOpacities ApplyScalarAnimationStyles(
     const ComputedStyleComponent* parent, PropertyRegistry& properties, StyleResourceBudget& budget,
     ParseWarningSink& warnings);
 
+/**
+ * Applies an animated `pathLength` attribute to the `path-length` property, whose presentation
+ * attribute it is. The attribute is a number, which is a length in pixels in the property.
+ *
+ * @param registry Document storage with write access held.
+ * @param animationBudget Contextual animation allowance for a serial cascade, or null for static
+ *   content.
+ * @param styleEntity Presented entity (including shadow instances) for font-metric lookup.
+ * @param dataEntity Authored data source, including for shadow instances.
+ * @param rootFontSizePx Computed font size of the root element.
+ * @param properties Properties of this instance with inherited values and a computed font size,
+ *   updated at animation priority.
+ */
+void ApplyAnimatedPathLength(const Registry& registry, AnimationResourceBudget* animationBudget,
+                             Entity styleEntity, Entity dataEntity, double rootFontSizePx,
+                             PropertyRegistry& properties);
+
 }  // namespace donner::svg::components

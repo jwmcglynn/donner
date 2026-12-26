@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -20,6 +22,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
@@ -297,26 +300,25 @@ std::optional<double> resolveTargetPathLength(EntityHandle targetHandle) {
     return std::nullopt;
   }
   if (const auto* style = targetHandle.try_get<ComputedStyleComponent>();
-      style && style->properties() && style->properties()->pathLength.isSpecified()) {
-    return style->properties()->pathLength.get();
+      style && style->properties()) {
+    return ResolveAuthorPathLength(targetHandle, targetHandle, *style->properties());
   }
-  return PresentedPathLength(*targetHandle.registry(), targetHandle.entity());
+  return AuthoredPathLength(*targetHandle.registry(), targetHandle.entity());
 }
 
 /// Scales a non-percentage `startOffset` by `actualLength / authoredPathLength` per SVG 2 §9.6.2.
 double applyPathLengthToStartOffset(double offsetPx, bool usesPercentage,
                                     std::optional<double> authoredPathLength, double actualLength) {
-  if (!authoredPathLength.has_value() || usesPercentage || actualLength <= 0.0) {
+  // Zero stays zero, also when the scale below overflows.
+  if (!authoredPathLength.has_value() || usesPercentage || actualLength <= 0.0 || offsetPx == 0.0) {
     return offsetPx;
   }
-  if (*authoredPathLength > 0.0 && !NearZero(*authoredPathLength)) {
+  if (*authoredPathLength > 0.0) {
     return offsetPx * (actualLength / *authoredPathLength);
   }
-  if (offsetPx == 0.0) {
-    return 0.0;
-  }
-  const double beyondPath = actualLength * 2.0 + 1.0;
-  return offsetPx > 0.0 ? beyondPath : -beyondPath;
+  // No text is placed at an infinite offset. A finite one past the end would wrap on a closed path,
+  // and long text could reach back onto an open one.
+  return std::copysign(std::numeric_limits<double>::infinity(), offsetPx);
 }
 
 /// Resolves `startOffset` against the span's already-resolved path, where a percentage is a

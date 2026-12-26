@@ -358,26 +358,23 @@ TEST(SVGImageElementTests, ComputedGeometryCssAutoOverridesAttributeAndStyleshee
   EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 }
 
-/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<image>`, and
-/// live `setAttribute` mutations apply the initial value for them.
-TEST(SVGImageElementTests, XmlWidthAndHeightAutoRejectedAndApplyInitialValue) {
+/// XML `width="auto"` and `height="auto"` are valid on `<image>`, in markup and in live edits.
+TEST(SVGImageElementTests, XmlWidthAndHeightAcceptAuto) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg">
-        <image id="bad" width="auto" height="AUTO" />
+        <image width="auto" height="AUTO" />
       </svg>)svg",
       warnings);
   ASSERT_THAT(parsed, NoParseError());
-  EXPECT_THAT(warnings.warnings(), testing::Each(ParseErrorIs("Invalid length or percentage")));
-  EXPECT_THAT(warnings.warnings(), testing::SizeIs(2));
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 
   auto valid = instantiateSubtreeElementAs<SVGImageElement>(R"(<image width="50" height="60" />)");
-  EXPECT_THAT(valid->trySetPresentationAttribute("width", "auto"),
-              ParseErrorIs("Invalid length or percentage"));
+  EXPECT_THAT(valid->trySetPresentationAttribute("width", "auto"), ParseResultIs(true));
   valid->setAttribute("height", "AUTO");
-  EXPECT_THAT(valid->width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->width(), Eq(std::nullopt));
   EXPECT_THAT(valid->height(), Eq(std::nullopt));
-  EXPECT_THAT(valid->computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedWidth(), Eq(std::nullopt));
   EXPECT_THAT(valid->computedHeight(), Eq(std::nullopt));
 }
 
