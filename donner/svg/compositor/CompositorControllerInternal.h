@@ -125,6 +125,14 @@ const RendererBitmap* PublicLayerBitmap(const CompositorLayer& layer);
 bool BitmapPixelsEqual(const RendererBitmap& a, const RendererBitmap& b);
 std::string SpanRangeLabel(const Registry& registry, Entity firstEntity, Entity lastEntity);
 
+/// World-from-entity transform the next render-tree preparation would stamp on @p entity's
+/// rendering instance, computed from the live layout state without preparing the document.
+Transform2d CurrentWorldFromEntity(Registry& registry, Entity entity);
+/// True when every node from @p child up through @p owner supports stable damage bounds.
+bool HasStableDamageContext(Registry& registry, Entity child, Entity owner);
+/// True when every rendered instance in @p owner uses normal blending and no filter/markers.
+bool OwnerSupportsDamagePatching(Registry& registry, const CompositorLayer& owner);
+
 /// Tile-id bit distinguishing promoted-layer tiles from static-segment tiles
 /// in `snapshotTilesForUpload`.
 inline constexpr uint64_t kLayerTileBit = 1ull << 63;
