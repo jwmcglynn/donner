@@ -3304,21 +3304,55 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
   return resolved;
 }
 
-bool HasFontMetricMaskLengths(const PropertyRegistry& properties) {
-  if (const auto* sizes = properties.maskSize.getStoredValue()) {
-    for (const MaskSize& size : *sizes) {
-      if ((size.width && size.width->usesFontMetricUnit()) ||
-          (size.height && size.height->usesFontMetricUnit())) {
+bool HasFontMetricStops(const std::vector<CssGradientStop>& stops) {
+  return std::any_of(stops.begin(), stops.end(), [](const CssGradientStop& stop) {
+    return stop.position && stop.position->usesFontMetricUnit();
+  });
+}
+
+bool HasFontMetricRadialGradient(const CssRadialGradient& rad) {
+  return (rad.radiusX && rad.radiusX->usesFontMetricUnit()) ||
+         (rad.radiusY && rad.radiusY->usesFontMetricUnit()) ||
+         rad.center.x.offset.usesFontMetricUnit() || rad.center.y.offset.usesFontMetricUnit() ||
+         HasFontMetricStops(rad.stops);
+}
+
+bool HasFontMetricMaskImage(const std::vector<MaskImageSource>& sources) {
+  for (const MaskImageSource& source : sources) {
+    if (const auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
+      if (HasFontMetricStops(lin->stops)) {
+        return true;
+      }
+    } else if (const auto* rad = std::get_if<CssRadialGradient>(&source.value)) {
+      if (HasFontMetricRadialGradient(*rad)) {
         return true;
       }
     }
   }
-  if (const auto* positions = properties.maskPosition.getStoredValue()) {
-    for (const MaskPosition& pos : *positions) {
-      if (pos.x.offset.usesFontMetricUnit() || pos.y.offset.usesFontMetricUnit()) {
-        return true;
-      }
+  return false;
+}
+
+bool HasFontMetricMaskLengths(const PropertyRegistry& properties) {
+  if (const auto* sizes = properties.maskSize.getStoredValue()) {
+    const bool hasSizeMetric = std::any_of(sizes->begin(), sizes->end(), [](const MaskSize& size) {
+      return (size.width && size.width->usesFontMetricUnit()) ||
+             (size.height && size.height->usesFontMetricUnit());
+    });
+    if (hasSizeMetric) {
+      return true;
     }
+  }
+  if (const auto* positions = properties.maskPosition.getStoredValue()) {
+    const bool hasPosMetric =
+        std::any_of(positions->begin(), positions->end(), [](const MaskPosition& pos) {
+          return pos.x.offset.usesFontMetricUnit() || pos.y.offset.usesFontMetricUnit();
+        });
+    if (hasPosMetric) {
+      return true;
+    }
+  }
+  if (const auto* images = properties.maskImage.getStoredValue()) {
+    return HasFontMetricMaskImage(*images);
   }
   return false;
 }
@@ -3354,21 +3388,33 @@ Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metric
   return Lengthd(length.toPixels(Box2d(), metrics, Lengthd::Extent::Mixed), Lengthd::Unit::Px);
 }
 
-void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
-  const auto resolveProp = [&](auto& prop) {
-    if (const Lengthd* stored = prop.getStoredValue(); stored && stored->usesFontMetricUnit()) {
-      prop.value = ResolveFontMetricLength(*stored, metrics);
-    }
-  };
-  resolveProp(properties.strokeWidth);
-  resolveProp(properties.strokeDashoffset);
-  resolveProp(properties.letterSpacing);
-  resolveProp(properties.wordSpacing);
-  if (properties.strokeDasharray.value.has_value()) {
-    for (Lengthd& dash : *properties.strokeDasharray.value) {
-      dash = ResolveFontMetricLength(dash, metrics);
+void ResolveFontMetricStops(std::vector<CssGradientStop>& stops, const FontMetrics& metrics) {
+  for (CssGradientStop& stop : stops) {
+    if (stop.position.has_value()) {
+      stop.position = ResolveFontMetricLength(*stop.position, metrics);
     }
   }
+}
+
+void ResolveFontMetricMaskImage(std::vector<MaskImageSource>& sources, const FontMetrics& metrics) {
+  for (MaskImageSource& source : sources) {
+    if (auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
+      ResolveFontMetricStops(lin->stops, metrics);
+    } else if (auto* rad = std::get_if<CssRadialGradient>(&source.value)) {
+      if (rad->radiusX.has_value()) {
+        rad->radiusX = ResolveFontMetricLength(*rad->radiusX, metrics);
+      }
+      if (rad->radiusY.has_value()) {
+        rad->radiusY = ResolveFontMetricLength(*rad->radiusY, metrics);
+      }
+      rad->center.x.offset = ResolveFontMetricLength(rad->center.x.offset, metrics);
+      rad->center.y.offset = ResolveFontMetricLength(rad->center.y.offset, metrics);
+      ResolveFontMetricStops(rad->stops, metrics);
+    }
+  }
+}
+
+void ResolveFontMetricMaskLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
   if (properties.maskSize.value.has_value()) {
     for (MaskSize& size : *properties.maskSize.value) {
       if (size.width.has_value()) {
@@ -3385,6 +3431,27 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
       pos.y.offset = ResolveFontMetricLength(pos.y.offset, metrics);
     }
   }
+  if (properties.maskImage.value.has_value()) {
+    ResolveFontMetricMaskImage(*properties.maskImage.value, metrics);
+  }
+}
+
+void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontMetrics& metrics) {
+  const auto resolveProp = [&](auto& prop) {
+    if (const Lengthd* stored = prop.getStoredValue(); stored && stored->usesFontMetricUnit()) {
+      prop.value = ResolveFontMetricLength(*stored, metrics);
+    }
+  };
+  resolveProp(properties.strokeWidth);
+  resolveProp(properties.strokeDashoffset);
+  resolveProp(properties.letterSpacing);
+  resolveProp(properties.wordSpacing);
+  if (properties.strokeDasharray.value.has_value()) {
+    for (Lengthd& dash : *properties.strokeDasharray.value) {
+      dash = ResolveFontMetricLength(dash, metrics);
+    }
+  }
+  ResolveFontMetricMaskLengths(properties, metrics);
 }
 
 void ResolveFontMetricInheritedLengthsIfPresent(

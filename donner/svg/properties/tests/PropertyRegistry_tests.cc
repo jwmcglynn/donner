@@ -2577,10 +2577,11 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
     registry.parseStyle(
         "mask-image: radial-gradient(white, transparent), "
         "radial-gradient(at left, white, transparent)");
-    ASSERT_TRUE(registry.maskImage.get().has_value());
-    ASSERT_THAT(*registry.maskImage.get(), testing::SizeIs(2));
-    const auto& grad0 = std::get<CssRadialGradient>((*registry.maskImage.get())[0].value);
-    const auto& grad1 = std::get<CssRadialGradient>((*registry.maskImage.get())[1].value);
+    const auto maskImages = registry.maskImage.get();
+    ASSERT_TRUE(maskImages.has_value());
+    ASSERT_THAT(*maskImages, testing::SizeIs(2));
+    const auto& grad0 = std::get<CssRadialGradient>((*maskImages)[0].value);
+    const auto& grad1 = std::get<CssRadialGradient>((*maskImages)[1].value);
     EXPECT_EQ(grad0.center, centered);
     EXPECT_EQ(
         grad1.center,
@@ -2610,7 +2611,33 @@ TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {
                                                        Lengthd(32.0, Lengthd::Unit::Px),
                                                        Lengthd(16.0, Lengthd::Unit::Px)})));
     ASSERT_TRUE(registry.maskImage.get().has_value());
-    EXPECT_THAT(*registry.maskImage.get(), testing::ElementsAre(MaskImageSource(Reference("#ok"))));
+    EXPECT_THAT(registry.maskImage.get(),
+                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
+  }
+
+  // `no-clip` may appear either before or after the `<geometry-box>` in the `mask` shorthand,
+  // while duplicate `no-clip` or extra geometry boxes remain rejected.
+  {
+    PropertyRegistry before;
+    before.parseStyle("mask: url(#m) no-clip fill-box");
+    EXPECT_THAT(before.maskOrigin.get(), Optional(testing::ElementsAre(MaskGeometryBox::FillBox)));
+    EXPECT_THAT(before.maskClip.get(), Optional(testing::ElementsAre(MaskGeometryBox::NoClip)));
+
+    PropertyRegistry after;
+    after.parseStyle("mask: url(#m) fill-box no-clip");
+    EXPECT_THAT(after.maskOrigin.get(), Optional(testing::ElementsAre(MaskGeometryBox::FillBox)));
+    EXPECT_THAT(after.maskClip.get(), Optional(testing::ElementsAre(MaskGeometryBox::NoClip)));
+
+    for (const std::string_view invalid : {
+             "mask: url(#m) no-clip fill-box view-box",
+             "mask: url(#m) fill-box view-box no-clip",
+             "mask: url(#m) no-clip no-clip",
+         }) {
+      SCOPED_TRACE(invalid);
+      PropertyRegistry reg;
+      const css::Declaration decl = css::CSS::ParseStyleAttribute(invalid).at(0);
+      EXPECT_TRUE(reg.parseProperty(decl, Specificity::Override()).has_value());
+    }
   }
 }
 

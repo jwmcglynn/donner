@@ -978,6 +978,7 @@ struct MaskShorthandLayerState {
   bool hasRepeat = false;
   bool hasPosition = false;
   bool hasComposite = false;
+  bool hasNoClip = false;
   std::vector<MaskGeometryBox> boxes;
 };
 
@@ -1047,13 +1048,15 @@ std::optional<ParseDiagnostic> ConsumeMaskRepeatToken(std::span<const Component*
 
 std::optional<ParseDiagnostic> ConsumeMaskGeometryBox(MaskGeometryBox parsedBox, FileOffset offset,
                                                       MaskShorthandLayerState& state) {
-  if (state.boxes.size() >= 2) {
+  const std::size_t totalBoxes = state.boxes.size() + (state.hasNoClip ? 1u : 0u);
+  if (totalBoxes >= 2) {
     return MaskError("Too many geometry-box values in mask layer", offset);
   }
-  if (parsedBox == MaskGeometryBox::NoClip && state.boxes.empty()) {
-    // `no-clip` alone sets clip=no-clip and keeps origin=border-box; no second box allowed.
-    state.boxes.push_back(MaskGeometryBox::BorderBox);
-    state.boxes.push_back(MaskGeometryBox::NoClip);
+  if (parsedBox == MaskGeometryBox::NoClip) {
+    if (state.hasNoClip) {
+      return MaskError("Duplicate no-clip in mask layer", offset);
+    }
+    state.hasNoClip = true;
   } else {
     state.boxes.push_back(parsedBox);
   }
@@ -1129,7 +1132,9 @@ std::optional<ParseDiagnostic> ParseMaskLayerInto(std::span<const Component* con
     }
   }
   const MaskGeometryBox origin = state.boxes.empty() ? MaskGeometryBox::BorderBox : state.boxes[0];
-  const MaskGeometryBox clip = state.boxes.size() == 2 ? state.boxes[1] : origin;
+  const MaskGeometryBox clip = state.hasNoClip
+                                   ? MaskGeometryBox::NoClip
+                                   : (state.boxes.size() == 2 ? state.boxes[1] : origin);
 
   result.images.push_back(std::move(state.image));
   result.modes.push_back(state.mode);
