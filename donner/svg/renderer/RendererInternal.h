@@ -3,8 +3,7 @@
 
 #include <memory>
 
-#include "donner/svg/SVGDocument.h"
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererInterfaceFwd.h"
 #include "donner/svg/renderer/RendererOptions.h"
 
 namespace donner::svg {

@@ -1280,23 +1280,28 @@ TEST(FilterGraphExecutorTest, AccountsForMergeFanInWorkAndMemory) {
       graph, 1, components::FilterMemoryModel::GpuAllNodes));
 }
 
-TEST(FilterGraphExecutorTest, InvalidConvolveDivisorFailsClosed) {
+TEST(FilterGraphExecutorTest, ZeroConvolveDivisorUsesDefaultDivisor) {
   auto maybePixmap = tiny_skia::Pixmap::fromSize(2, 2);
   ASSERT_TRUE(maybePixmap.has_value());
   tiny_skia::Pixmap pixmap = std::move(*maybePixmap);
+  for (int y = 0; y < 2; ++y) {
+    for (int x = 0; x < 2; ++x) {
+      SetPixel(pixmap, x, y, Pixel{80, 120, 200, 255});
+    }
+  }
 
   components::FilterGraph graph;
   components::FilterNode node;
   node.primitive = components::filter_primitive::ConvolveMatrix{
       .orderX = 1,
       .orderY = 1,
-      .kernelMatrix = {1.0},
+      .kernelMatrix = {0.5},
       .divisor = 0.0,
   };
   graph.nodes.push_back(std::move(node));
   ApplyFilterGraphToPixmap(pixmap, graph, Transform2d(), std::nullopt);
-  EXPECT_EQ(pixmap.width(), 2u);
-  EXPECT_EQ(pixmap.height(), 2u);
+  EXPECT_THAT(GetPixel(pixmap, 0, 0), Rgba(80, 120, 200, 255));
+  EXPECT_THAT(GetPixel(pixmap, 1, 1), Rgba(80, 120, 200, 255));
 }
 
 // Regression: a filter region whose origin x maps past the pixmap width writes out of bounds.

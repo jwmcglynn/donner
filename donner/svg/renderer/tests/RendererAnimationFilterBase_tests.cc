@@ -543,16 +543,18 @@ TEST(RendererAnimationFilterTypedState, SamplingPrimitivesKeepTheAuthoredValues)
        {"targetY", "9"},
        {"edgeMode", "none"},
        {"preserveAlpha", "false"}});
-  EXPECT_THAT(TargetComponent<FEConvolveMatrixComponent>(convolve),
-              FieldsAre(2, 1, ElementsAre(1, 2), Optional(3.0), 4, Optional(1), Optional(0),
-                        FEConvolveMatrixComponent::EdgeMode::Wrap, true, false));
+  EXPECT_THAT(
+      TargetComponent<FEConvolveMatrixComponent>(convolve),
+      FieldsAre(2, 1, ElementsAre(1, 2), Optional(3.0), 4, Optional(1), Optional(0),
+                FEConvolveMatrixComponent::EdgeMode::Wrap, testing::Eq(std::nullopt), true, false));
 
   SVGDocument overLimit = RenderAnimated(
       "<feConvolveMatrix id='p' order='2' kernelMatrix='1 2 3 4'/>", {{"order", "1000"}});
   EXPECT_THAT(TargetComponent<FEConvolveMatrixComponent>(overLimit),
               FieldsAre(2, 2, ElementsAre(1, 2, 3, 4), testing::Eq(std::nullopt), 0,
                         testing::Eq(std::nullopt), testing::Eq(std::nullopt),
-                        FEConvolveMatrixComponent::EdgeMode::Duplicate, false, false));
+                        FEConvolveMatrixComponent::EdgeMode::Duplicate, testing::Eq(std::nullopt),
+                        false, false));
 
   SVGDocument morphology = RenderAnimated("<feMorphology id='p' operator='dilate' radius='1 2'/>",
                                           {{"operator", "erode"}, {"radius", "3"}});

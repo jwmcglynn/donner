@@ -333,15 +333,16 @@ struct ConvolveMatrix {
   /// Edge mode for out-of-bounds pixels.
   using EdgeMode = FilterEdgeMode;
 
-  int orderX = 3;                           ///< Kernel width.
-  int orderY = 3;                           ///< Kernel height.
-  std::vector<double> kernelMatrix;         ///< Kernel values (orderX * orderY).
-  std::optional<double> divisor;            ///< Divisor (nullopt = sum of kernel values).
-  double bias = 0.0;                        ///< Bias added to result.
-  std::optional<int> targetX;               ///< Target X (nullopt = floor(orderX/2)).
-  std::optional<int> targetY;               ///< Target Y (nullopt = floor(orderY/2)).
-  EdgeMode edgeMode = EdgeMode::Duplicate;  ///< Edge handling mode.
-  bool preserveAlpha = false;               ///< If true, only filter RGB channels.
+  int orderX = 3;                            ///< Kernel width.
+  int orderY = 3;                            ///< Kernel height.
+  std::vector<double> kernelMatrix;          ///< Kernel values (orderX * orderY).
+  std::optional<double> divisor;             ///< Divisor (nullopt = sum of kernel values).
+  double bias = 0.0;                         ///< Bias added to result.
+  std::optional<int> targetX;                ///< Target X (nullopt = floor(orderX/2)).
+  std::optional<int> targetY;                ///< Target Y (nullopt = floor(orderY/2)).
+  EdgeMode edgeMode = EdgeMode::Duplicate;   ///< Edge handling mode.
+  std::optional<Vector2d> kernelUnitLength;  ///< Kernel step in primitiveUnits (nullopt = 1px).
+  bool preserveAlpha = false;                ///< If true, only filter RGB channels.
 };
 
 /**

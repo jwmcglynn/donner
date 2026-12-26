@@ -1083,7 +1083,7 @@ std::vector<AllocationRefusalCase> AllocationRefusalCases() {
       {"ComponentTransfer", ComponentTransfer{}, "FilterComponentTransferOutput"},
       {"Convolve", convolve, "FilterConvolveMatrixOutput"},
       {"InvalidConvolve",
-       ConvolveMatrix{.orderX = 1, .orderY = 1, .kernelMatrix = {1}, .divisor = 0},
+       ConvolveMatrix{.orderX = 1, .orderY = 1, .kernelMatrix = {1}, .targetX = 1},
        "FilterConvolveMatrixTransparent"},
       {"Turbulence", Turbulence{}, "FilterTurbulenceOutput"},
       {"InvalidTurbulence", Turbulence{.baseFrequencyX = -1}, "FilterTurbulenceTransparent"},
