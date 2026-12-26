@@ -89,3 +89,5 @@ void AttributesComponent::removeAttribute(Registry& registry,
 }
 
 }  // namespace donner::components
+
+DONNER_INSTANTIATE_ECS_STORAGE(::donner::components::AttributesComponent)

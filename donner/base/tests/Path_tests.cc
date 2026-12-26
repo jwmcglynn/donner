@@ -4,13 +4,16 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/tests/BaseTestUtils.h"
 
 namespace donner {
 
@@ -3644,6 +3647,234 @@ TEST(Path, StrokeToFillCurveBoundaryOverridesSkipSubpathsWithoutCurves) {
   EXPECT_FALSE(filled.isInside({5, 10}));
 }
 
+TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidth) {
+  // An ellipse is smooth at its start point, so no join may stick out there.
+  const std::array<Vector2d, 7> radii = {
+      {{0.1, 0.1}, {1, 1}, {1, 0.5}, {10, 10}, {10, 5}, {100, 50}, {100, 2}}};
+  for (const Vector2d& radius : radii) {
+    for (const double width : {6.0, 40.0}) {
+      SCOPED_TRACE(testing::Message() << "radius " << radius << " width " << width);
+      StrokeStyle style;
+      style.width = width;
+      const Path filled = PathBuilder()
+                              .addEllipse(Box2d(-radius, radius))
+                              .build()
+                              .strokeToFill(style, kFlattenTolerance);
+
+      const Vector2d edge = radius + Vector2d(width, width) * 0.5;
+      EXPECT_THAT(filled.bounds(), BoxEq(Vector2dNear(-edge, 1e-9), Vector2dNear(edge, 1e-9)));
+    }
+  }
+}
+
+TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidthNextToEmptyLines) {
+  // A line without a length has no direction, so the curves on both sides of it still meet
+  // smoothly: at the closing point, right after the start, and at an inner junction.
+  constexpr double kArc = 0.5522847498307936;
+  const Vector2d kRadius(100, 2);
+  StrokeStyle style;
+  style.width = 40.0;
+  for (const int emptyLineAt : {0, 1, 2, 3, 4}) {
+    for (const int emptyLines : {1, 3}) {
+      SCOPED_TRACE(testing::Message() << emptyLines << " empty lines at " << emptyLineAt);
+      PathBuilder builder;
+      Vector2d from(kRadius.x, 0);
+      builder.moveTo(from);
+      for (int quarter = 0;; ++quarter) {
+        for (int i = 0; quarter == emptyLineAt && i < emptyLines; ++i) {
+          builder.lineTo(from);
+        }
+        if (quarter == 4) {
+          break;
+        }
+        // The next axis point of the ellipse, a quarter turn further.
+        const Vector2d to(-from.y * kRadius.x / kRadius.y, from.x * kRadius.y / kRadius.x);
+        builder.curveTo(from + to * kArc, to + from * kArc, to);
+        from = to;
+      }
+      const Path filled = builder.closePath().build().strokeToFill(style, 0.25);
+
+      const Vector2d edge = kRadius + Vector2d(20, 20);
+      EXPECT_THAT(filled.bounds(), BoxEq(Vector2dNear(-edge, 1e-9), Vector2dNear(edge, 1e-9)));
+    }
+  }
+}
+
+/// Checks that \p outline covers the points within \p halfWidth of \p centerline and no others.
+/// Points closer to the edge than the errors of the flattening and of the joins are not checked.
+void ExpectCoversPointsNearCurve(const Path& outline, const Path& centerline, double halfWidth) {
+  const Path fine = centerline.flatten(1e-2);
+  const Box2d area = fine.bounds().inflatedBy(halfWidth + 4.0);
+  const Vector2d step = area.size() / 40.0;
+  std::vector<Vector2d> missing;
+  std::vector<Vector2d> extra;
+  for (int i = 0; i < 41 * 41; ++i) {
+    const Vector2d point = area.topLeft + Vector2d(i % 41, i / 41) * step;
+    double distance = std::numeric_limits<double>::infinity();
+    Vector2d from;
+    for (const Path::Command& command : fine.commands()) {
+      if (command.verb == Path::Verb::ClosePath) {
+        continue;
+      }
+      const Vector2d to = fine.points()[command.pointIndex];
+      if (command.verb == Path::Verb::LineTo) {
+        const Vector2d along = to - from;
+        const double t = std::clamp(
+            (point - from).dot(along) / std::max(along.lengthSquared(), 1e-30), 0.0, 1.0);
+        distance = std::min(distance, (point - (from + along * t)).length());
+      }
+      from = to;
+    }
+    if (std::abs(distance - halfWidth) > 2.0 * kFlattenTolerance &&
+        outline.isInside(point) != (distance < halfWidth)) {
+      (distance < halfWidth ? missing : extra).push_back(point);
+    }
+  }
+  EXPECT_THAT(missing, testing::IsEmpty());
+  EXPECT_THAT(extra, testing::IsEmpty());
+}
+
+TEST(Path, StrokeToFillOfTightCurveDoesNotDependOnTheJoin) {
+  // These curves turn more tightly than half the stroke width, but have no corner.
+  struct TestCase {
+    std::string name;
+    Path path;
+    double width;
+    bool testDash;  ///< Dashes ignore the exact directions where two curves of a path meet.
+  };
+  const TestCase kCases[] = {
+      {"thin ellipse", PathBuilder().addEllipse(Box2d({-100, -2}, {100, 2})).build(), 40, false},
+      {"very thin ellipse", PathBuilder().addEllipse(Box2d({-60, -1}, {60, 1})).build(), 20, false},
+      {"hairpin", PathBuilder().moveTo({0, 0}).quadTo({100, 1}, {0, 2}).build(), 30, true},
+      {"cusp", PathBuilder().moveTo({0, 40}).curveTo({40, 0}, {0, 0}, {40, 40}).build(), 30, true},
+      {"there and back", PathBuilder().moveTo({0, 0}).quadTo({80, 0}, {0, 0}).build(), 30, true},
+  };
+  for (const TestCase& testCase : kCases) {
+    for (const LineJoin join : {LineJoin::Miter, LineJoin::Bevel, LineJoin::Round}) {
+      for (const bool dashed : {false, true}) {
+        if (dashed && !testCase.testDash) {
+          continue;
+        }
+        // One dash covers the entire curve.
+        const std::vector<double> dashes =
+            dashed ? std::vector<double>{1000, 1} : std::vector<double>{};
+        SCOPED_TRACE(testing::Message() << testCase.name << ", join " << static_cast<int>(join)
+                                        << (dashed ? ", dashed" : ""));
+        const StrokeStyle style{
+            .width = testCase.width, .cap = LineCap::Round, .join = join, .dashArray = dashes};
+        ExpectCoversPointsNearCurve(testCase.path.strokeToFill(style, kFlattenTolerance),
+                                    testCase.path, testCase.width / 2);
+      }
+    }
+  }
+}
+
+TEST(Path, StrokeToFillKeepsJoinWhereCurvesMeetAtACorner) {
+  // Two curves with tight turns meet at a corner at (0, 0), which points to the left.
+  const Path path =
+      PathBuilder().moveTo({0, 40}).quadTo({80, 39}, {0, 0}).quadTo({80, -39}, {0, -40}).build();
+  const auto leftEdge = [&path](LineJoin join) {
+    const StrokeStyle style{.width = 20, .join = join, .miterLimit = 10};
+    const Path outline = path.strokeToFill(style, kFlattenTolerance);
+    double left = 0;
+    for (double x = 0; outline.isInside({x, 0}); x -= 0.25) {
+      left = x;
+    }
+    return left;
+  };
+  // The directions of the curves at the corner are (-80, -39) and (80, -39), so half the angle
+  // between them has a sine of 39 / 89 and a cosine of 80 / 89.
+  EXPECT_THAT(leftEdge(LineJoin::Miter), testing::DoubleNear(-10.0 * 89 / 39, 0.3));
+  EXPECT_THAT(leftEdge(LineJoin::Round), testing::DoubleNear(-10.0, 0.3));
+  EXPECT_THAT(leftEdge(LineJoin::Bevel), testing::DoubleNear(-10.0 * 39 / 89, 0.3));
+}
+
+TEST(Path, StrokeToFillOfCurvesNeedsNoMorePointsThanRoundJoins) {
+  for (const double width : {3.0, 15.0, 30.0}) {
+    const Path circle = PathBuilder().addCircle({0, 0}, 10).build();
+    const auto pointCount = [&](LineJoin join) {
+      return circle.strokeToFill({.width = width, .join = join}, kFlattenTolerance).points().size();
+    };
+    SCOPED_TRACE(testing::Message() << "width " << width);
+    EXPECT_THAT(pointCount(LineJoin::Miter), testing::Le(pointCount(LineJoin::Round)));
+    EXPECT_THAT(pointCount(LineJoin::Bevel), testing::Le(pointCount(LineJoin::Round)));
+  }
+}
+
+TEST(Path, StrokeToFillOfManySmallCirclesIsNotRefused) {
+  // The finer flattening of small curves must not make a path exceed the point budget that it meets
+  // without it.
+  PathBuilder builder;
+  for (int i = 0; i < 4000; ++i) {
+    builder.addCircle({i * 0.5, 0}, 0.1);
+  }
+  StrokeStyle style;
+  style.width = 40.0;
+  const Path filled = builder.build().strokeToFill(style, 0.25);
+
+  ASSERT_FALSE(filled.empty());
+  EXPECT_TRUE(filled.isInside({1000, 15}));
+  EXPECT_FALSE(filled.isInside({1000, 25}));
+}
+
+TEST(Path, StrokeToFillOfSmallCircleIsADisc) {
+  // The stroke edge has to follow the circle however small the circle is.
+  for (const double radius : {0.001, 0.1, 0.6, 1.0, 3.0}) {
+    SCOPED_TRACE(testing::Message() << "radius " << radius);
+    StrokeStyle style;
+    style.width = 40.0;
+    const Path filled =
+        PathBuilder().addCircle({0, 0}, radius).build().strokeToFill(style, kFlattenTolerance);
+
+    const double edge = radius + 20.0;
+    for (int degrees = 5; degrees < 360; degrees += 10) {
+      SCOPED_TRACE(testing::Message() << degrees << " degrees");
+      const double angle = degrees * MathConstants<double>::kPi / 180.0;
+      const Vector2d direction(std::cos(angle), std::sin(angle));
+      EXPECT_TRUE(filled.isInside(direction * (edge - 0.5)));
+      EXPECT_FALSE(filled.isInside(direction * (edge + 0.5)));
+      EXPECT_TRUE(filled.isInside(direction * (edge * 0.5)));
+    }
+  }
+}
+
+TEST(Path, StrokeToFillClosedCurveKeepsCornerAtStart) {
+  // One curve that leaves its start point to the right and comes back to it upward.
+  const Path path =
+      PathBuilder().moveTo({0, 0}).curveTo({30, 0}, {0, 30}, {0, 0}).closePath().build();
+  StrokeStyle style;
+  style.width = 4.0;
+  style.join = LineJoin::Miter;
+
+  const Path mitered = path.strokeToFill(style, kFlattenTolerance);
+  EXPECT_THAT(mitered.bounds().topLeft, Vector2dNear(Vector2d(-2, -2), 1e-9));
+  EXPECT_TRUE(mitered.isInside({-1.9, -1.9}));
+
+  style.join = LineJoin::Bevel;
+  EXPECT_FALSE(path.strokeToFill(style, kFlattenTolerance).isInside({-1.9, -1.9}));
+}
+
+TEST(Path, StrokeToFillClosesEachCurvedSubpathSmoothly) {
+  const Path path = PathBuilder()
+                        .moveTo({-50, -50})
+                        .moveTo({0, -60})
+                        .lineTo({1, -60})
+                        .addCircle({0, 0}, 1)
+                        .addRect(Box2d({0, 60}, {1, 61}))
+                        .addCircle({200, 0}, 1)
+                        .build();
+  StrokeStyle style;
+  style.width = 40.0;
+
+  const Path filled = path.strokeToFill(style, kFlattenTolerance);
+
+  // Both circles end 21 from their center. isInside() also accepts points within 0.1 of the edge.
+  EXPECT_TRUE(filled.isInside({20.8, 0}));
+  EXPECT_FALSE(filled.isInside({21.2, 0}));
+  EXPECT_TRUE(filled.isInside({220.8, 0}));
+  EXPECT_FALSE(filled.isInside({221.2, 0}));
+}
+
 TEST(Path, StrokeToFillQuadWithControlAtEndUsesChordExitTangent) {
   // Quadratic whose control point coincides with its endpoint: the exit
   // tangent at the curve/line junction falls back to the end - start chord
@@ -4351,6 +4582,43 @@ TEST(Path, CommandIndexAtArcLengthWithoutLength) {
   EXPECT_THAT(point.commandIndexAtArcLength(10), testing::Optional(0u));
   EXPECT_EQ(point.commandIndexAtArcLength(std::numeric_limits<double>::quiet_NaN()), std::nullopt);
   EXPECT_EQ(point.commandIndexAtArcLength(std::numeric_limits<double>::infinity()), std::nullopt);
+}
+
+TEST(Path, StrokeToFillZeroLengthSubpathSquareCapFollowsPathDirectionality) {
+  StrokeStyle square;
+  square.width = 20.0;
+  square.cap = LineCap::Square;
+
+  // Preceding diagonal subpath orients a closed zero-length subpath by 45 degrees.
+  {
+    const Path path =
+        PathBuilder().moveTo({20, 20}).lineTo({40, 40}).moveTo({100, 100}).closePath().build();
+    const Path filled = path.strokeToFill(square, kFlattenTolerance);
+    EXPECT_TRUE(filled.isInside({112, 100}));
+    EXPECT_FALSE(filled.isInside({109, 109}));
+  }
+
+  // Preceding diagonal subpath orients an open zero-length subpath by 45 degrees.
+  {
+    const Path path = PathBuilder()
+                          .moveTo({20, 20})
+                          .lineTo({40, 40})
+                          .moveTo({100, 100})
+                          .lineTo({100, 100})
+                          .build();
+    const Path filled = path.strokeToFill(square, kFlattenTolerance);
+    EXPECT_TRUE(filled.isInside({112, 100}));
+    EXPECT_FALSE(filled.isInside({109, 109}));
+  }
+
+  // Following diagonal subpath orients a leading zero-length subpath by 45 degrees.
+  {
+    const Path path =
+        PathBuilder().moveTo({100, 100}).closePath().moveTo({20, 20}).lineTo({40, 40}).build();
+    const Path filled = path.strokeToFill(square, kFlattenTolerance);
+    EXPECT_TRUE(filled.isInside({112, 100}));
+    EXPECT_FALSE(filled.isInside({109, 109}));
+  }
 }
 
 }  // namespace donner

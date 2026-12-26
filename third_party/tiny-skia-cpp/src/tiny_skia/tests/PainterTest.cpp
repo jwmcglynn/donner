@@ -10,6 +10,7 @@
 #include "tiny_skia/Path.h"
 #include "tiny_skia/PathBuilder.h"
 #include "tiny_skia/Pixmap.h"
+#include "tiny_skia/Stroker.h"
 #include "tiny_skia/pipeline/Pipeline.h"
 #include "tiny_skia/shaders/Shaders.h"
 
@@ -21,6 +22,7 @@ using tiny_skia::ColorSpace;
 using tiny_skia::detail::DrawTiler;
 using tiny_skia::FillRule;
 using tiny_skia::LineCap;
+using tiny_skia::LineJoin;
 using tiny_skia::Mask;
 using tiny_skia::Paint;
 using tiny_skia::Path;
@@ -34,6 +36,7 @@ using tiny_skia::Point;
 using tiny_skia::Rect;
 using tiny_skia::ScreenIntRect;
 using tiny_skia::Stroke;
+using tiny_skia::StrokeDash;
 using tiny_skia::Transform;
 
 // ---- Paint tests ----
@@ -779,4 +782,303 @@ TEST(PainterEmptyDestinationTest, DrawsIntoAnEmptyPixmapDoNothing) {
   tiny_skia::Painter::drawPixmap(dst, 1, 1, src->view(), ppaint,
                                  Transform::fromScale(2.0f, 2.0f));
   EXPECT_TRUE(empty.size().isEmpty());
+}
+
+TEST(PainterTest, SmallAntialiasedPathCoverageIsIndependentOfSurfaceSize) {
+  // Draw the same small antialiased stroked diagonal line at the same position on a surface
+  // within AdditiveBlitter's small-path threshold (24x16) and on a larger surface (48x32).
+  PathBuilder pb;
+  pb.moveTo(4.5f, 9.0f);
+  pb.lineTo(15.75f, 14.0f);
+  auto path = pb.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+
+  Paint paint;
+  paint.setColorRgba8(255, 0, 0, 255);
+  paint.antiAlias = true;
+
+  Stroke stroke;
+  stroke.width = 1.25f;
+
+  auto smallPixmap = Pixmap::fromSize(24, 16);
+  auto largePixmap = Pixmap::fromSize(48, 32);
+  ASSERT_THAT(smallPixmap, ::testing::Optional(::testing::_));
+  ASSERT_THAT(largePixmap, ::testing::Optional(::testing::_));
+
+  auto smallView = smallPixmap->mutableView();
+  auto largeView = largePixmap->mutableView();
+  tiny_skia::Painter::strokePath(smallView, *path, paint, stroke, Transform::identity());
+  tiny_skia::Painter::strokePath(largeView, *path, paint, stroke, Transform::identity());
+
+  for (std::uint32_t y = 0; y < 16; ++y) {
+    for (std::uint32_t x = 0; x < 24; ++x) {
+      const auto smallPixel = smallPixmap->pixel(x, y);
+      const auto largePixel = largePixmap->pixel(x, y);
+      ASSERT_THAT(smallPixel, ::testing::Optional(::testing::_));
+      ASSERT_THAT(largePixel, ::testing::Optional(::testing::_));
+      EXPECT_EQ(*smallPixel, *largePixel) << "mismatch at (" << x << ", " << y << ")";
+    }
+  }
+}
+
+TEST(PainterTest, TightEndBendCubicPreservesRoundOuterBend) {
+  const Point tightBend[4] = {
+      Point::fromXY(175.0f, 15.0f),
+      Point::fromXY(175.0f, 30.0f),
+      Point::fromXY(175.1f, 175.0f),
+      Point::fromXY(175.0f, 175.0f),
+  };
+  EXPECT_FALSE(tiny_skia::cubicInLine(tightBend));
+
+  // Near-linear resvg line-as-curve cases and collinear hairpins stay on the linear path.
+  const Point lineAsCurve1[4] = {
+      Point::fromXY(20.0f, 160.0f),
+      Point::fromXY(20.0001f, 160.0f),
+      Point::fromXY(160.0f, 20.0f),
+      Point::fromXY(160.0001f, 20.0f),
+  };
+  const Point lineAsCurve2[4] = {
+      Point::fromXY(20.0f, 160.0f),
+      Point::fromXY(20.1f, 160.0f),
+      Point::fromXY(160.0f, 20.0f),
+      Point::fromXY(160.1f, 20.0f),
+  };
+  const Point collinearHairpin[4] = {
+      Point::fromXY(0.0f, 0.0f),
+      Point::fromXY(100.0f, 0.0f),
+      Point::fromXY(100.0f, 0.0f),
+      Point::fromXY(50.0f, 0.0f),
+  };
+  EXPECT_TRUE(tiny_skia::cubicInLine(lineAsCurve1));
+  EXPECT_TRUE(tiny_skia::cubicInLine(lineAsCurve2));
+  EXPECT_TRUE(tiny_skia::cubicInLine(collinearHairpin));
+
+  PathBuilder pb;
+  pb.moveTo(175.0f, 15.0f);
+  pb.cubicTo(175.0f, 30.0f, 175.1f, 175.0f, 175.0f, 175.0f);
+  pb.lineTo(15.0f, 175.0f);
+  auto path = pb.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+
+  Paint paint;
+  paint.setColorRgba8(0, 128, 0, 255);
+  paint.antiAlias = true;
+
+  Stroke stroke;
+  stroke.width = 20.0f;
+  stroke.lineJoin = LineJoin::Bevel;
+
+  auto pixmap = Pixmap::fromSize(200, 200);
+  ASSERT_THAT(pixmap, ::testing::Optional(::testing::_));
+  auto view = pixmap->mutableView();
+  tiny_skia::Painter::strokePath(view, *path, paint, stroke, Transform::identity());
+
+  // At 45 degrees outside (175, 175), distance sqrt(36 + 36) ~= 8.49 is inside the radius-10
+  // round bend and outside the radius-7.07 bevel cut.
+  const auto cornerPixel = pixmap->pixel(181, 181);
+  ASSERT_THAT(cornerPixel, ::testing::Optional(::testing::_));
+  EXPECT_GT(cornerPixel->alpha(), 200u);
+}
+
+TEST(PainterTest, SquareCapDoesNotBendFirstCurveWhenPathEndsWithLine) {
+  PathBuilder pb;
+  pb.moveTo(22.0f, 70.0f);
+  pb.quadTo(22.0f, 30.0f, 50.0f, 30.0f);
+  pb.lineTo(72.0f, 45.0f);
+  auto path = pb.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+
+  Paint paint;
+  paint.setColorRgba8(0, 0, 0, 255);
+  paint.antiAlias = true;
+
+  Stroke buttStroke;
+  buttStroke.width = 10.0f;
+  buttStroke.lineCap = LineCap::Butt;
+  buttStroke.lineJoin = LineJoin::Round;
+
+  Stroke squareStroke = buttStroke;
+  squareStroke.lineCap = LineCap::Square;
+
+  auto buttPixmap = Pixmap::fromSize(96, 96);
+  auto squarePixmap = Pixmap::fromSize(96, 96);
+  ASSERT_THAT(buttPixmap, ::testing::Optional(::testing::_));
+  ASSERT_THAT(squarePixmap, ::testing::Optional(::testing::_));
+
+  auto buttView = buttPixmap->mutableView();
+  auto squareView = squarePixmap->mutableView();
+  tiny_skia::Painter::strokePath(buttView, *path, paint, buttStroke, Transform::identity());
+  tiny_skia::Painter::strokePath(squareView, *path, paint, squareStroke, Transform::identity());
+
+  // Along the curve away from both end caps, square and butt caps must produce matching edges
+  // (allowing tiny AAA sub-row rounding <= 8/255 from the different vertical bounds; before the
+  // fix, 38 pixels differed by > 64/255 and 15 pixels by > 128/255).
+  int maxAlphaDiff = 0;
+  std::uint32_t worstX = 0;
+  std::uint32_t worstY = 0;
+  for (std::uint32_t y = 20; y <= 62; ++y) {
+    for (std::uint32_t x = 15; x <= 50; ++x) {
+      const auto buttPixel = buttPixmap->pixel(x, y);
+      const auto squarePixel = squarePixmap->pixel(x, y);
+      ASSERT_THAT(buttPixel, ::testing::Optional(::testing::_));
+      ASSERT_THAT(squarePixel, ::testing::Optional(::testing::_));
+      const int diff = std::abs(static_cast<int>(squarePixel->alpha()) -
+                                static_cast<int>(buttPixel->alpha()));
+      if (diff > maxAlphaDiff) {
+        maxAlphaDiff = diff;
+        worstX = x;
+        worstY = y;
+      }
+    }
+  }
+  EXPECT_LE(maxAlphaDiff, 8) << "worst alpha mismatch at (" << worstX << ", " << worstY << ")";
+  for (const auto [px, py] : std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+           {{25, 42}, {33, 35}, {42, 30}}}) {
+    const auto buttPixel = buttPixmap->pixel(px, py);
+    const auto squarePixel = squarePixmap->pixel(px, py);
+    ASSERT_THAT(buttPixel, ::testing::Optional(::testing::_));
+    ASSERT_THAT(squarePixel, ::testing::Optional(::testing::_));
+    EXPECT_NEAR(squarePixel->alpha(), buttPixel->alpha(), 8)
+        << "curve probe at (" << px << ", " << py << ")";
+  }
+}
+
+TEST(PainterTest, SquareCapDoesNotBendLastCurveFollowedByZeroLengthLine) {
+  PathBuilder withoutZero;
+  withoutZero.moveTo(72.0f, 45.0f);
+  withoutZero.lineTo(50.0f, 30.0f);
+  withoutZero.quadTo(22.0f, 30.0f, 22.0f, 70.0f);
+  auto pathWithoutZero = withoutZero.finish();
+  ASSERT_THAT(pathWithoutZero, ::testing::Optional(::testing::_));
+
+  PathBuilder withZero;
+  withZero.moveTo(72.0f, 45.0f);
+  withZero.lineTo(50.0f, 30.0f);
+  withZero.quadTo(22.0f, 30.0f, 22.0f, 70.0f);
+  withZero.lineTo(22.0f, 70.0f);
+  auto pathWithZero = withZero.finish();
+  ASSERT_THAT(pathWithZero, ::testing::Optional(::testing::_));
+
+  Paint paint;
+  paint.setColorRgba8(0, 0, 0, 255);
+  paint.antiAlias = true;
+
+  Stroke stroke;
+  stroke.width = 10.0f;
+  stroke.lineCap = LineCap::Square;
+  stroke.lineJoin = LineJoin::Round;
+
+  auto expectedPixmap = Pixmap::fromSize(96, 96);
+  auto actualPixmap = Pixmap::fromSize(96, 96);
+  ASSERT_THAT(expectedPixmap, ::testing::Optional(::testing::_));
+  ASSERT_THAT(actualPixmap, ::testing::Optional(::testing::_));
+
+  auto expectedView = expectedPixmap->mutableView();
+  auto actualView = actualPixmap->mutableView();
+  tiny_skia::Painter::strokePath(expectedView, *pathWithoutZero, paint, stroke,
+                                 Transform::identity());
+  tiny_skia::Painter::strokePath(actualView, *pathWithZero, paint, stroke, Transform::identity());
+
+  EXPECT_THAT(actualPixmap->data(), ::testing::ElementsAreArray(expectedPixmap->data()));
+}
+
+TEST(PainterTest, DashedZeroLengthSubpathDrawsCapsWhenCoveredByDash) {
+  const auto renderDot = [](bool closed, std::optional<StrokeDash> dash, LineCap cap) {
+    PathBuilder pb;
+    pb.moveTo(100.0f, 100.0f);
+    if (closed) {
+      pb.close();
+    } else {
+      pb.lineTo(100.0f, 100.0f);
+    }
+    auto path = pb.finish();
+    EXPECT_THAT(path, ::testing::Optional(::testing::_));
+
+    Paint paint;
+    paint.setColorRgba8(0, 0, 0, 255);
+    paint.antiAlias = true;
+
+    Stroke stroke;
+    stroke.width = 20.0f;
+    stroke.lineCap = cap;
+    stroke.dash = std::move(dash);
+
+    auto pixmap = Pixmap::fromSize(200, 200);
+    auto view = pixmap->mutableView();
+    if (path.has_value()) {
+      tiny_skia::Painter::strokePath(view, *path, paint, stroke, Transform::identity());
+    }
+    return pixmap->pixel(100, 100)->alpha();
+  };
+
+  const auto dashCovered = StrokeDash::create({1.0f, 1.0f}, 0.0f);
+  const auto dashGap = StrokeDash::create({1.0f, 1.0f}, 1.5f);
+  const auto dashZeroOn = StrokeDash::create({0.0f, 5.0f}, 0.0f);
+  ASSERT_THAT(dashCovered, ::testing::Optional(::testing::_));
+  ASSERT_THAT(dashGap, ::testing::Optional(::testing::_));
+  ASSERT_THAT(dashZeroOn, ::testing::Optional(::testing::_));
+
+  EXPECT_EQ(renderDot(/*closed=*/false, *dashCovered, LineCap::Round), 255u);
+  EXPECT_EQ(renderDot(/*closed=*/false, *dashGap, LineCap::Round), 0u);
+  EXPECT_EQ(renderDot(/*closed=*/false, *dashZeroOn, LineCap::Round), 255u);
+  EXPECT_EQ(renderDot(/*closed=*/true, *dashCovered, LineCap::Round), 255u);
+  EXPECT_EQ(renderDot(/*closed=*/true, *dashGap, LineCap::Round), 0u);
+  EXPECT_EQ(renderDot(/*closed=*/false, *dashCovered, LineCap::Butt), 0u);
+}
+
+TEST(PainterTest, ZeroLengthSubpathSquareCapFollowsPathDirectionality) {
+  const auto render = [](const Path& path) {
+    Paint paint;
+    paint.setColorRgba8(0, 0, 0, 255);
+    paint.antiAlias = true;
+
+    Stroke stroke;
+    stroke.width = 20.0f;
+    stroke.lineCap = LineCap::Square;
+
+    auto pixmap = Pixmap::fromSize(200, 200);
+    auto view = pixmap->mutableView();
+    tiny_skia::Painter::strokePath(view, path, paint, stroke, Transform::identity());
+    return std::move(*pixmap);
+  };
+
+  // Preceding diagonal subpath orients the following closed zero-length subpath by 45 degrees.
+  {
+    PathBuilder pb;
+    pb.moveTo(20.0f, 20.0f);
+    pb.lineTo(40.0f, 40.0f);
+    pb.moveTo(100.0f, 100.0f);
+    pb.close();
+    auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    const Pixmap pixmap = render(*path);
+    EXPECT_EQ(pixmap.pixel(112, 100)->alpha(), 255u);
+    EXPECT_EQ(pixmap.pixel(109, 109)->alpha(), 0u);
+  }
+
+  // Following diagonal subpath orients a leading zero-length subpath by 45 degrees.
+  {
+    PathBuilder pb;
+    pb.moveTo(100.0f, 100.0f);
+    pb.close();
+    pb.moveTo(20.0f, 20.0f);
+    pb.lineTo(40.0f, 40.0f);
+    auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    const Pixmap pixmap = render(*path);
+    EXPECT_EQ(pixmap.pixel(112, 100)->alpha(), 255u);
+    EXPECT_EQ(pixmap.pixel(109, 109)->alpha(), 0u);
+  }
+
+  // Path with only zero-length subpaths falls back to the positive x-axis (axis-aligned square).
+  {
+    PathBuilder pb;
+    pb.moveTo(100.0f, 100.0f);
+    pb.close();
+    auto path = pb.finish();
+    ASSERT_THAT(path, ::testing::Optional(::testing::_));
+    const Pixmap pixmap = render(*path);
+    EXPECT_EQ(pixmap.pixel(109, 109)->alpha(), 255u);
+    EXPECT_EQ(pixmap.pixel(112, 100)->alpha(), 0u);
+  }
 }

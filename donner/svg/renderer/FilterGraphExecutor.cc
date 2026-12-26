@@ -454,7 +454,7 @@ tiny_skia::filter::ConvolveEdgeMode ToConvolveEdgeMode(fp::ConvolveMatrix::EdgeM
 }
 
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& primitive,
-                                                   const PrimitiveConversionState&) {
+                                                   const PrimitiveConversionState& state) {
   gp::ConvolveMatrix convolveMatrix;
   convolveMatrix.orderX = primitive.orderX;
   convolveMatrix.orderY = primitive.orderY;
@@ -465,7 +465,19 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& pri
   convolveMatrix.targetX = primitive.targetX.value_or(primitive.orderX / 2);
   convolveMatrix.targetY = primitive.targetY.value_or(primitive.orderY / 2);
 
-  if (primitive.divisor.has_value()) {
+  if (primitive.kernelUnitLength.has_value() && primitive.kernelUnitLength->x > 0.0 &&
+      primitive.kernelUnitLength->y > 0.0) {
+    const double stepX = state.context.primitiveToPixelX(primitive.kernelUnitLength->x);
+    const double stepY = state.context.primitiveToPixelY(primitive.kernelUnitLength->y);
+    if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
+      const double maxStep = static_cast<double>(components::kMaximumFilterPixelOffset);
+      convolveMatrix.kernelUnitLengthX = std::min(stepX, maxStep);
+      convolveMatrix.kernelUnitLengthY = std::min(stepY, maxStep);
+    }
+  }
+
+  // Filter Effects 1 section 9.9: a specified divisor of 0 uses the default value.
+  if (primitive.divisor.has_value() && *primitive.divisor != 0.0) {
     convolveMatrix.divisor = *primitive.divisor;
   } else {
     const int requiredSize = primitive.orderX * primitive.orderY;
@@ -784,15 +796,30 @@ tiny_skia::filter::FilterGraph CreateExecutableGraph(const FilterConversionConte
   return graph;
 }
 
+void SetSubregionFromUserRect(double userX, double userY, double userWidth, double userHeight,
+                              const FilterConversionContext& context,
+                              tiny_skia::filter::GraphNode& graphNode) {
+  // Filter Effects 1 section 9.4: a zero or negative width/height disables the primitive.
+  // Reject before transformBox so negative sizes are not normalized into a positive region.
+  if (!(userWidth > 0.0) || !(userHeight > 0.0)) {
+    graphNode.subregion = tiny_skia::filter::PixelRect{0.0, 0.0, 0.0, 0.0};
+    graphNode.userSpaceSubregion = tiny_skia::filter::PixelRect{userX, userY, 0.0, 0.0};
+    return;
+  }
+
+  const Box2d pixelRegion =
+      context.deviceFromFilter.transformBox(Box2d::FromXYWH(userX, userY, userWidth, userHeight));
+  graphNode.subregion = BoundedPixelRect(pixelRegion, context.outputWidth, context.outputHeight);
+  graphNode.userSpaceSubregion = tiny_skia::filter::PixelRect{userX, userY, userWidth, userHeight};
+}
+
 void PopulateSubregion(const components::FilterNode& node, const FilterConversionContext& context,
                        tiny_skia::filter::GraphNode& graphNode,
                        const FilterRegionSample& sampledRegion) {
   if (sampledRegion.animatedRegion) {
     const Box2d& region = *sampledRegion.animatedRegion;
-    const Box2d pixels = context.deviceFromFilter.transformBox(region);
-    graphNode.subregion = BoundedPixelRect(pixels, context.outputWidth, context.outputHeight);
-    graphNode.userSpaceSubregion = tiny_skia::filter::PixelRect{region.topLeft.x, region.topLeft.y,
-                                                                region.width(), region.height()};
+    SetSubregionFromUserRect(region.topLeft.x, region.topLeft.y, region.width(), region.height(),
+                             context, graphNode);
     return;
   }
   if (!node.x.has_value() && !node.y.has_value() && !node.width.has_value() &&
@@ -813,11 +840,7 @@ void PopulateSubregion(const components::FilterNode& node, const FilterConversio
   const double userHeight = node.height.has_value()
                                 ? context.resolvePrimitiveSize(*node.height, Lengthd::Extent::Y)
                                 : defaultSubregionUser.height();
-
-  const Box2d pixelRegion =
-      context.deviceFromFilter.transformBox(Box2d::FromXYWH(userX, userY, userWidth, userHeight));
-  graphNode.subregion = BoundedPixelRect(pixelRegion, context.outputWidth, context.outputHeight);
-  graphNode.userSpaceSubregion = tiny_skia::filter::PixelRect{userX, userY, userWidth, userHeight};
+  SetSubregionFromUserRect(userX, userY, userWidth, userHeight, context, graphNode);
 }
 
 tiny_skia::filter::GraphNode ConvertNode(const components::FilterNode& node,

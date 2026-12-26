@@ -58,8 +58,6 @@ SECRET_USES = {
      "codecov/codecov-action"): {"CODECOV_TOKEN"},
     (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
-    (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy read-only cache", None,
-     "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY_READONLY"},
     (".github/workflows/github_hosted_nightly.yml", "build", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/main.yml", "linux", "Configure BuildBuddy remote cache", "buildbuddy",
@@ -2531,15 +2529,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         """The downloaded JAR must match the digest published for its release."""
         action = self.supply_chain_files[".github/actions/prepare-bazel-diff/action.yml"]
         main = self.supply_chain_files[".github/workflows/main.yml"]
-        hosted = self.supply_chain_files[".github/workflows/editor_wasm.yml"]
         self.assertIn('BAZEL_DIFF_TAG: "%s"' % BAZEL_DIFF_TAG, action)
         self.assertIn('BAZEL_DIFF_SHA256: "%s"' % BAZEL_DIFF_SHA256, action)
         self.assertIn("key: bazel-diff-base-hashes-tt-" + BAZEL_DIFF_TAG + "-", action)
         self.assertIn('run: bash "$BAZEL_DIFF_FETCH_SCRIPT"', action)
         self.assertIn("default: tools/ci/fetch_bazel_diff.sh", action)
         self.assertIn("uses: ./.github/actions/prepare-bazel-diff", main)
-        self.assertIn("uses: ./hosted-planner/.github/actions/prepare-bazel-diff", hosted)
-        self.assertIn("fetch-script: hosted-planner/tools/ci/fetch_bazel_diff.sh", hosted)
         self.assertNotIn("actions/cache/save@", action)
         # //tools/ci:determine_targets_tests runs the script's download, check and retries.
         download = _read("tools/ci/fetch_bazel_diff.sh")
@@ -2551,22 +2546,18 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
 
     def test_hosted_browser_subset_uses_tested_base_and_keeps_release_evidence_full(self):
         workflow = self.supply_chain_files[".github/workflows/editor_wasm.yml"]
-        preflight = workflow.split("  hosted-selection:\n", 1)[1].split("  build:\n", 1)[0]
-        build = workflow.split("  build:\n", 1)[1]
-        self.assertIn("git rev-list --parents -1 HEAD", preflight)
-        self.assertIn('"$checkout" == "$GITHUB_SHA"', preflight)
-        self.assertIn('"$second" == "$PR_HEAD"', preflight)
+        self.assertEqual({"schedule", "workflow_dispatch"}, _triggers(workflow))
+        self.assertNotIn("HOSTED_EDITOR_BROWSER_TARGETS", workflow)
+        gatekeeper = _jobs(workflow)["gatekeeper"]
+        build = _jobs(workflow)["build"]
+        self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
+                      gatekeeper)
+        self.assertNotIn("secrets.", gatekeeper)
+        self.assertIn("needs: gatekeeper", build)
+        self.assertIn("if: needs.gatekeeper.outputs.should_run == 'true'", build)
         self.assertIn(
-            "ref: ${{ needs.trust.outputs.trusted_pr == 'true' && steps.planner-ref.outputs.revision || 'refs/heads/main' }}",
-            preflight,
-        )
-        self.assertIn("steps.determine.outcome == 'success'", preflight)
-        self.assertIn("|| 'full'", preflight)
-        self.assertNotIn("secrets.", preflight)
-        self.assertIn("needs: [trust, hosted-selection]", build)
-        self.assertIn("needs.hosted-selection.result != 'success' ||", build)
-        self.assertIn("needs.hosted-selection.outputs.mode != 'unaffected'", build)
-        self.assertIn("github.event_name != 'pull_request' ||", build)
+            "name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') "
+            "&& 'buildbuddy-write' || '' }}", build)
         for step in ("Snapshot the browser-tested release files",
                      "Prove the package's resolved module graph",
                      "Stage package for handoff", "Upload Geode package artifact",
@@ -2575,8 +2566,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                      "Record deployment candidate digest"):
             with self.subTest(step=step):
                 step_body = _step_body(workflow, step)
-                self.assertEqual(re.findall(r"(?m)^        if: (.*)$", step_body),
-                                 ["env.HOSTED_EDITOR_BROWSER_TARGETS == ''"])
+                self.assertEqual(re.findall(r"(?m)^        if: (.*)$", step_body), [])
 
     def test_downloaded_tools_are_verified_before_extraction(self):
         badges = ".github/workflows/badges.yaml"
@@ -3569,8 +3559,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         # The path filters of the BuildBuddy lanes' workflows, as the policy reads them.
         filtered = {path: _trigger_paths(self.supply_chain_files[path])
                     for path in sorted({path for path, _ in BUILDBUDDY_JOBS})}
-        self.assertEqual({".github/workflows/editor_wasm.yml": {"pull_request", "push"},
-                          ".github/workflows/sanitizers-pr.yml": {"pull_request"}},
+        self.assertEqual({".github/workflows/sanitizers-pr.yml": {"pull_request"}},
                          {path: set(paths) for path, paths in filtered.items() if paths})
         self.assertIn("tools/ci/**",
                       filtered[".github/workflows/sanitizers-pr.yml"]["pull_request"])
@@ -3629,8 +3618,9 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         preflight = release_candidate.ARTIFACT_WORKFLOWS["cli-linux"]
         self._assert_rejected(lambda files, path: _cited_run_cache_violations(files), {
             "release producer without main's environment": (wasm, files[wasm].replace(
-                "(github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || ",
-                "", 1), "does not bind main's write environment on a cited push run"),
+                "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'",
+                "github.event_name == 'workflow_dispatch'", 1),
+                "does not bind main's write environment on a cited push run"),
             "release CLI on a remote cache": (preflight, files[preflight].replace(
                 "    steps:\n", "    steps:\n      - run: echo --remote_cache grpcs://x\n", 1),
                 "configures an unreviewed remote cache"),
@@ -3639,7 +3629,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
     def test_write_environment_policy_rejects_widened_bindings(self):
         files = self.supply_chain_files
         main = ".github/workflows/main.yml"
-        wasm = ".github/workflows/editor_wasm.yml"
+        sanitizers_pr = ".github/workflows/sanitizers-pr.yml"
         nightly = ".github/workflows/github_hosted_nightly.yml"
         lint = ".github/workflows/lint.yml"
         docs = ".github/workflows/deploy_docs.yaml"
@@ -3663,7 +3653,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 "      deployment: false\n", "", 1).replace(
                 "    environment:\n", "    environment-removed:\n", 1),
                 "outside main and trusted"),
-            "trust job without the shared rule": (wasm, files[wasm].replace(
+            "trust job without the shared rule": (sanitizers_pr, files[sanitizers_pr].replace(
                 "        uses: ./.github/actions/pr-trust\n",
                 "        run: echo trusted_pr=true >> \"$GITHUB_OUTPUT\"\n", 1),
                 "outside main and trusted"),
@@ -3772,8 +3762,6 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 '  ASPECT_TOOLS_TELEMETRY: "-all"\n', '  ASPECT_TOOLS_TELEMETRY: "-all"\n'
                 "  FLAGS: --remote_local_fallback=false\n", 1),
                 "overrides the BuildBuddy local fallback"),
-            "push paths skip the action": (wasm, files[wasm].replace(
-                action_path, "", 1), "editor_wasm.yml has a BuildBuddy lane, but its push paths"),
             "pull request paths skip the action": (sanitizers_pr, files[sanitizers_pr].replace(
                 action_path, "", 1),
                 "sanitizers-pr.yml has a BuildBuddy lane, but its pull_request paths"),
@@ -5274,7 +5262,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertTrue(_artifact_upload_violations({**files, path: changed}))
 
     def test_standalone_trust_checks_execute_the_base_action(self):
-        for path in (".github/workflows/editor_wasm.yml", ".github/workflows/sanitizers-pr.yml"):
+        for path in (".github/workflows/sanitizers-pr.yml",):
             with self.subTest(workflow=path):
                 checkout, decision = _steps(_jobs(self.supply_chain_files[path])["trust"])
                 self.assertEqual(_with_key(checkout, "ref", 8), "refs/heads/main")

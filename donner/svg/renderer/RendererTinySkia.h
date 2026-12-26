@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry_fwd.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/RendererOptions.h"
 #include "donner/svg/renderer/RetainedSpans.h"
@@ -28,6 +27,7 @@ namespace donner::svg {
 class FontManager;
 class FontHandle;
 class FontVariationSettings;
+class SVGDocument;
 class TextEngine;
 struct TextRun;
 

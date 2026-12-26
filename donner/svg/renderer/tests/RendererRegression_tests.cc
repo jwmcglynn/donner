@@ -356,20 +356,23 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
 /// A sample of a stroke's fully painted pixels is hit at the pixel centers, and of the unpainted
 /// ones is not.
 TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
-  for (const std::string_view shape : {
-           R"svg(<circle cx="32" cy="32" r="16" stroke-width="12" stroke-linejoin="round"/>)svg",
-           R"svg(<path d="M 4 10 C 18 34 46 34 60 10" stroke-width="12"/>)svg",
-           R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8"/>)svg",
-           R"svg(<path d="M 14 14 H 50 V 50 Z" stroke-width="6"/>)svg",
-           R"svg(<path d="M 14 14 Q 32 24 50 14 V 50 L 14 14" stroke-width="6"/>)svg",
-           R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8" stroke-miterlimit="2"/>)svg",
-           R"svg(<line x1="3" y1="4" x2="9" y2="4" stroke-width="6" transform="scale(5)"/>)svg",
-           R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="square"/>)svg",
-           R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="round"/>)svg",
-           R"svg(<path d="M 32 32 L 32 32" stroke-width="30"/>)svg",
-           R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="round"/>)svg",
-           R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="square"/>)svg",
-       }) {
+  for (
+      const std::string_view shape : {
+          R"svg(<circle cx="32" cy="32" r="16" stroke-width="12" stroke-linejoin="round"/>)svg",
+          R"svg(<path d="M 4 10 C 18 34 46 34 60 10" stroke-width="12"/>)svg",
+          R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8"/>)svg",
+          R"svg(<path d="M 14 14 H 50 V 50 Z" stroke-width="6"/>)svg",
+          R"svg(<path d="M 14 14 Q 32 24 50 14 V 50 L 14 14" stroke-width="6"/>)svg",
+          R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8" stroke-miterlimit="2"/>)svg",
+          R"svg(<line x1="3" y1="4" x2="9" y2="4" stroke-width="6" transform="scale(5)"/>)svg",
+          R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="square"/>)svg",
+          R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="round"/>)svg",
+          R"svg(<ellipse cx="32" cy="32" rx="16" ry="0.5" stroke-width="24"/>)svg",
+          R"svg(<ellipse cx="32" cy="32" rx="16" ry="0.5" stroke-width="24" stroke-linejoin="bevel"/>)svg",
+          R"svg(<path d="M 32 32 L 32 32" stroke-width="30"/>)svg",
+          R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="round"/>)svg",
+          R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="square"/>)svg",
+      }) {
     SCOPED_TRACE(shape);
     SVGDocument document =
         instantiateSubtree(R"svg(<g fill="none" stroke="black">)svg" + std::string(shape) + "</g>",
@@ -9535,6 +9538,231 @@ TEST_F(RendererRegressionTests, ConvolveWrapUsesTheLogicalInputEdge) {
   }
 }
 
+TEST_F(RendererRegressionTests, ConvolveDivisorZeroUsesDefaultDivisor) {
+  const auto render = [&](std::string_view kernel, std::string_view divisorAttr) {
+    std::string source =
+        R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"
+                      color-interpolation-filters="sRGB">
+                <feConvolveMatrix order="3" kernelMatrix=")svg" +
+        std::string(kernel) + "\"" + std::string(divisorAttr) + R"svg(/>
+              </filter>
+              <rect x="4" y="4" width="24" height="24" fill="rgb(100, 150, 200)"
+                    filter="url(#f)"/>)svg";
+    SVGDocument document = instantiateSubtree(source, {}, Vector2i(32, 32));
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // Non-zero kernel sum: divisor="0" must match omitted divisor (sum of coefficients = 0.9).
+  const RendererBitmap nonzeroZeroDivisor =
+      render("0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1", R"( divisor="0")");
+  const RendererBitmap nonzeroDefaultDivisor = render("0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1", "");
+  EXPECT_THAT(PixelAt(nonzeroZeroDivisor, 16, 16), test::RgbaEq(100, 150, 200, 255));
+  editor::tests::CompareBitmapToBitmap(nonzeroZeroDivisor, nonzeroDefaultDivisor,
+                                       "convolve_divisor_zero_matches_default_sum",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Zero kernel sum: divisor="0" must match omitted divisor (default = 1).
+  const RendererBitmap zeroSumZeroDivisor =
+      render("0 -1 0 -1 4 -1 0 -1 0", R"( divisor="0" bias="0.5")");
+  const RendererBitmap zeroSumDefaultDivisor = render("0 -1 0 -1 4 -1 0 -1 0", R"( bias="0.5")");
+  editor::tests::CompareBitmapToBitmap(zeroSumZeroDivisor, zeroSumDefaultDivisor,
+                                       "convolve_divisor_zero_sum_matches_default_one",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, ConvolveKernelUnitLengthScalesKernelSpacing) {
+  // A 3x1 shift kernel (0 0 1, targetX=1) with kernelUnitLength="4 1" shifts pixels right by 4px
+  // instead of 1px.
+  const std::string shiftSvg = R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="16"
+              color-interpolation-filters="sRGB">
+        <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" edgeMode="none"
+                          kernelUnitLength="4 1"/>
+      </filter>
+      <rect x="6" y="4" width="4" height="8" fill="rgb(200, 50, 100)" filter="url(#f)"/>)svg";
+  const std::string expectedShiftSvg = R"svg(
+      <rect x="10" y="4" width="4" height="8" fill="rgb(200, 50, 100)"/>)svg";
+
+  SVGDocument shiftDoc = instantiateSubtree(shiftSvg, {}, Vector2i(32, 16));
+  SVGDocument expectedShiftDoc = instantiateSubtree(expectedShiftSvg, {}, Vector2i(32, 16));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(shiftDoc, ActiveRendererBackend()),
+      RenderDocumentWithBackend(expectedShiftDoc, ActiveRendererBackend()),
+      "convolve_kernel_unit_length_horizontal_shift", editor::tests::PixelmatchIdentityParams());
+
+  // Anisotropic kernelUnitLength="3 2" with a 3x3 bottom-right tap kernel shifts by (+3, +2).
+  const std::string anisoSvg = R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32"
+              color-interpolation-filters="sRGB">
+        <feConvolveMatrix order="3" kernelMatrix="0 0 0 0 0 0 0 0 1" edgeMode="none"
+                          kernelUnitLength="3 2"/>
+      </filter>
+      <rect x="5" y="5" width="6" height="6" fill="rgb(40, 180, 90)" filter="url(#f)"/>)svg";
+  const std::string expectedAnisoSvg = R"svg(
+      <rect x="8" y="7" width="6" height="6" fill="rgb(40, 180, 90)"/>)svg";
+
+  SVGDocument anisoDoc = instantiateSubtree(anisoSvg, {}, Vector2i(32, 32));
+  SVGDocument expectedAnisoDoc = instantiateSubtree(expectedAnisoSvg, {}, Vector2i(32, 32));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(anisoDoc, ActiveRendererBackend()),
+      RenderDocumentWithBackend(expectedAnisoDoc, ActiveRendererBackend()),
+      "convolve_kernel_unit_length_anisotropic_shift", editor::tests::PixelmatchIdentityParams());
+
+  // Non-positive kernelUnitLength falls back to the 1 raster pixel default.
+  const std::string defaultShiftSvg = R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="16"
+              color-interpolation-filters="sRGB">
+        <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" edgeMode="none"/>
+      </filter>
+      <rect x="6" y="4" width="4" height="8" fill="rgb(200, 50, 100)" filter="url(#f)"/>)svg";
+  SVGDocument defaultShiftDoc = instantiateSubtree(defaultShiftSvg, {}, Vector2i(32, 16));
+  const RendererBitmap defaultShift =
+      RenderDocumentWithBackend(defaultShiftDoc, ActiveRendererBackend());
+
+  for (const std::string_view invalidLength : {"0", "-2", "4 0", "4 -1"}) {
+    SCOPED_TRACE(invalidLength);
+    const std::string svg =
+        R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="16"
+                      color-interpolation-filters="sRGB">
+                <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" edgeMode="none"
+                                  kernelUnitLength=")svg" +
+        std::string(invalidLength) + R"svg("/>
+              </filter>
+              <rect x="6" y="4" width="4" height="8" fill="rgb(200, 50, 100)"
+                    filter="url(#f)"/>)svg";
+    SVGDocument doc = instantiateSubtree(svg, {}, Vector2i(32, 16));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
+                                         defaultShift,
+                                         "convolve_kernel_unit_length_nonpositive_default",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // Scaled viewBox with kernelUnitLength="1": a 2x canvas scales the 1-user-unit step to 2 device
+  // pixels, keeping the shift resolution-independent.
+  const auto parseWithViewBox = [](const std::string& inner, Vector2i size,
+                                   std::string_view viewBoxAttr) {
+    std::string full = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width=")svg" +
+                       std::to_string(size.x) + R"svg(" height=")svg" + std::to_string(size.y) +
+                       "\"";
+    if (!viewBoxAttr.empty()) {
+      full += " ";
+      full += viewBoxAttr;
+    }
+    full += ">" + inner + "</svg>";
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(full, warnings);
+    EXPECT_THAT(maybeDoc, NoParseError());
+    SVGDocument doc = std::move(maybeDoc.result());
+    doc.setCanvasSize(size.x, size.y);
+    return doc;
+  };
+
+  const std::string scaledSvg = R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16"
+              color-interpolation-filters="sRGB">
+        <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" edgeMode="none"
+                          kernelUnitLength="1"/>
+      </filter>
+      <rect x="4" y="4" width="4" height="8" fill="rgb(60, 120, 220)" filter="url(#f)"/>)svg";
+  const std::string expectedScaledSvg = R"svg(
+      <rect x="5" y="4" width="4" height="8" fill="rgb(60, 120, 220)"/>)svg";
+  SVGDocument scaledDoc =
+      parseWithViewBox(scaledSvg, Vector2i(32, 32), R"svg(viewBox="0 0 16 16")svg");
+  SVGDocument expectedScaledDoc =
+      parseWithViewBox(expectedScaledSvg, Vector2i(32, 32), R"svg(viewBox="0 0 16 16")svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(scaledDoc, ActiveRendererBackend()),
+      RenderDocumentWithBackend(expectedScaledDoc, ActiveRendererBackend()),
+      "convolve_kernel_unit_length_scaled_viewbox", editor::tests::PixelmatchIdentityParams());
+
+  // primitiveUnits="objectBoundingBox": kernelUnitLength="0.25 0.1" on a 20x10 rect gives a
+  // (5, 1) user-unit step.
+  const std::string obbSvg = R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" primitiveUnits="objectBoundingBox"
+              x="0" y="0" width="32" height="32" color-interpolation-filters="sRGB">
+        <feConvolveMatrix order="3" kernelMatrix="0 0 0 0 0 0 0 0 1" edgeMode="none"
+                          kernelUnitLength="0.25 0.1"/>
+      </filter>
+      <rect x="2" y="4" width="20" height="10" fill="rgb(180, 90, 40)" filter="url(#f)"/>)svg";
+  const std::string expectedObbSvg = R"svg(
+      <rect x="7" y="5" width="20" height="10" fill="rgb(180, 90, 40)"/>)svg";
+  SVGDocument obbDoc = instantiateSubtree(obbSvg, {}, Vector2i(32, 32));
+  SVGDocument expectedObbDoc = instantiateSubtree(expectedObbSvg, {}, Vector2i(32, 32));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithBackend(obbDoc, ActiveRendererBackend()),
+      RenderDocumentWithBackend(expectedObbDoc, ActiveRendererBackend()),
+      "convolve_kernel_unit_length_obb", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels) {
+  struct Case {
+    const char* name;
+    Vector2i size;
+    const char* viewBoxAttr;
+    const char* primitive;
+  };
+  constexpr std::array<Case, 7> kCases{{
+      {"zero_width_fractional_x",
+       {32, 32},
+       "",
+       R"svg(<feFlood flood-color="green" x="8.5" y="8" width="0" height="9"/>)svg"},
+      {"negative_width_fractional_x",
+       {32, 32},
+       "",
+       R"svg(<feFlood flood-color="green" x="8.5" y="8" width="-3" height="9"/>)svg"},
+      {"zero_height_fractional_y",
+       {32, 32},
+       "",
+       R"svg(<feFlood flood-color="green" x="8" y="8.5" width="9" height="0"/>)svg"},
+      {"zero_size_fractional_xy",
+       {32, 32},
+       "",
+       R"svg(<feFlood flood-color="green" x="8.5" y="8.5" width="0" height="0"/>)svg"},
+      {"scaled_viewbox_zero_width",
+       {48, 48},
+       R"svg(viewBox="0 0 32 32")svg",
+       R"svg(<feFlood flood-color="green" x="9" y="8" width="0" height="8"/>)svg"},
+      {"scaled_viewbox_zero_height",
+       {48, 48},
+       R"svg(viewBox="0 0 32 32")svg",
+       R"svg(<feFlood flood-color="green" x="8" y="9" width="8" height="0"/>)svg"},
+      {"blur_zero_width_fractional_x",
+       {32, 32},
+       "",
+       R"svg(<feGaussianBlur stdDeviation="2" x="8.5" y="8" width="0" height="9"/>)svg"},
+  }};
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    std::string full = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width=")svg" +
+                       std::to_string(testCase.size.x) + R"svg(" height=")svg" +
+                       std::to_string(testCase.size.y) + "\"";
+    if (testCase.viewBoxAttr[0] != '\0') {
+      full += " ";
+      full += testCase.viewBoxAttr;
+    }
+    full +=
+        R"svg(><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">)svg";
+    full += testCase.primitive;
+    full += R"svg(</filter><rect width="32" height="32" fill="red" filter="url(#f)"/></svg>)svg";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(full, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(testCase.size.x, testCase.size.y);
+    const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    ASSERT_THAT(actual.dimensions, testing::Eq(testCase.size));
+
+    RendererBitmap expected;
+    expected.dimensions = actual.dimensions;
+    expected.rowBytes = actual.rowBytes;
+    expected.pixels.assign(actual.pixels.size(), 0);
+    editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // An empty edge entry means the case does not discriminate on that edge and is not run there.
 constexpr std::array<SpreadingFilterCase, 15> kSpreadingFilterCases = {{
     {"Blur", R"svg(<feGaussianBlur stdDeviation="3"/>)svg",
@@ -14530,6 +14758,220 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
   editor::tests::CompareBitmapToBitmap(
       RenderDocumentWithBackend(mutualDoc, ActiveRendererBackend()), expectedMutual,
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathCloses) {
+  for (const std::string_view shape :
+       {R"(<circle cx="32" cy="32" r="1")", R"(<ellipse cx="32" cy="32" rx="1" ry="0.5")"}) {
+    SCOPED_TRACE(shape);
+    const RendererBitmap bitmap = RenderFullSvgDocument64(
+        std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)") +
+        std::string(shape) + R"( stroke="black" stroke-width="40"/></svg>)");
+
+    // The stroke covers x = 11 to x = 53.
+    EXPECT_THAT(PixelAt(bitmap, 54, 32), testing::ElementsAre(0, 0, 0, 0))
+        << "rendered bitmap: " << WriteBitmapToTestOutputs(bitmap, "small_circle_wide_stroke");
+    // tiny-skia strokes the curves itself and leaves a hole in the middle of so wide a stroke,
+    // which is a defect of its own.
+    if (ActiveRendererBackend() == RendererBackend::Geode) {
+      EXPECT_THAT(CountOpaqueInRow(bitmap, 32), testing::Eq(42));
+      // The corners of the square around the stroke stay empty.
+      for (const Vector2i& corner :
+           {Vector2i(15, 15), Vector2i(48, 15), Vector2i(48, 48), Vector2i(15, 48)}) {
+        EXPECT_THAT(PixelAt(bitmap, corner.x, corner.y), testing::ElementsAre(0, 0, 0, 0));
+      }
+    }
+  }
+}
+
+/// Returns for each pixel of a \p size bitmap with \p viewBoxFromPixel the distance of its center
+/// to an ellipse with the given radii around the origin.
+std::vector<double> DistancesToEllipse(const Vector2i& size, const Transform2d& viewBoxFromPixel,
+                                       const Vector2d& radius) {
+  std::vector<Vector2d> outline;
+  for (int i = 0; i < 250; ++i) {
+    const double angle = i * MathConstants<double>::kPi / 125;
+    outline.emplace_back(radius.x * std::cos(angle), radius.y * std::sin(angle));
+  }
+  std::vector<double> distances;
+  for (int y = 0; y < size.y; ++y) {
+    for (int x = 0; x < size.x; ++x) {
+      const Vector2d center = viewBoxFromPixel.transformPosition(Vector2d(x + 0.5, y + 0.5));
+      double distance = std::numeric_limits<double>::infinity();
+      for (const Vector2d& point : outline) {
+        distance = std::min(distance, (center - point).length());
+      }
+      distances.push_back(distance);
+    }
+  }
+  return distances;
+}
+
+/// A thin ellipse turns tightly at its ends but has no corner, so its stroke covers the points
+/// within half the stroke width of it for every join.
+TEST_F(RendererRegressionTests, StrokeOfThinEllipseDoesNotDependOnTheJoin) {
+  if (ActiveRendererBackend() != RendererBackend::Geode) {
+    GTEST_SKIP() << "The CPU renderer strokes curves itself, up to 0.6 units too wide here";
+  }
+  struct TestCase {
+    Vector2d radius;
+    double width;
+  };
+  const TestCase kCases[] = {{{100, 2}, 40}, {{100, 10}, 40}, {{60, 1}, 20}};
+  const Vector2i kSize(480, 120);
+  for (const TestCase& testCase : kCases) {
+    const std::vector<double> distances = DistancesToEllipse(
+        kSize, Transform2d::Scale(0.5) * Transform2d::Translate(-120, -30), testCase.radius);
+    for (const std::string_view join : {"miter", "bevel", "round"}) {
+      std::ostringstream svg;
+      svg << R"(<svg xmlns="http://www.w3.org/2000/svg" width="480" height="120")"
+          << R"( viewBox="-120 -30 240 60"><ellipse rx=")" << testCase.radius.x << R"(" ry=")"
+          << testCase.radius.y << R"(" fill="none" stroke="black" stroke-width=")" << testCase.width
+          << R"(" stroke-linejoin=")" << join << R"("/></svg>)";
+      SCOPED_TRACE(svg.str());
+      SVGDocument document = ParseSvg(svg.str());
+      document.setCanvasSize(kSize.x, kSize.y);
+      const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+      std::vector<Vector2i> missing;
+      std::vector<Vector2i> extra;
+      for (int y = 0; y < kSize.y; ++y) {
+        for (int x = 0; x < kSize.x; ++x) {
+          // Half a unit is one pixel.
+          const double fromEdge = distances[y * kSize.x + x] - testCase.width / 2;
+          const bool painted = PixelAt(bitmap, x, y)[3] >= 128;
+          if (fromEdge < -0.5 && !painted) {
+            missing.emplace_back(x, y);
+          } else if (fromEdge > 0.5 && painted) {
+            extra.emplace_back(x, y);
+          }
+        }
+      }
+      EXPECT_THAT(missing, testing::IsEmpty());
+      EXPECT_THAT(extra, testing::IsEmpty());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, TightEndBendCubicStrokeDrawsRoundBend) {
+  SVGDocument doc = ParseSvg(R"svg(
+    <svg viewBox="0 0 200 200" width="200" height="200" xmlns="http://www.w3.org/2000/svg">
+      <path d="M 175 15 C 175 30 175.1 175 175 175 H 15"
+            fill="none" stroke="green" stroke-width="20" stroke-linejoin="bevel"/>
+    </svg>
+  )svg");
+  doc.setCanvasSize(200, 200);
+  const RendererBitmap bitmap = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 181, 181), testing::ElementsAre(0, 128, 0, 255));
+}
+
+TEST_F(RendererRegressionTests, SquareCapPreservesCurveOutlineWhenPathEndsWithLine) {
+  SVGDocument buttDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+      <path d="M22 70 Q22 30 50 30 L72 45" fill="none" stroke="black"
+            stroke-width="10" stroke-linecap="butt" stroke-linejoin="round"/>
+    </svg>
+  )svg");
+  SVGDocument squareDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+      <path d="M22 70 Q22 30 50 30 L72 45" fill="none" stroke="black"
+            stroke-width="10" stroke-linecap="square" stroke-linejoin="round"/>
+    </svg>
+  )svg");
+  buttDoc.setCanvasSize(96, 96);
+  squareDoc.setCanvasSize(96, 96);
+  const RendererBitmap buttBitmap = RenderDocumentWithBackend(buttDoc, ActiveRendererBackend());
+  const RendererBitmap squareBitmap = RenderDocumentWithBackend(squareDoc, ActiveRendererBackend());
+
+  int maxAlphaDiff = 0;
+  Vector2i worstCoord(0, 0);
+  for (int y = 20; y <= 62; ++y) {
+    for (int x = 15; x <= 50; ++x) {
+      const int diff = std::abs(static_cast<int>(PixelAt(squareBitmap, x, y)[3]) -
+                                static_cast<int>(PixelAt(buttBitmap, x, y)[3]));
+      if (diff > maxAlphaDiff) {
+        maxAlphaDiff = diff;
+        worstCoord = Vector2i(x, y);
+      }
+    }
+  }
+  EXPECT_LE(maxAlphaDiff, 8) << "worst alpha mismatch at (" << worstCoord.x << ", " << worstCoord.y
+                             << ")";
+  for (const Vector2i& probe : {Vector2i(25, 42), Vector2i(33, 35), Vector2i(42, 30)}) {
+    EXPECT_NEAR(PixelAt(squareBitmap, probe.x, probe.y)[3],
+                PixelAt(buttBitmap, probe.x, probe.y)[3], 8)
+        << "curve probe at (" << probe.x << ", " << probe.y << ")";
+  }
+}
+
+TEST_F(RendererRegressionTests, DashedZeroLengthSubpathRendersCapWhenDashCoversPoint) {
+  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
+    GTEST_SKIP() << "Dashed zero-length subpath cap parity for TinySkia (#3507)";
+  }
+
+  const auto renderAlpha = [](std::string_view d, std::string_view dasharray,
+                              std::string_view dashoffset) {
+    SVGDocument doc = ParseSvg(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <path d=")svg") + std::string(d) +
+                               R"svg(" fill="none" stroke="black" stroke-width="20"
+              stroke-linecap="round" stroke-dasharray=")svg" +
+                               std::string(dasharray) + R"svg(" stroke-dashoffset=")svg" +
+                               std::string(dashoffset) + R"svg("/>
+      </svg>
+    )svg");
+    doc.setCanvasSize(200, 200);
+    const RendererBitmap bitmap = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    return PixelAt(bitmap, 100, 100)[3];
+  };
+
+  EXPECT_EQ(renderAlpha("M100 100L100 100", "1 1", "0"), 255);
+  EXPECT_EQ(renderAlpha("M100 100L100 100", "1 1", "1.5"), 0);
+  EXPECT_EQ(renderAlpha("M100 100L100 100", "0 5", "0"), 255);
+  EXPECT_EQ(renderAlpha("M100 100Z", "1 1", "0"), 255);
+  EXPECT_EQ(renderAlpha("M100 100Z", "1 1", "1.5"), 0);
+}
+
+TEST_F(RendererRegressionTests, ZeroLengthSubpathSquareCapFollowsPathDirectionality) {
+  const auto render = [](std::string_view d) {
+    SVGDocument doc = ParseSvg(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+        <path d=")svg") + std::string(d) +
+                               R"svg(" fill="none" stroke="black" stroke-width="20"
+              stroke-linecap="square"/>
+      </svg>
+    )svg");
+    doc.setCanvasSize(200, 200);
+    return RenderDocumentWithBackend(doc, ActiveRendererBackend());
+  };
+
+  for (const std::string_view d :
+       {"M20 20L40 40M100 100Z", "M20 20L40 40M100 100L100 100", "M100 100ZM20 20L40 40"}) {
+    const RendererBitmap bitmap = render(d);
+    EXPECT_THAT(PixelAt(bitmap, 112, 100), testing::ElementsAre(0, 0, 0, 255)) << "path: " << d;
+    EXPECT_THAT(PixelAt(bitmap, 109, 109), testing::ElementsAre(0, 0, 0, 0)) << "path: " << d;
+  }
+}
+
+TEST_F(RendererRegressionTests, ConvolveMatrixExtremeKernelUnitLengthDoesNotOverflow) {
+  for (const std::string_view edgeMode : {"none", "duplicate", "wrap"}) {
+    SCOPED_TRACE(edgeMode);
+    SVGDocument doc = ParseSvg(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <defs>
+          <filter id="f" x="0" y="0" width="32" height="32" filterUnits="userSpaceOnUse">
+            <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" divisor="1"
+                              kernelUnitLength="1e30 1e30" edgeMode=")svg") +
+                               std::string(edgeMode) + R"svg("/>
+          </filter>
+        </defs>
+        <rect x="0" y="0" width="32" height="32" fill="red" filter="url(#f)"/>
+      </svg>
+    )svg");
+    doc.setCanvasSize(32, 32);
+    const RendererBitmap bitmap = RenderDocumentWithBackend(doc, ActiveRendererBackend());
+    ASSERT_FALSE(bitmap.empty());
+  }
 }
 
 TEST_F(RendererRegressionTests, TransformBoxRendersShapesGroupsAndNestedSvg) {

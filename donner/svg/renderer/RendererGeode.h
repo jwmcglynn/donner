@@ -20,7 +20,6 @@
 #include "donner/gpu/Descriptors.h"
 #include "donner/gpu/Handles.h"
 #include "donner/gpu/TextureExport.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/GeodeHostTexture.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
@@ -33,6 +32,8 @@ class GeoEncoder;
 }  // namespace donner::geode
 
 namespace donner::svg {
+
+class SVGDocument;
 
 /**
  * GPU runtime texture snapshot exported by \ref RendererGeode.
