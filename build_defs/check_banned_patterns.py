@@ -23,6 +23,9 @@ Rules enforced:
   - No hand-rolled XML markup scanning in non-test C++: a find/rfind/starts_with/compare-style
     call whose argument is a markup literal ("<...", ">", "/>", "-->", "]]>", "?>", "url(#",
     '<' or '>'). Existing sites are capped per file by _XML_SCAN_ALLOWLIST.
+  - No unreviewed GPU readback calls (.takeSnapshot / ->takeSnapshot / .takeSnapshotInterruptibly
+    / ->takeSnapshotInterruptibly) in non-test production C++ under donner/svg/ and donner/editor/.
+    Existing audited sites are capped per file by _GPU_READBACK_ALLOWLIST.
   - No new or worsened supported C++ function or method definition above the local
     decision-point complexity limit
 
@@ -909,8 +912,96 @@ def _invalid_xml_scan_list_entries(root: Path) -> List[str]:
     return problems
 
 
+_GPU_READBACK_SCOPE_RE = re.compile(r"(?:^|/)(?:donner/svg|donner/editor)/")
+_GPU_READBACK_EXCLUDED_PATH_RE = re.compile(
+    r"(?:^|/)(?:tests|fuzz|repro|benchmarks|tool|wasm)/|_tests?\.[a-z]+$"
+)
+_GPU_READBACK_CALL_RE = re.compile(r"(?:\.|->)\s*takeSnapshot(?:Interruptibly)?\s*\(")
+_GPU_READBACK_DESCRIPTION = "unreviewed GPU readback call"
+_GPU_READBACK_REMEDIATION = (
+    "Keep ordinary rendering, retained tiles, composition, and presentation GPU resident using "
+    "takeTextureSnapshot() instead of takeSnapshot()/takeSnapshotInterruptibly(). If a bounded "
+    "CPU consumer explicitly requires pixel readback, add or update its audited entry and cap in "
+    "_GPU_READBACK_ALLOWLIST in build_defs/check_banned_patterns.py with a concise justification."
+)
+# Audited production readback sites, capped per file. The cap must equal the file's current count:
+# growth fails, and a stale cap after a site is removed fails so the list only ratchets down.
+_GPU_READBACK_ALLOWLIST: Dict[str, int] = {
+    # Overlay chrome rasterization via CreateSerialRenderer() before GL texture upload.
+    "donner/editor/DocumentPresentationCompositor.cc": 1,
+    # Non-texture-compositing icon raster fallback and explicit atlas CPU bitmap materialization.
+    "donner/editor/EmbeddedSvgIcon.cc": 3,
+    # Explicit interruptible CPU thumbnail capture (including test readback) and planned snapshot.
+    "donner/editor/RenderWorker.cc": 3,
+    # One-shot rotate cursor rasterization into straight-alpha RGBA cursor bytes.
+    "donner/editor/RotateCursorSet.cc": 1,
+    # Synchronous RenderSession snapshot into its CPU output bitmap.
+    "donner/editor/app/EditorApp.cc": 1,
+    # Diagnostic pixel-identity verification snapshot capture.
+    "donner/svg/compositor/CompositorController.cc": 1,
+    # Lazy CompositorLayer::bitmap() readback accessor for explicit CPU consumers.
+    "donner/svg/compositor/CompositorLayer.h": 1,
+    # Non-texture-compositing backend fallback for OpenType SVG glyph images.
+    "donner/svg/renderer/OpenTypeSvgGlyphRenderer.cc": 1,
+    # Thumbnail/atlas non-texture fallbacks and Renderer::takeSnapshot[Interruptibly] forwarding.
+    "donner/svg/renderer/Renderer.cc": 4,
+    # RendererDriver::takeSnapshot() forwarding and non-texture filter-raster fallback.
+    "donner/svg/renderer/RendererDriver.cc": 2,
+    # Lazy RendererImage::bitmap() readback accessor for explicit CPU consumers.
+    "donner/svg/renderer/RendererImage.h": 1,
+}
+
+
+def _check_gpu_readbacks(stripped: str, posix_path: str) -> List[Tuple[int, str, str]]:
+    """Flag unreviewed takeSnapshot[Interruptibly] member calls beyond a file's allowlist cap."""
+    if not _GPU_READBACK_SCOPE_RE.search(posix_path) or _GPU_READBACK_EXCLUDED_PATH_RE.search(
+        posix_path
+    ):
+        return []
+
+    hits = [
+        stripped.count("\n", 0, match.start()) + 1
+        for match in _GPU_READBACK_CALL_RE.finditer(stripped)
+    ]
+    allowed = next(
+        (count for path, count in _GPU_READBACK_ALLOWLIST.items() if posix_path.endswith(path)), 0
+    )
+    if len(hits) < allowed:
+        return [_stale_gpu_readback_cap(len(hits), allowed)]
+    if len(hits) == allowed:
+        return []
+    detail = f" ({len(hits)} sites, allowlist cap {allowed})" if allowed else ""
+    return [(line, _GPU_READBACK_DESCRIPTION + detail, _GPU_READBACK_REMEDIATION) for line in hits]
+
+
+def _stale_gpu_readback_cap(hits: int, allowed: int) -> Tuple[int, str, str]:
+    action = "remove this file's entry" if hits == 0 else f"lower this file's cap to {hits}"
+    return (
+        1,
+        f"stale {_GPU_READBACK_DESCRIPTION} allowlist cap ({hits} sites, allowlist cap {allowed})",
+        f"An audited readback site was removed: {action} in _GPU_READBACK_ALLOWLIST in "
+        "build_defs/check_banned_patterns.py so the cap cannot be reused.",
+    )
+
+
+def _invalid_gpu_readback_list_entries(root: Path) -> List[str]:
+    """Describe GPU readback allowlist entries that cannot match a file under `root`."""
+    problems = [
+        f"{path}: _GPU_READBACK_ALLOWLIST cap {cap}; remove the entry, a cap must be positive"
+        for path, cap in _GPU_READBACK_ALLOWLIST.items()
+        if cap <= 0
+    ]
+    problems.extend(
+        f"{path}: listed in _GPU_READBACK_ALLOWLIST but {problem}"
+        for path in _GPU_READBACK_ALLOWLIST
+        if (problem := _listed_path_problem(root, path))
+    )
+    return problems
+
+
 def _report_invalid_xml_scan_list_entries() -> int:
-    problems = _invalid_xml_scan_list_entries(Path.cwd())
+    root = Path.cwd()
+    problems = _invalid_xml_scan_list_entries(root) + _invalid_gpu_readback_list_entries(root)
     for problem in problems:
         print(problem)
     if problems:
@@ -964,6 +1055,7 @@ def check_file(
 
     errors.extend(_check_ref_return_types(stripped, raw_lines, posix_path))
     errors.extend(_check_xml_scanning(raw, raw_lines, posix_path))
+    errors.extend(_check_gpu_readbacks(stripped, posix_path))
     if check_method_complexity:
         errors.extend(
             _check_method_complexity(
@@ -1028,8 +1120,8 @@ def main(argv: List[str]) -> int:
         "--require-allowlisted-files",
         action="store_true",
         help=(
-            "Fail when an XML markup scan allowlist or exemption entry is malformed or names no "
-            "file under the working directory."
+            "Fail when an XML markup scan or GPU readback allowlist or exemption entry is "
+            "malformed or names no file under the working directory."
         ),
     )
     parser.add_argument("--allowlist-only", action="store_true", help="Check that exempted paths still exist.")
