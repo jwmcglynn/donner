@@ -19,6 +19,17 @@ namespace donner::svg::components {
 std::optional<double> ParseFilterNumber(std::string_view value);
 
 /**
+ * Parse a filter attribute that takes `<number-optional-number>` (one or two numbers separated by
+ * CSS white space or a single comma, with optional surrounding CSS white space/comments and an
+ * optional trailing comma).
+ *
+ * @param value Attribute value.
+ * @return The pair `(x, y)` (repeating `x` when only one number is given), or \c std::nullopt if
+ * \p value is empty, malformed, or has extra data.
+ */
+std::optional<Vector2d> ParseFilterNumberPair(std::string_view value);
+
+/**
  * Parse the `kernelUnitLength` attribute of \ref xml_feConvolveMatrix, \ref xml_feDiffuseLighting
  * and \ref xml_feSpecularLighting, one or two numbers above zero.
  *

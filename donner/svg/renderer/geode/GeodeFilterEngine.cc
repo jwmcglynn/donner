@@ -1400,6 +1400,10 @@ FilterColorMatrixParams buildColorMatrix(
     }
 
     case Type::Saturate: {
+      if (primitive.values.size() > 1) {
+        setIdentity();
+        break;
+      }
       const float s = primitive.values.empty() ? 1.0f : static_cast<float>(primitive.values[0]);
       // SVG spec saturate matrix:
       //   | 0.213+0.787s  0.715-0.715s  0.072-0.072s  0  0 |
@@ -1423,6 +1427,10 @@ FilterColorMatrixParams buildColorMatrix(
     }
 
     case Type::HueRotate: {
+      if (primitive.values.size() > 1) {
+        setIdentity();
+        break;
+      }
       const double angleDeg = primitive.values.empty() ? 0.0 : primitive.values[0];
       const double rad = angleDeg * std::numbers::pi / 180.0;
       const float c = static_cast<float>(std::cos(rad));
@@ -3554,6 +3562,12 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
     const std::optional<Box2d>& wrapRegion, Vector2d kernelStep) {
   if (!input) {
     return {};
+  }
+
+  if (primitive.orderX > 0 && primitive.orderY > 0 &&
+      primitive.kernelMatrix.size() !=
+          static_cast<size_t>(primitive.orderX) * static_cast<size_t>(primitive.orderY)) {
+    return input;
   }
 
   const uint32_t width = input.width();

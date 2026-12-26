@@ -467,7 +467,7 @@ TEST(SVGFilterPrimitiveWrapperTests, FeColorMatrixValuesReflectTheAttribute) {
   EXPECT_THAT(valuesOf(""), HoldsValue(IsEmpty()));
   EXPECT_THAT(valuesOf("values=''"), HoldsValue(IsEmpty()));
   EXPECT_THAT(valuesOf("values=' 1,.5\t-2e1 '"), HoldsValue(ElementsAre(1.0, 0.5, -20.0)));
-  EXPECT_THAT(valuesOf("values='1 2 x 3'"), HoldsValue(ElementsAre(1.0, 2.0)));
+  EXPECT_THAT(valuesOf("values='1 2 x 3'"), HoldsValue(IsEmpty()));
   EXPECT_THAT(valuesOf("values='/**/1/* 5 */2,/**/3/* open'"),
               HoldsValue(ElementsAre(1.0, 2.0, 3.0)));
 
@@ -609,7 +609,7 @@ TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixOrderReflectsTheAttribute) 
   EXPECT_THAT(orderOf("order='2,4'"), ElementsAre(2, 4));
   EXPECT_THAT(orderOf("order='/**/2/**/4'"), ElementsAre(2, 4));
   EXPECT_THAT(orderOf("order='2&#9;4'"), ElementsAre(2, 4));
-  EXPECT_THAT(orderOf("order='2 0'"), ElementsAre(2, 2));
+  EXPECT_THAT(orderOf("order='2 0'"), ElementsAre(3, 3));
 
   SVGDocument document = DocumentWith<SVGFEConvolveMatrixElement>("order='65'");
   SVGFEConvolveMatrixElement matrix = ElementP<SVGFEConvolveMatrixElement>(document);
@@ -626,7 +626,7 @@ TEST(SVGFilterPrimitiveWrapperTests, FeConvolveMatrixKernelReflectsTheAttribute)
   SVGFEConvolveMatrixElement matrix = ElementP<SVGFEConvolveMatrixElement>(document);
   EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(IsEmpty()));
   matrix.setAttribute("kernelMatrix", " 1 -2,\n.5 x 4");
-  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(ElementsAre(1.0, -2.0, 0.5)));
+  EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(IsEmpty()));
   matrix.setAttribute("kernelMatrix", "/* 9 */1/**/2/**/");
   EXPECT_THAT(matrix.kernelMatrix(), HoldsValue(ElementsAre(1.0, 2.0)));
   EXPECT_THAT(matrix.setKernelMatrix({0.0, 1.5}), Succeeds());

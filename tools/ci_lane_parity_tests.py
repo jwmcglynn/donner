@@ -1921,14 +1921,33 @@ class CiLaneParityTest(unittest.TestCase):
             skipped_main_steps(self.workflows, self.main_push_workflows), STEP_ALLOWLIST,
             "steps main runs that a pull request skips in the same job")
 
-    def test_editor_wasm_is_nightly_and_dispatch_only(self):
+    def test_editor_wasm_runs_for_pull_requests_without_the_mixed_graph(self):
         self.assertNotIn("editor_wasm.yml", self.main_push_workflows)
         jobs = _jobs(self.workflows["editor_wasm.yml"])
-        self.assertEqual(set(jobs), {"gatekeeper", "build"})
+        self.assertEqual(set(jobs), {"trust", "gatekeeper", "build"})
         self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
                       jobs["gatekeeper"]["steps"][-1]["run"])
-        self.assertEqual(jobs["build"]["needs"], "gatekeeper")
-        self.assertEqual(jobs["build"]["if"], "needs.gatekeeper.outputs.should_run == 'true'")
+        main = self.workflows["main.yml"]
+        graph = next(s for s in _jobs(main)["linux-self-hosted"]["steps"]
+                     if s.get("id") == "unified")
+        skipped, build = {"needs.gatekeeper.outputs.should_run": ""}, jobs["build"]["if"]
+        for scenario in PULL_REQUEST_SCENARIOS:
+            with self.subTest(scenario=scenario):
+                self.assertTrue(runs(jobs["trust"]["if"], scenario))
+                self.assertFalse(runs(jobs["gatekeeper"]["if"], scenario))
+                mixed = (job_gates(main, "linux-self-hosted", scenario) and
+                         runs(graph["if"], scenario))
+                self.assertNotEqual(bool(mixed), runs(build, scenario, skipped))
+                # A trust job that gave no verdict starts nothing.
+                self.assertFalse(runs(build, scenario, {
+                    **skipped, "needs.trust.outputs.trusted_pr": ""}))
+        # A trusted pull request skips the hosted build even with the mixed graph turned off.
+        self.assertFalse(runs(build, "trusted-pr-unified-disabled", skipped))
+        # Schedule and dispatch runs skip the trust job and follow the gatekeeper alone.
+        for should_run in ("true", "false", ""):
+            self.assertEqual(should_run == "true", runs(build, "main-push", {
+                "needs.gatekeeper.outputs.should_run": should_run,
+                "needs.trust.outputs.trusted_pr": ""}))
 
     def test_replacement_jobs_run_the_same_bazel_invocations(self):
         observed = set()

@@ -1132,6 +1132,32 @@ UPDATE_GOLDEN_IMAGES_DIR=$(bazel info workspace) bazel run \
   //donner/svg/renderer/tests:resvg_test_suite_default_text -- '--gtest_filter=FiltersFeColorMatrix*without_attributes*'
 ```
 
+### `filters/feConvolveMatrix` pass-through rows
+
+Disposition: reference disagreement. `donner-feConvolveMatrix-passthrough.png` is a Donner CPU
+rendering of the corpus file `empty-kernelMatrix.svg`, at the 500x500 size of the vendored
+references, rendered by the resvg suite harness when issue #3581 added pass-through handling. Seven
+rows share it because each draws the same blue-and-yellow pattern rectangle inside a black frame
+through an `feConvolveMatrix` primitive with an invalid `kernelMatrix` entry count or non-positive
+`order`: `empty-kernelMatrix`, `kernelMatrix-with-not-enough-values`,
+`kernelMatrix-with-too-many-values`, `no-kernelMatrix`, `order-with-a-negative-value-1`,
+`order-with-a-negative-value-2`, and `order=0`. Every backend compares with it at default settings.
+
+Filter Effects 1 section 9.9 defines mismatched `kernelMatrix` entry counts as passing the filter
+input through unchanged (non-positive `order` values fall back to default `3x3`, which also passes
+through when `kernelMatrix` does not have 9 values), whereas the vendored resvg references draw
+transparent black.
+
+PNG SHA-256: `dda237100d81eb3c454fd5a5f502d5bcce20e43a8ec2420c31635279e871e433`.
+
+To regenerate, delete the file and run from the repository root:
+
+```sh
+UPDATE_GOLDEN_IMAGES_DIR="$(bazel info workspace)" \
+  bazel run //donner/svg/renderer/tests:resvg_test_suite_default_text -- \
+  --gtest_filter='FiltersFeConvolveMatrix/*empty_kernelMatrix*'
+```
+
 ### `filters/filter-functions/drop-shadow-function*`
 
 Disposition: reference disagreement; whether to carry Donner renderings for these rows rests on
@@ -2018,6 +2044,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-embedded-svg-with-text.png` | `0f0c328a6c2c99e3ff09b3e4e0c8173d0720737fcafee7c4dbfb8f316cff0bf8` | structure/image: embedded SVG with text |
 | `donner-emojis.png` | `dd0f1fe2b2c53a07e40c49b029e44d783dce9b2f2f54c87d33622711f7f4ffd6` | Donner renderings of the color emoji rows |
 | `donner-feColorMatrix-identity.png` | `da52a1059a66c0ae3155dd5b3b5d5d155e6f6d4b88fab102e538f4183bc04916` | `filters/feColorMatrix` identity rows |
+| `donner-feConvolveMatrix-passthrough.png` | `dda237100d81eb3c454fd5a5f502d5bcce20e43a8ec2420c31635279e871e433` | `filters/feConvolveMatrix` pass-through rows |
 | `donner-font-simple-case.png` | `f4a40c7b0fe7dbc476eda3ce0fff92a35a00a38249b14dafa22625ba1120473c` | Donner renderings of disputed rows |
 | `donner-font-size-adjust-simple-case.png` | `7493132a5ca79910e11d3ece3c025cab71a14360162feb6e1e550df1c2762abb` | Donner-rendered font-size-adjust reference |
 | `donner-font-size-ex-nested.png` | `219e2fcf57533854c3a0fcb0626903c0400272358ffec083ce4be79bf7a3bc55` | Noto Sans explicit-size control `font-size-ex-nested-explicit.svg`: 36px, then `3 * 36 * 536 / 1000 = 57.888px`, then `57.888 * 536 / 1000 = 31.027968px` |

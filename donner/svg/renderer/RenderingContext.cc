@@ -34,6 +34,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/animation/AnimationValueMath.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterSystem.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -3946,8 +3947,13 @@ void AdvanceNewlyLoadedAnimatedImages(Registry& registry) {
 namespace {
 
 void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarningSink& warningSink,
-                                                 StylePassScheduler scheduler) {
+                                                 StylePassScheduler scheduler,
+                                                 bool installedNewProvider) {
+  auto* fallback = registry.ctx().find<AnimationFallbackFontMetricsState>();
   if (StyleSystem::invalidateFontMetricStyles(registry)) {
+    if (fallback) {
+      fallback->used = false;
+    }
     // Font metrics do not change what a reference refers to, so the shadow trees from the first
     // pass stay. Layout sizes the instances after this. Animations start from the values without
     // them, as in the first pass.
@@ -3955,6 +3961,10 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     registry.ctx().get<AnimationStyleContext>().enabled = false;
     StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
                                    scheduler);
+    ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
+  } else if (installedNewProvider && fallback && fallback->used) {
+    fallback->used = false;
+    RestoreAnimationPresentation(registry);
     ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   }
 }
@@ -4020,9 +4030,11 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
       }
     }
     auto& textEngine = registry_.ctx().emplace<TextEngine>(fontManager, registry_);
+    const bool installedNewProvider = !registry_.ctx().contains<FontMetricsProvider>();
     TextEngine::installFontMetricsProvider(registry_, textEngine);
     ReportMissingFallbackFontOnce(registry_, fontManager, warningSink);
-    RecomputeStylesIfFontMetricFontSizesPresent(registry_, warningSink, scheduler);
+    RecomputeStylesIfFontMetricFontSizesPresent(registry_, warningSink, scheduler,
+                                                installedNewProvider);
   }
   if (IsPreparationCancelled(shouldCancel)) {
     return false;
