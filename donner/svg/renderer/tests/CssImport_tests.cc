@@ -1168,5 +1168,41 @@ TEST_F(CssImportTest, XmlStylesheetRefreshesAfterIncrementalSourceEdits) {
   EXPECT_THAT(fill(doc), Optional(kRed));
 }
 
+TEST_F(CssImportTest, DescendantHtmlLinkResynchronizesOnNamespaceDeclarationEdit) {
+  respond("a.css", "rect { fill: red; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg' xmlns:h='http://www.w3.org/1999/xhtml' "
+      "width='10' height='10'>"
+      "<g><h:link rel='stylesheet' href='a.css'/></g>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  // Changing `xmlns:h` on `<svg>` away from XHTML deactivates the descendant `<h:link>`.
+  doc.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "h"), "urn:other");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  // Restoring `xmlns:h` to XHTML re-activates the descendant `<h:link>`.
+  doc.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "h"),
+                                "http://www.w3.org/1999/xhtml");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  // Removing `xmlns:h` deactivates the descendant `<h:link>`.
+  doc.svgElement().removeAttribute(xml::XMLQualifiedNameRef("xmlns", "h"));
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
 }  // namespace
 }  // namespace donner::svg

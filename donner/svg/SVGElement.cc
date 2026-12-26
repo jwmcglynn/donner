@@ -1343,15 +1343,17 @@ bool HasActiveHtmlLinkStylesheetRel(std::string_view rel) {
   return hasStylesheet;
 }
 
+bool IsNamespaceDeclarationAttr(const xml::XMLQualifiedNameRef& name) {
+  return name.namespacePrefix == "xmlns" ||
+         (name.namespacePrefix.empty() &&
+          (name.name == "xmlns" || std::string_view(name.name).starts_with("xmlns:")));
+}
+
 bool IsHtmlLinkStylesheetAttr(const xml::XMLQualifiedNameRef& name) {
-  if (name.namespacePrefix == "xmlns") {
-    return true;
-  }
   if (!name.namespacePrefix.empty()) {
     return false;
   }
-  return name.name == "href" || name.name == "rel" || name.name == "type" || name.name == "media" ||
-         name.name == "xmlns";
+  return name.name == "href" || name.name == "rel" || name.name == "type" || name.name == "media";
 }
 
 void RemoveLinkedStylesheet(EntityHandle handle) {
@@ -1389,14 +1391,7 @@ std::optional<components::ExternalStylesheetSpec> ExtractActiveHtmlLinkSpec(
   };
 }
 
-/// Synchronize the linked \ref components::StylesheetComponent of an XHTML `<link>` element after
-/// a DOM attribute edit or removal.
-void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
-                            const xml::XMLQualifiedNameRef& name) {
-  if (type != ElementType::Unknown || !IsHtmlLinkStylesheetAttr(name)) {
-    return;
-  }
-
+void SyncSingleHtmlLinkElement(EntityHandle handle) {
   const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
   const auto* attrs = handle.try_get<donner::components::AttributesComponent>();
   if (!IsHtmlLinkElement(node) || attrs == nullptr) {
@@ -1413,6 +1408,25 @@ void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
   components::AttachExternalStylesheet(handle, *spec,
                                        node->sourceStartOffset().value_or(FileOffset::Offset(0)));
   components::StyleSystem::discardComputedStyles(*handle.registry());
+}
+
+/// Synchronize the linked \ref components::StylesheetComponent of an XHTML `<link>` element (and
+/// descendant `<link>` elements when a namespace declaration changes) after a DOM attribute edit
+/// or removal.
+void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
+                            const xml::XMLQualifiedNameRef& name) {
+  if (IsNamespaceDeclarationAttr(name)) {
+    donner::components::ForAllChildrenRecursive(handle, [](EntityHandle candidate) {
+      const auto* candidateType = candidate.try_get<components::ElementTypeComponent>();
+      if (candidateType != nullptr && candidateType->type() == ElementType::Unknown) {
+        SyncSingleHtmlLinkElement(candidate);
+      }
+    });
+    return;
+  }
+  if (type == ElementType::Unknown && IsHtmlLinkStylesheetAttr(name)) {
+    SyncSingleHtmlLinkElement(handle);
+  }
 }
 
 }  // namespace
