@@ -5130,10 +5130,30 @@ bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
   return true;
 }
 
+PropertyRegistry BuildPseudoInheritanceBase(const PropertyRegistry& base,
+                                            const PropertyRegistry& overlay) {
+  PropertyRegistry merged = base;
+  const auto overlayTuple = overlay.allProperties();
+  auto mergedTuple = merged.allPropertiesMutable();
+  [&]<std::size_t... index>(std::index_sequence<index...>) {
+    (
+        [&]() {
+          const auto& src = std::get<index>(overlayTuple);
+          if (src.isSpecified()) {
+            std::get<index>(mergedTuple) = src;
+          }
+        }(),
+        ...);
+  }(std::make_index_sequence<PropertyRegistry::numProperties()>{});
+  return merged;
+}
+
 std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
     Registry& registry, Entity entity, css::PseudoElementKind pseudoElement,
-    const ComputedStyleComponent& baseStyle, const DocumentLayerOrder* layers,
-    ParseWarningSink& warningSink) {
+    const PropertyRegistry& inheritedProperties,
+    const std::shared_ptr<const CustomPropertyMap>& inheritedCustomProperties,
+    const DocumentLayerOrder* layers, ParseWarningSink& warningSink,
+    std::shared_ptr<const CustomPropertyMap>* outCustomProperties = nullptr) {
   auto& styleBudget = GetStyleResourceBudget(registry);
   StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
   const ShadowedElementAdapter adapter(registry, entity, entity);
@@ -5143,7 +5163,7 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   options.pseudoElement = pseudoElement;
 
   ComputedStyle rawRecord;
-  rawRecord.customProperties = baseStyle.style->customProperties;
+  rawRecord.customProperties = inheritedCustomProperties;
   bool anyMatched = false;
   bool budgetExhausted = false;
 
@@ -5180,9 +5200,12 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   if (!ResolvePseudoVariables(rawRecord, styleBudget, metrics, layers, warningSink)) {
     return nullptr;
   }
+  if (outCustomProperties != nullptr) {
+    *outCustomProperties = rawRecord.customProperties;
+  }
 
   return FilterAllowedTextPseudoProperties(registry, entity, rawRecord.properties,
-                                           *baseStyle.properties());
+                                           inheritedProperties);
 }
 
 void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entity,
@@ -5193,10 +5216,22 @@ void ComputeTextPseudoStylesForEntityWithLayers(Registry& registry, Entity entit
     registry.remove<ComputedTextPseudoStylesComponent>(entity);
     return;
   }
+  std::shared_ptr<const CustomPropertyMap> firstLineCustomProperties =
+      baseStyle->style->customProperties;
   auto firstLine = ComputePseudoElementProperties(
-      registry, entity, css::PseudoElementKind::FirstLine, *baseStyle, layers, warningSink);
+      registry, entity, css::PseudoElementKind::FirstLine, *baseStyle->properties(),
+      baseStyle->style->customProperties, layers, warningSink, &firstLineCustomProperties);
+
+  std::optional<PropertyRegistry> firstLetterBaseStorage;
+  if (firstLine) {
+    firstLetterBaseStorage.emplace(
+        BuildPseudoInheritanceBase(*baseStyle->properties(), *firstLine));
+  }
+  const PropertyRegistry& firstLetterBase =
+      firstLetterBaseStorage ? *firstLetterBaseStorage : *baseStyle->properties();
   auto firstLetter = ComputePseudoElementProperties(
-      registry, entity, css::PseudoElementKind::FirstLetter, *baseStyle, layers, warningSink);
+      registry, entity, css::PseudoElementKind::FirstLetter, firstLetterBase,
+      firstLineCustomProperties, layers, warningSink);
   if (firstLine || firstLetter) {
     registry.emplace_or_replace<ComputedTextPseudoStylesComponent>(
         entity, ComputedTextPseudoStylesComponent{std::move(firstLine), std::move(firstLetter)});

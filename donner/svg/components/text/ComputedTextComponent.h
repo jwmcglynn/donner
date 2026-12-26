@@ -207,6 +207,10 @@ struct ComputedTextComponent {
     bool hasFirstLinePseudoStyle = false;
     /// True when this span currently carries `::first-letter` pseudo-element styling.
     bool hasFirstLetterPseudoStyle = false;
+    /// True when `inline-size` wrapping placed this span at the start of line 2+ after trimming
+    /// `::first-line` styling, so subsequent layout preserves that break instead of pulling
+    /// unstyled text back onto the first line.
+    bool forceWrapBreakBefore = false;
 
     /// The text content element whose rendering instance paints this span, or `entt::null` when
     /// the text root's own instance paints it. Set when an ancestor-or-self span declares

@@ -6355,6 +6355,51 @@ TEST(TextEngineTest, FirstLinePseudoStyleTrimsToFirstWrappedLineWithInlineSize) 
   EXPECT_THAT(DistinctBaselines(runs), SizeIs(3));
 }
 
+TEST(TextEngineTest, FirstLineLargerFontSizePreservesWrapBoundaryAfterTrim) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <style>
+          text { font-size: 12px; }
+          text::first-line { font-size: 24px; fill: red; }
+        </style>
+        <text id="t" style="inline-size: 75px">aaa bbb ccc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_TRUE(textElement.has_value());
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_EQ(std::string_view(text.spans[0].text), "aaa ");
+  EXPECT_EQ(std::string_view(text.spans[1].text), "bbb ccc");
+  EXPECT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
+  EXPECT_TRUE(text.spans[1].forceWrapBreakBefore);
+
+  TextLayoutParams params = MakeTextParams(12.0);
+  params.inlineSizePx = 75.0;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  ASSERT_THAT(runs[1].glyphs, Not(IsEmpty()));
+  // Even though "bbb" at 12px (18px) would fit beside "aaa " at 24px (48px) within 75px, the
+  // trimmed second span must stay on the next line so line 0 never has unstyled trailing words.
+  EXPECT_GT(runs[1].glyphs.front().yPosition, runs[0].glyphs.front().yPosition);
+}
+
 TEST(TextEngineTest, FirstLetterRelativeFontSizeUsesInheritedFontSizeInLayout) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(

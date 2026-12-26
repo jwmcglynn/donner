@@ -3446,6 +3446,7 @@ struct WrappingGlyph {
   size_t lineOffset = 0;
   double origin = 0;
   double inlineDisplacement = 0;
+  bool forceBreakBefore = false;
 
   double x = 0;
 
@@ -3550,6 +3551,7 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
                                             : span.whiteSpace,
            halfCh, span.textAnchor, resetsInline, resetsBlock, flags.boundary, flags.lineStart,
            flags.hanging, chunk, 0, block});
+      flat.back().forceBreakBefore = gi == 0 && span.forceWrapBreakBefore;
     }
   }
   return flat;
@@ -3661,6 +3663,18 @@ bool IsEmergencyLineStart(const std::vector<WrappingGlyph>& flat, size_t index, 
   return flat[index].emergencyLineStart && AllowsEmergencyBoundary(flat, index, start);
 }
 
+bool IsForcedOrEmergencyLineStart(const std::vector<WrappingGlyph>& flat, size_t index,
+                                  size_t start) {
+  return (flat[index].forceBreakBefore && index > start) ||
+         IsEmergencyLineStart(flat, index, start);
+}
+
+void TrimForcedLineBreakSpaces(std::vector<WrappingGlyph>& flat, size_t start, size_t index) {
+  if (flat[index].forceBreakBefore) {
+    TrimSoftBreakSpaces(flat, start, index);
+  }
+}
+
 bool IsEmergencyCandidate(const std::vector<WrappingGlyph>& flat, size_t index, size_t start,
                           double width, double measure, std::optional<size_t> previous) {
   return flat[index].emergencyBreakBefore && AllowsEmergencyBoundary(flat, index, start) &&
@@ -3700,7 +3714,8 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
       lastBreak.reset();
       emergencyBreak.reset();
     }
-    if (IsEmergencyLineStart(flat, index, start)) {
+    if (IsForcedOrEmergencyLineStart(flat, index, start)) {
+      TrimForcedLineBreakSpaces(flat, start, index);
       start = index;
       ++line;
       width = 0.0;
@@ -3966,7 +3981,7 @@ void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<Wr
   const size_t firstBlock = flat.front().block;
   const size_t firstLine = flat.front().line;
   for (const auto& item : flat) {
-    if (item.block != firstBlock || item.line != firstLine) {
+    if (item.block == firstBlock && item.line != firstLine) {
       *firstWrapBreak = FirstWrapBreak{
           .spanIndex = item.run,
           .byteOffset = GetPositioningCluster(runs[item.run].glyphs[item.glyph]),
@@ -4549,13 +4564,17 @@ std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
     const components::ComputedTextComponent& text, const TextLayoutParams& params,
     std::size_t variationWorkLimit);
 
+bool IsBidiControlCodepoint(char32_t cp) {
+  return cp == 0x061C || (cp >= 0x200E && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+         (cp >= 0x2066 && cp <= 0x2069);
+}
+
 size_t CountUtf8Codepoints(std::string_view text) {
   size_t count = 0;
   for (size_t offset = 0; offset < text.size();) {
     const auto [cp, length] = Utf8::NextCodepoint(text.substr(offset));
-    (void)cp;
     offset += static_cast<size_t>(length);
-    ++count;
+    count += !IsBidiControlCodepoint(cp);
   }
   return count;
 }
@@ -4674,6 +4693,9 @@ void TrimWrappedFirstLinePseudoStyles(Registry& registry, FontManager& fontManag
   }
 
   if (ClearFirstLinePseudoStylesFrom(text, clearStartSpan)) {
+    if (clearStartSpan < text.spans.size()) {
+      text.spans[clearStartSpan].forceWrapBreakBefore = true;
+    }
     ResolvePerSpanLayoutStyles(registry, text, params.viewBox, params.fontMetrics, styleContext);
   }
 }
