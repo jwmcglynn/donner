@@ -1710,6 +1710,43 @@ are resampled bitmap glyphs. `donner-tb-and-punctuation.png` measures 0.30 of 55
 and Geode differs from it on glyph edges by 128 pixels, 104 with the rule. Their rows keep their
 Geode comparison disabled.
 
+## Donner filters/feConvolveMatrix/divisor=0 golden
+
+`donner-feconvolvematrix-divisor-0.png` is a copy of the vendored resvg-test-suite reference
+`third_party/resvg-test-suite/tests/filters/feConvolveMatrix/unset-order.png`. `divisor=0.svg` is
+identical to `unset-order.svg` except for `divisor="0"`. SVG 1.1 treated `divisor="0"` as an error
+(producing an unfiltered transparent output in the vendored `divisor=0.png`), whereas Filter Effects
+1 section 9.9 specifies that a `divisor` of `0` uses the default divisor (the sum of the kernel
+entries, identical to omitting `divisor`). Both `TinyGolden` and `GeodeGolden` compare against this
+golden.
+
+## Donner painting/stroke/control-points-clamping-1 golden
+
+`donner-control-points-clamping-1.png` is the Donner rendering of the unchanged corpus file
+`painting/stroke/control-points-clamping-1` at 500x500, written by the resvg suite harness on
+software Vulkan (Mesa lavapipe, aarch64). Both `TinyGolden` and `GeodeGolden` compare against it.
+
+Each path is a curve that turns by 90 degrees within its last 0.1 units, and a line that continues in
+the end direction of the curve. The joins are bevels. SVG 2 [builds a stroke][svg2-stroke-shape] from
+all points on the perpendicular at every distance along the path, which gives a round outside where a
+curve turns. A line join has no area where the directions of two segments are equal, as here. The
+section allows differences between platforms at extremely tight curves, so browsers were measured.
+
+The table has the distance from the end (175, 175) of the first curve to the edge of its 20 unit wide
+stroke, in three directions between the outward sides of the curve and of the line:
+
+| Rendering | 10 degrees | 45 degrees | 80 degrees |
+| --- | --- | --- | --- |
+| Chromium 159, with bevel, miter or round joins | 10.0 | 9.9 | 10.0 |
+| Geode and TinySkia | 10.0 | 9.9 | 10.0 |
+| Vendored image | 8.7 | 7.1 | 8.7 |
+| Chromium 159, bevel join at a real corner | 8.7 | 7.1 | 8.7 |
+
+The vendored image draws the bend as if it were a corner between two lines. Both Geode and TinySkia
+draw the round bend matching Chromium 159 and differ from the vendored bevel by ~190 pixels.
+
+[svg2-stroke-shape]: https://www.w3.org/TR/SVG2/painting.html#StrokeShape
+
 ## Geode painting/marker/with-an-image-child golden
 
 `geode/painting_marker_with-an-image-child.png` is the Geode rendering of the unchanged corpus file
@@ -2058,6 +2095,8 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `geode/donner-svg-font-mixed-text-rtl.png` | `6855ae26215ace4b47e9010701ae984aa5561bf59285fb6d2cdcd13b741a85ce` | SVG color glyph placement references |
 | `geode/filters_feGaussianBlur_complex-transform.png` | `871da8f754631be06f0c5dd6d81ac07b4ca10287845f67ecc29f3796a131a718` | Geode feGaussianBlur complex-transform golden |
 | `geode/painting_marker_with-an-image-child.png` | `d61a148c5d254fd839e2c543fb38650169f177d30b80a61c174957b1617afaab` | Geode painting/marker/with-an-image-child golden |
+| `donner-control-points-clamping-1.png` | `fd47de8eecfc562321a4751523ea655a0667dd815e377ee60240d1ce4dc69d79` | Donner painting/stroke/control-points-clamping-1 golden |
+| `donner-feconvolvematrix-divisor-0.png` | `ad777c7d170f00d7b0b77d44cddbb78d88f93f033c16fa5549d7752182c685de` | Donner filters/feConvolveMatrix/divisor=0 golden |
 | `geode/painting_stroke_linear-gradient-on-text.png` | `abb34a4510ae98c4c7545d8149d0a819e3f5fcd01037c4e08d8ac8e0a7c7ea5c` | Gradient strokes on text |
 | `geode/painting_stroke_radial-gradient-on-text.png` | `d80fc8c1d88df9e57484ebf839243fef522fcdd5872079903e1ce07046bc1891` | Gradient strokes on text |
 | `geode/text_textPath_with-filter.png` | `42b144c626434a72eb5dc95936854ee1582a7cd041385cefe891f98c4a57671f` | Geode goldens for translucent text over unfiltered edges |

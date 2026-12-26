@@ -2817,7 +2817,7 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
     return part;
   }
   Path outline = part.centerline.strokeToFill(
-      stroke, StrokeHitFlattenTolerance(part.centerline, part.centerline.bounds(), stroke.width));
+      stroke, StrokeHitFlattenTolerance(part.centerline.bounds(), stroke.width));
   if (!outline.empty()) {
     budget.spend(outline.points().size());
     part.outline = std::move(outline);

@@ -299,8 +299,20 @@ struct FilterInputMarginBuilder {
       return;
     }
     const int maxOrder = components::kMaximumFilterConvolveOrder;
-    margin.pixels += footprint(Vector2d(std::clamp(convolve.orderX, 0, maxOrder),
-                                        std::clamp(convolve.orderY, 0, maxOrder)));
+    const double orderX = static_cast<double>(std::clamp(convolve.orderX, 0, maxOrder));
+    const double orderY = static_cast<double>(std::clamp(convolve.orderY, 0, maxOrder));
+    double reachX = orderX;
+    double reachY = orderY;
+    if (convolve.kernelUnitLength.has_value() && convolve.kernelUnitLength->x > 0.0 &&
+        convolve.kernelUnitLength->y > 0.0) {
+      const double stepX = std::clamp(length(convolve.kernelUnitLength->x, 0), 0.0,
+                                      static_cast<double>(components::kMaximumFilterPixelOffset));
+      const double stepY = std::clamp(length(convolve.kernelUnitLength->y, 1), 0.0,
+                                      static_cast<double>(components::kMaximumFilterPixelOffset));
+      reachX = std::ceil(orderX * stepX) + 1.0;
+      reachY = std::ceil(orderY * stepY) + 1.0;
+    }
+    margin.pixels += footprint(Vector2d(reachX, reachY));
   }
 
   /// Surface normals read the neighboring pixels.

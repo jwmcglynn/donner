@@ -8832,10 +8832,10 @@ TEST_F(RendererGeodeTest, FilterInvalidConvolveMatrixClearsReusedTexture) {
 
   const std::array<std::pair<const char*, ConvolveMatrix>, 3> invalidCases{{
       {"zero order", ConvolveMatrix{.orderX = 0, .orderY = 1}},
-      {"zero divisor",
-       ConvolveMatrix{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .divisor = 0.0}},
-      {"target outside kernel",
+      {"targetX outside kernel",
        ConvolveMatrix{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .targetX = 1}},
+      {"targetY outside kernel",
+       ConvolveMatrix{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .targetY = -1}},
   }};
 
   for (const auto& [name, convolve] : invalidCases) {
@@ -8853,7 +8853,7 @@ TEST_F(RendererGeodeTest, FilterInvalidConvolveMatrixClearsReusedTexture) {
     EXPECT_THAT(PixelAt(actual, 18, 18), testing::Not(IsTransparent()));
   }
 
-  const ConvolveMatrix zeroDivisor{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .divisor = 0.0};
+  const ConvolveMatrix invalidTarget{.orderX = 1, .orderY = 1, .kernelMatrix = {1.0}, .targetX = 1};
   const std::array<std::pair<const char*, ConvolveMatrix>, 3> nonfiniteCases{{
       {"non-finite divisor", ConvolveMatrix{.orderX = 1,
                                             .orderY = 1,
@@ -8871,7 +8871,7 @@ TEST_F(RendererGeodeTest, FilterInvalidConvolveMatrixClearsReusedTexture) {
   for (const auto& [name, convolve] : nonfiniteCases) {
     SCOPED_TRACE(name);
     RendererGeode invalidRenderer = createRenderer();
-    const components::FilterGraph controlGraph = makeGraph(zeroDivisor);
+    const components::FilterGraph controlGraph = makeGraph(invalidTarget);
     const components::FilterGraph probeGraph = makeGraph(convolve);
 
     expectTransparent(renderGraph(invalidRenderer, controlGraph));
@@ -16843,6 +16843,66 @@ TEST_F(RendererGeodeTest, CssTransformNoneCancelsAttributeTransformOnBothRendere
   editor::tests::CompareBitmapToBitmap(invalidCpu, rotatedCpu,
                                        "cpu_invalid_transform_none_trailing_keeps_attr",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels) {
+  struct Case {
+    const char* name;
+    int width;
+    int height;
+    const char* viewBox;
+    const char* primitive;
+  };
+  constexpr std::array<Case, 7> kCases{{
+      {"zero_width_fractional_x", 32, 32, nullptr,
+       R"svg(<feFlood flood-color="green" x="8.5" y="8" width="0" height="9"/>)svg"},
+      {"negative_width_fractional_x", 32, 32, nullptr,
+       R"svg(<feFlood flood-color="green" x="8.5" y="8" width="-3" height="9"/>)svg"},
+      {"zero_height_fractional_y", 32, 32, nullptr,
+       R"svg(<feFlood flood-color="green" x="8" y="8.5" width="9" height="0"/>)svg"},
+      {"zero_size_fractional_xy", 32, 32, nullptr,
+       R"svg(<feFlood flood-color="green" x="8.5" y="8.5" width="0" height="0"/>)svg"},
+      {"scaled_viewbox_zero_width", 48, 48, "0 0 32 32",
+       R"svg(<feFlood flood-color="green" x="9" y="8" width="0" height="8"/>)svg"},
+      {"scaled_viewbox_zero_height", 48, 48, "0 0 32 32",
+       R"svg(<feFlood flood-color="green" x="8" y="9" width="8" height="0"/>)svg"},
+      {"blur_zero_width_fractional_x", 32, 32, nullptr,
+       R"svg(<feGaussianBlur stdDeviation="2" x="8.5" y="8" width="0" height="9"/>)svg"},
+  }};
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width=")svg" +
+                      std::to_string(testCase.width) + R"svg(" height=")svg" +
+                      std::to_string(testCase.height) + "\"";
+    if (testCase.viewBox != nullptr) {
+      svg += std::string(R"svg( viewBox=")svg") + testCase.viewBox + "\"";
+    }
+    svg += R"svg(>
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">)svg";
+    svg += testCase.primitive;
+    svg += R"svg(</filter>
+      <rect width="32" height="32" fill="red" filter="url(#f)"/>
+    </svg>)svg";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(testCase.width, testCase.height);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererBitmap actual = renderer.takeSnapshot();
+    ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(testCase.width, testCase.height)));
+
+    RendererBitmap expected;
+    expected.dimensions = actual.dimensions;
+    expected.rowBytes = actual.rowBytes;
+    expected.pixels.assign(actual.pixels.size(), 0);
+    editor::tests::CompareBitmapToBitmap(actual, expected, testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 }  // namespace

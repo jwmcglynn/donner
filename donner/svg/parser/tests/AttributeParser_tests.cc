@@ -2379,6 +2379,7 @@ TEST(AttributeParserTest, FilterSeparatorAndInvalidFirstNumberBranches) {
   const auto& conv = QueryComponent<components::FEConvolveMatrixComponent>(document, "#conv");
   EXPECT_EQ(conv.orderX, 4);
   EXPECT_EQ(conv.orderY, 2);
+  EXPECT_EQ(conv.kernelUnitLength, std::nullopt);
 
   // An invalid first number leaves the defaults untouched.
   const auto& turbBad = QueryComponent<components::FETurbulenceComponent>(document, "#turb-bad");
@@ -2389,6 +2390,41 @@ TEST(AttributeParserTest, FilterSeparatorAndInvalidFirstNumberBranches) {
       QueryComponent<components::FETurbulenceComponent>(document, "#turb-comma");
   EXPECT_DOUBLE_EQ(turbComma.baseFrequencyX, 0.25);
   EXPECT_DOUBLE_EQ(turbComma.baseFrequencyY, 0.75);
+}
+
+TEST(AttributeParserTest, ConvolveMatrixKernelUnitLengthAndTrailingGarbage) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <filter id="f">
+        <feConvolveMatrix id="single" kernelUnitLength="2.5"/>
+        <feConvolveMatrix id="pair" kernelUnitLength="1.5, 3"/>
+        <feConvolveMatrix id="zero" kernelUnitLength="0"/>
+        <feConvolveMatrix id="neg" kernelUnitLength="2 -1"/>
+        <feConvolveMatrix id="extra" kernelUnitLength="1 2 3"/>
+        <feConvolveMatrix id="garbage" divisor="2px" bias="0.5px" kernelUnitLength="2px"/>
+      </filter>
+    </svg>
+  )");
+
+  const auto& single = QueryComponent<components::FEConvolveMatrixComponent>(document, "#single");
+  EXPECT_THAT(single.kernelUnitLength, testing::Optional(Vector2d(2.5, 2.5)));
+
+  const auto& pair = QueryComponent<components::FEConvolveMatrixComponent>(document, "#pair");
+  EXPECT_THAT(pair.kernelUnitLength, testing::Optional(Vector2d(1.5, 3.0)));
+
+  const auto& zero = QueryComponent<components::FEConvolveMatrixComponent>(document, "#zero");
+  EXPECT_EQ(zero.kernelUnitLength, std::nullopt);
+
+  const auto& neg = QueryComponent<components::FEConvolveMatrixComponent>(document, "#neg");
+  EXPECT_EQ(neg.kernelUnitLength, std::nullopt);
+
+  const auto& extra = QueryComponent<components::FEConvolveMatrixComponent>(document, "#extra");
+  EXPECT_EQ(extra.kernelUnitLength, std::nullopt);
+
+  const auto& garbage = QueryComponent<components::FEConvolveMatrixComponent>(document, "#garbage");
+  EXPECT_EQ(garbage.divisor, std::nullopt);
+  EXPECT_DOUBLE_EQ(garbage.bias, 0.0);
+  EXPECT_EQ(garbage.kernelUnitLength, std::nullopt);
 }
 
 // --- Animation attribute edge cases ---

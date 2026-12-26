@@ -386,6 +386,14 @@ INSTANTIATE_TEST_SUITE_P(
                     {"bias=-0.5.svg", UbMarkerForConvolveBias()},
                     {"bias=0.5.svg", UbMarkerForConvolveBias()},
                     {"bias=9999.svg", UbMarkerForConvolveBias()},
+                    {"divisor=0.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/"
+                         "donner-feconvolvematrix-divisor-0.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: Filter Effects 1 section 9.9 treats divisor=0 "
+                         "as the default divisor (identical to unset-order.svg), whereas SVG 1.1 "
+                         "treated it as an error")},
                     {"edgeMode=wrap-with-matrix-larger-than-target.svg",
                      UbMarker("Filter Effects 1 section 9.9 defines edgeMode=wrap only as "
                               "extending the input with the opposite edge, which leaves a kernel "
@@ -1015,6 +1023,19 @@ INSTANTIATE_TEST_SUITE_P(
     Combine(ValuesIn(getTestsInCategory(
                 "painting/stroke",
                 {
+                    // Each curve ends in a very tight bend. The bend belongs to the curve, so the
+                    // stroke-linejoin does not apply there and the outside is round. At 10, 45 and
+                    // 80 degrees, the edge of the widest stroke is 10.0, 9.9 and 10.0 units from
+                    // the end of the curve in Chromium 159, with any join, and on both Geode and
+                    // TinySkia. In the vendored image it is 8.7, 7.1 and 8.7, like the bevel of a
+                    // real corner; see the golden README.
+                    {"control-points-clamping-1.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/"
+                         "donner-control-points-clamping-1.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: the outside of a tight bend inside a curve is "
+                         "round, as in Chromium, and has no bevel join")},
                     // SVG uses glyph cells for a text element's object bounding box. The
                     // vendored images use ink extents; the Firefox references use glyph cells.
                     {"linear-gradient-on-text.svg",
