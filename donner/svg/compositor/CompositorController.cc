@@ -33,6 +33,7 @@
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -42,6 +43,7 @@
 #include "donner/svg/compositor/CompositorControllerInternal.h"
 #include "donner/svg/compositor/CompositorHintComponent.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
+#include "donner/svg/compositor/DrawnContent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -464,6 +466,7 @@ void CompositorController::prepareColdFilterOnlyPromotion(Registry& registry) {
     registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
   }
   mandatoryDetector_.reconcile(registry);
+  reconcileRenderTargetHints(registry);
   if (config_.complexityBucketing) {
     complexityBucketer_.reconcile(registry);
   }
@@ -1984,6 +1987,11 @@ bool CompositorController::remapAfterStructuralReplace(
   // `reconcile` has the data it needs to re-detect filter / bucket
   // layers and publish fresh hints keyed on the new entity ids.
   mandatoryDetector_.rebuildForReplacedDocument(registry);
+  for (auto& [entity, hint] : renderTargetHints_) {
+    hint.release();
+  }
+  renderTargetHints_.clear();
+  reconcileRenderTargetHints(registry);
   if (config_.complexityBucketing) {
     complexityBucketer_.rebuildForReplacedDocument(registry);
   }
@@ -2112,6 +2120,9 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
     for (auto& [entity, hint] : activeHints_) {
       hint.release();
     }
+    for (auto& [entity, hint] : renderTargetHints_) {
+      hint.release();
+    }
     mandatoryDetector_.releaseAllHintsNoClean();
     complexityBucketer_.releaseAllHintsNoClean();
   } else {
@@ -2121,6 +2132,7 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
     mandatoryDetector_.clear();
     complexityBucketer_.clear();
   }
+  renderTargetHints_.clear();
   activeHints_.clear();
   exclusiveInteractionRoot_ = entt::null;
   selectedBucketDescendant_ = entt::null;
@@ -2487,6 +2499,7 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
     {
       ZoneScopedN("Compositor::mandatoryDetector.reconcile (first)");
       mandatoryDetector_.reconcile(registry);
+      reconcileRenderTargetHints(registry);
     }
     if (config_.complexityBucketing) {
       ZoneScopedN("Compositor::complexityBucketer.reconcile (first)");
@@ -2516,6 +2529,89 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
     warmFirstFrameCaches(viewport, surfaceFromCanvas);
     lastRenderFrameStats_.firstFrameWarmupMs = elapsedMsSince(firstFrameWarmupStart);
   }
+}
+
+void CompositorController::reconcileRenderTargetHints(Registry& registry) {
+  std::vector<std::pair<int, int>> drawnContent;
+  bool drawnContentComputed = false;
+
+  std::unordered_set<Entity> qualifying;
+  auto view = registry.view<components::RenderTargetComponent>();
+  for (Entity entity : view) {
+    const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
+    if (instance == nullptr) {
+      continue;
+    }
+    if (!drawnContentComputed) {
+      drawnContent = DrawnContentDrawOrders(registry);
+      drawnContentComputed = true;
+    }
+    // Mask, marker and pattern content reaches the frame only through the element that draws it.
+    if (InDrawOrderRanges(drawnContent, instance->drawOrder)) {
+      continue;
+    }
+    // Keep a child inside its ancestor's compositing group so it is not split or double-drawn.
+    if (HasCompositingBreakingAncestor(registry, entity)) {
+      continue;
+    }
+    qualifying.insert(entity);
+  }
+
+  std::vector<Entity> stale;
+  stale.reserve(renderTargetHints_.size());
+  for (const auto& [entity, hint] : renderTargetHints_) {
+    if (!registry.valid(entity) || !qualifying.contains(entity)) {
+      stale.push_back(entity);
+    }
+  }
+  for (Entity entity : stale) {
+    renderTargetHints_.erase(entity);
+  }
+  for (Entity entity : qualifying) {
+    if (!renderTargetHints_.contains(entity)) {
+      renderTargetHints_.emplace(entity, ScopedCompositorHint::Animation(registry, entity));
+    }
+  }
+}
+
+bool CompositorController::tryContentFrameFastPath(Registry& registry,
+                                                   const std::vector<Entity>& dirtyEntitySnapshot) {
+  std::vector<CompositorLayer*> matchedLayers;
+  matchedLayers.reserve(dirtyEntitySnapshot.size());
+  for (Entity entity : dirtyEntitySnapshot) {
+    const auto* dirty = registry.try_get<components::DirtyFlagsComponent>(entity);
+    if (dirty == nullptr) {
+      continue;
+    }
+    if (dirty->flags != components::DirtyFlagsComponent::ContentFrame || !registry.valid(entity) ||
+        !registry.all_of<components::RenderingInstanceComponent>(entity)) {
+      return false;
+    }
+    // A cleared render target must take the slow path so its animation hint is dropped.
+    if (renderTargetHints_.contains(entity) &&
+        !registry.all_of<components::RenderTargetComponent>(entity)) {
+      return false;
+    }
+    CompositorLayer* matchedLayer = findLayer(entity);
+    if (matchedLayer == nullptr || matchedLayer->firstEntity() == entt::null ||
+        matchedLayer->lastEntity() == entt::null) {
+      return false;
+    }
+    for (const auto& other : layers_) {
+      if (&other != matchedLayer && layerContainsEntity(other, entity)) {
+        return false;
+      }
+    }
+    matchedLayers.push_back(matchedLayer);
+  }
+  if (matchedLayers.empty()) {
+    return false;
+  }
+  for (CompositorLayer* layer : matchedLayers) {
+    layer->markDirty();
+  }
+  registry.clear<components::DirtyFlagsComponent>();
+  return true;
 }
 
 void CompositorController::renderAfterLastLayerRemoved(const RenderViewport& viewport,
@@ -2716,7 +2812,13 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // a crystal face inside a clipped group under the owner's mask) patches the owner instead.
   std::optional<DirtyEntityInvalidation> patchedChild;
   if (CanAttemptPrePrepareFastPath(documentPrepared_, needsFullRebuild, unrendered,
-                                   dirtyEntitySnapshot, hintsScanned_)) {
+                                   dirtyEntitySnapshot, hintsScanned_) &&
+      tryContentFrameFastPath(registry, dirtyEntitySnapshot)) {
+    documentDirty = false;
+    fastPathTakenThisFrame = true;
+    dirtyEntitySnapshot.clear();
+  } else if (CanAttemptPrePrepareFastPath(documentPrepared_, needsFullRebuild, unrendered,
+                                          dirtyEntitySnapshot, hintsScanned_)) {
     constexpr uint16_t kTransformOnlyMask = components::DirtyFlagsComponent::Layout |
                                             components::DirtyFlagsComponent::Transform |
                                             components::DirtyFlagsComponent::WorldTransform |
@@ -3042,6 +3144,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     if (!hintsScanned_ || deferDetectorsToPostPrepare) {
       ZoneScopedN("Compositor::detectorsAfterFirstPrepare");
       mandatoryDetector_.reconcile(registry);
+      reconcileRenderTargetHints(registry);
       if (config_.complexityBucketing) {
         complexityBucketer_.reconcile(registry);
       }

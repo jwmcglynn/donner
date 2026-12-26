@@ -1845,6 +1845,7 @@ private:
   LayerResolver resolver_;
   MandatoryHintDetector mandatoryDetector_;
   ComplexityBucketer complexityBucketer_;
+  std::unordered_map<Entity, ScopedCompositorHint> renderTargetHints_;
   std::unordered_map<Entity, ScopedCompositorHint> activeHints_;
   /// A selected parent rendered as one layer in place of its nested mandatory child layers.
   /// The child hints are preserved and their assignments resume immediately on target switch.
@@ -2044,6 +2045,15 @@ private:
   /// Finish a flat frame after preparation removes the final promoted layer.
   void renderAfterLastLayerRemoved(const RenderViewport& viewport,
                                    const Transform2d& surfaceFromCanvas);
+
+  /// Publish animation hints for directly rendered elements with bound render targets, dropping
+  /// hints for cleared or ineligible elements.
+  void reconcileRenderTargetHints(Registry& registry);
+
+  /// Per-layer fast path for pure `DirtyFlagsComponent::ContentFrame` marks on promoted layer
+  /// roots. Marks only those layers dirty and clears the marks so preparation and segment redraws
+  /// are skipped.
+  bool tryContentFrameFastPath(Registry& registry, const std::vector<Entity>& dirtyEntitySnapshot);
 
   void renderFrameImpl(const RenderViewport& viewport, const Transform2d& surfaceFromCanvas);
 
