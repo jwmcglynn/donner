@@ -15,14 +15,20 @@ from tools.test_executable_fixtures import ExecutableFixtureDirectory, write_pyt
 
 _GRAPH = ["//tools/ci:hosted_editor_wasm_graph", "//tools/ci:hosted_editor_wasm_package"]
 _BUDGETS = "//tools/ci:hosted_wasm_budgets"
-_TEST = ["bazelisk", "test", "--test_output=errors", "--keep_going", "--test_keep_going",
-         "--nobuild_tests_only", "--noskip_incompatible_explicit_targets", "--test_tag_filters=",
-         "--flaky_test_attempts=1", "--local_resources=local_gpu=1", "--zip_undeclared_test_outputs",
-         "--remote_download_outputs=toplevel", "--remote_download_regex=.*(test[.]log|test[.]xml|outputs[.]zip)$",
-         "--nobuild_event_json_file_path_conversion"]
+# The flags the build and test calls share, so the test call reuses the build's configuration.
+_GRAPH_FLAGS = [
+    "--test_output=errors", "--keep_going", "--test_keep_going", "--nobuild_tests_only",
+    "--noskip_incompatible_explicit_targets", "--test_tag_filters=", "--flaky_test_attempts=1",
+    "--local_resources=local_gpu=1", "--zip_undeclared_test_outputs",
+    "--remote_download_outputs=toplevel",
+    "--remote_download_regex=.*(test[.]log|test[.]xml|outputs[.]zip)$"]
+_EVENTS = ["--nobuild_event_json_file_path_conversion",
+           "--build_event_json_file=TEMP/editor-wasm-graph.bep.json"]
+_CLOSE_STALL = "--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=launch-probe"
 _COMMANDS = {
     "prefetch": [["bazelisk", "fetch", *_GRAPH, _BUDGETS]],
-    "build": [[*_TEST, "--build_event_json_file=TEMP/editor-wasm-graph.bep.json", *_GRAPH, _BUDGETS]],
+    "build": [["bazelisk", "build", *_GRAPH_FLAGS, *_GRAPH, _BUDGETS],
+              ["bazelisk", "test", *_GRAPH_FLAGS, *_EVENTS, *_GRAPH, _BUDGETS]],
     "prove-lockfile": [
         ["bazelisk", "build", "--config=editor-wasm", "--lockfile_mode=update",
          "//tools/ci:editor_wasm_package"],
@@ -88,7 +94,7 @@ class EditorWasmLaneTest(unittest.TestCase):
                 for call in _COMMANDS[command]]
 
     def _run(self, *args, fail_call=0, fail_status=0, budget_mode=None, source_revision=None,
-             browser_targets=None, event="pull_request"):
+             browser_targets=None, event="pull_request", runner=None):
         self.capture.write_text("", encoding="utf-8")
         self.summary.write_text("", encoding="utf-8")
         env = dict(os.environ, RUNNER_TEMP=str(self.snapshot.parent), CAPTURE=str(self.capture), FAIL_CALL=str(fail_call),
@@ -104,6 +110,9 @@ class EditorWasmLaneTest(unittest.TestCase):
         if browser_targets is not None:
             env["HOSTED_EDITOR_BROWSER_TARGETS"] = browser_targets
         env["GITHUB_EVENT_NAME"] = event
+        env.pop("RUNNER_ENVIRONMENT", None)
+        if runner is not None:
+            env["RUNNER_ENVIRONMENT"] = runner
         result = subprocess.run([self.bash, str(self.repo / "tools/ci/editor_wasm_lane.sh"),
                                  *args], cwd=self.work, env=env, capture_output=True, text=True,
                                 check=False, timeout=test_timing.STALL_GUARD_SECONDS)
@@ -136,8 +145,34 @@ class EditorWasmLaneTest(unittest.TestCase):
             with self.subTest(command=command):
                 result, calls = self._run(command, browser_targets=selected)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = self._expected(command)[0][:-3] + [selected]
-                self.assertEqual(calls, [validation, expected])
+                expected = [call[:-3] + [selected] for call in self._expected(command)]
+                self.assertEqual(calls, [validation, *expected])
+
+    def test_everything_is_built_before_the_first_test_from_the_same_roots_and_flags(self):
+        for options in ({}, {"budget_mode": "report"}, {"source_revision": "a" * 40},
+                        {"runner": "github-hosted"}):
+            with self.subTest(**options):
+                result, calls = self._run("build", **options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([call[:2] for call in calls],
+                                 [["bazelisk", "build"], ["bazelisk", "test"]])
+                events = {word.replace("=TEMP/", "=" + str(self.snapshot.parent) + "/")
+                          for word in _EVENTS}
+                self.assertEqual([word for word in calls[1][2:] if word not in events],
+                                 calls[0][2:])
+
+    def test_only_an_ephemeral_hosted_runner_records_a_browser_that_does_not_close(self):
+        result, calls = self._run("build", runner="github-hosted")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call.count(_CLOSE_STALL) for call in calls], [1, 1])
+        for call in calls:
+            call.remove(_CLOSE_STALL)
+        self.assertEqual(calls, self._expected("build"))
+        for runner in ("self-hosted", "", None):
+            with self.subTest(runner=runner):
+                result, calls = self._run("build", runner=runner)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, self._expected("build"))
 
     def test_non_pr_cannot_narrow_the_release_graph(self):
         selected = "//donner/editor/wasm/tests:hosted_firefox_composited_invariants_test"
@@ -168,7 +203,8 @@ class EditorWasmLaneTest(unittest.TestCase):
         result, calls = self._run("build", budget_mode="report")
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = self._expected("build")
-        expected[0][-1] = _BUDGETS + "_report"
+        for call in expected:
+            call[-1] = _BUDGETS + "_report"
         self.assertEqual(calls, expected)
 
     def test_explicit_enforcement_matches_local_pr_nightly_and_manual_defaults(self):
@@ -353,6 +389,13 @@ class EditorWasmLaneTest(unittest.TestCase):
                     self.assertEqual(calls, self._expected(command)[:index + 1])
                     self.assertIn("failed (exit %d)" % (index + 3), self.summary.read_text())
                     self.assertIn("::error::", result.stdout)
+
+    def test_a_target_that_fails_to_build_fails_the_lane_after_the_other_tests_ran(self):
+        result, calls = self._run("build", fail_call=1, fail_status=1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(calls, self._expected("build"))
+        self.assertIn("| Build editor package and browser tests | failed (exit 1) |",
+                      self.summary.read_text())
 
     def test_a_failed_lockfile_proof_leaves_no_snapshot(self):
         for index in range(3):

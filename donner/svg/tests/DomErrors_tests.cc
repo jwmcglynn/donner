@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -143,9 +144,10 @@ ElementT OversizedListElement(Fixture& fixture, std::string_view attribute) {
   return element;
 }
 
-/// A list whose text exceeds the default limit.
+/// A list whose text exceeds the default limit. Its numbers have many digits, so it needs fewer.
 std::vector<double> OversizedNumbers() {
-  return std::vector<double>(512 * 1024 + 1, 1.0);
+  constexpr std::string_view kText = "-1.2345678901234567e-300";
+  return std::vector<double>(1024 * 1024 / kText.size() + 1, -1.2345678901234567e-300);
 }
 
 std::ostream& operator<<(std::ostream& os, const ThrowingCall& call) {
@@ -217,6 +219,8 @@ const ThrowingCall kThrowingCalls[] = {
      }},
     {"SVGElement.h", "setAttribute", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().setAttribute("a b", "v")); }},
+    {"SVGElement.h", "setTextContent", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(f.group().setTextContent("text")); }},
     {"SVGElement.h", "addClass", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().addClass("")); }},
     {"SVGElement.h", "addClass", DomErrorType::InvalidCharacterError,
@@ -321,6 +325,7 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   const std::filesystem::path directory =
       std::filesystem::path(Runfiles::instance().Rlocation("donner/svg/SVGElement.h"))
           .parent_path();
+  constexpr std::string_view kErrorType = "DomError";
   const std::regex declaration(R"(DomError\s*>\s+(\w+)\s*\()");
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
@@ -331,8 +336,14 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
     std::ifstream file(entry.path());
     const std::string text((std::istreambuf_iterator<char>(file)),
                            std::istreambuf_iterator<char>());
-    for (std::sregex_iterator it(text.begin(), text.end(), declaration), end; it != end; ++it) {
-      declared.insert(name + " " + (*it)[1].str());
+    // Trying the expression at every character of the headers would be slow.
+    for (std::size_t at = text.find(kErrorType); at != std::string::npos;
+         at = text.find(kErrorType, at + 1)) {
+      std::smatch match;
+      if (std::regex_search(text.begin() + static_cast<std::ptrdiff_t>(at), text.end(), match,
+                            declaration, std::regex_constants::match_continuous)) {
+        declared.insert(name + " " + match[1].str());
+      }
     }
   }
 

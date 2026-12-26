@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "donner/base/StringUtils.h"
+#include "donner/svg/SVGElement.h"
 
 #if defined(__clang__) && defined(__APPLE__) && defined(__OPTIMIZE__)
 #if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) && \

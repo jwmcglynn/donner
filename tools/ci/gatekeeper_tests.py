@@ -633,8 +633,8 @@ class GatekeeperTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(output, "should_run=false\n")
                 self.assertEqual(calls, [["run", "list", "--workflow=perf.yml",
-                                          "--status=success", "--limit=1", "--json", "headSha",
-                                          "--jq", ".[0].headSha"]])
+                                          "--branch=main", "--status=success", "--limit=1",
+                                          "--json", "headSha", "--jq", ".[0].headSha"]])
                 self.assertIn("has not advanced since the last successful perf.yml run",
                               result.stdout)
 

@@ -161,3 +161,5 @@ std::size_t FirstChunkAfterChild(const TextComponent& text, EntityHandle child,
 }
 
 }  // namespace donner::svg::components
+
+DONNER_INSTANTIATE_ECS_STORAGE(::donner::svg::components::TextComponent)

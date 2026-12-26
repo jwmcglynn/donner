@@ -6,6 +6,7 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"

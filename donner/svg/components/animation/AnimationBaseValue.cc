@@ -49,6 +49,7 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
 namespace donner::svg::components {
@@ -977,7 +978,7 @@ std::optional<RcString> AnimationReferenceValue(Registry& registry, Entity entit
   }
 }
 
-void ConfigureAnimationStyleContext(Registry& registry, Entity target, Entity root,
+void ConfigureAnimationStyleContext(Registry& registry, Entity target,
                                     AnimationValueContext& context) {
   if (const auto* style = registry.try_get<ComputedStyleComponent>(target);
       style && style->properties()) {
@@ -986,23 +987,29 @@ void ConfigureAnimationStyleContext(Registry& registry, Entity target, Entity ro
     if (const auto color = style->properties()->color.get()) {
       context.currentColor = color->resolve(context.currentColor, 1);
     }
-    if (const auto font = style->properties()->fontSize.get()) {
-      context.fontMetrics.fontSize = font->toPixels(context.viewBox, context.fontMetrics);
-    }
   }
-  if (const auto* style = registry.try_get<ComputedStyleComponent>(root);
-      style && style->properties()) {
-    if (const auto font = style->properties()->fontSize.get()) {
-      context.fontMetrics.rootFontSize = font->toPixels(context.viewBox, context.fontMetrics);
+  const std::optional<Vector2d> viewportSize = context.fontMetrics.viewportSize;
+  if (!registry.ctx().contains<FontMetricsProvider>()) {
+    auto* fallback = registry.ctx().find<AnimationFallbackFontMetricsState>();
+    if (!fallback) {
+      fallback = &registry.ctx().emplace<AnimationFallbackFontMetricsState>();
     }
+    context.usedFallbackFontMetrics = &fallback->used;
+  }
+  context.fontMetrics = LayoutSystem::resolveFontMetrics(registry, target, context.viewBox,
+                                                         /*needsFontTableMetrics=*/true);
+  if (viewportSize && !context.fontMetrics.viewportSize) {
+    context.fontMetrics.viewportSize = viewportSize;
   }
 }
 
-void ConfigureValueKinds(Registry& registry, Entity target, const AnimationAttributeTraits& traits,
-                         AnimationValueContext& context) {
+void ConfigureValueKinds(Registry& registry, Entity target, std::string_view attribute,
+                         const AnimationAttributeTraits& traits, AnimationValueContext& context) {
   context.angleValue =
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
+  context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
+                                   attribute == "stroke-dashoffset";
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {
@@ -1016,7 +1023,7 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
                                           AnimationResourceBudget& budget) {
   AnimationValueContext result;
   const AnimationAttributeTraits& traits = LookupAnimationAttributeTraits(attribute);
-  ConfigureValueKinds(registry, target, traits, result);
+  ConfigureValueKinds(registry, target, attribute, traits, result);
   ConfigureNumericContext(registry, target, attribute, traits, result);
   const EntityHandle handle(registry, target);
   // Percentages on a pattern, gradient, marker or mask resolve against the viewport around its
@@ -1033,7 +1040,7 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
   if (document.canvasSize) {
     result.fontMetrics.viewportSize = Vector2d(*document.canvasSize);
   }
-  ConfigureAnimationStyleContext(registry, target, document.rootEntity, result);
+  ConfigureAnimationStyleContext(registry, target, result);
   return result;
 }
 

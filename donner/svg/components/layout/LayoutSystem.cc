@@ -36,7 +36,9 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/core/TransformBox.h"
 #include "donner/svg/core/TransformOrigin.h"
+#include "donner/svg/core/TransformReferenceBoxProvider.h"
 #include "donner/svg/parser/CssTransformParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/TransformParser.h"
@@ -457,12 +459,6 @@ bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
   return handle.entity() == rootEntity && handle.all_of<SizedElementComponent>() &&
          !PlacesContentInUserSpace(handle);
-}
-
-/// Returns the entity whose viewport establishes the `view-box` reference box for \p handle.
-EntityHandle NearestViewportEntity(EntityHandle handle) {
-  const Entity ancestor = ViewportAncestor(*handle.registry(), handle.entity());
-  return ancestor != entt::null ? EntityHandle(*handle.registry(), ancestor) : handle;
 }
 
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
@@ -1826,6 +1822,47 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
   }
 }
 
+void LayoutSystem::recomputeBoxDependentTransforms(Registry& registry,
+                                                   ParseWarningSink& warningSink) {
+  SmallVector<Entity, 8> boxDependentEntities;
+  const auto collectIfBoxDependent = [&](Entity entity, const ComputedStyleComponent& style) {
+    if (!style.properties() ||
+        style.properties()->transformBox.get().value() == TransformBox::ViewBox) {
+      return;
+    }
+    const EntityHandle handle(registry, entity);
+    if (UsesCssLayoutBoxForTransform(handle)) {
+      return;
+    }
+    boxDependentEntities.push_back(entity);
+  };
+
+  for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
+       auto entity : view) {
+    collectIfBoxDependent(entity, view.get<ComputedStyleComponent>(entity));
+  }
+  for (auto view = registry.view<ShadowEntityComponent, ComputedStyleComponent>();
+       auto entity : view) {
+    if (!registry.all_of<TransformComponent>(entity)) {
+      collectIfBoxDependent(entity, view.get<ComputedStyleComponent>(entity));
+    }
+  }
+
+  if (boxDependentEntities.empty()) {
+    return;
+  }
+
+  registry.clear<ComputedAbsoluteTransformComponent>();
+  for (const Entity entity : boxDependentEntities) {
+    const EntityHandle handle(registry, entity);
+    const auto& style = registry.get<ComputedStyleComponent>(entity);
+    const auto* transform = registry.try_get<TransformComponent>(entity);
+    const bool needsFontMetrics = transform ? TransformUsesFontMetrics(*transform, style) : true;
+    const FontMetrics fontMetrics = resolveFontMetrics(registry, entity, Box2d(), needsFontMetrics);
+    createComputedLocalTransformComponentWithStyle(handle, style, fontMetrics, warningSink);
+  }
+}
+
 void LayoutSystem::recomputeInvalidatedLayout(EntityHandle entity, ParseWarningSink& warningSink) {
   const auto& style = entity.get<ComputedStyleComponent>();
   const FontMetrics fontMetrics = resolveFontMetrics(*entity.registry(), entity.entity(), Box2d());
@@ -1961,23 +1998,32 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
   if (const auto* raw = effectiveTransform.getStoredValue()) {
     computedTransform.rawCssTransform = *raw;
     const TransformOrigin originValue = style.properties()->transformOrigin.get().value();
+    const TransformBox transformBox = style.properties()->transformBox.get().value();
 
-    // The transform-origin is relative to the element's reference box.
+    // Resolve the reference box per CSS Transforms 1 section 4.
     Box2d bounds;
     if (UsesCssLayoutBoxForTransform(handle)) {
       // The outermost <svg> has a CSS layout box; compute its bounds.
       const ComputedSizedElementComponent& sizedElement =
           createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
       bounds = sizedElement.bounds;
-    } else if (const auto* externalInstance = ExternalUseInstance(*handle.registry());
-               externalInstance != nullptr && handle.entity() == externalInstance->root) {
-      // An externally instanced root resolves its own transform percentages against the host
-      // `<use>`'s viewport rather than its own document's ancestors.
-      bounds = Box2d::WithSize(externalInstance->hostViewport.size());
-    } else {
+    } else if (transformBox == TransformBox::ViewBox) {
       // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
-      // sits at user-space (0, 0) with the size of the nearest SVG viewport.
-      bounds = Box2d::WithSize(getViewBox(NearestViewportEntity(handle)).size());
+      // sits at user-space (0, 0) with the size of the nearest SVG viewport (or the host `<use>`
+      // viewport for an externally instanced root).
+      bounds = Box2d::WithSize(getViewBoxAround(handle).size());
+    } else {
+      // For SVG elements without an associated CSS layout box, `content-box` maps to `fill-box`
+      // and `border-box` maps to `stroke-box`.
+      const bool includeStroke =
+          transformBox == TransformBox::StrokeBox || transformBox == TransformBox::BorderBox;
+      if (const auto* provider = handle.registry()->ctx().find<TransformReferenceBoxProvider>();
+          provider && provider->resolve) {
+        if (const std::optional<Box2d> referenceBox =
+                provider->resolve(*handle.registry(), handle.entity(), includeStroke)) {
+          bounds = *referenceBox;
+        }
+      }
     }
 
     // Percentages are resolved against the size of the bounding box.

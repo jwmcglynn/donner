@@ -153,6 +153,39 @@ struct DeclarationOrAtRule {
   }
 };
 
+/**
+ * An item parsed from a CSS block's contents per CSS Syntax Level 3 `#consume-block-contents`:
+ * either a \ref Declaration, an \ref AtRule, or a nested \ref QualifiedRule.
+ */
+struct BlockContentsItem {
+  /// Variant for the different block-contents item types.
+  using Type = std::variant<Declaration, AtRule, QualifiedRule>;
+
+  /// Item value.
+  Type value;
+
+  /**
+   * Construct a BlockContentsItem from any \ref Type alternative.
+   *
+   * @param value Item value.
+   */
+  /* implicit */ BlockContentsItem(Type&& value) : value(std::move(value)) {}
+
+  /// Equality operator.
+  bool operator==(const BlockContentsItem& other) const = default;
+
+  /**
+   * Output a human-readable representation of the block-contents item to a stream.
+   *
+   * @param os Output stream.
+   * @param item Item to output.
+   */
+  friend std::ostream& operator<<(std::ostream& os, const BlockContentsItem& item) {
+    std::visit([&os](auto&& v) { os << v; }, item.value);
+    return os;
+  }
+};
+
 /// The source edit that makes an implicitly closed declaration safe to extend.
 struct StyleDeclarationEofClosure {
   bool removeTrailingEscape = false;  ///< Drop a reverse solidus ignored at string EOF.

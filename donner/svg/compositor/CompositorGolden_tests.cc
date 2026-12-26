@@ -9797,4 +9797,43 @@ TEST_F(CompositorGoldenTest, CpuCompositorTranslucentMarkerPathMatchesFullRender
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(CompositorGoldenTest, SmallStrokeEdgeCoverageMatchesDirectRenderThroughCompositor) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="48" height="32" style="transform-origin: 0 0"
+         viewBox="0 0 48 32">
+      <filter id="f"><feGaussianBlur stdDeviation="0.5"/></filter>
+      <pattern id="p" width="3" height="3" patternUnits="userSpaceOnUse">
+        <circle cx="1.5" cy="1.5" r="1" fill="purple"/>
+      </pattern>
+      <rect x="2" y="2" width="8" height="6" fill="blue"/>
+      <circle id="disc" cx="16" cy="5" r="3" fill="green" filter="url(#f)"/>
+      <svg x="3" y="9" width="8" height="5" viewBox="0 0 4 4">
+        <path d="M 0 0 L 9 4" stroke="red"/>
+      </svg>
+      <rect x="13" y="9" width="8" height="5" fill="url(#p)" stroke="black"
+            vector-effect="non-scaling-stroke"/>
+    </svg>
+  )svg";
+
+  SVGDocument document = parseDocument(kSvg);
+  document.setCanvasSize(48, 32);
+  const RenderViewport viewport{Vector2d(48, 32)};
+
+  auto disc = document.querySelector("#disc");
+  ASSERT_THAT(disc, testing::Optional(testing::_));
+
+  CompositorController compositor(document, renderer_);
+  ASSERT_TRUE(compositor.promoteEntity(disc->unsafeEntityHandle().entity()));
+  compositor.renderFrame(viewport);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+  const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+  editor::tests::CompareBitmapToBitmap(composited, reference,
+                                       "small_stroke_edge_coverage_compositor_parity",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace donner::svg::compositor

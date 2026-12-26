@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <future>
 #include <optional>
@@ -951,6 +952,100 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeRefusedAtTheDepthLimitKeepsTheNode) {
   EXPECT_THAT(xmlDocument.insertNode(root, removed).diagnostic, Eq(std::nullopt));
   EXPECT_THAT(FindEntity(document, "svg > #a > rect"), Eq(child));
   EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+}
+
+constexpr const char* kFreedNodeMessage = "XMLNode used after its node was freed";
+
+/// XMLNode of an element that was removed and freed.
+xml::XMLNode FreedXmlNode(SVGDocument& document) {
+  std::optional<SVGElement> element = document.querySelector("#a");
+  const xml::XMLNode node = xml::XMLNode::TryCast(element->entityHandle()).value();
+  element->remove();
+  element.reset();
+  return node;
+}
+
+TEST(SVGElementLifetimeDeathTest, FreedXmlNodeStopsWithMessage) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLNode node = FreedXmlNode(document);
+  xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
+  const xml::XMLNode other = group.firstChild().value();
+
+  EXPECT_DEATH((void)node.type(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.tagName(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.value(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.getAttribute("id"), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.parentElement(), kFreedNodeMessage);
+  EXPECT_DEATH(node.setAttribute("id", "c"), kFreedNodeMessage);
+  EXPECT_DEATH(node.remove(), kFreedNodeMessage);
+  EXPECT_DEATH(group.appendChild(node), kFreedNodeMessage);
+  EXPECT_DEATH(group.insertBefore(other, node), kFreedNodeMessage);
+  EXPECT_DEATH(group.replaceChild(other, node), kFreedNodeMessage);
+  EXPECT_DEATH((void)document.xmlDocument().removeNode(node), kFreedNodeMessage);
+}
+
+TEST(SVGElementLifetimeDeathTest, InsertionWithAFreedXmlNodeStopsWithMessage) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLNode node = FreedXmlNode(document);
+  xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
+  const xml::XMLNode other = group.firstChild().value();
+
+  EXPECT_DEATH(group.insertBefore(node, other), kFreedNodeMessage);
+  EXPECT_DEATH(group.replaceChild(node, other), kFreedNodeMessage);
+  EXPECT_DEATH(node.appendChild(other), kFreedNodeMessage);
+  EXPECT_DEATH(node.insertBefore(other, std::nullopt), kFreedNodeMessage);
+  EXPECT_DEATH(node.replaceChild(other, other), kFreedNodeMessage);
+
+  // An XMLNode that was moved from refers to no node.
+  const xml::XMLNode movedTo = std::move(node);
+  EXPECT_DEATH(group.appendChild(node), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.parentElement(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.firstChild(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.lastChild(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.previousSibling(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.nextSibling(), kFreedNodeMessage);
+}
+
+TEST(SVGElementLifetimeDeathTest, FreedXmlNodeDoesNotReachTheNodeThatTookItsPlace) {
+  SVGDocument document = DocumentWithTwoRects();
+  const xml::XMLNode node = FreedXmlNode(document);
+  const Entity freed = node.entityHandle().entity();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const xml::XMLNode added = xml::XMLNode::CreateElementNode(xmlDocument, "other");
+  ASSERT_THAT(entt::to_entity(added.entityHandle().entity()), Eq(entt::to_entity(freed)));
+
+  EXPECT_DEATH((void)node.tagName(), kFreedNodeMessage);
+}
+
+TEST(SVGElementLifetimeDeathTest, XmlNodeCannotBeCreatedOnAFreedEntity) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const EntityHandle freed = FreedXmlNode(document).entityHandle();
+
+  EXPECT_DEATH((void)xml::XMLNode::CreateElementNodeOn(xmlDocument, freed, "rect"),
+               "Cannot create XMLNode on an entity that was freed");
+}
+
+TEST(SVGElementLifetimeTests, RemoveNodesSkipsAFreedXmlNode) {
+  SVGDocument document = DocumentWithTwoRects();
+  const std::array nodes{FreedXmlNode(document)};
+  const std::string source(document.source());
+
+  EXPECT_THAT(document.xmlDocument().removeNodes(nodes).diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.source(), Eq(source));
+  xml::XMLDocument withoutSource;
+  EXPECT_THAT(withoutSource.removeNodes(nodes).diagnostic, Eq(std::nullopt));
+}
+
+TEST(SVGElementLifetimeTests, FreedXmlNodeCanBeCopiedAndCompared) {
+  SVGDocument document = DocumentWithTwoRects();
+  const xml::XMLNode node = FreedXmlNode(document);
+  const xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
+
+  const xml::XMLNode copy = node;
+
+  EXPECT_THAT(copy, Eq(node));
+  EXPECT_THAT(copy, Ne(group));
 }
 
 }  // namespace

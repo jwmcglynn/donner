@@ -7,10 +7,11 @@
 #include <optional>
 #include <string_view>
 
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::svg {
+
+class SVGDocument;
 
 /**
  * @brief Rendering backend selected for the current Bazel configuration.

@@ -21,9 +21,6 @@ namespace {
 
 using donner::parser::NumberParser;
 
-/// Characters between the numbers of a list: CSS white space and the comma.
-constexpr std::string_view kSeparators = " ,\t\n\r\f";
-
 /// Parses an attribute keyword by the CSS syntax rules, see \ref parser::KeywordText. Returns \p
 /// initial if \p value is not one of the \p keywords.
 template <typename Enum>
@@ -39,16 +36,13 @@ struct NumberList {
 };
 
 /// Parses a list of numbers up to its first invalid item, and at most \p maximumCount numbers.
+/// Leading commas and consecutive commas are rejected; a single trailing comma is accepted.
 NumberList ParseNumberList(std::string_view value,
                            std::size_t maximumCount = std::numeric_limits<std::size_t>::max()) {
   const parser::CssAttributeText attribute(value);
-  value = attribute.text();
+  value = StringUtils::TrimCssWhitespace(attribute.text());
   NumberList list;
-  while (list.values.size() < maximumCount) {
-    value.remove_prefix(std::min(value.find_first_not_of(kSeparators), value.size()));
-    if (value.empty()) {
-      break;
-    }
+  while (!value.empty() && list.values.size() < maximumCount) {
     const auto number = NumberParser::Parse(value);
     if (number.hasError()) {
       list.valid = false;
@@ -56,16 +50,28 @@ NumberList ParseNumberList(std::string_view value,
     }
     list.values.push_back(number.result().number);
     value.remove_prefix(number.result().consumedChars);
+
+    const std::string_view afterWs = StringUtils::TrimCssWhitespace(value);
+    const bool hadWs = afterWs.size() != value.size();
+    value = afterWs;
+    if (value.empty()) {
+      break;
+    }
+    if (value.front() == ',') {
+      value.remove_prefix(1);
+      value = StringUtils::TrimCssWhitespace(value);
+      if (value.empty()) {
+        break;
+      }
+      continue;
+    }
+    if (!hadWs && value.front() != '-' && value.front() != '+') {
+      list.valid = false;
+      break;
+    }
   }
   return list;
 }
-
-/// Value of a `<number-optional-number>` attribute.
-struct NumberPair {
-  double x = 0.0;             ///< First number.
-  double y = 0.0;             ///< Second number, or the first if there is no valid second number.
-  bool hasExtraData = false;  ///< True if there is more than separators after a second number.
-};
 
 /// Converts to an integer, towards zero. Returns \c std::nullopt if \p value is outside the range.
 std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
@@ -91,24 +97,6 @@ std::optional<int> ParseIntegerPrefix(std::string_view value) {
                 : std::nullopt;
 }
 
-std::optional<NumberPair> ParseNumberPair(std::string_view value) {
-  const parser::CssAttributeText attribute(value);
-  value = StringUtils::TrimCssWhitespace(attribute.text());
-  const auto first = NumberParser::Parse(value);
-  if (first.hasError()) {
-    return std::nullopt;
-  }
-  NumberPair pair{first.result().number, first.result().number};
-  value.remove_prefix(first.result().consumedChars);
-  value.remove_prefix(std::min(value.find_first_not_of(kSeparators), value.size()));
-  if (const auto second = NumberParser::Parse(value); second.hasResult()) {
-    pair.y = second.result().number;
-    value.remove_prefix(second.result().consumedChars);
-    pair.hasExtraData = value.find_first_not_of(kSeparators) != std::string_view::npos;
-  }
-  return pair;
-}
-
 /// Parses the `order` of an \ref xml_feConvolveMatrix. An order above the limit sets \ref
 /// FEConvolveMatrixComponent::orderExceedsLimit, so that the filter fails closed.
 void ParseConvolveOrder(FEConvolveMatrixComponent& component, std::string_view value) {
@@ -116,7 +104,7 @@ void ParseConvolveOrder(FEConvolveMatrixComponent& component, std::string_view v
   component.orderX = initial.orderX;
   component.orderY = initial.orderY;
   component.orderExceedsLimit = false;
-  const std::optional<NumberPair> order = ParseNumberPair(value);
+  const std::optional<Vector2d> order = ParseFilterNumberPair(value);
   if (!order) {
     return;
   }
@@ -125,13 +113,13 @@ void ParseConvolveOrder(FEConvolveMatrixComponent& component, std::string_view v
     return std::isfinite(number) && number > static_cast<double>(kMaximumFilterConvolveOrder);
   };
   const std::optional<int> orderX = CheckedInteger(order->x, 1, kMaximumFilterConvolveOrder);
-  if (!orderX) {
-    component.orderExceedsLimit = exceedsLimit(order->x);
+  const std::optional<int> orderY = CheckedInteger(order->y, 1, kMaximumFilterConvolveOrder);
+  if (!orderX || !orderY) {
+    component.orderExceedsLimit = exceedsLimit(order->x) || exceedsLimit(order->y);
     return;
   }
   component.orderX = *orderX;
-  component.orderY = CheckedInteger(order->y, 1, kMaximumFilterConvolveOrder).value_or(*orderX);
-  component.orderExceedsLimit = exceedsLimit(order->y);
+  component.orderY = *orderY;
 }
 
 /// Attribute name and component field of a single number.
@@ -164,12 +152,58 @@ std::optional<double> ParseFilterNumber(std::string_view value) {
   return number.result().number;
 }
 
+bool HasOnlyOptionalTrailingComma(std::string_view value) {
+  value = StringUtils::TrimCssWhitespace(value);
+  if (!value.empty() && value.front() == ',') {
+    value.remove_prefix(1);
+    value = StringUtils::TrimCssWhitespace(value);
+  }
+  return value.empty();
+}
+
+std::optional<Vector2d> ParseFilterNumberPair(std::string_view value) {
+  const parser::CssAttributeText attribute(value);
+  value = StringUtils::TrimCssWhitespace(attribute.text());
+  const auto first = NumberParser::Parse(value);
+  if (first.hasError()) {
+    return std::nullopt;
+  }
+  const double x = first.result().number;
+  value.remove_prefix(first.result().consumedChars);
+  const std::string_view afterWs = StringUtils::TrimCssWhitespace(value);
+  const bool hadWs = afterWs.size() != value.size();
+  value = afterWs;
+  if (value.empty()) {
+    return Vector2d(x, x);
+  }
+  if (value.front() == ',') {
+    value.remove_prefix(1);
+    value = StringUtils::TrimCssWhitespace(value);
+    if (value.empty()) {
+      return Vector2d(x, x);
+    }
+  } else if (!hadWs && value.front() != '-' && value.front() != '+') {
+    return std::nullopt;
+  }
+  const auto second = NumberParser::Parse(value);
+  if (second.hasError()) {
+    return std::nullopt;
+  }
+  const double y = second.result().number;
+  value.remove_prefix(second.result().consumedChars);
+  if (!HasOnlyOptionalTrailingComma(value)) {
+    return std::nullopt;
+  }
+  return Vector2d(x, y);
+}
+
 std::optional<Vector2d> ParseKernelUnitLength(std::string_view value) {
   // A third number already makes the value invalid, so a long list is not stored.
   const NumberList list = ParseNumberList(value, /*maximumCount=*/3);
   const std::vector<double>& values = list.values;
   if (!list.valid || values.empty() || values.size() > 2 ||
-      !std::ranges::all_of(values, [](double number) { return number > 0.0; })) {
+      !std::ranges::all_of(values,
+                           [](double number) { return std::isfinite(number) && number > 0.0; })) {
     return std::nullopt;
   }
   return Vector2d(values.front(), values.back());
@@ -193,8 +227,8 @@ bool ParseFilterAttribute(FEDropShadowComponent& component, std::string_view nam
   } else if (name == "dy") {
     component.dy = ParseFilterNumber(value).value_or(initial.dy);
   } else if (name == "stdDeviation") {
-    const NumberPair stdDeviation =
-        ParseNumberPair(value).value_or(NumberPair{initial.stdDeviationX, initial.stdDeviationY});
+    const Vector2d stdDeviation = ParseFilterNumberPair(value).value_or(
+        Vector2d(initial.stdDeviationX, initial.stdDeviationY));
     component.stdDeviationX = stdDeviation.x;
     component.stdDeviationY = stdDeviation.y;
   } else {
@@ -208,7 +242,8 @@ bool ParseFilterAttribute(FEColorMatrixComponent& component, std::string_view na
   if (name == "type") {
     component.type = ParseKeyword(kColorMatrixTypeKeywords, value, FEColorMatrixComponent().type);
   } else if (name == "values") {
-    component.values = ParseNumberList(value).values;
+    NumberList list = ParseNumberList(value);
+    component.values = list.valid ? std::move(list.values) : std::vector<double>();
   } else {
     return false;
   }
@@ -242,17 +277,20 @@ bool ParseFilterAttribute(FEConvolveMatrixComponent& component, std::string_view
   if (name == "order") {
     ParseConvolveOrder(component, value);
   } else if (name == "kernelMatrix") {
-    component.kernelMatrix = ParseNumberList(value).values;
+    NumberList list = ParseNumberList(value);
+    component.kernelMatrix = list.valid ? std::move(list.values) : std::vector<double>();
   } else if (name == "divisor") {
-    component.divisor = ParseNumberPrefix(value);
+    component.divisor = ParseFilterNumber(value);
   } else if (name == "bias") {
-    component.bias = ParseNumberPrefix(value).value_or(initial.bias);
+    component.bias = ParseFilterNumber(value).value_or(initial.bias);
   } else if (name == "targetX") {
     component.targetX = ParseIntegerPrefix(value);
   } else if (name == "targetY") {
     component.targetY = ParseIntegerPrefix(value);
   } else if (name == "edgeMode") {
     component.edgeMode = ParseKeyword(kFilterEdgeModeKeywords, value, initial.edgeMode);
+  } else if (name == "kernelUnitLength") {
+    component.kernelUnitLength = ParseKernelUnitLength(value);
   } else if (name == "preserveAlpha") {
     component.preserveAlpha = parser::IsKeyword(value, "true");
   } else {
@@ -343,11 +381,10 @@ bool ParseFilterAttribute(FEMorphologyComponent& component, std::string_view nam
   if (name == "operator") {
     component.op = ParseKeyword(kMorphologyOperatorKeywords, value, initial.op);
   } else if (name == "radius") {
-    // More than two numbers are invalid.
-    const std::optional<NumberPair> radius = ParseNumberPair(value);
-    const bool valid = radius && !radius->hasExtraData;
-    component.radiusX = valid ? radius->x : initial.radiusX;
-    component.radiusY = valid ? radius->y : initial.radiusY;
+    const Vector2d radius =
+        ParseFilterNumberPair(value).value_or(Vector2d(initial.radiusX, initial.radiusY));
+    component.radiusX = radius.x;
+    component.radiusY = radius.y;
   } else {
     return false;
   }
@@ -358,9 +395,10 @@ bool ParseFilterAttribute(FETurbulenceComponent& component, std::string_view nam
                           std::string_view value) {
   const FETurbulenceComponent initial;
   if (name == "baseFrequency") {
-    const std::optional<NumberPair> frequency = ParseNumberPair(value);
-    component.baseFrequencyX = frequency ? frequency->x : initial.baseFrequencyX;
-    component.baseFrequencyY = frequency ? frequency->y : initial.baseFrequencyY;
+    const Vector2d frequency = ParseFilterNumberPair(value).value_or(
+        Vector2d(initial.baseFrequencyX, initial.baseFrequencyY));
+    component.baseFrequencyX = frequency.x;
+    component.baseFrequencyY = frequency.y;
   } else if (name == "numOctaves") {
     const std::optional<double> number = ParseFilterNumber(value);
     const std::optional<int> numOctaves =

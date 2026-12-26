@@ -562,6 +562,7 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
         break;
       }
       case PathSegment::Kind::LineTo: {
+        contour.hasSegments = true;
         float prevD = distance;
         distance = contour.computeLineSeg(prevP, seg->pts[0], distance, pointIndex);
         if (distance > prevD) {
@@ -572,6 +573,7 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
         break;
       }
       case PathSegment::Kind::QuadTo: {
+        contour.hasSegments = true;
         float prevD = distance;
         std::array curve{prevP, seg->pts[0], seg->pts[1]};
         const float tolerance = prepareCurve(curve);
@@ -586,6 +588,7 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
         break;
       }
       case PathSegment::Kind::CubicTo: {
+        contour.hasSegments = true;
         float prevD = distance;
         std::array curve{prevP, seg->pts[0], seg->pts[1], seg->pts[2]};
         const float tolerance = prepareCurve(curve);
@@ -601,6 +604,7 @@ std::optional<ContourMeasure> ContourMeasureIter::next() {
         break;
       }
       case PathSegment::Kind::Close: {
+        contour.hasSegments = true;
         haveSeenClose = true;
         break;
       }
@@ -669,6 +673,14 @@ std::optional<Path> dashImpl(const Path& src, const StrokeDash& dash, float resS
     bool skipFirstSegment = contour->isClosed;
     bool addedSegment = false;
     float length = contour->length;
+    if (length == 0.0f) {
+      if (contour->hasSegments && isEven(params->firstIndex) && !contour->points.empty()) {
+        const Point pt = contour->points[0];
+        pb.moveTo(pt.x, pt.y);
+        pb.lineTo(pt.x, pt.y);
+      }
+      continue;
+    }
     std::size_t index = params->firstIndex;
 
     // Since the path length / dash length ratio may be arbitrarily large,
