@@ -1498,4 +1498,30 @@ TEST_F(SelectorTests, PseudoClassSelectorLinkAndLang) {
   EXPECT_TRUE(matches(":lang(en)", singleton));
 }
 
+TEST_F(SelectorTests, NestingSelectorMatchesScopeWithZeroSpecificity) {
+  FakeElement root("svg");
+  FakeElement group("g");
+  FakeElement child("rect");
+  root.appendChild(group);
+  group.appendChild(child);
+
+  const auto standalone = SelectorParser::Parse("&");
+  ASSERT_THAT(standalone, NoParseError());
+  EXPECT_TRUE(standalone.result().dependsOnTreePosition());
+  EXPECT_EQ(Specificity(standalone.result().maxSpecificity()), Specificity::FromABC(0, 0, 0));
+  EXPECT_TRUE(standalone.result().matches(root).matched);
+  EXPECT_FALSE(standalone.result().matches(group).matched);
+
+  SelectorMatchOptions<FakeElement> scoped;
+  scoped.scopeElement = &group;
+  EXPECT_FALSE(standalone.result().matches(root, scoped).matched);
+  EXPECT_TRUE(standalone.result().matches(group, scoped).matched);
+
+  const auto childOfScope = SelectorParser::Parse("& > rect");
+  ASSERT_THAT(childOfScope, NoParseError());
+  EXPECT_EQ(Specificity(childOfScope.result().maxSpecificity()), Specificity::FromABC(0, 0, 1));
+  EXPECT_TRUE(childOfScope.result().matches(child, scoped).matched);
+  EXPECT_FALSE(childOfScope.result().matches(child).matched);
+}
+
 }  // namespace donner::css::parser

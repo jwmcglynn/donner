@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -29,6 +31,22 @@ std::string MakeManyRulesStylesheet(std::size_t ruleCount, std::string_view fina
   }
   css.append(finalRule);
   return css;
+}
+
+TEST(SVGStyleElementTests, ContentsAreOnlyTheStylesheet) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  EXPECT_THAT(style.contents(), testing::Eq(""));
+
+  style.setContents("rect{}");
+  SVGTitleElement title = SVGTitleElement::Create(document);
+  EXPECT_THAT(title.setTextContent("a"), Succeeds());
+  style.appendChild(title);
+  EXPECT_THAT(style.contents(), testing::Eq("rect{}"));
+  EXPECT_THAT(style.textContent(), testing::Eq("rect{}a"));
+
+  style.setType("text/other");
+  EXPECT_THAT(style.contents(), testing::Eq(""));
 }
 
 TEST(SVGStyleElementTests, DefaultsToCssType) {

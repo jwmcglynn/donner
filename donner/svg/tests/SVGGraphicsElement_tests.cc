@@ -676,5 +676,89 @@ TEST_P(ListAttributeLimitTest, SetterRefusesWhatTheGetterWouldRefuse) {
   EXPECT_THAT((rect.*attribute.get)(), HoldsValue(Eq(std::nullopt)));
 }
 
+TEST(SVGGraphicsElementTests, TransformBoxAffectsCTMAndPercentages) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <rect id="fillBox" x="20" y="30" width="100" height="50" stroke="black" stroke-width="10"
+            style="transform-box: fill-box; transform-origin: 50% 50%; transform: scale(2)" />
+      <rect id="contentBox" x="20" y="30" width="100" height="50" stroke="black" stroke-width="10"
+            style="transform-box: content-box; transform-origin: 50% 50%; transform: scale(2)" />
+      <rect id="strokeBox" x="20" y="30" width="100" height="50" stroke="black" stroke-width="10"
+            style="transform-box: stroke-box; transform-origin: 0% 0%; transform: translate(50%, 100%)" />
+      <rect id="borderBox" x="20" y="30" width="100" height="50" stroke="black" stroke-width="10"
+            style="transform-box: border-box; transform-origin: 0% 0%; transform: translate(50%, 100%)" />
+      <rect id="viewBox" x="20" y="30" width="100" height="50" stroke="black" stroke-width="10"
+            style="transform-box: view-box; transform-origin: 50% 50%; transform: scale(2)" />
+      <rect id="attrFillBox" x="20" y="30" width="100" height="50"
+            transform-box="fill-box" transform-origin="50% 50%" transform="scale(2)" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#fillBox").getCTM(),
+              Optional(TransformIs(2.0, 0.0, 0.0, 2.0, -70.0, -55.0)));
+  EXPECT_THAT(Graphics(document, "#contentBox").getCTM(),
+              Optional(TransformIs(2.0, 0.0, 0.0, 2.0, -70.0, -55.0)));
+  EXPECT_THAT(Graphics(document, "#strokeBox").getCTM(),
+              Optional(TransformIs(1.0, 0.0, 0.0, 1.0, 55.0, 60.0)));
+  EXPECT_THAT(Graphics(document, "#borderBox").getCTM(),
+              Optional(TransformIs(1.0, 0.0, 0.0, 1.0, 55.0, 60.0)));
+  EXPECT_THAT(Graphics(document, "#viewBox").getCTM(),
+              Optional(TransformIs(2.0, 0.0, 0.0, 2.0, -100.0, -100.0)));
+  EXPECT_THAT(Graphics(document, "#attrFillBox").getCTM(),
+              Optional(TransformIs(2.0, 0.0, 0.0, 2.0, -70.0, -55.0)));
+}
+
+TEST(SVGGraphicsElementTests, TransformBoxOnGroupsNestedSvgAndUnstrokedShapes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <rect id="noStroke" x="20" y="30" width="100" height="50" stroke="none" stroke-width="10"
+            style="transform-box: stroke-box; transform: translate(50%, 100%)" />
+      <g id="groupFill" style="transform-box: fill-box; transform-origin: 50% 50%; transform: scale(2)">
+        <rect x="10" y="20" width="30" height="40" />
+        <rect x="60" y="20" width="30" height="40" transform="translate(10 0)" />
+      </g>
+      <g id="groupStroke" style="transform-box: stroke-box; transform: translate(50%, 0)">
+        <rect x="10" y="20" width="40" height="20" stroke="black" stroke-width="10" />
+      </g>
+      <g id="emptyGroup" style="transform-box: fill-box; transform-origin: 50% 50%; transform: translate(50%, 50%) scale(2)" />
+      <svg id="nestedFill" x="50" y="50" width="100" height="100" viewBox="0 0 50 50"
+           style="transform-box: fill-box; transform-origin: 50% 50%; transform: scale(2)">
+        <rect x="0" y="0" width="10" height="20" />
+      </svg>
+      <svg id="nestedView" x="50" y="50" width="100" height="100" viewBox="0 0 50 50"
+           style="transform-box: view-box; transform-origin: 50% 50%; transform: scale(2)">
+        <rect x="0" y="0" width="10" height="20" />
+      </svg>
+    </svg>
+  )svg");
+
+  // Unstroked rect: stroke-box equals fill-box (100x50).
+  EXPECT_THAT(Graphics(document, "#noStroke").getCTM(),
+              Optional(TransformIs(1.0, 0.0, 0.0, 1.0, 50.0, 50.0)));
+
+  // Group fill-box spans [10, 100] x [20, 60], center (55, 40).
+  EXPECT_THAT(Graphics(document, "#groupFill").getCTM(),
+              Optional(TransformIs(2.0, 0.0, 0.0, 2.0, -55.0, -40.0)));
+
+  // Group stroke-box spans [5, 55] x [15, 45], width 50 => translate(50%, 0) = (25, 0).
+  EXPECT_THAT(Graphics(document, "#groupStroke").getCTM(),
+              Optional(TransformIs(1.0, 0.0, 0.0, 1.0, 25.0, 0.0)));
+
+  // Empty group has a 0x0 box at (0, 0): percentage translate is 0 and scale pivots at (0, 0).
+  EXPECT_THAT(Graphics(document, "#emptyGroup").getCTM(),
+              Optional(TransformIs(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)));
+
+  // Nested <svg> maps child rect (0, 0, 10, 20) via scale(2) + translate(50, 50) to [50, 70] x
+  // [50, 90] in nested entity space, center (60, 70). Its getCTM includes its viewBox transform
+  // (scale(2) * translate(50, 50)) followed by scale(2) about (60, 70) => scale(4) + (40, 30).
+  EXPECT_THAT(Graphics(document, "#nestedFill").getCTM(),
+              Optional(TransformIs(4.0, 0.0, 0.0, 4.0, 40.0, 30.0)));
+
+  // Under view-box, nested <svg> pivots about parent viewport center (100, 100) =>
+  // scale(2) + translate(50, 50) followed by scale(2) about (100, 100) => scale(4) + (0, 0).
+  EXPECT_THAT(Graphics(document, "#nestedView").getCTM(),
+              Optional(TransformIs(4.0, 0.0, 0.0, 4.0, 0.0, 0.0)));
+}
+
 }  // namespace
 }  // namespace donner::svg

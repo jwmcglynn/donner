@@ -127,6 +127,11 @@ text stay in sync without a full document reparse.
 
 ### What ships today
 
+> **Note:** [0078-document_editing_model.md](0078-document_editing_model.md) moves source text,
+> incremental source edits, and byte-level deltas out of `applySourceEdit` and `ReparseScope` into
+> an optional `SourceView` over `TreeChange` groups. Diagram operations and `ReplaceTextRange` will
+> target that boundary as those milestones land.
+
 - **Structured editing API.** `SVGDocument::setElementAttribute`, `removeElementAttribute`,
   `insertElement`, `removeElement` and `setElementTextContent` (`donner/svg/SVGDocument.h`) mutate
   source-backed documents through the XML document and return an `xml::ApplySourceEditResult`
@@ -429,9 +434,9 @@ Examples of how operations compile:
   `SVGDocument::applyXMLMutation`); this is not a reparse, but narrowing it to the removed node's
   parent is a performance follow-up for large diagrams.
 
-Multi-line labels use `<tspan>` children, which `setElementTextContent` intentionally leaves
-untouched. Stencils with multi-line labels relabel by replacing the label `<text>` element with an
-`InsertElement` and `DeleteElement` pair; single-line labels use `setElementTextContent`.
+Multi-line labels use `<tspan>` children, which `setElementTextContent` removes. Stencils with
+multi-line labels relabel by replacing the label `<text>` element with an `InsertElement` and
+`DeleteElement` pair; single-line labels use `setElementTextContent`.
 
 Each plan is applied as a group that the undo timeline records as one entry with the inverse plan.
 An inverse plan restores the exact original bytes, not a re-serialization. Before a removal or an

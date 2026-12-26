@@ -1056,6 +1056,8 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
     String(firefox.grep),
     /Firefox never exposes the checkerboard while dragging a Splash letter/,
   );
+  assert.match(String(firefox.grep), /animation preview plays/);
+  assert.match(String(firefox.grep), /page screenshots keep the canvas/);
 
   const webkit = projects.get("webkit-geode-carousel");
   assert.ok(webkit, "missing WebKit Geode carousel project");
@@ -1092,10 +1094,8 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
   const lane = readFileSync(path.join(repositoryRoot, "tools/ci/editor_wasm_lane.sh"), "utf8");
   const normalizedLane = lane.replace(/\\\s*\n\s*/g, " ").replace(/\s+/g, " ");
   assert.ok(
-    workflow.includes(
-      "PAYLOAD_BUDGET_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'report' || 'enforce' }}",
-    ),
-    "only a main-branch push may report rather than enforce numeric size ceilings",
+    workflow.includes("PAYLOAD_BUDGET_MODE: enforce"),
+    "every Editor WASM workflow run must enforce numeric size ceilings",
   );
   assert.ok(lane.includes("budget_suite=//tools/ci:hosted_wasm_budgets"));
   assert.ok(lane.includes("report) budget_suite+=_report"));

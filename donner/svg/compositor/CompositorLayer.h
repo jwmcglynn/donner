@@ -8,11 +8,11 @@
 #include <utility>
 
 #include "donner/base/Box.h"
-#include "donner/base/EcsRegistry.h"
+#include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererImage.h"
 
 namespace donner::svg::compositor {
 

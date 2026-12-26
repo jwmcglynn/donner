@@ -90,11 +90,17 @@ consteval bool ValidateImageBlitArtifact() {
                                      sizeof(ImageBlitParams::anchorY), ShaderScalarType::I32, 1, 0,
                                      0, 0, 0));
   static_assert(shader.matchesMember(
-      "uniforms", "_anchorPad", offsetof(ImageBlitParams, anchorPadding),
-      sizeof(ImageBlitParams::anchorPadding), ShaderScalarType::U32, 2, 0, 0, 0, 0));
+      "uniforms", "hasClipPolygon", offsetof(ImageBlitParams, hasClipPolygon),
+      sizeof(ImageBlitParams::hasClipPolygon), ShaderScalarType::U32, 1, 0, 0, 0, 0));
+  static_assert(shader.matchesMember(
+      "uniforms", "dilateQuad", offsetof(ImageBlitParams, dilateQuad),
+      sizeof(ImageBlitParams::dilateQuad), ShaderScalarType::U32, 1, 0, 0, 0, 0));
   static_assert(shader.matchesMember("uniforms", "clipRect", offsetof(ImageBlitParams, clipRect),
                                      sizeof(ImageBlitParams::clipRect), ShaderScalarType::F32, 4, 0,
                                      0, 0, 0));
+  static_assert(shader.matchesMember(
+      "uniforms", "clipPolygonPlanes", offsetof(ImageBlitParams, clipPolygonPlanes),
+      sizeof(ImageBlitParams::clipPolygonPlanes), ShaderScalarType::F32, 4, 4, 16, 0, 0));
   return true;
 }
 }  // namespace donner::gpu::shader::programs

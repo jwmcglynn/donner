@@ -4,10 +4,11 @@
 #include <functional>
 
 #include "donner/base/ParseWarningSink.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
 
 namespace donner::svg {
+
+class SVGDocument;
 
 /**
  * Utility functions for the renderer.

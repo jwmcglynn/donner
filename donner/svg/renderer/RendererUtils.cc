@@ -2,6 +2,7 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ReferenceInvalidation.h"
 #include "donner/svg/components/SVGDocumentContext.h"

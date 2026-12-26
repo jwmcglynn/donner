@@ -20,6 +20,7 @@
 #include "donner/base/Length.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/Utils.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
@@ -3435,6 +3436,67 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
   }
 }
 
+namespace {
+
+/// Returns true when \p rect has at least one edge that lies between whole device pixels.
+bool HasFractionalEdge(const Box2d& rect) {
+  return std::trunc(rect.topLeft.x) != rect.topLeft.x ||
+         std::trunc(rect.topLeft.y) != rect.topLeft.y ||
+         std::trunc(rect.bottomRight.x) != rect.bottomRight.x ||
+         std::trunc(rect.bottomRight.y) != rect.bottomRight.y;
+}
+
+/// Draws \p sampledSource with antialiased rectangle coverage when its axis-aligned device
+/// bounds have fractional edges, intersecting with \p clipDeviceRect to count shared edges once.
+/// Returns true if the draw was handled (including clipped-to-empty), false to fall back to
+/// `Painter::drawPixmap`.
+bool TryDrawFractionalImageRect(tiny_skia::MutablePixmapView& pixmapView,
+                                const tiny_skia::PixmapView& sampledSource,
+                                const tiny_skia::PixmapPaint& paint, const Box2d& targetRect,
+                                const Transform2d& deviceFromLocal,
+                                const Transform2d& destFromSampledSource, bool antialias,
+                                const tiny_skia::Mask* mask,
+                                const std::optional<Box2d>& clipDeviceRect) {
+  if (!antialias) {
+    return false;
+  }
+  const std::optional<Box2d> deviceRect = ProjectAxisAlignedRect(targetRect, deviceFromLocal);
+  if (!deviceRect.has_value() || !HasFractionalEdge(*deviceRect)) {
+    return false;
+  }
+  Box2d clippedRect = *deviceRect;
+  const tiny_skia::Mask* fillMask = mask;
+  if (clipDeviceRect.has_value()) {
+    clippedRect = IntersectClipRects(clippedRect, *clipDeviceRect);
+    fillMask = nullptr;
+  }
+  const std::optional<tiny_skia::Rect> tinyDeviceRect = tiny_skia::Rect::fromLTRB(
+      NarrowToFloat(clippedRect.topLeft.x), NarrowToFloat(clippedRect.topLeft.y),
+      NarrowToFloat(clippedRect.bottomRight.x), NarrowToFloat(clippedRect.bottomRight.y));
+  if (!tinyDeviceRect.has_value()) {
+    return true;
+  }
+  tiny_skia::Paint fillPaint;
+  fillPaint.shader = tiny_skia::Pattern(
+      sampledSource, tiny_skia::SpreadMode::Pad, paint.quality, paint.opacity,
+      tiny_skia::Transform::fromRow(NarrowToFloat(destFromSampledSource.data[0]),
+                                    NarrowToFloat(destFromSampledSource.data[1]),
+                                    NarrowToFloat(destFromSampledSource.data[2]),
+                                    NarrowToFloat(destFromSampledSource.data[3]),
+                                    NarrowToFloat(destFromSampledSource.data[4]),
+                                    NarrowToFloat(destFromSampledSource.data[5])));
+  fillPaint.blendMode = paint.blendMode;
+  fillPaint.antiAlias = true;
+  fillPaint.forceHqPipeline = paint.forceHqPipeline;
+  fillPaint.colorspace = tiny_skia::ColorSpace::Linear;
+  tiny_skia::Painter::fillPath(pixmapView, tiny_skia::Path::fromRect(*tinyDeviceRect), fillPaint,
+                               tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(),
+                               fillMask);
+  return true;
+}
+
+}  // namespace
+
 void RendererTinySkia::drawImagePixmap(const tiny_skia::PixmapView& source, int sourceWidth,
                                        int sourceHeight, const ImageParams& params) {
   const std::optional<tiny_skia::Rect> targetRect = toTinyRect(params.targetRect);
@@ -3478,6 +3540,13 @@ void RendererTinySkia::drawImagePixmap(const tiny_skia::PixmapView& source, int 
 
   const tiny_skia::Mask* mask = currentClipCoverage();
   auto pixmapView = currentPixmapView();
+  const std::optional<Box2d> clipDeviceRect =
+      currentClipMask_ ? currentClipMask_->deviceRect : std::nullopt;
+  if (TryDrawFractionalImageRect(pixmapView, sampledSource, paint, params.targetRect,
+                                 deviceFromLocalTransform_, destFromSampledSource, antialias_, mask,
+                                 clipDeviceRect)) {
+    return;
+  }
   tiny_skia::Painter::drawPixmap(pixmapView, 0, 0, sampledSource, paint,
                                  toTinyTransform(destFromSampledSource), mask);
 }

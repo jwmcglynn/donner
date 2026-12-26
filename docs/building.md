@@ -375,16 +375,15 @@ can reuse passing test results. The receipt checks the executed case count for e
 target. A full selection requires all seven browser targets and six configured package checks.
 Synthetic drag classification and readback bookkeeping run under Node. Gesture policy runs in C++.
 
-The hosted Editor WASM workflow uses the same browser projects and Wasm build transitions for main,
-scheduled and manual candidate runs and for PRs routed to hosted execution. One Bazel test
-invocation builds the source-stamped package and checks it. The hosted producer re-resolves the
-release target in lockfile error mode, compares the proved package with the browser-tested package,
-then stages the release artifacts. A main push reports numeric payload budgets. Other events enforce
-the function-body and data-segment limits, and only report the byte sizes until
-[#3326](https://github.com/jwmcglynn/donner/issues/3326) is done. A trusted PR using the mixed
-graph skips the hosted build job, unless it changes something only that job runs: its workflow,
-actions and scripts, its Bazel configuration, the definitions of its targets and package, or the
-browser launch probe. `tools/ci/editor_wasm_lane_paths.py` lists those files.
+The hosted Editor WASM workflow runs nightly (`schedule`) and on manual `workflow_dispatch` (gated
+by `tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml`), using the same browser
+projects and Wasm build transitions. It also runs for Renovate, fork and any other pull requests
+that are not trusted, when they change one of its `paths`, because they have no mixed graph. One
+Bazel test invocation builds the source-stamped package and checks it, re-resolves the release
+target in lockfile error mode, compares the proved package with the browser-tested package, and
+stages the release artifacts with `PAYLOAD_BUDGET_MODE: enforce`. Trusted PRs run Wasm and browser
+checks inside `CI/linux-self-hosted` instead, so the hosted build job skips every trusted PR, even
+one with the mixed route disabled.
 
 Lint runs on GitHub-hosted Ubuntu. The depth-two PR checkout contains the tested merge and
 its two parents. Lint compares the tested tree with its base parent, so base-branch drift does
@@ -738,8 +737,8 @@ The WebAssembly packages of Darwin tests are also compiled and linked on `//tool
 which leaves the macOS workers to native builds and to the tests themselves. The transitions that
 enter those packages move their build actions there (`build_defs/wasm_execution.bzl`); the browser
 that loads a package still runs on macOS. `//tools/ci:wasm_execution_tests` checks both. The
-**Editor WASM** workflow compiles the editor with the macOS Emscripten toolchain on `main` and
-nightly.
+**Editor WASM** workflow compiles the editor with the macOS Emscripten toolchain nightly (when
+`main` has advanced), on manual `workflow_dispatch` and for pull requests that are not trusted.
 
 The Geode tests marked `linux_hardware_gpu = True` have a hardware variant alongside their
 ordinary variant. Each hardware variant selects the Vulkan driver environment, requires a
