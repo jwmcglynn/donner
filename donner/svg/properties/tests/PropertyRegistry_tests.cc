@@ -4896,4 +4896,46 @@ TEST(PropertyRegistry, ComplexPropertyBytesChargesAllMaskLonghandVectors) {
   }
 }
 
+TEST(PropertyRegistry, MaskPositionCenterInfersAxisFromExplicitEdge) {
+  const MaskPosition expectedRightCenter{
+      RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), true},
+      RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+  };
+  const MaskPosition expectedCenterBottom{
+      RadialClipPath::Position{Lengthd(50.0, Lengthd::Unit::Percent), false},
+      RadialClipPath::Position{Lengthd(5.0, Lengthd::Unit::Px), true},
+  };
+
+  for (std::string_view value : {"center right 10px", "right 10px center"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("mask-position: ") + std::string(value));
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedRightCenter)));
+  }
+
+  for (std::string_view value : {"center bottom 5px", "bottom 5px center"}) {
+    SCOPED_TRACE(value);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("mask-position: ") + std::string(value));
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedCenterBottom)));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#m) center right 10px");
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+    EXPECT_THAT(registry.maskPosition.get(), Optional(testing::ElementsAre(expectedRightCenter)));
+  }
+
+  for (std::string_view invalid :
+       {"center center 10px", "center left top", "center 10px right", "left 10px right 20px"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    const css::Declaration decl =
+        css::CSS::ParseStyleAttribute(std::string("mask-position: ") + std::string(invalid)).at(0);
+    EXPECT_TRUE(registry.parseProperty(decl, Specificity::Override()).has_value());
+  }
+}
+
 }  // namespace donner::svg

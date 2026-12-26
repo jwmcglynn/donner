@@ -176,19 +176,19 @@ std::optional<MaskPosition> ParseTwoTokenPosition(const Component& first, const 
   return MaskPosition{*x, *y};
 }
 
-bool ConsumeCenterPositionToken(MaskPosition& pos, bool& hasX, bool& hasY) {
+bool ApplyDeferredCenter(MaskPosition& pos, bool& hasX, bool& hasY) {
+  if (hasX == hasY) {
+    return false;
+  }
   const Position center{Lengthd(50.0, Lengthd::Unit::Percent), false};
   if (!hasX) {
     pos.x = center;
     hasX = true;
-    return true;
-  }
-  if (!hasY) {
+  } else {
     pos.y = center;
     hasY = true;
-    return true;
   }
-  return false;
+  return true;
 }
 
 bool ConsumeEdgePositionToken(std::span<const Component* const> tokens, std::size_t& i, int axis,
@@ -219,17 +219,22 @@ std::optional<MaskPosition> ParseMultiTokenPosition(std::span<const Component* c
   MaskPosition pos;
   bool hasX = false;
   bool hasY = false;
+  bool hasCenter = false;
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     const int axis = PositionAxis(*tokens[i]);
     if (axis < 0) {
-      if (!IsIdent(*tokens[i], "center") || !ConsumeCenterPositionToken(pos, hasX, hasY)) {
+      if (!IsIdent(*tokens[i], "center") || hasCenter) {
         return std::nullopt;
       }
+      hasCenter = true;
       continue;
     }
     if (!ConsumeEdgePositionToken(tokens, i, axis, pos, hasX, hasY)) {
       return std::nullopt;
     }
+  }
+  if (hasCenter && !ApplyDeferredCenter(pos, hasX, hasY)) {
+    return std::nullopt;
   }
   return (hasX && hasY) ? std::optional(pos) : std::nullopt;
 }
