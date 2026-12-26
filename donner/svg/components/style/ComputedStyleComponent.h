@@ -208,6 +208,21 @@ struct ComputedStyleComponent {
   bool externalStroke = false;  ///< Ordinary stroke inherited from the scoped external-use host.
 };
 
+/// Computed CSS property overrides for `::first-line` and `::first-letter` pseudo-elements
+/// originating on a `<text>` element. Attached only when at least one matching rule applies.
+struct ComputedTextPseudoStylesComponent {
+  /// Allowed properties specified by matching `::first-line` rules.
+  std::shared_ptr<const PropertyRegistry> firstLine;
+  /// Allowed properties specified by matching `::first-letter` rules.
+  std::shared_ptr<const PropertyRegistry> firstLetter;
+  /// Unresolved allowed declarations for `::first-line`, used to re-resolve relative font and
+  /// inherited values against `<use>` occurrence styles.
+  std::shared_ptr<const PropertyRegistry> firstLineRaw;
+  /// Unresolved allowed declarations for `::first-letter`, used to re-resolve relative font and
+  /// inherited values against `<use>` occurrence styles.
+  std::shared_ptr<const PropertyRegistry> firstLetterRaw;
+};
+
 // A stored record may be shared by other entities and by render snapshots, so nothing reachable
 // from a component may give mutable access to it.
 static_assert(

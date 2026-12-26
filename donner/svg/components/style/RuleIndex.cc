@@ -235,6 +235,11 @@ void RuleIndex::addSpecificities(std::span<const css::SelectorRule> rules) {
 
 RuleIndex::RuleIndex(std::span<const css::SelectorRule> rules) : ruleCount_(rules.size()) {
   shallowForParallelCascade_ = std::ranges::all_of(rules, HasShallowRule);
+  hasPseudoElementRules_ = std::ranges::any_of(rules, [](const css::SelectorRule& rule) {
+    return std::ranges::any_of(rule.selector.entries, [](const css::ComplexSelector& entry) {
+      return entry.pseudoElement() != css::PseudoElementKind::None;
+    });
+  });
   const std::vector<FiledEntry> filed = FileEntries(rules);
   entries_.reserve(filed.size());
   std::size_t keyBytes = 0;

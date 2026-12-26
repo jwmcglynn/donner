@@ -1907,4 +1907,211 @@ TEST_F(TextSystemTest, BoundaryWhiteSpaceStepsAreLinearInAncestorsOfAdjacentSpan
   EXPECT_LE(computed.boundaryAncestorSteps, 4 * kSiblings * kAncestorsPerSpan);
 }
 
+TEST_F(TextSystemTest, FirstLetterSplitsSpanAndAppliesAllowedPropertiesOnly) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        text::first-letter {
+          fill: green;
+          font-weight: bold;
+          display: none;
+          visibility: hidden;
+          text-anchor: end;
+        }
+      </style>
+      <text id="t" x="10 20 30 40" y="50"><tspan>XXXX</tspan></text>
+    </svg>
+  )");
+
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  ASSERT_THAT(computed.spans, SizeIs(3));
+  EXPECT_THAT(computed.spans[1], TextSpanTextIs("X"));
+  EXPECT_THAT(computed.spans[2], TextSpanTextIs("XXX"));
+
+  ASSERT_THAT(computed.spans[1].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      computed.spans[1].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+  EXPECT_THAT(computed.spans[1].pseudoStyle->fontWeight.get(), testing::Optional(700));
+  // Disallowed properties on ::first-letter must not override the base element's values.
+  EXPECT_THAT(computed.spans[1].pseudoStyle->display.get(), testing::Optional(Display::Inline));
+  EXPECT_THAT(computed.spans[1].pseudoStyle->visibility.get(),
+              testing::Optional(Visibility::Visible));
+  EXPECT_THAT(computed.spans[1].pseudoStyle->textAnchor.get(),
+              testing::Optional(TextAnchor::Start));
+  EXPECT_THAT(computed.spans[2].pseudoStyle, testing::IsNull());
+
+  // Position lists are sliced across the split.
+  ASSERT_THAT(computed.spans[1].xList, SizeIs(1));
+  ASSERT_THAT(computed.spans[2].xList, SizeIs(3));
+  EXPECT_THAT(computed.spans[1].xList[0], testing::Optional(Lengthd(10, Lengthd::Unit::None)));
+  EXPECT_THAT(computed.spans[2].xList[0], testing::Optional(Lengthd(20, Lengthd::Unit::None)));
+}
+
+TEST_F(TextSystemTest, FirstLetterIncludesPunctuationAndCombiningMarks) {
+  {
+    auto document = ParseAndCompute(R"(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <style>text::first-letter { fill: lime; }</style>
+        <text id="t">(A) bc</text>
+      </svg>
+    )");
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    const auto& computed = document.registry().get<ComputedTextComponent>(text);
+    ASSERT_THAT(computed.spans, SizeIs(2));
+    EXPECT_THAT(computed.spans[0], TextSpanTextIs("(A)"));
+    EXPECT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
+    EXPECT_THAT(computed.spans[1], TextSpanTextIs(" bc"));
+    EXPECT_THAT(computed.spans[1].pseudoStyle, testing::IsNull());
+  }
+
+  {
+    auto document = ParseAndCompute(
+        "<svg xmlns='http://www.w3.org/2000/svg'>"
+        "<style>text::first-letter { fill: lime; }</style>"
+        "<text id='t'>e\xCC\x81"
+        "clair</text></svg>");
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    const auto& computed = document.registry().get<ComputedTextComponent>(text);
+    ASSERT_THAT(computed.spans, SizeIs(2));
+    EXPECT_THAT(computed.spans[0], TextSpanTextIs("e\xCC\x81"));
+    EXPECT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
+    EXPECT_THAT(computed.spans[1], TextSpanTextIs("clair"));
+    EXPECT_THAT(computed.spans[1].pseudoStyle, testing::IsNull());
+  }
+
+  {
+    auto document = ParseAndCompute(R"(
+      <svg xmlns="http://www.w3.org/2000/svg">
+        <style>text::first-letter { fill: lime; }</style>
+        <text id="t">...</text>
+      </svg>
+    )");
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    const auto& computed = document.registry().get<ComputedTextComponent>(text);
+    ASSERT_THAT(computed.spans, SizeIs(1));
+    EXPECT_THAT(computed.spans[0].pseudoStyle, testing::IsNull());
+  }
+}
+
+TEST_F(TextSystemTest, FirstLineSplitsAtPreservedNewlineAndRespectsTspanPrecedence) {
+  auto document = ParseAndCompute(
+      "<svg xmlns='http://www.w3.org/2000/svg'>"
+      "<style>"
+      "text { fill: black; }"
+      "text::first-line { fill: green; }"
+      "text::first-letter { fill: red; }"
+      "</style>"
+      "<text id='t' style='white-space: pre'>AB<tspan fill='blue'>CD</tspan>\nEF</text>"
+      "</svg>");
+
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  // Expected visible spans: "A" (first-letter=red), "B" (first-line=green),
+  // "CD" (tspan fill=blue overrides first-line), "\nEF" (line 2, no pseudoStyle).
+  ASSERT_THAT(computed.spans, SizeIs(4));
+  EXPECT_THAT(computed.spans[0], TextSpanTextIs("A"));
+  ASSERT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      computed.spans[0].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+
+  EXPECT_THAT(computed.spans[1], TextSpanTextIs("B"));
+  ASSERT_THAT(computed.spans[1].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      computed.spans[1].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+
+  EXPECT_THAT(computed.spans[2], TextSpanTextIs("CD"));
+  ASSERT_THAT(computed.spans[2].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      computed.spans[2].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+
+  EXPECT_THAT(computed.spans[3], TextSpanTextIs("\nEF"));
+  EXPECT_THAT(computed.spans[3].pseudoStyle, testing::IsNull());
+}
+
+TEST_F(TextSystemTest, FirstLetterOnTextPathDoesNotStartNewChunkOnSplitSpan) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <path id="p" d="M 0 20 L 200 20"/>
+      </defs>
+      <style>text::first-letter { fill: green; }</style>
+      <text id="t" x="10 20 30"><textPath href="#p">ABC</textPath></text>
+    </svg>
+  )");
+
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  ASSERT_THAT(computed.spans, SizeIs(3));
+  EXPECT_THAT(computed.spans[1], TextSpanTextIs("A"));
+  EXPECT_THAT(computed.spans[2], TextSpanTextIs("BC"));
+  EXPECT_FALSE(computed.spans[1].startsNewChunk);
+  EXPECT_FALSE(computed.spans[2].startsNewChunk);
+}
+
+TEST_F(TextSystemTest, FirstLetterCoversUnicodePsPePiPfPoPunctuationCategories) {
+  auto firstLetterSpanText = [this](std::string_view content) -> std::string {
+    std::string svg =
+        "<svg xmlns='http://www.w3.org/2000/svg'><style>"
+        "text::first-letter { fill: red; }</style><text id='t'>";
+    svg.append(content);
+    svg.append("</text></svg>");
+    auto document = ParseAndCompute(svg);
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    const auto& computed = document.registry().get<ComputedTextComponent>(text);
+    EXPECT_FALSE(computed.spans.empty());
+    if (computed.spans.empty()) {
+      return {};
+    }
+    EXPECT_THAT(computed.spans[0].pseudoStyle, testing::NotNull());
+    return std::string(computed.spans[0].text);
+  };
+
+  // Fullwidth exclamation mark (U+FF01, Po) precedes 'H' -> attaches to 'H'.
+  EXPECT_EQ(firstLetterSpanText("\xEF\xBC\x81Hello"), "\xEF\xBC\x81H");
+  // Fullwidth question mark (U+FF1F, Po) follows 'A' -> attaches to 'A'.
+  EXPECT_EQ(firstLetterSpanText("A\xEF\xBC\x9F"), "A\xEF\xBC\x9F");
+  // Arabic question mark (U+061F, Po) precedes 'H' -> attaches to 'H'.
+  EXPECT_EQ(firstLetterSpanText("\xD8\x9FHello"), "\xD8\x9FH");
+  // Non-Ps/Pe/Pi/Pf/Po categories (Pd '-', Pc '_', Sc '$') are NOT attached punctuation.
+  EXPECT_EQ(firstLetterSpanText("-Hello"), "-");
+  EXPECT_EQ(firstLetterSpanText("_Hello"), "_");
+  EXPECT_EQ(firstLetterSpanText("$Hello"), "$");
+}
+
+TEST_F(TextSystemTest, FirstLineOpacityAppliesToDescendantTspans) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        #zero::first-line { opacity: 0; }
+        #composed::first-line { opacity: 0.4; }
+        #composed::first-letter { opacity: 0.5; }
+      </style>
+      <text id="zero"><tspan>Hello</tspan></text>
+      <text id="composed"><tspan>Hello</tspan></text>
+    </svg>
+  )");
+
+  const Entity zeroText = document.querySelector("#zero")->unsafeEntityHandle().entity();
+  const auto& zeroComputed = document.registry().get<ComputedTextComponent>(zeroText);
+  ASSERT_THAT(zeroComputed.spans, SizeIs(2));
+  EXPECT_THAT(zeroComputed.spans[1], TextSpanTextIs("Hello"));
+  EXPECT_THAT(zeroComputed.spans[1].pseudoOpacity,
+              testing::Optional(testing::DoubleNear(0.0, 1e-6)));
+
+  const Entity composedText = document.querySelector("#composed")->unsafeEntityHandle().entity();
+  const auto& composedComputed = document.registry().get<ComputedTextComponent>(composedText);
+  ASSERT_THAT(composedComputed.spans, SizeIs(3));
+  EXPECT_THAT(composedComputed.spans[1], TextSpanTextIs("H"));
+  EXPECT_THAT(composedComputed.spans[1].pseudoOpacity,
+              testing::Optional(testing::DoubleNear(0.2, 1e-6)));
+  EXPECT_THAT(composedComputed.spans[2], TextSpanTextIs("ello"));
+  EXPECT_THAT(composedComputed.spans[2].pseudoOpacity,
+              testing::Optional(testing::DoubleNear(0.4, 1e-6)));
+}
+
 }  // namespace donner::svg::components

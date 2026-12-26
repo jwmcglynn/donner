@@ -554,6 +554,10 @@ TEST(SelectorParsing, ForgivingRelativeSelectorList) {
       SelectorParser::ParseForgivingRelativeSelectorList(TokenizeString("> p, ?, + ol")),
       SelectorsAre(ComplexSelectorIs(EntryIs(Combinator::Child, TypeSelectorIs("p"))),
                    ComplexSelectorIs(EntryIs(Combinator::NextSibling, TypeSelectorIs("ol")))));
+
+  EXPECT_THAT(SelectorParser::ParseForgivingRelativeSelectorList(
+                  TokenizeString("> text::first-letter, > rect")),
+              SelectorsAre(ComplexSelectorIs(EntryIs(Combinator::Child, TypeSelectorIs("rect")))));
 }
 
 TEST(SelectorParser, InvalidNthChildSuffixesRejectTheSelector) {

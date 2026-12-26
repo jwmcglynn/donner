@@ -174,7 +174,8 @@ public:
       skipWhitespace();
 
       if (auto complexSelector = handleComplexSelector()) {
-        if (complexSelector->isValid()) {
+        if (complexSelector->isValid() &&
+            complexSelector->pseudoElement() == PseudoElementKind::None) {
           result.entries.emplace_back(std::move(*complexSelector));
         }
       } else {
@@ -214,7 +215,8 @@ public:
       skipWhitespace();
 
       if (auto relativeSelector = handleRelativeSelector()) {
-        if (relativeSelector->isValid()) {
+        if (relativeSelector->isValid() &&
+            relativeSelector->pseudoElement() == PseudoElementKind::None) {
           result.entries.emplace_back(std::move(*relativeSelector));
         }
       } else {
@@ -376,6 +378,18 @@ private:
     return CompoundEntryStatus::Added;
   }
 
+  CompoundEntryStatus parseCompoundColonEntry(CompoundSelector& result) {
+    // If there is a second <colon-token>, then it's a <pseudo-element-selector>.
+    // CSS Selectors Level 4 also permits single-colon `:first-line` and `:first-letter`.
+    if (nextTokenIs<Token::Colon>(1)) {
+      return appendCompoundEntry(result, handlePseudoElementSelector());
+    }
+    if (isLegacySingleColonPseudoElement()) {
+      return appendCompoundEntry(result, handleLegacySingleColonPseudoElement());
+    }
+    return appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
+  }
+
   CompoundEntryStatus parseCompoundDelimEntry(CompoundSelector& result, char delim) {
     if (delim == '|' || delim == '*') {
       return appendCompoundEntry(result, handleTypeSelector());
@@ -400,9 +414,7 @@ private:
         return parseCompoundDelimEntry(result, token->get<Token::Delim>().value);
       }
       if (token->is<Token::Colon>()) {
-        return nextTokenIs<Token::Colon>(1)
-                   ? appendCompoundEntry(result, handlePseudoElementSelector())
-                   : appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
+        return parseCompoundColonEntry(result);
       }
       if (token->is<Token::Hash>()) {
         return appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
@@ -706,6 +718,25 @@ private:
     }
 
     UTILS_UNREACHABLE();  // LCOV_EXCL_LINE: All cases should be handled above.
+  }
+
+  bool isLegacySingleColonPseudoElement() const {
+    if (const Token* identToken = next<Token>(1); identToken && identToken->is<Token::Ident>()) {
+      const RcString& ident = identToken->get<Token::Ident>().value;
+      return ident.equalsLowercase("first-line") || ident.equalsLowercase("first-letter");
+    }
+    return false;
+  }
+
+  std::optional<PseudoElementSelector> handleLegacySingleColonPseudoElement() {
+    if (insideHas_) {
+      setError("Pseudo-elements are not allowed within :has()");
+      return std::nullopt;
+    }
+    if (auto maybePseudoClass = handlePseudoClassSelector()) {
+      return PseudoElementSelector(maybePseudoClass.value().ident);
+    }
+    return std::nullopt;
   }
 
   std::optional<PseudoElementSelector> handlePseudoElementSelector() {

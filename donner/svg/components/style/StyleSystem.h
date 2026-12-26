@@ -2,6 +2,7 @@
 /// @file
 
 #include <algorithm>
+#include <bitset>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -787,6 +788,47 @@ public:
     /// rebuild, so each entity is cascaded once.
     ComputeMissing,
   };
+
+  /**
+   * Compute `::first-line` and `::first-letter` pseudo-element styles for one `<text>` entity.
+   *
+   * @param registry Registry containing stylesheets and element styles.
+   * @param entity `<text>` entity to inspect.
+   * @param warningSink Containing any warnings found.
+   */
+  void computeTextPseudoStylesForEntity(Registry& registry, Entity entity,
+                                        ParseWarningSink& warningSink) const;
+
+  /// Metadata produced alongside \ref resolveOccurrencePseudoStyle.
+  struct OccurrencePseudoMetadata {
+    std::optional<double> pseudoOpacity;  ///< Combined `::first-line` / `::first-letter` opacity.
+    bool overridesFill = false;           ///< True if a pseudo layer overrode `fill`.
+    bool overridesStroke = false;         ///< True if a pseudo layer overrode `stroke`.
+  };
+
+  /**
+   * Re-resolves `::first-line` and/or `::first-letter` pseudo-element overrides against a `<use>`
+   * occurrence's style so relative font sizes, font-relative lengths, and `inherit` values evaluate
+   * in the occurrence's inheritance context rather than the light tree.
+   *
+   * @param registry Registry containing the text root's pseudo-element declarations.
+   * @param textRootEntity Originating `<text>` entity in the light tree.
+   * @param spanSourceEntity Originating `<text>` or `<tspan>` entity in the light tree.
+   * @param styleEntity Occurrence style entity (shadow `<text>` / `<tspan>`).
+   * @param occurrenceStyle Resolved style properties of \p styleEntity.
+   * @param hasFirstLine True when the span carries `::first-line` styling.
+   * @param hasFirstLetter True when the span carries `::first-letter` styling.
+   * @param firstLineMask Properties overridden by `::first-line` on this span.
+   * @param firstLetterMask Properties overridden by `::first-letter` on this span.
+   * @param outMeta Optional output for occurrence-resolved opacity and paint override flags.
+   * @return Merged PropertyRegistry with pseudo overrides resolved against \p occurrenceStyle.
+   */
+  static PropertyRegistry resolveOccurrencePseudoStyle(
+      Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
+      const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
+      const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask,
+      OccurrencePseudoMetadata* outMeta = nullptr);
 
   /**
    * Computes the style for all entities in the registry.

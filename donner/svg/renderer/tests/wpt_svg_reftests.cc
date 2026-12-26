@@ -145,7 +145,6 @@ const std::map<std::string_view, std::string_view>& KnownFailures() {
        "Bug: rgb() percentages round down (#3380)"},
       {"painting/reftests/paint-fill-rgb-percent-rounding",
        "Bug: rgb() percentages round down (#3380)"},
-      {"text/reftests/first-letter", "Not impl: ::first-letter (#3382)"},
       {"path/bearing/absolute", "Not in SVG 2: the path bearing command"},
       {"path/bearing/relative", "Not in SVG 2: the path bearing command"},
       {"path/bearing/zero", "Not in SVG 2: the path bearing command"},

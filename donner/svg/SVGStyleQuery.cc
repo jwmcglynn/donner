@@ -146,7 +146,7 @@ std::optional<SVGStylesheetRule> FindProjectedRuleAtOffset(Registry& registry, s
   const auto& styleSystem = components::StyleSystem();
   for (auto sheets = registry.view<StylesheetComponent>(); const Entity entity : sheets) {
     const auto& sheet = sheets.get<StylesheetComponent>(entity);
-    if (sheet.isUserAgentStylesheet || !sheet.isActive()) {
+    if (sheet.isUserAgentStylesheet || !sheet.isCssType()) {
       continue;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
@@ -154,7 +154,7 @@ std::optional<SVGStylesheetRule> FindProjectedRuleAtOffset(Registry& registry, s
     if (!location || !ContainsSourceOffset(*location, offset)) {
       continue;
     }
-    const auto rules = sheet.stylesheet.rules();
+    const auto rules = sheet.stylesheet.rulesInAnyMedia();
     for (std::size_t index = 0; index < rules.size(); ++index) {
       const auto range =
           styleSystem.mapStylesheetSourceRange(registry, entity, rules[index].ruleSourceRange);
@@ -174,11 +174,14 @@ bool VisitAuthoredStylesheetDeclarations(
     const std::function<void(std::string_view, std::span<const css::Declaration>)>& visit) {
   return stylesheet.withReadAccess([&](DocumentReadAccess&, EntityHandle handle) {
     const auto* sheet = handle.try_get<StylesheetComponent>();
-    if (!sheet || sheet->isUserAgentStylesheet || !sheet->isActive() ||
-        ruleIndex >= sheet->stylesheet.rules().size()) {
+    if (!sheet || sheet->isUserAgentStylesheet || !sheet->isCssType()) {
       return false;
     }
-    const auto& rule = sheet->stylesheet.rules()[ruleIndex];
+    const std::span<const css::SelectorRule> rules = sheet->stylesheet.rulesInAnyMedia();
+    if (ruleIndex >= rules.size()) {
+      return false;
+    }
+    const auto& rule = rules[ruleIndex];
     if (rule.ruleSourceRange != expectedRuleRange) {
       return false;
     }
@@ -285,8 +288,9 @@ std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& documen
 
       const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
       for (std::size_t ruleIndex = 0; ruleIndex < rules.size(); ++ruleIndex) {
-        auto rule = ToPublicStylesheetRule(registry, stylesheetEntity, ruleIndex, stylesheet,
-                                           rules[ruleIndex]);
+        auto rule = ToPublicStylesheetRule(registry, stylesheetEntity,
+                                           stylesheet.stylesheet.sourceRuleIndex(ruleIndex),
+                                           stylesheet, rules[ruleIndex]);
         if (stylesheet.isUserAgentStylesheet || rule.ruleSourceRange) {
           result.push_back(std::move(rule));
         }
@@ -336,9 +340,12 @@ std::optional<SVGStylesheetRule> CollectStylesheetRuleAtSourceOffset(
           return FindProjectedRuleAtOffset(registry, documentSourceOffset, includeDeclarations);
         }
         const auto& sheet = registry.get<StylesheetComponent>(found->stylesheetEntity);
-        auto rule =
-            ToPublicStylesheetRule(registry, found->stylesheetEntity, found->ruleIndex, sheet,
-                                   sheet.stylesheet.rules()[found->ruleIndex], includeDeclarations);
+        const std::span<const css::SelectorRule> rules = sheet.stylesheet.rulesInAnyMedia();
+        if (found->ruleIndex >= rules.size()) {
+          return std::nullopt;
+        }
+        auto rule = ToPublicStylesheetRule(registry, found->stylesheetEntity, found->ruleIndex,
+                                           sheet, rules[found->ruleIndex], includeDeclarations);
         return rule.ruleSourceRange ? std::optional(std::move(rule)) : std::nullopt;
       });
 }

@@ -67,8 +67,14 @@ bool Stylesheet::selectConditions(
     return false;
   }
 
-  rules_ =
-      SelectIf(content.rules, [&](std::size_t i) { return applies(content.rules[i].condition); });
+  rules_.clear();
+  activeRuleIndices_.clear();
+  for (std::size_t i = 0; i < content.rules.size(); ++i) {
+    if (applies(content.rules[i].condition)) {
+      rules_.push_back(content.rules[i]);
+      activeRuleIndices_.push_back(i);
+    }
+  }
   fontFaces_ = SelectIf(content.fontFaces,
                         [&](std::size_t i) { return applies(content.fontFaceConditions[i]); });
   imports_ = SelectIf(content.imports,

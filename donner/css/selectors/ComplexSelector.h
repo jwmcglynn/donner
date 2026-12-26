@@ -118,6 +118,12 @@ struct ComplexSelector {
   bool isValid() const;
 
   /**
+   * Return the pseudo-element targeted by this complex selector's trailing compound, or
+   * \ref PseudoElementKind::None if it matches ordinary elements.
+   */
+  PseudoElementKind pseudoElement() const;
+
+  /**
    * Compute specificity of the ComplexSelector, see
    * https://www.w3.org/TR/selectors-4/#specificity-rules.
    */
@@ -145,10 +151,11 @@ struct ComplexSelector {
   /** Match the selector chain without computing the score. */
   template <ElementLike T>
   bool matchesPattern(const T& targetElement, const SelectorMatchOptions<T>& options) const {
-    return !entries.empty() && matchChain(entries.size() - 1, 0, false,
-                                          CandidateCursor<T>(targetElement, std::nullopt, false,
-                                                             options.traversalBudget),
-                                          options);
+    return !entries.empty() && pseudoElement() == options.pseudoElement &&
+           matchChain(
+               entries.size() - 1, 0, false,
+               CandidateCursor<T>(targetElement, std::nullopt, false, options.traversalBudget),
+               options);
   }
 
   /**
@@ -263,8 +270,13 @@ private:
     if (options.traversalBudget != nullptr && !options.traversalBudget->consume()) {
       return false;
     }
+    const bool isSubject = index + 1 == entries.size();
+    SelectorMatchOptions<T> entryOptions = options;
+    if (!isSubject) {
+      entryOptions.pseudoElement = PseudoElementKind::None;
+    }
     return entries[index].compoundSelector.matches(
-               candidate, index + 1 == entries.size() && !options.allowScopeOnlyMatch, options) &&
+               candidate, isSubject && !options.allowScopeOnlyMatch, entryOptions) &&
            !budgetRejected(options);
   }
 

@@ -1460,6 +1460,62 @@ TEST_F(SelectorTests, SubstringAttributeSelectorMutatedMatcherFallsBackUntilRepr
   EXPECT_THAT(parsed.result().matches(upperTarget).matched, testing::IsTrue());
 }
 
+TEST_F(SelectorTests, FirstLetterAndFirstLinePseudoElementValidityAndMatching) {
+  EXPECT_TRUE(PseudoElementSelector(RcString("first-letter")).isValid());
+  EXPECT_TRUE(PseudoElementSelector(RcString("FIRST-LINE")).isValid());
+  EXPECT_FALSE(PseudoElementSelector(RcString("before")).isValid());
+  EXPECT_FALSE(PseudoElementSelector(RcString("after")).isValid());
+
+  PseudoElementSelector funcPseudo(RcString("first-letter"));
+  funcPseudo.argsIfFunction.emplace();
+  EXPECT_FALSE(funcPseudo.isValid());
+
+  // Placement validation: only valid on the trailing compound and at most one.
+  auto isValidComplex = [](std::string_view input) {
+    auto parsed = SelectorParser::Parse(input);
+    return parsed.hasResult() && !parsed.result().entries.empty() &&
+           parsed.result().entries.front().isValid();
+  };
+  EXPECT_TRUE(isValidComplex("text::first-letter"));
+  EXPECT_TRUE(isValidComplex("text::first-line"));
+  EXPECT_TRUE(isValidComplex("text:first-letter"));
+  EXPECT_TRUE(isValidComplex("text:first-line"));
+  EXPECT_FALSE(isValidComplex("text::first-letter tspan"));
+  EXPECT_FALSE(isValidComplex("text::first-letter::first-line"));
+  EXPECT_FALSE(isValidComplex("text::first-letter.foo"));
+  EXPECT_FALSE(isValidComplex("text::first-letter#bar"));
+  EXPECT_FALSE(isValidComplex("text::first-letter[a=b]"));
+  EXPECT_FALSE(isValidComplex("text::first-letter:first-child"));
+  EXPECT_FALSE(isValidComplex("text:not(text::first-letter)"));
+
+  FakeElement text("text");
+  text.setClassName("hero");
+  FakeElement skippedText("text");
+  skippedText.setClassName("skip");
+
+  const Selector firstLetter = SelectorParser::Parse("text:not(.skip)::first-letter").result();
+  const Selector firstLine = SelectorParser::Parse("text:first-line").result();
+  const Selector plainText = SelectorParser::Parse("text").result();
+
+  // Ordinary matching never matches pseudo-element selectors.
+  EXPECT_FALSE(firstLetter.matches(text).matched);
+  EXPECT_FALSE(firstLine.matches(text).matched);
+  EXPECT_TRUE(plainText.matches(text).matched);
+
+  SelectorMatchOptions<FakeElement> letterOpts;
+  letterOpts.pseudoElement = PseudoElementKind::FirstLetter;
+  EXPECT_TRUE(firstLetter.matches(text, letterOpts).matched);
+  EXPECT_FALSE(firstLetter.matches(skippedText, letterOpts).matched);
+  EXPECT_FALSE(firstLine.matches(text, letterOpts).matched);
+  EXPECT_FALSE(plainText.matches(text, letterOpts).matched);
+
+  SelectorMatchOptions<FakeElement> lineOpts;
+  lineOpts.pseudoElement = PseudoElementKind::FirstLine;
+  EXPECT_TRUE(firstLine.matches(text, lineOpts).matched);
+  EXPECT_FALSE(firstLetter.matches(text, lineOpts).matched);
+  EXPECT_FALSE(plainText.matches(text, lineOpts).matched);
+}
+
 TEST_F(SelectorTests, PseudoClassSelectorLinkAndLang) {
   FakeElement root("svg");
   root.setAttribute(XMLQualifiedNameRef("xml", "lang"), "en-Latn-US");

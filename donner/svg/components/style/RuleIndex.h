@@ -208,6 +208,10 @@ public:
   /// Whether every rule stays within the recursive CSS depth supported by scheduled style tasks.
   bool shallowForParallelCascade() const { return shallowForParallelCascade_; }
 
+  /// Whether any rule in the index targets a supported pseudo-element (`::first-line` /
+  /// `::first-letter`).
+  bool hasPseudoElementRules() const { return hasPseudoElementRules_; }
+
   /// Number of rules the index was built from.
   std::size_t ruleCount() const { return ruleCount_; }
 
@@ -281,6 +285,7 @@ private:
   std::size_t retainedBytes_ = 0;     //!< See \ref retainedBytes.
   std::size_t compactHitsAt_ = 0;     //!< Hit count past which \ref addHit removes repeats.
   bool shallowForParallelCascade_ = true;
+  bool hasPseudoElementRules_ = false;
 
 public:
   /// Most bytes one selector-list entry adds to \ref retainedBytes besides key text and vector

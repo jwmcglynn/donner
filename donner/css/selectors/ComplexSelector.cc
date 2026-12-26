@@ -2,18 +2,52 @@
 
 namespace donner::css {
 
+namespace {
+
+bool IsValidCompoundPosition(const CompoundSelector& compound, bool isLast) {
+  if (!compound.isValid()) {
+    return false;
+  }
+  bool seenPseudoElement = false;
+  for (const auto& simple : compound.entries) {
+    if (std::holds_alternative<PseudoElementSelector>(simple)) {
+      if (!isLast || seenPseudoElement) {
+        return false;
+      }
+      seenPseudoElement = true;
+    } else if (seenPseudoElement) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool ComplexSelector::isValid() const {
   if (entries.empty()) {
     return false;
   }
 
-  for (const auto& entry : entries) {
-    if (!entry.compoundSelector.isValid()) {
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    if (!IsValidCompoundPosition(entries[i].compoundSelector, i + 1 == entries.size())) {
       return false;
     }
   }
 
   return true;
+}
+
+PseudoElementKind ComplexSelector::pseudoElement() const {
+  if (entries.empty()) {
+    return PseudoElementKind::None;
+  }
+  for (const auto& simple : entries.back().compoundSelector.entries) {
+    if (const auto* pseudo = std::get_if<PseudoElementSelector>(&simple)) {
+      return pseudo->kind();
+    }
+  }
+  return PseudoElementKind::None;
 }
 
 Specificity::ABC ComplexSelector::computeSpecificity() const {

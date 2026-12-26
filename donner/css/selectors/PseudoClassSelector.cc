@@ -16,8 +16,9 @@ bool IsAnyOf(const RcString& ident, std::span<const std::string_view> names) {
 
 bool ValidSelectorArguments(const Selector* selector, bool allowEmpty) {
   return selector && (allowEmpty || !selector->entries.empty()) &&
-         std::ranges::all_of(selector->entries,
-                             [](const ComplexSelector& entry) { return entry.isValid(); });
+         std::ranges::all_of(selector->entries, [](const ComplexSelector& entry) {
+           return entry.isValid() && entry.pseudoElement() == PseudoElementKind::None;
+         });
 }
 
 }  // namespace

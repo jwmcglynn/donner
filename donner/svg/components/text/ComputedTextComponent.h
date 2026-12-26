@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <entt/entity/entity.hpp>  // entt::entity, entt::null
 #include <memory>
 #include <optional>
@@ -38,6 +39,7 @@
 #include "donner/svg/core/UnicodeBidi.h"
 #include "donner/svg/core/Visibility.h"
 #include "donner/svg/core/WhiteSpace.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/text/TextTypes.h"
 
 namespace donner::svg {
@@ -193,6 +195,48 @@ struct ComputedTextComponent {
     /// Used by the renderer to look up ComputedStyleComponent for per-span properties
     /// (fill, opacity, font-weight, clip-path, mask, filter, baseline-shift, etc.).
     entt::entity sourceEntity = entt::null;
+
+    /// PropertyRegistry fields explicitly overridden by `::first-line` / `::first-letter`.
+    using PseudoPropertyMask = std::bitset<PropertyRegistry::numProperties()>;
+
+    /// Snapshot of a pseudo-element's computed style when it declares `text-decoration`, kept
+    /// separately for `::first-line` and `::first-letter` so the first letter preserves both
+    /// decoration origins with their own paint and font metrics.
+    struct PseudoDecorationStyle {
+      std::shared_ptr<const PropertyRegistry> style;
+      PseudoPropertyMask overrideMask;
+      bool overridesFill = false;
+      bool overridesStroke = false;
+    };
+
+    /// Optional computed property override for `::first-line` / `::first-letter` pseudo-elements.
+    /// When set, layout and paint resolution use these properties instead of `sourceEntity`'s
+    /// `ComputedStyleComponent`.
+    std::shared_ptr<const PropertyRegistry> pseudoStyle;
+    /// Properties explicitly overridden by `::first-line` on this span, used to re-resolve
+    /// pseudo declarations against `<use>` occurrence styles without clobbering inherited values.
+    PseudoPropertyMask firstLineOverrideMask;
+    /// Properties explicitly overridden by `::first-letter` on this span.
+    PseudoPropertyMask firstLetterOverrideMask;
+    /// Optional opacity declared directly on `::first-line` / `::first-letter`.
+    std::optional<double> pseudoOpacity;
+    /// Optional resolved `line-height` in pixels from `::first-line` / `::first-letter`.
+    std::optional<double> pseudoLineHeightPx;
+    /// Separate decoration origin styles for `::first-line` and `::first-letter` when declared.
+    PseudoDecorationStyle firstLineDecorationStyle;
+    PseudoDecorationStyle firstLetterDecorationStyle;
+    /// True when a pseudo-element rule explicitly replaced this span's `fill` paint.
+    bool pseudoOverridesFill = false;
+    /// True when a pseudo-element rule explicitly replaced this span's `stroke` paint.
+    bool pseudoOverridesStroke = false;
+    /// True when this span currently carries `::first-line` pseudo-element styling.
+    bool hasFirstLinePseudoStyle = false;
+    /// True when this span currently carries `::first-letter` pseudo-element styling.
+    bool hasFirstLetterPseudoStyle = false;
+    /// True when `inline-size` wrapping placed this span at the start of line 2+ after trimming
+    /// `::first-line` styling, so subsequent layout preserves that break instead of pulling
+    /// unstyled text back onto the first line.
+    bool forceWrapBreakBefore = false;
 
     /// The text content element whose rendering instance paints this span, or `entt::null` when
     /// the text root's own instance paints it. Set when an ancestor-or-self span declares
@@ -487,6 +531,24 @@ struct ComputedTextComponent {
   /// Ancestor steps taken while resolving \ref TextSpan::boundaryWhiteSpace. Diagnostic, not a
   /// stable API: the count stays proportional to the ancestors of each adjacent span pair.
   std::size_t boundaryAncestorSteps = 0;
+  /// True when `::first-line` styling was applied before `inline-size` soft wrapping and must
+  /// be trimmed to the first formatted line once layout computes wrap breaks.
+  bool needsWrappedFirstLineTrim = false;
 };
+
+/// Overlays only the properties marked in \p overrideMask from \p pseudoStyle onto \p occurrence.
+inline PropertyRegistry MergePseudoStyleIntoOccurrence(
+    const PropertyRegistry& occurrence, const PropertyRegistry& pseudoStyle,
+    const ComputedTextComponent::TextSpan::PseudoPropertyMask& overrideMask) {
+  PropertyRegistry merged = occurrence;
+  const auto srcTuple = pseudoStyle.allProperties();
+  auto dstTuple = merged.allPropertiesMutable();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+    if (overrideMask.test(index.value)) {
+      std::get<index.value>(dstTuple) = std::get<index.value>(srcTuple);
+    }
+  });
+  return merged;
+}
 
 }  // namespace donner::svg::components

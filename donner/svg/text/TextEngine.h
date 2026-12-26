@@ -161,10 +161,16 @@ public:
   /// Resolve a style owner's face and adjusted used size for declaring-element font metrics.
   ResolvedTextFont resolveUsedFont(EntityHandle styleOwner, const Box2d& viewBox,
                                    const FontMetrics& fontMetrics) const;
+  /// Resolve the used font for an explicit property set (e.g. a text pseudo-element style).
+  ResolvedTextFont resolveUsedFont(const PropertyRegistry& properties, const Box2d& viewBox,
+                                   const FontMetrics& fontMetrics) const;
 
   /// Resolve a style owner's used font as \ref resolveUsedFont does, with the variation
   /// coordinates at which its text is drawn.
   ResolvedTextInstance resolveUsedInstance(EntityHandle styleOwner, const Box2d& viewBox,
+                                           const FontMetrics& fontMetrics) const;
+  /// Resolve the used font and variation coordinates for an explicit property set.
+  ResolvedTextInstance resolveUsedInstance(const PropertyRegistry& properties, const Box2d& viewBox,
                                            const FontMetrics& fontMetrics) const;
 
   /// Compute full CSS Values 4 `FontMetrics` for \p entity, including font-table-derived units
@@ -173,6 +179,10 @@ public:
   /// on \p entity so font refreshes invalidate cached shapes, transforms, and sizing.
   FontMetrics resolveEntityFontMetrics(Entity entity, const Box2d& viewBox,
                                        bool recordDependencies = true) const;
+  /// Compute full CSS Values 4 `FontMetrics` using an explicit \p properties set (for example a
+  /// text pseudo-element's effective font properties) without mutating the registry.
+  FontMetrics resolveFontMetricsForProperties(Entity entity, const PropertyRegistry& properties,
+                                              const Box2d& viewBox) const;
 
   /// Return vertical font metrics for \p font.
   FontVMetrics fontVMetrics(FontHandle font) const;

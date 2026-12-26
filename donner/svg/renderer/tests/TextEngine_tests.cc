@@ -6314,6 +6314,368 @@ TEST(TextEngineTest, RtlPreservedNewlineKeepsArabicFallbackLinesInSourceOrder) {
   EXPECT_THAT(runs[0].glyphs[3].yPosition - runs[0].glyphs[0].yPosition, DoubleNear(27.24, 1e-5));
 }
 
+TEST(TextEngineTest, FirstLinePseudoStyleTrimsToFirstWrappedLineWithInlineSize) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <style>
+          text::first-line { fill: red; }
+        </style>
+        <text id="t" font-size="20" style="inline-size: 45px">aaa bbb ccc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_TRUE(textElement.has_value());
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_EQ(std::string_view(text.spans[0].text), "aaa ");
+  EXPECT_EQ(std::string_view(text.spans[1].text), "bbb ccc");
+  ASSERT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      text.spans[0].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+  EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
+
+  TextLayoutParams params = MakeTextParams(20.0);
+  params.inlineSizePx = 45.0;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  EXPECT_THAT(DistinctBaselines(runs), SizeIs(3));
+}
+
+TEST(TextEngineTest, FirstLineLargerFontSizePreservesWrapBoundaryAfterTrim) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <style>
+          text { font-size: 12px; }
+          text::first-line { font-size: 24px; fill: red; }
+        </style>
+        <text id="t" style="inline-size: 75px">aaa bbb ccc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_TRUE(textElement.has_value());
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_EQ(std::string_view(text.spans[0].text), "aaa ");
+  EXPECT_EQ(std::string_view(text.spans[1].text), "bbb ccc");
+  EXPECT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
+  EXPECT_TRUE(text.spans[1].forceWrapBreakBefore);
+
+  TextLayoutParams params = MakeTextParams(12.0);
+  params.inlineSizePx = 75.0;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  ASSERT_THAT(runs[1].glyphs, Not(IsEmpty()));
+  // Even though "bbb" at 12px (18px) would fit beside "aaa " at 24px (48px) within 75px, the
+  // trimmed second span must stay on the next line so line 0 never has unstyled trailing words.
+  EXPECT_GT(runs[1].glyphs.front().yPosition, runs[0].glyphs.front().yPosition);
+}
+
+TEST(TextEngineTest, FirstLetterRelativeFontSizeUsesInheritedFontSizeInLayout) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+        <style>
+          text { font-size: 12px; }
+          text::first-letter { font-size: 200%; }
+        </style>
+        <text id="t">Abc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_TRUE(textElement.has_value());
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_THAT(text.spans[0].fontSize, Eq(Lengthd(24.0, Lengthd::Unit::Px)));
+  ASSERT_THAT(text.spans[0].fontMetrics, testing::NotNull());
+  EXPECT_DOUBLE_EQ(text.spans[0].fontMetrics->fontSize, 24.0);
+  EXPECT_THAT(text.spans[1].fontSize, Eq(Lengthd(12.0, Lengthd::Unit::Px)));
+
+  TextLayoutParams params = MakeTextParams(12.0);
+  params.viewBox = Box2d::FromXYWH(0, 0, 1000, 1000);
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  EXPECT_FLOAT_EQ(runs[0].usedFontSizePx, 24.0f);
+  EXPECT_FLOAT_EQ(runs[1].usedFontSizePx, 12.0f);
+}
+
+TEST(TextEngineTest, FirstLinePseudoLineHeightShiftsSubsequentLines) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <style>
+          text { font-size: 12px; white-space: pre; }
+          text::first-line { line-height: 48px; }
+        </style>
+        <text id="t">Line1
+Line2
+Line3</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_THAT(text.spans[0].pseudoLineHeightPx, testing::Optional(testing::DoubleNear(48.0, 1e-6)));
+  EXPECT_THAT(text.spans[1].pseudoLineHeightPx, Eq(std::nullopt));
+
+  TextLayoutParams params = MakeTextParams(12.0);
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  ASSERT_GE(runs[1].glyphs.size(), 10u);
+
+  const double line0Y = runs[0].glyphs.front().yPosition;
+  // Find first glyph on line 1 ("Line2") and line 2 ("Line3") in runs[1].
+  double line1Y = line0Y;
+  double line2Y = line0Y;
+  for (const auto& glyph : runs[1].glyphs) {
+    if (glyph.yPosition > line0Y + 1.0 && line1Y == line0Y) {
+      line1Y = glyph.yPosition;
+    } else if (glyph.yPosition > line1Y + 1.0 && line1Y != line0Y) {
+      line2Y = glyph.yPosition;
+      break;
+    }
+  }
+  EXPECT_NEAR(line1Y - line0Y, 48.0, 1e-3);
+  EXPECT_GT(line2Y - line1Y, 10.0);
+  EXPECT_LT(line2Y - line1Y, 20.0);
+}
+
+TEST(TextEngineTest, FirstLineLargerFontSizeExpandsFirstLineHeight) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+        <style>
+          text { font-size: 12px; inline-size: 75px; }
+          text::first-line { font-size: 36px; }
+        </style>
+        <text id="t">aaa bbb</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  TextLayoutParams params = MakeTextParams(12.0);
+  params.inlineSizePx = 75.0;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  ASSERT_THAT(runs[1].glyphs, Not(IsEmpty()));
+  EXPECT_NEAR(runs[1].glyphs.front().yPosition - runs[0].glyphs.front().yPosition, 36.0, 1e-3);
+}
+
+TEST(TextEngineTest, FirstLetterDistinctFontFamilyMeasuresPseudoFaceForChUnit) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-family: NarrowFace; font-size: 20px; }
+          text::first-letter { font-family: WideFace; letter-spacing: 1ch; }
+        </style>
+        <text id="t">Abc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  auto& fontManager = registry.ctx().emplace<FontManager>(registry);
+  fontManager.addFontFace(LoadResvgFontFace("NotoSans-Regular.ttf", "NarrowFace"));
+  fontManager.addFontFace(LoadResvgFontFace("NotoSans-Bold.ttf", "WideFace"));
+  const FontHandle narrowFont = fontManager.findFont(RcString("NarrowFace"));
+  const FontHandle wideFont = fontManager.findFont(RcString("WideFace"));
+  ASSERT_TRUE(narrowFont);
+  ASSERT_TRUE(wideFont);
+
+  class PerFaceZeroAdvanceBackend final : public ScriptedTextBackend {
+  public:
+    FontHandle narrowFont;
+    FontHandle wideFont;
+
+    ShapedRun shapeRun(FontHandle font, float sizePx, std::string_view text, size_t start,
+                       size_t length, bool isVertical, FontVariant variant,
+                       bool forceLogicalOrder) const override {
+      ShapedRun run = ScriptedTextBackend::shapeRun(font, sizePx, text, start, length, isVertical,
+                                                    variant, forceLogicalOrder);
+      if (text.substr(start, length) == "0" && run.glyphs.size() == 1) {
+        if (font == narrowFont) {
+          run.glyphs[0].xAdvance = static_cast<double>(sizePx) * 0.4;
+        } else if (font == wideFont) {
+          run.glyphs[0].xAdvance = static_cast<double>(sizePx) * 0.9;
+        }
+      }
+      return run;
+    }
+  };
+
+  auto backend = std::make_unique<PerFaceZeroAdvanceBackend>();
+  backend->narrowFont = narrowFont;
+  backend->wideFont = wideFont;
+  auto& engine = registry.ctx().emplace<TextEngine>(fontManager, registry, std::move(backend));
+  TextEngine::installFontMetricsProvider(registry, engine);
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  ASSERT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(text.spans[0].pseudoStyle->letterSpacing.get(),
+              testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                      Field(&Lengthd::value, DoubleNear(18.0, 1e-6)))));
+  EXPECT_NEAR(text.spans[0].letterSpacingPx, 18.0, 1e-6);
+}
+
+TEST(TextEngineTest, FirstLetterFontSizeDoesNotAlterOriginatingPositionAttributes) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-size: 20px; }
+          text::first-letter { font-size: 40px; }
+        </style>
+        <text id="t" x="1em">Abc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_THAT(text.spans[0].fontSize, Eq(Lengthd(40.0, Lengthd::Unit::Px)));
+
+  TextLayoutParams params = MakeTextParams(20.0);
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  EXPECT_DOUBLE_EQ(runs[0].glyphs.front().xPosition, 20.0);
+}
+
+TEST(TextEngineTest, FirstLinePseudoStyleTrimsWithCalcInlineSize) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-size: 12px; inline-size: calc(40px + 5px); }
+          text::first-line { fill: red; }
+        </style>
+        <text id="t">aaa bbb ccc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  EXPECT_TRUE(text.needsWrappedFirstLineTrim);
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_EQ(std::string_view(text.spans[0].text), "aaa ");
+  EXPECT_EQ(std::string_view(text.spans[1].text), "bbb ccc");
+  ASSERT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      text.spans[0].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+  EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
+}
+
 }  // namespace
 
 }  // namespace donner::svg
