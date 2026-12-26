@@ -21,6 +21,10 @@ struct ConvolveMatrixParams {
   wrapTop: i32,
   wrapWidth: i32,
   wrapHeight: i32,
+  kernelUnitLengthX: f32,
+  kernelUnitLengthY: f32,
+  pad0: u32,
+  pad1: u32,
 }
 
 @group(0) @binding(0) var inputTexture: texture_2d<f32>;
@@ -53,6 +57,22 @@ fn sampleEdge(coord: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
   return textureLoad(inputTexture, coord, 0i);
 }
 
+fn sampleBilinear(pos: vec2<f32>, size: vec2<i32>) -> vec4<f32> {
+  let baseFloat = floor(pos);
+  let base = vec2<i32>(baseFloat);
+  let weight = (pos - baseFloat);
+  let topLeft = sampleEdge(base, size);
+  if (((weight.x == 0f) && (weight.y == 0f))) {
+    return topLeft;
+  }
+  let topRight = sampleEdge((base + vec2<i32>(1i, 0i)), size);
+  let bottomLeft = sampleEdge((base + vec2<i32>(0i, 1i)), size);
+  let bottomRight = sampleEdge((base + vec2<i32>(1i, 1i)), size);
+  let top = (topLeft + (weight.x * (topRight - topLeft)));
+  let bottom = (bottomLeft + (weight.x * (bottomRight - bottomLeft)));
+  return (top + (weight.y * (bottom - top)));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let extent = textureDimensions(outputTexture);
@@ -61,13 +81,21 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let coord = vec2<i32>(gid.xy);
   let size = vec2<i32>(textureDimensions(inputTexture));
+  let step = vec2<f32>(params.kernelUnitLengthX, params.kernelUnitLengthY);
+  let defaultStep = ((step.x == 1f) && (step.y == 1f));
   var sumRgb: vec3<f32> = vec3<f32>(0f);
   var sumAlpha: f32 = 0f;
   let lastCoefficient = ((params.orderX * params.orderY) - 1i);
   for (var j: i32 = 0i; (j < params.orderY); j = (j + 1i)) {
     for (var i: i32 = 0i; (i < params.orderX); i = (i + 1i)) {
-      let sourceCoord = (coord + vec2<i32>((i - params.targetX), (j - params.targetY)));
-      let source = sampleEdge(sourceCoord, size);
+      var source: vec4<f32> = vec4<f32>(0f);
+      if (defaultStep) {
+        let sourceCoord = (coord + vec2<i32>((i - params.targetX), (j - params.targetY)));
+        source = sampleEdge(sourceCoord, size);
+      } else {
+        let offset = (vec2<f32>(f32((i - params.targetX)), f32((j - params.targetY))) * step);
+        source = sampleBilinear((vec2<f32>(coord) + offset), size);
+      }
       let kernelIndex = ((((params.orderY - 1i) - j) * params.orderX) + ((params.orderX - 1i) - i));
       let coefficient = coefficients[clamp(kernelIndex, 0i, lastCoefficient)];
       if (((params.preserveAlpha == 1u) && (source.w > 0f))) {

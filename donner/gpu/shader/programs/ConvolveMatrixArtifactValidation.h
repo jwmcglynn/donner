@@ -24,7 +24,7 @@ consteval bool ValidateConvolveMatrixArtifact() {
   static_assert(output->type == BindingType::WriteOnlyStorageTexture2d);
   static_assert(params->minSizeBytes == sizeof(ConvolveMatrixParams));
   static_assert(params->alignmentBytes == alignof(ConvolveMatrixParams));
-  static_assert(params->memberCount == 12);
+  static_assert(params->memberCount == 16);
   static_assert(coefficients->type == BindingType::ReadOnlyStorageBuffer);
   static_assert(coefficients->runtimeArrayStrideBytes == sizeof(float));
   static_assert(coefficients->minSizeBytes == sizeof(float));
@@ -63,6 +63,16 @@ consteval bool ValidateConvolveMatrixArtifact() {
   static_assert(
       shader.matchesMember("params", "wrapHeight", offsetof(ConvolveMatrixParams, wrapHeight),
                            sizeof(ConvolveMatrixParams::wrapHeight), ShaderScalarType::I32));
+  static_assert(shader.matchesMember(
+      "params", "kernelUnitLengthX", offsetof(ConvolveMatrixParams, kernelUnitLengthX),
+      sizeof(ConvolveMatrixParams::kernelUnitLengthX), ShaderScalarType::F32));
+  static_assert(shader.matchesMember(
+      "params", "kernelUnitLengthY", offsetof(ConvolveMatrixParams, kernelUnitLengthY),
+      sizeof(ConvolveMatrixParams::kernelUnitLengthY), ShaderScalarType::F32));
+  static_assert(shader.matchesMember("params", "pad0", offsetof(ConvolveMatrixParams, pad0),
+                                     sizeof(ConvolveMatrixParams::pad0), ShaderScalarType::U32));
+  static_assert(shader.matchesMember("params", "pad1", offsetof(ConvolveMatrixParams, pad1),
+                                     sizeof(ConvolveMatrixParams::pad1), ShaderScalarType::U32));
   return true;
 }
 
