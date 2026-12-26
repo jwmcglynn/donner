@@ -20,6 +20,14 @@ public:
   static void EnqueueDetachedRoot(Registry& registry, Entity detachedRoot);
 
   /**
+   * Whether \p node keeps the detached subtree that contains it from being collected, because a
+   * public handle refers to it or because it is the root element of the document.
+   *
+   * @param node Node of the document.
+   */
+  static bool IsRetained(EntityHandle node);
+
+  /**
    * Return current detached-node diagnostics for a document registry.
    *
    * @param registry Document registry.

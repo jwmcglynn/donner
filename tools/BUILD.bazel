@@ -100,7 +100,10 @@ embed_resources(
 py_test(
     name = "embed_resources_tests",
     size = "small",
-    srcs = ["embed_resources_tests.py"],
+    srcs = [
+        "embed_resources.py",
+        "embed_resources_tests.py",
+    ],
     args = [
         "--generated_header_name",
         "public_sans_embedded.h",
@@ -118,6 +121,7 @@ py_test(
         ":embedded_resource_test_golden.h",
         ":generate_embedded_test_resources",
     ],
+    main = "embed_resources_tests.py",
     deps = ["@rules_python//python/runfiles"],
 )
 
@@ -364,6 +368,7 @@ py_test(
         "//tools/ci:bazel_watchdog.sh",
         "//tools/ci:determine_targets.sh",
         "//tools/ci:editor_wasm_evidence.py",
+        "//tools/ci:editor_wasm_lane_paths.py",
         "//tools/ci:editor_wasm_lane.sh",
         "//tools/ci:editor_wasm_stage.py",
         "//tools/ci:fetch_bazel_diff.sh",
@@ -379,6 +384,7 @@ py_test(
     deps = [
         ":bazelrc_configs",
         ":test_timing",
+        "//tools/ci:editor_wasm_lane_paths",
         "//tools/ci:lane_view",
         "@rules_python//python/runfiles",
     ],

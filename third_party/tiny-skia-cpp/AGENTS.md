@@ -48,16 +48,9 @@ This repository is a C++20, Bazel-first porting effort for `tiny-skia` (Rust) to
 - Explicitly call out when a full Rust source file mapping is complete in C++ so the user can
   decide to commit in pieces.
 - Before taking risky actions (large refactors, deletions, destructive git operations), confirm intent.
-- No commit is allowed without explicit user approval in this session, reviewed live.
-- Explicit user approval is required for **every** commit operation (including after previous
-  handoff phrases), regardless of any shorthand wording.
-- There is no implied commit permission. Always ask before running `git commit`.
-- The user phrase “Commit and next step” is only valid when it appears as an explicit request and
-  indicates approval for the current outstanding working-directory diff only.
-- “Next step” and similar non-commit phrases are explicitly non-committal and must not trigger any
-  commit.
-- Never commit partially. If a commit is approved, include all currently outstanding working-directory
-  changes in that commit.
+- Commits do not need separate approval. Commit once the build and test gates pass, and give each
+  commit one purpose.
+- Merging is separate: a pull request still needs a maintainer's approval before it lands.
 
 ## Building
 
@@ -90,7 +83,7 @@ bazel test //...     # All tests pass in both native and scalar SIMD modes
 ```
 
 "Green" means zero failures and zero new warnings. Do not proceed to the next
-step or request a commit if either gate fails.
+step or commit if either gate fails.
 
 ## Safe Edit Patterns
 

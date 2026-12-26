@@ -252,6 +252,7 @@ TEST(PropertyRegistry, PropertyNamesExposeCssRegistryKeys) {
   EXPECT_THAT(PropertyRegistry::propertyNames(), Contains(std::string_view("marker")));
 
   EXPECT_TRUE(PropertyRegistry::isPresentationAttributeName("fill"));
+  EXPECT_TRUE(PropertyRegistry::isPresentationAttributeName("transform-box"));
   EXPECT_TRUE(PropertyRegistry::isPresentationAttributeName("transform-origin"));
   EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("mix-blend-mode"));
   EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("marker"));
@@ -3644,6 +3645,43 @@ TEST(PropertyRegistry, TransformOriginStrokeMiterlimitAndFilterEdgeCases) {
     const TransformOrigin origin = registry.transformOrigin.get().value();
     EXPECT_EQ(origin.x, Lengthd(50, Lengthd::Unit::Percent));
     EXPECT_EQ(origin.y, Lengthd(50, Lengthd::Unit::Percent));
+  }
+
+  {
+    PropertyRegistry defaults;
+    EXPECT_THAT(defaults.transformBox.get(), Optional(TransformBox::ViewBox));
+
+    constexpr std::pair<std::string_view, TransformBox> kCases[] = {
+        {"content-box", TransformBox::ContentBox}, {"border-box", TransformBox::BorderBox},
+        {"fill-box", TransformBox::FillBox},       {"stroke-box", TransformBox::StrokeBox},
+        {"view-box", TransformBox::ViewBox},       {"FILL-BOX", TransformBox::FillBox},
+    };
+    for (const auto& [keyword, expected] : kCases) {
+      SCOPED_TRACE(keyword);
+      PropertyRegistry registry;
+      registry.parseStyle(std::string("transform-box: ") + std::string(keyword));
+      EXPECT_THAT(registry.transformBox.get(), Optional(expected));
+    }
+
+    PropertyRegistry parent;
+    parent.parseStyle("transform-box: fill-box");
+    PropertyRegistry child;
+    EXPECT_THAT(child.inheritFrom(parent).transformBox.get(), Optional(TransformBox::ViewBox));
+
+    PropertyRegistry explicitInherit;
+    explicitInherit.parseStyle("transform-box: inherit");
+    EXPECT_THAT(explicitInherit.inheritFrom(parent).transformBox.get(),
+                Optional(TransformBox::FillBox));
+
+    PropertyRegistry invalid;
+    css::Declaration declaration =
+        css::CSS::ParseStyleAttribute("transform-box: padding-box").at(0);
+    EXPECT_THAT(invalid.parseProperty(declaration, Specificity()),
+                ParseErrorIs("Invalid transform-box value"));
+    css::Declaration extra =
+        css::CSS::ParseStyleAttribute("transform-box: fill-box view-box").at(0);
+    EXPECT_THAT(invalid.parseProperty(extra, Specificity()),
+                ParseErrorIs("Invalid transform-box value"));
   }
 
   {

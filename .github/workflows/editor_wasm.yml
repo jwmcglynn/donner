@@ -30,9 +30,15 @@ on:
       - "tools/ci_check_runner_disk.sh"
       - "tools/ci_macos_xcode.txt"
       - "tools/ci_select_macos_xcode.sh"
+      - "tools/format/BUILD.bazel"
+      - "tools/format/clang_format_check.bzl"
       - "tools/http/**"
+      - "tools/native_delivery.py"
+      - "tools/release_cli.py"
       - "tools/render_notice.py"
       - "tools/run-browser-ci.sh"
+      - "tools/rust_boundary/BUILD.bazel"
+      - "tools/rust_boundary/dependency_audit.bzl"
       - "tools/svg_suite/**"
   pull_request:
     paths:
@@ -57,9 +63,15 @@ on:
       - "tools/ci_check_runner_disk.sh"
       - "tools/ci_macos_xcode.txt"
       - "tools/ci_select_macos_xcode.sh"
+      - "tools/format/BUILD.bazel"
+      - "tools/format/clang_format_check.bzl"
       - "tools/http/**"
+      - "tools/native_delivery.py"
+      - "tools/release_cli.py"
       - "tools/render_notice.py"
       - "tools/run-browser-ci.sh"
+      - "tools/rust_boundary/BUILD.bazel"
+      - "tools/rust_boundary/dependency_audit.bzl"
       - "tools/svg_suite/**"
   schedule:
     - cron: "18 7 * * *"
@@ -101,21 +113,23 @@ jobs:
           unified_re_canary: ${{ vars.UNIFIED_RE_CANARY }}
 
   hosted-selection:
-    # This preflight reads the PR loading graph. It receives no cache-write or
-    # deployment credentials, and no verdict can affect runner trust.
-    if: github.event_name == 'pull_request' && needs.trust.outputs.unified_macos != 'true'
+    # This preflight reads the PR's changed paths and, unless the mixed-platform CI graph runs the
+    # job's tests, its loading graph. It receives no cache-write or deployment credentials, and no
+    # verdict can affect runner trust.
+    if: github.event_name == 'pull_request'
     needs: trust
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     continue-on-error: true
     outputs:
-      mode: ${{ steps.determine.outcome == 'success' && steps.determine.outputs.hosted_editor_mode || 'full' }}
+      mode: ${{ steps.lane-paths.outputs.mode || steps.determine.outcome == 'success' && steps.determine.outputs.hosted_editor_mode || 'full' }}
       browser-targets: ${{ steps.determine.outputs.hosted_editor_browser_targets }}
     steps:
       - name: Checkout the tested PR merge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          # The changed paths need only the tested merge and its parents; the planner needs history.
+          fetch-depth: ${{ needs.trust.outputs.unified_macos == 'true' && 2 || 0 }}
           persist-credentials: false
 
       - name: Bind the planner to the tested merge parent
@@ -142,27 +156,42 @@ jobs:
             tools/ci
             .github/actions/prepare-bazel-diff
 
+      # A change to something only the hosted build runs needs the complete build on every pull
+      # request. The planner decides about the rest, except where the mixed graph runs the tests.
+      # Without a verdict here the planner is skipped, which selects the complete build.
+      - name: Find changes that only the hosted build runs
+        id: lane-paths
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE: ${{ steps.planner-ref.outputs.revision }}
+          UNIFIED: ${{ needs.trust.outputs.unified_macos }}
+        run: python3 hosted-planner/tools/ci/editor_wasm_lane_paths.py "$BASE" "$UNIFIED" >> "$GITHUB_OUTPUT"
+
       - name: Identify the tested base for the hash cache
+        if: steps.lane-paths.outcome == 'success' && steps.lane-paths.outputs.mode == ''
         id: pr-meta
         shell: bash
         run: bash hosted-planner/tools/ci/determine_targets.sh pr-meta
 
       - name: Prepare bazel-diff and restore base hashes
-        if: steps.pr-meta.outputs.identical_tree != 'true'
+        if: steps.pr-meta.outcome == 'success' && steps.pr-meta.outputs.identical_tree != 'true'
         uses: ./hosted-planner/.github/actions/prepare-bazel-diff
         with:
           base-sha: ${{ steps.pr-meta.outputs.base_sha }}
           fetch-script: hosted-planner/tools/ci/fetch_bazel_diff.sh
 
       - name: Determine affected hosted Editor Wasm targets
+        if: steps.pr-meta.outcome == 'success'
         id: determine
         shell: bash
         run: bash hosted-planner/tools/ci/determine_targets.sh determine-hosted-editor
 
   build:
-    # The hosted fallback runs unless a successful planner proves no input changed.
+    # A pull request skips this job only when the selection proves that it changes no input of the
+    # job, or, where the mixed-platform CI graph runs the job's tests, nothing only this job runs.
     # Main, schedule and dispatch retain the complete release-candidate graph.
-    if: ${{ !cancelled() && needs.trust.result == 'success' && (github.event_name != 'pull_request' || (needs.trust.outputs.unified_macos != 'true' && (needs.hosted-selection.result != 'success' || needs.hosted-selection.outputs.mode != 'unaffected'))) }}
+    if: ${{ !cancelled() && needs.trust.result == 'success' && (github.event_name != 'pull_request' || needs.hosted-selection.result != 'success' || needs.hosted-selection.outputs.mode != 'unaffected') }}
     runs-on: xcode-27
     needs: [trust, hosted-selection]
     env:

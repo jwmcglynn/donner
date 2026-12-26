@@ -616,6 +616,7 @@ py_test(
         condition: [package]
         for condition, package in _CATALOG_PACKAGE.items()
     }),
+    tags = ["editor-wasm-package"],
 )
 
 py_test(

@@ -29,7 +29,7 @@ namespace donner::svg {
  * </svg>
  * ```
  *
- * The text is available programmatically via \ref SVGDescElement::textContent. Because the
+ * The text is available programmatically via \ref SVGElement::textContent. Because the
  * element is non-rendered, placing a `<desc>` inside a shape (or anywhere else) never changes the
  * rendered pixels.
  */
@@ -72,19 +72,6 @@ public:
     SVGDescElement result = CreateOn(CreateEmptyEntity(access));
     return result;
   }
-
-  /**
-   * Return the text content of the `<desc>` element. This is the accessible description for the
-   * parent element, and is the authoritative DOM representation of the element's text.
-   */
-  RcString textContent() const;
-
-  /**
-   * Replace the text content of the `<desc>` element with @p text.
-   *
-   * @param text New description text.
-   */
-  void setTextContent(std::string_view text);
 };
 
 }  // namespace donner::svg

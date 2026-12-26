@@ -655,6 +655,7 @@ donner_cc_test(
     name = "document_sync_controller_tests",
     srcs = ["DocumentSyncController_tests.cc"],
     deps = [
+        "//donner/base:base_test_utils",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
         "//donner/editor:selection_aabb",
@@ -1392,9 +1393,11 @@ donner_cc_test(
     shard_count = 4,
     deps = [
         ":bitmap_golden_compare",
+        "//donner/base:base_test_utils",
         "//donner/editor:attribute_writeback",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
+        "//donner/editor:layer_tree_model",
         "//donner/editor:select_tool",
         "//donner/editor:selection_aabb",
         "//donner/editor:source_sync",

@@ -93,7 +93,6 @@
 #include "donner/editor/repro/ReproRecorder.h"
 #endif
 #include "donner/svg/SVGDocument.h"
-#include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/internal/PresentedRootViewport.h"
@@ -217,19 +216,8 @@ EyedropperSelectedTestFields ReadEyedropperSelectedTestFields(const svg::SVGElem
       fields.style = std::string(std::string_view(*style).substr(0, kEyedropperTestFieldMaxBytes));
     }
     if (selected.type() == svg::ElementType::Text) {
-      const RcString content = selected.cast<svg::SVGTextElement>().textContent();
+      const RcString content = selected.textContent();
       fields.text = std::string(std::string_view(content).substr(0, kEyedropperTestFieldMaxBytes));
-      for (std::optional<svg::SVGElement> child = selected.firstChild(); child.has_value();
-           child = child->nextSibling()) {
-        if (child->type() == svg::ElementType::TSpan) {
-          const std::size_t remaining = kEyedropperTestFieldMaxBytes - fields.text.size();
-          if (remaining == 0u) {
-            break;
-          }
-          const RcString childText = child->cast<svg::SVGTSpanElement>().textContent();
-          fields.text += std::string(std::string_view(childText).substr(0, remaining));
-        }
-      }
     }
   });
   return fields;
@@ -1440,16 +1428,7 @@ LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() cons
         readback.selectedPathDataAttribute = std::string(std::string_view(*pathData));
       }
       if (selected->type() == svg::ElementType::Text) {
-        // INVARIANT: Read the direct text and per-line tspans together under the same document
-        // guard.
-        std::string textContent(selected->cast<svg::SVGTextElement>().textContent());
-        for (std::optional<svg::SVGElement> child = selected->firstChild(); child.has_value();
-             child = child->nextSibling()) {
-          if (child->type() == svg::ElementType::TSpan) {
-            textContent += std::string(child->cast<svg::SVGTSpanElement>().textContent());
-          }
-        }
-        readback.selectedTextContent = textContent;
+        readback.selectedTextContent = selected->textContent().str();
       }
     });
   }

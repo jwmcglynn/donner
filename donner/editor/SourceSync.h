@@ -23,6 +23,11 @@ struct DispatchSourceTextChangeResult {
   /// True when the change matched the editor's most recent self-initiated
   /// writeback and was intentionally ignored to avoid a feedback loop.
   bool skippedSelfWriteback = false;
+
+  /// True when a limit of the document refused the change. The document keeps its last source, the
+  /// reason is its parse error, and `previousSourceText` is that source instead of the new text.
+  /// The next change has to be passed as an edit of `previousSourceText`.
+  bool refusedAtLimit = false;
 };
 
 /// Queue the editor-side sync for source text that was written by the

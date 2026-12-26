@@ -217,6 +217,8 @@ const ThrowingCall kThrowingCalls[] = {
      }},
     {"SVGElement.h", "setAttribute", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().setAttribute("a b", "v")); }},
+    {"SVGElement.h", "setTextContent", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(f.group().setTextContent("text")); }},
     {"SVGElement.h", "addClass", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().addClass("")); }},
     {"SVGElement.h", "addClass", DomErrorType::InvalidCharacterError,

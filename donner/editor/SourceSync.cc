@@ -28,6 +28,7 @@ struct SourceTextEdit {
 
 struct StructuredApplyResult {
   bool applied = false;
+  bool refusedAtLimit = false;
   bool needsDocumentReplace = false;
   bool recoveryBlocked = false;
   bool preserveUndoOnRecovery = false;
@@ -241,7 +242,7 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
   });
 
   if (!result.applied) {
-    return {};
+    return StructuredApplyResult{.refusedAtLimit = result.limitExceeded};
   }
 
   if (!result.diagnostic.has_value()) {
@@ -305,29 +306,27 @@ void ReconcileWholeTextSource(EditorApp& app, std::string_view newSource) {
   }
 }
 
-bool TryApplyStructuredSourceChange(EditorApp& app, std::string_view previousSource,
-                                    std::string_view newSource) {
+/// Apply a whole-text change as one edit. The caller handles a result that is not applied.
+StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
+                                                     std::string_view previousSource,
+                                                     std::string_view newSource) {
   std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(previousSource, newSource);
   if (!edit.has_value()) {
-    return false;
+    return {};
   }
 
   const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, previousSource, *edit);
-  if (!result.applied) {
-    return false;
-  }
-
-  if (result.recoveryBlocked ||
+  if (!result.applied || result.recoveryBlocked ||
       (result.needsDocumentReplace && !app.document().usesEditorParserForSourceRecovery())) {
-    return true;
+    return result;
   }
   if (result.needsDocumentReplace || app.document().document().source() != newSource) {
     (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
-    return true;
+    return result;
   }
 
   ReconcileWholeTextSource(app, newSource);
-  return true;
+  return result;
 }
 
 }  // namespace
@@ -358,30 +357,60 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
     return {};
   }
 
-  bool handled = false;
-  handled = TryApplyStructuredSourceChange(app, *previousSourceText, newSource);
+  lastWritebackSourceText->reset();
+  const StructuredApplyResult result =
+      TryApplyStructuredSourceChange(app, *previousSourceText, newSource);
+  if (result.refusedAtLimit) {
+    return DispatchSourceTextChangeResult{.refusedAtLimit = true};
+  }
 
-  if (!handled) {
+  if (!result.applied) {
     (void)QueueEditorSourceRecovery(app, newSource);
   }
 
   *previousSourceText = std::string(newSource);
-  lastWritebackSourceText->reset();
   return DispatchSourceTextChangeResult{
       .dispatchedMutation = true,
       .skippedSelfWriteback = false,
   };
 }
 
+/// Apply all of a batch as one edit after a limit refused one of its edits. The result of the batch
+/// can fit although a step of it does not.
+///
+/// @param app Active editor document owner.
+/// @param newSource Source text after the batch.
+/// @param workingSource Source of the document. Set to \p newSource unless the edit is refused.
+/// @return False if a limit refuses this edit too.
+bool ApplyRefusedBatchAsOneEdit(EditorApp& app, std::string_view newSource,
+                                std::string* workingSource) {
+  const std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(*workingSource, newSource);
+  if (!edit.has_value()) {
+    app.document().discardRefusedEditDiagnostic();
+    return true;
+  }
+  const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, *edit);
+  if (result.refusedAtLimit) {
+    return false;
+  }
+  if (!result.recoveryBlocked && (!result.applied || result.needsDocumentReplace)) {
+    (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
+  }
+  *workingSource = std::string(newSource);
+  return true;
+}
+
 /// Each source batch requests at most one full recovery; a blocked policy keeps its raw edits.
-void ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>& intents,
+///
+/// @return False if a limit refused the batch. \p workingSource is then the source of the document.
+bool ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>& intents,
                             std::string_view newSource, std::string* workingSource) {
   for (const SourceEditIntent& intent : intents) {
     std::optional<std::string> nextSource = ApplySourceTextEdit(*workingSource, intent);
     if (!nextSource.has_value()) {
       (void)QueueEditorSourceRecovery(app, newSource);
       *workingSource = std::string(newSource);
-      return;
+      return true;
     }
 
     const SourceTextEdit edit{
@@ -390,6 +419,9 @@ void ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>&
         .replacement = intent.replacement,
     };
     const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, edit);
+    if (result.refusedAtLimit) {
+      return intents.size() > 1 && ApplyRefusedBatchAsOneEdit(app, newSource, workingSource);
+    }
     if (result.recoveryBlocked ||
         (result.needsDocumentReplace && !app.document().usesEditorParserForSourceRecovery())) {
       *workingSource = std::move(*nextSource);
@@ -398,17 +430,18 @@ void ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>&
     if (!result.applied || result.needsDocumentReplace) {
       (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
       *workingSource = std::string(newSource);
-      return;
+      return true;
     }
 
     if (app.document().document().source() != *nextSource) {
       (void)QueueEditorSourceRecovery(app, newSource);
       *workingSource = std::string(newSource);
-      return;
+      return true;
     }
 
     *workingSource = std::move(*nextSource);
   }
+  return true;
 }
 
 DispatchSourceTextChangeResult DispatchSourceEditIntents(
@@ -432,14 +465,21 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
   }
 
   std::string workingSource = *previousSourceText;
-  ApplySourceIntentBatch(app, intents, newSource, &workingSource);
+  lastWritebackSourceText->reset();
+  if (!ApplySourceIntentBatch(app, intents, newSource, &workingSource)) {
+    const bool appliedEarlierIntents = workingSource != *previousSourceText;
+    *previousSourceText = std::move(workingSource);
+    return DispatchSourceTextChangeResult{
+        .dispatchedMutation = appliedEarlierIntents,
+        .refusedAtLimit = true,
+    };
+  }
 
   if (workingSource != newSource) {
     (void)QueueEditorSourceRecovery(app, newSource);
   }
 
   *previousSourceText = std::string(newSource);
-  lastWritebackSourceText->reset();
   return DispatchSourceTextChangeResult{
       .dispatchedMutation = true,
       .skippedSelfWriteback = false,

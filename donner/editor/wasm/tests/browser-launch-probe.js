@@ -101,6 +101,36 @@ async function bounded(work, timeoutMs) {
   }
 }
 
+/**
+ * Report a browser whose close is still pending. The recorder decides whether this host may be
+ * described at all; its module is loaded only here, so a browser that closes never loads it.
+ */
+async function reportCloseStall(stall) {
+  const { recordCloseStall } = await import("./browser-stall-diagnostics.mjs");
+  await recordCloseStall(stall);
+}
+
+/**
+ * Close `browser` within `closeTimeoutMs`. Playwright kills the browser after its own 30 s, which
+ * is this bound too, so a close still pending after a quarter of the bound is reported while the
+ * processes exist. The report's budget ends well before that kill. The close never waits for the
+ * report, and the report changes no result.
+ */
+async function closeBrowser(browser, browserName, closeTimeoutMs, onCloseStall) {
+  const pendingMs = closeTimeoutMs * 0.25;
+  const budgetMs = closeTimeoutMs * 0.6;
+  const timer = setTimeout(() => {
+    Promise.resolve()
+      .then(() => onCloseStall({ browserName, pendingMs, budgetMs }))
+      .catch(() => console.log(`no process record for the pending ${browserName} close`));
+  }, pendingMs);
+  try {
+    return await bounded(browser.close(), closeTimeoutMs);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function runWarmupPhase(phase, action, { browserName, project, deadlineMs, budgetMs }) {
   const remainingMs = Math.max(0, deadlineMs - Date.now());
   if (remainingMs === 0) {
@@ -141,13 +171,19 @@ async function runWarmupPhase(phase, action, { browserName, project, deadlineMs,
  *     }>,
  *     close: () => Promise<void>,
  *   }> }>} browserTypes Playwright's browser types, by browser name.
- * @param {{ closeTimeoutMs?: number, phaseTimeoutMs?: number }} bounds Timeout bounds for warm-up
- *     and closing a probed browser.
+ * @param {{ closeTimeoutMs?: number, phaseTimeoutMs?: number,
+ *     onCloseStall?: (stall: { browserName: string, pendingMs: number, budgetMs: number }) =>
+ *       Promise<void> }} bounds Timeout bounds for warm-up and closing a probed browser, and the
+ *     report of a close that is still pending.
  */
 async function probeBrowserLaunch(
   config,
   browserTypes = require("@playwright/test"),
-  { closeTimeoutMs = kBrowserLaunchTimeoutMs, phaseTimeoutMs } = {},
+  {
+    closeTimeoutMs = kBrowserLaunchTimeoutMs,
+    phaseTimeoutMs,
+    onCloseStall = reportCloseStall,
+  } = {},
 ) {
   for (const { browserName, projects, options } of launchProbes(config)) {
     const browserType = browserTypes[browserName];
@@ -201,7 +237,7 @@ async function probeBrowserLaunch(
       let closeResult;
       let closeError;
       try {
-        closeResult = await bounded(browser.close(), closeTimeoutMs);
+        closeResult = await closeBrowser(browser, browserName, closeTimeoutMs, onCloseStall);
       } catch (error) {
         closeError = error;
       }

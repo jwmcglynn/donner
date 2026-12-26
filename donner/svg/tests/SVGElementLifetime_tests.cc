@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <future>
 #include <optional>
@@ -898,6 +899,153 @@ TEST(SVGElementLifetimeTests, XmlSourceEditRenamesElementAndKeepsItsChildWithout
   EXPECT_TRUE(EditThroughXml(document, R"("e")", R"("f")").applied);
   EXPECT_FALSE(document.registry().valid(renamed));
   EXPECT_THAT(FindEntity(document, "rect"), Eq(child));
+}
+
+// The document has as many nodes as it can have. Nodes that an earlier edit removed must not count.
+TEST(SVGElementLifetimeTests, XmlSourceEditAtTheNodeLimitFreesTheNodesOfEarlierEdits) {
+  parser::SVGParser::Options options;
+  options.maximumTreeNodes = 4;
+  SVGDocument document = ParseSource(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="a"/><circle/></g></svg>)", options);
+  const Entity kept = FindEntity(document, "circle");
+
+  EXPECT_THAT(EditThroughXml(document, R"(<rect id="a"/>)", R"(<path id="b"/>)").diagnostic,
+              Eq(std::nullopt));
+  EXPECT_THAT(EditThroughXml(document, R"(<path id="b"/>)", R"(<rect id="c"/>)").diagnostic,
+              Eq(std::nullopt));
+
+  const std::string source(document.source());
+  const xml::ApplySourceEditResult refused =
+      EditThroughXml(document, R"(<rect id="c"/>)", R"(<path id="d"/><path id="e"/>)");
+  EXPECT_FALSE(refused.applied);
+  EXPECT_TRUE(refused.limitExceeded);
+  EXPECT_THAT(document.source(), Eq(source));
+  EXPECT_THAT(GroupChildren(document), ElementsAre(R"(<rect id="c"/>)", "<circle/>"));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_FALSE(document.handle()->hasActiveDetachedNodeCollectionDeferral());
+
+  EXPECT_THAT(EditThroughXml(document, R"(<rect id="c"/>)", R"(<path id="d"/>)").diagnostic,
+              Eq(std::nullopt));
+  EXPECT_THAT(FindEntity(document, "circle"), Eq(kept));
+}
+
+TEST(SVGElementLifetimeTests, XmlInsertNodeRefusedAtTheDepthLimitKeepsTheNode) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 3;
+  SVGDocument document = ParseSource(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><g id="deep"/></g><g id="a"><rect/></g></svg>)",
+      options);
+  const Entity child = FindEntity(document, "rect");
+  const xml::XMLNode removed = RemoveThroughXml(document, R"(<g id="a"><rect/></g>)");
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const xml::XMLNode root = xmlDocument.root().firstChild().value();
+  const std::string source(document.source());
+
+  const xml::ApplySourceEditResult refused =
+      xmlDocument.insertNode(root.firstChild()->firstChild().value(), removed);
+  EXPECT_FALSE(refused.applied);
+  EXPECT_THAT(refused.diagnostic, ParseErrorIs(testing::HasSubstr("tree-depth limit")));
+  EXPECT_THAT(document.source(), Eq(source));
+  ASSERT_TRUE(document.registry().valid(child));
+  EXPECT_FALSE(document.handle()->hasActiveDetachedNodeCollectionDeferral());
+
+  EXPECT_THAT(xmlDocument.insertNode(root, removed).diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(FindEntity(document, "svg > #a > rect"), Eq(child));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+}
+
+constexpr const char* kFreedNodeMessage = "XMLNode used after its node was freed";
+
+/// XMLNode of an element that was removed and freed.
+xml::XMLNode FreedXmlNode(SVGDocument& document) {
+  std::optional<SVGElement> element = document.querySelector("#a");
+  const xml::XMLNode node = xml::XMLNode::TryCast(element->entityHandle()).value();
+  element->remove();
+  element.reset();
+  return node;
+}
+
+TEST(SVGElementLifetimeDeathTest, FreedXmlNodeStopsWithMessage) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLNode node = FreedXmlNode(document);
+  xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
+  const xml::XMLNode other = group.firstChild().value();
+
+  EXPECT_DEATH((void)node.type(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.tagName(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.value(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.getAttribute("id"), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.parentElement(), kFreedNodeMessage);
+  EXPECT_DEATH(node.setAttribute("id", "c"), kFreedNodeMessage);
+  EXPECT_DEATH(node.remove(), kFreedNodeMessage);
+  EXPECT_DEATH(group.appendChild(node), kFreedNodeMessage);
+  EXPECT_DEATH(group.insertBefore(other, node), kFreedNodeMessage);
+  EXPECT_DEATH(group.replaceChild(other, node), kFreedNodeMessage);
+  EXPECT_DEATH((void)document.xmlDocument().removeNode(node), kFreedNodeMessage);
+}
+
+TEST(SVGElementLifetimeDeathTest, InsertionWithAFreedXmlNodeStopsWithMessage) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLNode node = FreedXmlNode(document);
+  xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
+  const xml::XMLNode other = group.firstChild().value();
+
+  EXPECT_DEATH(group.insertBefore(node, other), kFreedNodeMessage);
+  EXPECT_DEATH(group.replaceChild(node, other), kFreedNodeMessage);
+  EXPECT_DEATH(node.appendChild(other), kFreedNodeMessage);
+  EXPECT_DEATH(node.insertBefore(other, std::nullopt), kFreedNodeMessage);
+  EXPECT_DEATH(node.replaceChild(other, other), kFreedNodeMessage);
+
+  // An XMLNode that was moved from refers to no node.
+  const xml::XMLNode movedTo = std::move(node);
+  EXPECT_DEATH(group.appendChild(node), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.parentElement(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.firstChild(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.lastChild(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.previousSibling(), kFreedNodeMessage);
+  EXPECT_DEATH((void)node.nextSibling(), kFreedNodeMessage);
+}
+
+TEST(SVGElementLifetimeDeathTest, FreedXmlNodeDoesNotReachTheNodeThatTookItsPlace) {
+  SVGDocument document = DocumentWithTwoRects();
+  const xml::XMLNode node = FreedXmlNode(document);
+  const Entity freed = node.entityHandle().entity();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const xml::XMLNode added = xml::XMLNode::CreateElementNode(xmlDocument, "other");
+  ASSERT_THAT(entt::to_entity(added.entityHandle().entity()), Eq(entt::to_entity(freed)));
+
+  EXPECT_DEATH((void)node.tagName(), kFreedNodeMessage);
+}
+
+TEST(SVGElementLifetimeDeathTest, XmlNodeCannotBeCreatedOnAFreedEntity) {
+  SVGDocument document = DocumentWithTwoRects();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const EntityHandle freed = FreedXmlNode(document).entityHandle();
+
+  EXPECT_DEATH((void)xml::XMLNode::CreateElementNodeOn(xmlDocument, freed, "rect"),
+               "Cannot create XMLNode on an entity that was freed");
+}
+
+TEST(SVGElementLifetimeTests, RemoveNodesSkipsAFreedXmlNode) {
+  SVGDocument document = DocumentWithTwoRects();
+  const std::array nodes{FreedXmlNode(document)};
+  const std::string source(document.source());
+
+  EXPECT_THAT(document.xmlDocument().removeNodes(nodes).diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(document.source(), Eq(source));
+  xml::XMLDocument withoutSource;
+  EXPECT_THAT(withoutSource.removeNodes(nodes).diagnostic, Eq(std::nullopt));
+}
+
+TEST(SVGElementLifetimeTests, FreedXmlNodeCanBeCopiedAndCompared) {
+  SVGDocument document = DocumentWithTwoRects();
+  const xml::XMLNode node = FreedXmlNode(document);
+  const xml::XMLNode group = document.xmlDocument().root().firstChild()->firstChild().value();
+
+  const xml::XMLNode copy = node;
+
+  EXPECT_THAT(copy, Eq(node));
+  EXPECT_THAT(copy, Ne(group));
 }
 
 }  // namespace

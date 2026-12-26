@@ -382,7 +382,9 @@ release target in lockfile error mode, compares the proved package with the brow
 then stages the release artifacts. A main push reports numeric payload budgets. Other events enforce
 the function-body and data-segment limits, and only report the byte sizes until
 [#3326](https://github.com/jwmcglynn/donner/issues/3326) is done. A trusted PR using the mixed
-graph skips the hosted build job.
+graph skips the hosted build job, unless it changes something only that job runs: its workflow,
+actions and scripts, its Bazel configuration, the definitions of its targets and package, or the
+browser launch probe. `tools/ci/editor_wasm_lane_paths.py` lists those files.
 
 Lint runs on GitHub-hosted Ubuntu. The depth-two PR checkout contains the tested merge and
 its two parents. Lint compares the tested tree with its base parent, so base-branch drift does

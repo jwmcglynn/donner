@@ -82,14 +82,6 @@ test_suite(
     name = "editor_geode",
     tags = ["manual"],
     tests = [
-        "//donner/editor/tests:render_worker_tests_geode",
-        "//donner/editor/tests:render_worker_compositing_tests_geode",
-        "//donner/editor/tests:render_worker_e2e_tests_geode",
-        "//donner/editor/tests:render_worker_coordinator_tests_geode",
-        "//donner/editor/tests:editor_window_tests_geode",
-        "//donner/editor/tests:gl_rnr_replay_tests_geode",
-        "//donner/editor/tests:layer_thumbnail_golden_tests_geode",
-        "//donner/editor/tests:rnr_replay_tests_geode",
         # Not a transitioned wrapper: the lane's `--config=geode` makes it compatible, and no
         # other lane builds it.
         "//donner/svg/compositor:compositor_geode_splash_tests",
@@ -167,6 +159,7 @@ test_suite(
     tags = ["manual"],
     tests = [
         ":editor_wasm_audits",
+        "//donner/editor/wasm:catalog_package_integrity_test",
         "//donner/editor/wasm:hosted_wasm_shipped_browser_dependency_audit_test",
         "//donner/editor/wasm/tests:composited_drag_controls_tests",
         "//donner/editor/wasm/tests:hosted_chromium_composited_invariants_test",
@@ -760,6 +753,48 @@ py_test(
     ],
 )
 
+# Which pull requests run the hosted Editor WASM build even where the mixed-platform graph runs its
+# tests.
+py_library(
+    name = "editor_wasm_lane_paths",
+    srcs = ["editor_wasm_lane_paths.py"],
+    imports = ["."],
+)
+
+# The packages of the hosted job's targets; editor_wasm_lane_paths_tests holds them to its suites.
+_HOSTED_EDITOR_WASM_PACKAGES = [
+    "//donner/editor/wasm:BUILD.bazel",
+    "//donner/editor/wasm/tests:BUILD.bazel",
+    "//donner/svg/renderer:BUILD.bazel",
+    "//donner/svg/renderer/wasm:BUILD.bazel",
+    "//tools/ci:BUILD.bazel",
+]
+
+# Every BUILD and .bzl file those packages load. A BUILD file has no dependencies, so this loads
+# nothing else.
+genquery(
+    name = "hosted_editor_wasm_build_files",
+    testonly = True,
+    expression = "buildfiles(set(%s))" % " ".join(_HOSTED_EDITOR_WASM_PACKAGES),
+    scope = _HOSTED_EDITOR_WASM_PACKAGES,
+)
+
+py_test(
+    name = "editor_wasm_lane_paths_tests",
+    size = "small",
+    srcs = ["editor_wasm_lane_paths_tests.py"],
+    data = [
+        "BUILD.bazel",
+        ":hosted_editor_wasm_build_files",
+        "//:MODULE.bazel",
+    ],
+    deps = [
+        ":editor_wasm_lane_paths",
+        "//tools:test_timing",
+        "@rules_python//python/runfiles",
+    ],
+)
+
 # The Editor WASM workflow's Bazel phases: prefetch, build, lockfile proof and bridge link.
 py_test(
     name = "editor_wasm_lane_tests",
@@ -1209,14 +1244,6 @@ test_suite(
     name = "unified_editor_geode",
     tags = ["manual"],
     tests = [
-        "//donner/editor/tests:ci_darwin_render_worker_tests_geode",
-        "//donner/editor/tests:ci_darwin_render_worker_compositing_tests_geode",
-        "//donner/editor/tests:ci_darwin_render_worker_e2e_tests_geode",
-        "//donner/editor/tests:ci_darwin_render_worker_coordinator_tests_geode",
-        "//donner/editor/tests:ci_darwin_editor_window_tests_geode",
-        "//donner/editor/tests:ci_darwin_gl_rnr_replay_tests_geode",
-        "//donner/editor/tests:ci_darwin_layer_thumbnail_golden_tests_geode",
-        "//donner/editor/tests:ci_darwin_rnr_replay_tests_geode",
         "//donner/svg/compositor:ci_darwin_geode_compositor_geode_splash_tests",
     ],
 )
