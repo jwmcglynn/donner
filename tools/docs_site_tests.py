@@ -44,19 +44,44 @@ class DocsSiteTest(unittest.TestCase):
     def test_two_versions_have_isolated_search_and_stable_legacy_links(self):
         output, marker = self.compose()
         self.assertEqual(site.verify_site(output), marker)
-        self.assertEqual((output / "search/data.js").read_bytes(), (output / "0.8.0/search/data.js").read_bytes())
         self.assertNotEqual((output / "main/search/data.js").read_bytes(), (output / "0.8.0/search/data.js").read_bytes())
         self.assertIn('/donner-svg/0.8.0/api/type.html', (output / "api/type.html").read_text())
         self.assertEqual(site.Page((output / "main/index.html").read_text()).versions, ["main"])
         self.assertEqual(site.Page((output / "0.8.0/index.html").read_text()).versions, ["0.8.0"])
-        self.assertIn('Documentation version', (output / "api/type.html").read_text())
+
+    def test_the_root_holds_only_redirects_and_the_composition_metadata(self):
+        output, _ = self.compose()
+        root = {name for name in site.inventory(output) if not name.startswith(("0.8.0/", "main/"))}
+        self.assertEqual(root, {"index.html", "api/type.html", "reports/report.html", "docs-site.json",
+                                "_docs/versions.json", "_docs/selector.js", "_docs/selector.css"})
+        for name in ("index.html", "api/type.html", "reports/report.html"):
+            target = "/donner-svg/0.8.0/" + name
+            with self.subTest(name=name):
+                self.assertTrue((output / "0.8.0" / name).is_file())
+                text = (output / name).read_text()
+                self.assertLess(len(text), 1024)
+                self.assertIn(f'<link rel="canonical" href="{target}" />', text)
+                self.assertIn(f'location.replace("{target}" + location.search + location.hash)', text)
+                self.assertIn(f'<noscript><meta http-equiv="refresh" content="0; url={target}" />', text)
+                self.assertIn(f'<a href="{target}">', text)
+
+    def test_only_pages_with_an_outline_reserve_its_space(self):
+        extra = {"outline.html": b'<html><head></head><body><span id="projectnumber">0.8.0</span>'
+                                 b'<div id="container"><div id="page-nav"></div></div></body></html>'}
+        output = self.root / "outline-site"
+        site.compose({"0.8.0": self.source(extra=extra), "main": self.source("development", extra=extra)},
+                     "0.8.0", output)
+        for version in ("0.8.0", "main"):
+            head = (output / version / "outline.html").read_text().split("</head>")[0]
+            self.assertIn("classList.add('docs-outline')", head)
+            self.assertNotIn("docs-outline", (output / version / "index.html").read_text())
 
     def test_recovery_composition_labels_main_as_a_release_snapshot(self):
         source = self.source()
         output = self.root / "recovery-site"
         site.compose({"0.8.0": source, "main": source}, "0.8.0", output)
         self.assertEqual(site.read_json(output / "_docs/versions.json")["recovery_release"], "0.8.0")
-        for name in ("index.html", "main/index.html", "0.8.0/api/type.html"):
+        for name in ("0.8.0/index.html", "main/index.html", "0.8.0/api/type.html"):
             text = (output / name).read_text()
             self.assertIn("main (recovery snapshot from 0.8.0)", text)
             self.assertNotIn("main (development)", text)
@@ -84,16 +109,25 @@ class DocsSiteTest(unittest.TestCase):
         other = '<a href="https://jwmcglynn.github.io/donner-editor/">Editor</a>'
         self.assertEqual(site.version_links(other, "main", ["main"], "/donner-svg/"), other)
 
-    def test_hostile_filename_cannot_inject_markup_into_root_canonical_link(self):
+    def test_hostile_filename_cannot_inject_markup_into_a_root_redirect(self):
         name = 'bad"><script>alert(1)</script>.html'
         page = b'<html><head></head><body><span id="projectnumber">0.8.0</span></body></html>'
         sources = {"0.8.0": self.source(extra={name: page}), "main": self.source("main")}
         output = self.root / "site"
         site.compose(sources, "0.8.0", output)
         text = (output / name).read_text()
-        self.assertNotIn('<script>alert(1)</script>', text)
-        self.assertIn('%22%3E%3Cscript%3E', text)
-        self.assertEqual(site.Page(text).versions, ["0.8.0"])
+        target = '/donner-svg/0.8.0/bad%22%3E%3Cscript%3Ealert%281%29%3C/script%3E.html'
+        self.assertEqual(text, site.redirect_page(target))
+        self.assertEqual(text.count("<script"), 1)
+        self.assertEqual(text.count(target), 4)
+
+    def test_a_root_redirect_encodes_quotes_and_ampersands(self):
+        page = b'<html><head></head><body><span id="projectnumber">0.8.0</span></body></html>'
+        output = self.root / "site"
+        site.compose({"0.8.0": self.source(extra={"a&b's.html": page}), "main": self.source("main")},
+                     "0.8.0", output)
+        self.assertEqual((output / "a&b's.html").read_text(),
+                         site.redirect_page("/donner-svg/0.8.0/a%26b%27s.html"))
 
     def test_page_and_anchor_inventory_describes_real_nested_pages(self):
         output, _ = self.compose()
@@ -323,6 +357,26 @@ class DocsSiteTest(unittest.TestCase):
         archive, _ = self.source()
         with mock.patch.object(site, "MAX_FILE", 2), self.assertRaisesRegex(ValueError, "size limit"):
             site.unpack(archive, self.root / "limited")
+
+    def test_an_oversized_site_is_refused_with_the_size_of_every_version(self):
+        output, _ = self.compose()
+        archive = self.root / "fits.tar"
+        site.pack(output, archive)
+        size = archive.stat().st_size
+        parts = (r"0\.8\.0: [\d,]+ bytes, \d+ files and directories; "
+                 r"main: [\d,]+ bytes, \d+ files and directories; "
+                 r"root: [\d,]+ bytes, \d+ files and directories$")
+        with mock.patch.object(site, "MAX_SITE", size - 1), self.assertRaisesRegex(
+                ValueError, f"{size:,} bytes of at most {size - 1:,} and .*; " + parts):
+            site.pack(output, self.root / "oversized.tar")
+        sources = {"0.8.0": self.source(), "main": self.source("development", "0.9.0-pre")}
+        content = sum(path.stat().st_size for path in output.rglob("*") if path.is_file())
+        # Composition checks the size before it writes docs-site.json.
+        members = sum(1 for _ in output.rglob("*")) - 1
+        for limit, value in (("MAX_SITE", content), ("MAX_FILES", members)):
+            with self.subTest(limit=limit), mock.patch.object(site, limit, value), \
+                 self.assertRaisesRegex(ValueError, "too large to publish: .*; " + parts):
+                site.compose(sources, "0.8.0", self.root / ("over-" + limit))
 
     def test_navigation_inputs_cannot_escape_the_site(self):
         for path in ("../x", "/x", "a//b", "a/./b", "%2e%2e/x", "x?next=y", "x\\y", "x#y"):

@@ -7,34 +7,31 @@
 Donner's root `@donner` library uses the tiny-skia renderer by default. A separate Bazel module
 can use a version from the Bazel Central Registry once that version is published, or build
 against a checked-out source tree. The checked-in
-[consumer example](https://github.com/jwmcglynn/donner/blob/main/examples/bazel_consumer/README.md)
+[consumer example](https://github.com/jwmcglynn/donner-svg/blob/main/examples/bazel_consumer/README.md)
 exercises the latter path and is also
 used by BCR preflight against the release candidate.
 
-For the current v0.8 source tree, put this in your `MODULE.bazel`:
+For the current source tree, put this in your `MODULE.bazel`:
 
-```py
-module(name = "my_svg_app")
-
-bazel_dep(name = "donner-svg", version = "0.8.0", repo_name = "donner")
-# On macOS, register the Apple toolchain before rules_cc selects a host toolchain.
-bazel_dep(name = "apple_support", version = "2.10.1")
-bazel_dep(name = "rules_cc", version = "0.2.26")
-```
+\snippet bazel_consumer/MODULE.bazel module_deps
 
 The Bazel module is named `donner-svg`; `repo_name = "donner"` lets your labels start with `@donner`,
-as they do in this documentation. The release 0.8.0 itself still names its module `donner`, and it is
-not in the registry. It does not load in Bazel 9. To build against that release, use Bazel 8 and the
-old module name, and override the module with the tag:
+as they do in this documentation.
+
+To build against the release v0.8.1 while it is not in the Bazel Central Registry, replace the
+`donner-svg` line above with the release version, and override the module with the release commit:
 
 ```py
-bazel_dep(name = "donner", version = "0.8.0")
+bazel_dep(name = "donner-svg", version = "0.8.1", repo_name = "donner")
 git_override(
-    module_name = "donner",
+    module_name = "donner-svg",
     remote = "https://github.com/jwmcglynn/donner-svg.git",
-    tag = "v0.8.0",
+    commit = "156281fcf7e22fd5f8846482a7f5e11b64aa8952",  # v0.8.1
 )
 ```
+
+v0.8.1 needs Bazel 7 or 8, and its license notice targets need Bazel 8. The current source tree
+works with Bazel 7, 8 and 9.
 
 Use standard `rules_cc` targets in `BUILD.bazel`:
 
@@ -292,7 +289,7 @@ a dependency of another Bazel module. Use `notice_default` in dependent projects
 
 To see the exact text your users will receive, build the variant target and print its output.
 When Donner is a dependency of your project the files land under
-`bazel-bin/external/donner-svg+/third_party/licenses/`:
+`bazel-bin/external/donner-svg+/third_party/licenses/` (`donner-svg~` with Bazel 7):
 
 ```sh
 # Default (tiny-skia) variant:
@@ -388,7 +385,7 @@ at runtime through Bazel runfiles.
 ### Keeping the attribution in sync
 
 The variant lists live in
-[`third_party/licenses/BUILD.bazel`](https://github.com/jwmcglynn/donner/blob/main/third_party/licenses/BUILD.bazel)
+[`third_party/licenses/BUILD.bazel`](https://github.com/jwmcglynn/donner-svg/blob/main/third_party/licenses/BUILD.bazel)
 and are kept in sync with Donner's `//examples:svg_to_png` dependency graph. When you change
 build configuration (for example, enabling `--config=text-full`), update your consumer BUILD
 files to reference the matching `notice_*` target. The

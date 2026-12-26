@@ -1,9 +1,18 @@
-.docs-version { position: fixed; top: 24px; right: 96px; z-index: 101; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin: 0; max-width: 200px; font: normal .875rem var(--font-family, sans-serif); }
+.docs-version { position: fixed; top: 24px; right: 88px; z-index: 101; margin: 0; width: 168px; font: normal .875rem var(--font-family, sans-serif); }
 .docs-version label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.docs-version select { font: inherit; color: var(--page-foreground-color, #222); background: var(--page-background-color, #fff); border: 1px solid var(--separator-color, #aaa); border-radius: .35rem; padding: .3rem .5rem; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
+.docs-version select { font: inherit; color: var(--page-foreground-color, #222); background: var(--page-background-color, #fff); border: 1px solid var(--separator-color, #aaa); border-radius: .35rem; padding: .3rem .5rem; box-sizing: border-box; width: 100%; }
 .docs-version select:focus-visible { outline: 2px solid var(--primary-color, #0071bc); outline-offset: 2px; }
-.docs-version-links { font-size: .8rem; display: flex; gap: .5rem; }
-.docs-version-ready .docs-version-links { display: none; }
+/* The control waits for the version list. It looks the same before and after, so nothing flickers. */
+.docs-version select:disabled { opacity: 1; color: var(--page-foreground-color, #222); border-color: var(--separator-color, #aaa); }
+/* The links replace the control only if the list cannot be used. */
+.docs-version-links { display: none; flex-wrap: wrap; gap: .25rem .5rem; padding: .3rem 0; background: var(--page-background-color, #fff); }
+.docs-version-links [aria-current] { font-weight: bold; }
+.docs-version-failed .docs-version-links { display: flex; }
+.docs-version-failed select { display: none; }
+@media (scripting: none) {
+  .docs-version-links { display: flex; }
+  .docs-version select { display: none; }
+}
 .docs-version-notice { padding: .75rem; margin: .5rem; border: 1px solid var(--separator-color, #aaa); border-radius: .35rem; font: normal .875rem sans-serif; }
 .docs-version-notice button { margin-left: .5rem; font: inherit; cursor: pointer; }
 
@@ -27,8 +36,32 @@ html { --code-font-size: 13px; }
   div.header .title { padding-right: 220px; }
 }
 
+/* The selector and the GitHub corner sit on top of the page outline, which a reader can resize. Its
+ * edge stops before the selector, so the selector never covers the line or its resize handle. */
+@media screen and (width > 1400px) {
+  /* Doxygen's script keeps 335px for the text beside the side navigation of 256px. */
+  html { --docs-outline-limited: min(var(--docs-outline-width, 335px), 100vw - 591px); }
+  #container { grid-template-columns: minmax(0, 1fr) auto !important; }
+  /* Doxygen's own width, including a border of 1px, so its script changes nothing at load. */
+  #page-nav { width: calc(var(--docs-outline-limited) - 1px); min-width: 275px; }
+  .docs-outline #container:not(:has(> #page-nav)) { padding-right: max(276px, var(--docs-outline-limited)); }
+}
+
+/* The outline's links are blocks, so an entry's arrow box took a line of its own above the text and
+ * the bar of a visible entry was not centered on the text. The theme hides the arrow itself; its
+ * padding is the indentation of a nested entry. */
+#page-nav ul.page-outline .item { display: flex; }
+#page-nav ul.page-outline .arrow { flex: none; width: 0; }
+#page-nav ul.page-outline .item > a { flex: 1; min-width: 0; }
+/* The entry of a member group contains the entries of its members. Mark only its own line, and
+ * start the bars of all levels at the same edge. */
+#page-nav ul.page-outline ul { padding: 0; }
+#page-nav ul.page-outline li.vis:has(> ul)::after { content: none; }
+#page-nav ul.page-outline li.vis:has(> ul) > .item { position: relative; }
+#page-nav ul.page-outline li.vis:has(> ul) > .item::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--page-secondary-foreground-color); }
+
 @media screen and (max-width: 767px) {
-  .docs-version { position: static; float: right; max-width: 120px; font-size: .75rem; }
+  .docs-version { position: static; float: right; width: 120px; font-size: .75rem; }
   #projectlogo { width: 36px; }
   #projectrow #projectlogo img { width: 36px; min-width: 36px; }
   #projectname { display: flow-root; font-size: 18px; }

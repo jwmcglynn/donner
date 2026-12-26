@@ -3154,7 +3154,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertLess(heads[0], plan.index(query))
         self.assertIn("matrix:", consumer)
         self.assertIn("os: [ubuntu-24.04, xcode-27]", consumer)
-        self.assertIn("bazel: ['7.x', '8.x']", consumer)
+        self.assertIn("bazel: ['7.x', '8.x', '9.x']", consumer)
 
     def test_every_bcr_preflight_run_is_the_full_matrix(self):
         # Every run qualifies a release candidate: nightly, dispatched, or on a pull request
@@ -3171,7 +3171,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertEqual("github.ref == 'refs/heads/main'",
                          _job_key(jobs["attest-artifacts"], "if"))
         self.assertIn("        os: [ubuntu-24.04, xcode-27]\n", jobs["consumer"])
-        self.assertIn("        bazel: ['7.x', '8.x']\n", jobs["consumer"])
+        self.assertIn("        bazel: ['7.x', '8.x', '9.x']\n", jobs["consumer"])
         self.assertNotIn("exclude:", jobs["consumer"])
         self.assertNotIn("include:", jobs["consumer"])
         self.assertEqual("[prepare, consumer, cli-linux, cli-macos]",
@@ -4930,7 +4930,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         hosted = "    runs-on: ubuntu-26.04\n"
         ungated = "without the trusted gate"
         self.assertEqual(1, files[bcr].count("        os: [ubuntu-24.04, xcode-27]\n"))
-        bazel = "        bazel: ['7.x', '8.x']\n"
+        bazel = "        bazel: ['7.x', '8.x', '9.x']\n"
         self.assertEqual(1, files[bcr].count(bazel))
         contract = _jobs(files[main])["coverage-contract"]
         self.assertIn(hosted, contract)

@@ -376,6 +376,7 @@ use_repo(npm, "npm")
 new_local_repository(
     name = "css-parsing-tests",
     build_file = "//third_party:BUILD.css-parsing-tests",
+    dev_dependency = True,
     path = "third_party/css-parsing-tests",
 )
 

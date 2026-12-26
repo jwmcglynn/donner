@@ -11,7 +11,7 @@ This doc is the single source of truth for cutting a new Donner release on the [
 
 The initial BCR module is `donner-svg`, with **tiny-skia + text-base** as its default. A separate
 `tiny-skia-cpp` module is outside this initial v0.8 scope. Consumers need a C++20 compiler and standard
-library, including `std::format`; the validation matrix uses Ubuntu 24.04 and macOS with Bazel 7 and 8.
+library, including `std::format`; the validation matrix uses Ubuntu 24.04 and macOS with Bazel 7, 8 and 9.
 The intended published surface is:
 
 | Feature                                       | On BCR? | How BCR consumers get it                                                                                                                                                                  |
@@ -39,7 +39,7 @@ alone does not submit to BCR. Prereleases do not open BCR PRs.
 
 | Stage                    | Evidence                                                                                                                                                             | Credentials                                          |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| BCR Preflight            | Committed source archive, both lockfile-bound CLI binaries, upstream admission report, Ubuntu/macOS × Bazel 7/8 consumer matrix with its configured dependency audit | Read-only build jobs; scoped OIDC/attestation signer |
+| BCR Preflight            | Committed source archive, both lockfile-bound CLI binaries, upstream admission report, Ubuntu/macOS × Bazel 7, 8 and 9 matrix with its configured dependency audit   | Read-only build jobs; scoped OIDC/attestation signer |
 | Assemble candidate       | Manual dispatch on the candidate commit naming every qualifying attempt and both review reports; verified record retained 90 days and attested                       | Read-only token; scoped OIDC/attestation signer      |
 | Release                  | Named record run/attempt and digest, re-verified record and retained source and binary bytes, uploaded asset digests                                                 | Release assets and attestations                      |
 | Prepare BCR fork branch  | Manual dispatch naming the Release run and record digest; attested record and released bytes                                                                         | Fork-scoped token behind a protected environment     |
@@ -60,7 +60,7 @@ alone does not submit to BCR. Prereleases do not open BCR PRs.
    Both candidate assembly and registry publication accept only a run dispatched on `main`, so
    while main still points to the intended commit, dispatch the workflow on `main`. A branch or tag dispatch cannot attest or supply release
    artifacts. An empty source commit is unnecessary.
-4. Inspect its admission report and all four consumer jobs. A generator or checkout-only build is
+4. Inspect its admission report and all six consumer jobs. A generator or checkout-only build is
    not an admission test. Expected BCR maintainer review is reported separately from validation
    errors, and does not imply that upstream builds have run.
 5. Confirm `donner-bcr-qualified-<attempt>`, `donner-bcr-entry-<attempt>` and both

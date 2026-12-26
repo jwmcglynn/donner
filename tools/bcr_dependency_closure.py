@@ -96,17 +96,17 @@ def keyword(call: ast.Call, name: str) -> object | None:
     return None
 
 
+def assigned_calls(tree: ast.Module, function: str) -> dict[str, ast.Call]:
+    """Each `variable = function(...)` at the top level of MODULE.bazel."""
+    return {target.id: statement.value for statement in tree.body
+            if isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call)
+            and isinstance(statement.value.func, ast.Name) and statement.value.func.id == function
+            for target in statement.targets if isinstance(target, ast.Name)}
+
+
 def dev_extensions(tree: ast.Module) -> set[str]:
-    extensions: set[str] = set()
-    for statement in tree.body:
-        if not isinstance(statement, ast.Assign) or not isinstance(statement.value, ast.Call):
-            continue
-        call = statement.value
-        if isinstance(call.func, ast.Name) and call.func.id == "use_extension":
-            if keyword(call, "dev_dependency") is True:
-                extensions.update(target.id for target in statement.targets
-                                  if isinstance(target, ast.Name))
-    return extensions
+    return {name for name, call in assigned_calls(tree, "use_extension").items()
+            if keyword(call, "dev_dependency") is True}
 
 
 def direct_dev_names(node: ast.AST) -> set[str]:
@@ -164,6 +164,25 @@ def dev_repository_names(module_text: str) -> set[str]:
     names.update(extension_dev_repositories(tree, dev_extensions(tree)))
     if not names:
         raise ValueError("MODULE.bazel declared no development-only repositories")
+    return names
+
+
+def consumer_repository_names(module_text: str) -> set[str]:
+    """Names of the modules and repositories declared without `dev_dependency = True`.
+
+    A project that depends on Donner gets all of these in its own dependency graph.
+    """
+    tree = ast.parse(module_text)
+    rules = {"bazel_dep", *assigned_calls(tree, "use_repo_rule")}
+    extensions = assigned_calls(tree, "use_extension").keys() - dev_extensions(tree)
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        names.update(use_repo_names(node, extensions))
+        if (isinstance(node.func, ast.Name) and node.func.id in rules
+                and keyword(node, "dev_dependency") is not True):
+            names.add(str(keyword(node, "name")))
     return names
 
 

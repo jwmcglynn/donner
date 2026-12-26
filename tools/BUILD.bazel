@@ -834,7 +834,12 @@ py_test(
     name = "bcr_dependency_closure_tests",
     size = "small",
     srcs = ["bcr_dependency_closure_tests.py"],
-    data = ["//:MODULE.bazel"],
+    data = [
+        "//:.bcr/presubmit.yml",
+        "//:MODULE.bazel",
+        "//:docs_files",
+        "//:github_action_definitions",
+    ],
     deps = [
         ":bcr_dependency_closure",
         "@rules_python//python/runfiles",
@@ -1517,6 +1522,11 @@ py_test(
 py_binary(
     name = "docs_selector_fixture",
     srcs = ["docs_fixture.py"],
+    data = [
+        "support/doxygen_css.css",
+        "support/doxygen_header.html",
+        "//third_party:doxygen_theme_css",
+    ],
     main = "docs_fixture.py",
     deps = [
         ":docs_site",

@@ -8,7 +8,7 @@ env:
 on:
   # A pull request runs the preflight only when it changes the registry entry or the preflight
   # itself: the BCR templates (.bcr), the module file the entry copies (MODULE.bazel), whose
-  # registry admission and consumer resolution on both supported Bazel majors only this
+  # registry admission and consumer resolution on each supported Bazel major only this
   # workflow checks, the export rules that shape the source archive (.gitattributes), the
   # example consumer module, which no other workflow builds, the preflight's own tools
   # (tools/bcr_*) and the preflight and publication workflows. Every other input, including the
@@ -135,7 +135,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, xcode-27]
-        bazel: ['7.x', '8.x']
+        bazel: ['7.x', '8.x', '9.x']
     runs-on: ${{ matrix.os }}
     env:
       USE_BAZEL_VERSION: ${{ matrix.bazel }}

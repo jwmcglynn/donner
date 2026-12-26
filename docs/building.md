@@ -298,7 +298,7 @@ from a source checkout with `--override_module`. `repo_name` keeps the labels at
 without it they start with `@donner-svg//`. Its root `@donner` library renders with tiny-skia by
 default, with base text and filters enabled, and none of Donner's development-only dependencies are
 fetched. Donner's BCR preflight checks each release candidate in that default configuration: on
-Linux and macOS, with Bazel 7 and 8, it builds `@donner//donner/base`, `@donner//donner/css`,
+Linux and macOS, with Bazel 7, 8 and 9, it builds `@donner//donner/base`, `@donner//donner/css`,
 `@donner//donner/svg` and `@donner//donner/svg/renderer` from the candidate's source archive and
 builds and runs the checked-in consumer module against it. See \ref GettingStarted for the
 `MODULE.bazel`, `BUILD.bazel` and `.bazelrc` a consumer needs.

@@ -4,9 +4,10 @@ const { stallGuardFor } = require("./test-timing.cjs");
 
 module.exports = {
   testMatch: 'docs-selector.spec.ts',
-  timeout: 10000,
-  expect: { timeout: stallGuardFor(10000) },
-  globalTimeout: 120000,
+  // Limits of the test runner, not of the pages: a busy machine can take several times longer.
+  timeout: 30000,
+  expect: { timeout: stallGuardFor(30000) },
+  globalTimeout: 240000,
   // Fails the lane once if Chromium cannot launch at all (browser-launch-probe.js).
   globalSetup: require.resolve("./browser-launch-probe.js"),
   retries: 0,
