@@ -1020,21 +1020,6 @@ TEST(RendererAnimationPresentation, TextPositionMatchesAnIndependentStaticSample
             RendererTestUtils::renderToAsciiImage(base).generated);
 }
 
-TEST(RendererAnimationPresentation, EditedPatternWidthRestoresAuthorCascadePriority) {
-  auto document = ParsePresentation(R"svg(
-    <style>pattern { width: 6px; }</style>
-    <defs><pattern id="p" patternUnits="userSpaceOnUse" width="4" height="16">
-      <set attributeName="width" to="8" dur="1s"/><rect width="2" height="16"/>
-    </pattern></defs><rect width="16" height="16" fill="url(#p)"/>)svg");
-  document.setTime(0.5);
-  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
-              testing::StartsWith("@@......@@......"));
-  document.querySelector("#p")->setAttribute("width", "12");
-  document.setTime(2);
-  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
-              testing::StartsWith("@@....@@....@@.."));
-}
-
 /// One `<pattern>` tile attribute, with the values that compete for it.
 struct PatternTileCase {
   std::string_view attribute;   //!< Attribute under test.
@@ -1113,16 +1098,31 @@ TEST(RendererAnimationPresentation, PatternWithASizeOnlyFromAnimationPaintsWhile
   }
 }
 
-TEST(RendererAnimationPresentation, EditedPatternTileRestoresAuthorCascadePriority) {
+/// An edited pattern length is ahead of a stylesheet rule, like the same markup when it is parsed,
+/// whether or not the frames before and after the edit are rendered.
+TEST(RendererAnimationPresentation, EditedPatternTileMatchesParsedMarkup) {
   for (const PatternTileCase& item : kPatternTileCases) {
-    SCOPED_TRACE(item.attribute);
-    auto document = ParsePresentation(PatternTileSource(item, item.authored, true));
-    document.setTime(0.5);
-    ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "active");
-    document.querySelector("#p")->setAttribute(item.attribute, item.edited);
-    ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "edited");
-    document.setTime(2);
-    ExpectSamePresentation(document, PatternTileSource(item, item.stylesheet, false), "restored");
+    const std::string edited = PatternTileSource(item, item.edited, true);
+    for (const bool renderBefore : {true, false}) {
+      for (const double editTime : {0.5, 2.0}) {
+        SCOPED_TRACE(testing::Message() << item.attribute << ", render before: " << renderBefore
+                                        << ", edit at: " << editTime);
+        auto document = ParsePresentation(PatternTileSource(item, item.authored, true));
+        document.setTime(0.5);
+        if (renderBefore) {
+          ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "active");
+        }
+        document.setTime(editTime);
+        document.querySelector("#p")->setAttribute(item.attribute, item.edited);
+        document.setTime(0.5);
+        ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "edited");
+        document.setTime(2);
+        ExpectSamePresentation(document, PatternTileSource(item, item.edited, false), "restored");
+        auto parsed = ParsePresentation(edited);
+        parsed.setTime(2);
+        ExpectSamePresentation(parsed, PatternTileSource(item, item.edited, false), "parsed");
+      }
+    }
   }
 }
 
