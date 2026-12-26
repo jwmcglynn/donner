@@ -44,6 +44,10 @@ donner_cc_library(
         "ComputedGeometryQuery.cc",
         "ComputedGeometryQuery.h",
         "DonnerController.cc",
+        "ElementAttributeApply.cc",
+        "ElementAttributeApply.h",
+        "ElementAttributeEdit.cc",
+        "ElementAttributeEdit.h",
         "ElementClone.cc",
         "ElementClone.h",
         "ElementFactory.cc",
@@ -361,13 +365,4 @@ donner_cc_library(
         "//donner/svg/parser",
         "//donner/svg/properties:property_parsing",
     ],
-)
-
-configured_dependency_audit_test(
-    name = "svg_reapplier_registration_audit_test",
-    size = "small",
-    required = [
-        "//donner/svg/parser:typed_attribute_reapplier_registration",
-    ],
-    target = ":svg",
 )

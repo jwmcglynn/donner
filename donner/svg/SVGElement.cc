@@ -947,15 +947,19 @@ RcString SVGElement::className() const {
 }
 
 void SVGElement::setClassName(std::string_view name) {
-  setClassNameWithRouter(name, RouteStyleEdit);
+  setClassNameImpl<true>(name);
 }
 
-void SVGElement::setClassNameWithRouter(std::string_view name, StyleEditRouter route) {
+template <bool kLiveStyle>
+void SVGElement::setClassNameImpl(std::string_view name) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   const RcString next(name);
-  // The live router reads the old class tokens before this writer replaces their storage.
-  const bool routed = route && route(handle_, "class", next);
+  bool routed = false;
+  if constexpr (kLiveStyle) {
+    // The live router reads the old class tokens before this writer replaces their storage.
+    routed = RouteStyleEdit(handle_, "class", next);
+  }
   if (!name.empty()) {
     auto& component = handle_.get_or_emplace<components::ClassComponent>(access);
     component.className = next;
@@ -1137,17 +1141,22 @@ Expected<bool, DomError> SVGElement::toggleClass(std::string_view name, std::opt
 }
 
 void SVGElement::setStyle(std::string_view style) {
-  setStyleWithRouter(style, RouteStyleEdit);
+  setStyleImpl<true>(style);
 }
 
-void SVGElement::setStyleWithRouter(std::string_view style, StyleEditRouter route) {
+template <bool kLiveStyle>
+void SVGElement::setStyleImpl(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::StyleComponent>(access).setStyle(style);
 
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), xml::XMLQualifiedName("style"), RcString(style));
-  if (!route || !route(handle_, "style", {})) {
+  bool routed = false;
+  if constexpr (kLiveStyle) {
+    routed = RouteStyleEdit(handle_, "style", {});
+  }
+  if (!routed) {
     MarkFullClassOrStyleEdit(handle_);
   }
 }
@@ -1162,8 +1171,8 @@ void SVGElement::updateStyle(std::string_view style) {
 
 ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
                                                           std::string_view value) {
-  return trySetPresentationAttributeWithRouter(
-      name, value, RouteStyleEdit,
+  return trySetPresentationAttributeImpl<true>(
+      name, value,
       [](const ElementAnchor& handle, DocumentWriteAccess& access, std::string_view attrName,
          std::string_view attrValue) {
         const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
@@ -1250,9 +1259,10 @@ void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess
 
 }  // namespace
 
-ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
-    std::string_view name, std::string_view value, StyleEditRouter route,
-    PresentationAttributeStore syncSource, PresentationValue applied) {
+template <bool kLiveStyle>
+ParseResult<bool> SVGElement::trySetPresentationAttributeImpl(
+    std::string_view name, std::string_view value, PresentationAttributeStore syncSource,
+    PresentationValue applied) {
   if (IsTimingFill(name, *this)) {
     return false;
   }
@@ -1293,7 +1303,13 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
     MarkPresentationVariableReplacement(handle_, access, actualName, commonProperty,
                                         previouslyVariableTransform);
     ClearSizeReplacedByVariable(handle_, elementType, actualName);
-    MarkPresentationAttributeDirty(handle_, elementType, name, actualName, commonProperty, route);
+    if constexpr (kLiveStyle) {
+      MarkPresentationAttributeDirty(handle_, elementType, name, actualName, commonProperty,
+                                     RouteStyleEdit);
+    } else {
+      MarkPresentationAttributeDirty(handle_, elementType, name, actualName, commonProperty,
+                                     nullptr);
+    }
     return true;
   }
 
@@ -1507,17 +1523,35 @@ void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
 std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
     const xml::XMLQualifiedNameRef& name, std::string_view value,
     bool* consumedAsPresentationAttribute) {
-  return setAttributeWithRouter(name, value, consumedAsPresentationAttribute, RouteStyleEdit);
+  return setAttributeImpl<true>(name, value, consumedAsPresentationAttribute);
 }
 
-void SVGElement::setInvalidPresentationAttribute(std::string_view name, std::string_view value,
-                                                 StyleEditRouter route) {
+std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
+    SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
+    bool* consumedAsPresentationAttribute) {
+  return element.setAttributeImpl<false>(name, value, consumedAsPresentationAttribute);
+}
+
+void RemoveLoadedCommonAttribute(SVGElement& element, const xml::XMLQualifiedNameRef& name) {
+  element.removeAttributeImpl<false>(name);
+}
+
+template <bool kLiveStyle>
+void SVGElement::setInvalidPresentationAttributeImpl(std::string_view name,
+                                                     std::string_view value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  if (!parser::IsRollbackKeyword(value) ||
-      !RemovePresentationDeclaration(handle_, access, type(), name, route)) {
-    auto applied = trySetPresentationAttributeWithRouter(name, value, route, nullptr,
-                                                         PresentationValue::Initial);
+  bool removed = false;
+  if (parser::IsRollbackKeyword(value)) {
+    if constexpr (kLiveStyle) {
+      removed = RemovePresentationDeclaration(handle_, access, type(), name, RouteStyleEdit);
+    } else {
+      removed = RemovePresentationDeclaration(handle_, access, type(), name, nullptr);
+    }
+  }
+  if (!removed) {
+    auto applied = trySetPresentationAttributeImpl<kLiveStyle>(name, value, nullptr,
+                                                               PresentationValue::Initial);
     if (WasPresentationAttributeSet(applied)) {
       MarkSettledTransform(handle_, name);
       return;
@@ -1527,9 +1561,10 @@ void SVGElement::setInvalidPresentationAttribute(std::string_view name, std::str
   StorePresentationAttribute(handle_, access, name, value, nullptr);
 }
 
-std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
+template <bool kLiveStyle>
+std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(
     const xml::XMLQualifiedNameRef& name, std::string_view value,
-    bool* consumedAsPresentationAttribute, StyleEditRouter route) {
+    bool* consumedAsPresentationAttribute) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   if (consumedAsPresentationAttribute != nullptr) {
@@ -1538,11 +1573,11 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
   // TODO: Namespace support for these attributes
   // First check some special cases which will never be presentation attributes.
   if (name == xml::XMLQualifiedNameRef("class")) {
-    setClassNameWithRouter(value, route);
+    setClassNameImpl<kLiveStyle>(value);
     return std::nullopt;
   }
   if (name == xml::XMLQualifiedNameRef("style")) {
-    setStyleWithRouter(value, route);
+    setStyleImpl<kLiveStyle>(value);
     return std::nullopt;
   }
   if (SetCoreXMLAttribute(*this, name, value)) {
@@ -1566,7 +1601,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
   // TODO(jwmcglynn): Add support for namespace when parsing presentation attributes.
   // Only parse empty namespaces for now.
   if (name.namespacePrefix.empty()) {
-    auto trySetResult = trySetPresentationAttributeWithRouter(name.name, value, route);
+    auto trySetResult = trySetPresentationAttributeImpl<kLiveStyle>(name.name, value);
     const bool attributeWasSet = WasPresentationAttributeSet(trySetResult);
     if (consumedAsPresentationAttribute != nullptr) {
       *consumedAsPresentationAttribute = attributeWasSet;
@@ -1578,7 +1613,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
     }
 
     if (trySetResult.hasError()) {
-      setInvalidPresentationAttribute(name.name, value, route);
+      setInvalidPresentationAttributeImpl<kLiveStyle>(name.name, value);
       return std::move(trySetResult).error();
     }
   }
@@ -1598,11 +1633,11 @@ void SVGElement::removeAttribute(const xml::XMLQualifiedNameRef& name) {
 }
 
 void SVGElement::removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name) {
-  removeAttributeWithRouter(name, RouteStyleEdit);
+  removeAttributeImpl<true>(name);
 }
 
-void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
-                                           StyleEditRouter route) {
+template <bool kLiveStyle>
+void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   // TODO: Namespace support for these attributes
@@ -1610,18 +1645,26 @@ void SVGElement::removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
   if (name == xml::XMLQualifiedNameRef("id")) {
     setId("");
   } else if (name == xml::XMLQualifiedNameRef("class")) {
-    setClassNameWithRouter("", route);
+    setClassNameImpl<kLiveStyle>("");
   } else if (name == xml::XMLQualifiedNameRef("style")) {
-    setStyleWithRouter("", route);
+    setStyleImpl<kLiveStyle>("");
   } else if (components::IsConditionalProcessingAttribute(name)) {
     RemoveConditionalAttribute(handle_, access, name);
   } else if (RemoveTypedPresentationAttribute(handle_, name)) {
   } else if (!name.namespacePrefix.empty()) {
     markNeedsFullStyleRecompute(handle_);
-  } else if (!RemovePresentationDeclaration(handle_, access, type(), name.name, route)) {
-    // Element-specific attributes reset their typed state and require a full restyle.
-    std::ignore = trySetPresentationAttributeWithRouter(name.name, "initial", route);
-    markNeedsFullStyleRecompute(handle_);
+  } else {
+    bool removedDecl = false;
+    if constexpr (kLiveStyle) {
+      removedDecl = RemovePresentationDeclaration(handle_, access, type(), name.name, RouteStyleEdit);
+    } else {
+      removedDecl = RemovePresentationDeclaration(handle_, access, type(), name.name, nullptr);
+    }
+    if (!removedDecl) {
+      // Element-specific attributes reset their typed state and require a full restyle.
+      std::ignore = trySetPresentationAttributeImpl<kLiveStyle>(name.name, "initial");
+      markNeedsFullStyleRecompute(handle_);
+    }
   }
 
   // Remove any storage for this attribute.

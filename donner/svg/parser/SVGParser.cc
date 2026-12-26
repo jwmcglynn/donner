@@ -31,7 +31,7 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
-#include "donner/svg/parser/AttributeParser.h"
+#include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/parser/details/SVGParserContext.h"
 
 namespace donner::svg::parser {
@@ -582,8 +582,21 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
       }
     }
 
-    if (auto error =
-            AttributeParser::ParseAndSetAttribute(context, element, attributeName, value)) {
+    AttributeParseContext attrContext;
+    attrContext.warningSink = &context.warningSink();
+    attrContext.userData = &context;
+    attrContext.remapDiagnostic = [](void* userData, ParseDiagnostic&& err,
+                                     std::string_view val) {
+      auto* ctx = static_cast<SVGParserContext*>(userData);
+      return ctx->fromSubparser(std::move(err), ctx->parserOriginFrom(val));
+    };
+    attrContext.attributeLocation = [](void* userData, const SVGElement& el,
+                                       const XMLQualifiedNameRef& attrName)
+        -> std::optional<SourceRange> {
+      return static_cast<SVGParserContext*>(userData)->getAttributeLocation(el, attrName);
+    };
+    attrContext.disableUserAttributes = context.options().disableUserAttributes;
+    if (auto error = ApplyLoadedElementAttribute(attrContext, element, attributeName, value)) {
       return error;
     }
   }
@@ -708,28 +721,6 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
     handle.emplace_or_replace<components::DescriptiveTextComponent>(std::move(*previous));
   }
   return error;
-}
-
-/**
- * Re-derive the state of an element's type-specific attribute after a mutation set or removed it,
- * as a fresh parse of the element would. The parser installs this as
- * \ref components::SVGDocumentContext::reapplyTypedAttribute.
- *
- * @param options Options of the parse that built the document.
- * @param source Current document source.
- * @param element The edited element.
- * @param name The attribute that was set or removed.
- * @return Whether the attribute is type-specific, and its parse error or warning, if any.
- */
-components::TypedAttributeEdit ReapplyTypedAttribute(const SVGParser::Options& options,
-                                                     std::string_view source,
-                                                     const SVGElement& element,
-                                                     const XMLQualifiedNameRef& name) {
-  // Collect warnings so a rejected value of the edited attribute reaches the edit's diagnostic.
-  ParseWarningSink warnings;
-  SVGParserContext context(source, warnings, options);
-  SVGElement mutableElement = element;
-  return AttributeParser::ReapplyTypedAttribute(context, mutableElement, name);
 }
 
 }  // namespace
@@ -991,11 +982,6 @@ public:
                                        const XMLNode& node) {
           return ParseEditedElementContents(options, source, element, node);
         };
-    documentContext.reapplyTypedAttribute = [options = context_.options()](
-                                                std::string_view source, const SVGElement& element,
-                                                const XMLQualifiedNameRef& attrName) {
-      return ReapplyTypedAttribute(options, source, element, attrName);
-    };
 
     auto maybeSvgElement = ParseAttributes(context_, document_->svgElement(), child);
     if (maybeSvgElement.hasError()) {

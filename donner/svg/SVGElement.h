@@ -60,9 +60,6 @@ struct NodeExternalRefState;
 
 namespace parser {
 
-// Forward declaration, for parser-only attribute projection.
-class AttributeParser;
-
 // Forward declaration, for friend internal data access.
 class SVGParserImpl;
 
@@ -269,10 +266,14 @@ private:
 class SVGElement {
   friend class donner::editor::AsyncSVGDocument;
   friend class donner::editor::CapturedPresentation;
-  friend class parser::AttributeParser;
   friend class DonnerController;
   friend class SVGUseElement;
   friend class SVGDocument;
+  friend std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
+      SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
+      bool* consumedAsPresentationAttribute);
+  friend void RemoveLoadedCommonAttribute(SVGElement& element,
+                                          const xml::XMLQualifiedNameRef& name);
 
 protected:
   /**
@@ -1161,8 +1162,6 @@ protected:
                                  const std::vector<TransformFunction>& functions);
 
 private:
-  // The parser shares the attribute writers but has no previous render to invalidate.
-  using StyleEditRouter = bool (*)(EntityHandle, std::string_view, std::string_view);
   using PresentationAttributeStore = void (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
   /// Which value a presentation attribute contributes to the cascade.
@@ -1170,19 +1169,23 @@ private:
     Authored,  //!< The attribute's text, which is rejected when it does not parse.
     Initial,   //!< The property's initial value, whatever the text is.
   };
-  void setClassNameWithRouter(std::string_view name, StyleEditRouter route);
-  void setStyleWithRouter(std::string_view style, StyleEditRouter route);
-  ParseResult<bool> trySetPresentationAttributeWithRouter(
-      std::string_view name, std::string_view value, StyleEditRouter route,
+  template <bool kLiveStyle>
+  void setClassNameImpl(std::string_view name);
+  template <bool kLiveStyle>
+  void setStyleImpl(std::string_view style);
+  template <bool kLiveStyle>
+  ParseResult<bool> trySetPresentationAttributeImpl(
+      std::string_view name, std::string_view value,
       PresentationAttributeStore syncSource = nullptr,
       PresentationValue applied = PresentationValue::Authored);
   /// Stores \p value, which did not parse, and applies the property's initial value for it.
-  void setInvalidPresentationAttribute(std::string_view name, std::string_view value,
-                                       StyleEditRouter route);
-  std::optional<ParseDiagnostic> setAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
-                                                        std::string_view value, bool* consumed,
-                                                        StyleEditRouter route);
-  void removeAttributeWithRouter(const xml::XMLQualifiedNameRef& name, StyleEditRouter route);
+  template <bool kLiveStyle>
+  void setInvalidPresentationAttributeImpl(std::string_view name, std::string_view value);
+  template <bool kLiveStyle>
+  std::optional<ParseDiagnostic> setAttributeImpl(const xml::XMLQualifiedNameRef& name,
+                                                  std::string_view value, bool* consumed);
+  template <bool kLiveStyle>
+  void removeAttributeImpl(const xml::XMLQualifiedNameRef& name);
 
 protected:
   /**

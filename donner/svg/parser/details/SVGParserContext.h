@@ -92,6 +92,9 @@ public:
   /// Whether the document parser collects diagnostics.
   bool warningsEnabled() const { return warningSink_.isEnabled(); }
 
+  /// Mutable warning sink receiving diagnostics.
+  ParseWarningSink& warningSink() { return warningSink_; }
+
   /// Warnings collected so far, in the order they were added.
   const std::vector<ParseDiagnostic>& warnings() const { return warningSink_.warnings(); }
 
