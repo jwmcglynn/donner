@@ -28,7 +28,7 @@ struct ExternalUseInstanceContext {
   Entity root;  //!< The referenced element.
   /// The viewport around the referencing `<use>` in its host document. Percentages on `root`, and
   /// on descendants when `root` does not establish its own viewport, refer to this box.
-  Box2d hostViewport;
+  Box2d hostViewport{};
 };
 
 /// The external `<use>` instance context installed on \p registry, or null.

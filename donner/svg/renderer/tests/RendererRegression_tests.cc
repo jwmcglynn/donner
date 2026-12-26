@@ -13881,6 +13881,9 @@ TEST_F(RendererRegressionTests, ExternalUseGroupPercentagesResolveAgainstHostVie
     auto parsed = parser::SVGParser::ParseSVG(hostSource, warnings, parser::SVGParser::Options(),
                                               std::move(settings));
     EXPECT_THAT(parsed, NoParseError());
+    if (parsed.hasError()) {
+      return RendererBitmap{};
+    }
     SVGDocument document = std::move(parsed.result());
     document.setCanvasSize(64, 64);
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
@@ -14442,6 +14445,86 @@ TEST_F(RendererRegressionTests, TransformBoxRendersTextElement) {
   const RendererBitmap actualBitmap = RenderDocumentWithBackend(actualDoc, ActiveRendererBackend());
   ExpectVisibleBitmap(actualBitmap, "transform_box_text_visible");
   editor::tests::CompareBitmapToBitmap(actualBitmap, expectedBitmap, "transform_box_text_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// A child with `transform-box: view-box` inside an externally `<use>`d `<symbol viewBox="...">`
+// resolves its transform percentages against the symbol's `viewBox`, not the host viewport.
+TEST_F(RendererRegressionTests, TransformBoxViewBoxInsideExternalSymbolUsesSymbolViewBox) {
+  constexpr std::string_view kExternal = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <symbol id="s" viewBox="0 0 32 32">
+        <rect width="16" height="8" fill="blue"
+              style="transform-box: view-box; transform-origin: 50% 50%; transform: scale(0.5)"/>
+      </symbol>
+    </svg>
+  )svg";
+  constexpr std::string_view kHost = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <use href="external.svg#s" width="64" height="64"/>
+    </svg>
+  )svg";
+  // In the symbol's 32x32 viewBox, 50% 50% is (16, 16); scaling (0,0)..(16,8) by 0.5 around
+  // (16, 16) yields (8, 8)..(16, 12), which scales 2x to (16, 16)..(32, 24) on the 64x64 canvas.
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="16" y="16" width="16" height="8" fill="blue"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "transform_box_ext_symbol_expected");
+
+  SVGDocument::Settings settings;
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+      std::vector<std::pair<std::string, std::string>>{{"external.svg", std::string(kExternal)}});
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 64);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       expected, "transform_box_ext_symbol",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Dynamically updating the `viewBox` of a nested `<svg>` enclosing a `userSpaceOnUse` gradient
+// updates the gradient's resolved percentage coordinates on the next render.
+TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradient) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+      <svg id="inner" width="128" height="128" viewBox="0 0 32 32">
+        <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="12.5%" y2="0"
+                        spreadMethod="repeat">
+          <stop offset=".5" stop-color="blue"/>
+          <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+        </linearGradient>
+      </svg>
+      <rect width="128" height="128" fill="url(#g)"/>
+    </svg>
+  )svg");
+  document.setCanvasSize(128, 128);
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+  auto inner = document.querySelector("#inner");
+  ASSERT_THAT(inner, testing::Optional(testing::_));
+  inner->setAttribute("viewBox", "0 0 64 64");
+
+  SVGDocument expectedDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+      <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="8" y2="0"
+                      spreadMethod="repeat">
+        <stop offset=".5" stop-color="blue"/>
+        <stop offset=".5" stop-color="blue" stop-opacity="0"/>
+      </linearGradient>
+      <rect width="128" height="128" fill="url(#g)"/>
+    </svg>
+  )svg");
+  expectedDoc.setCanvasSize(128, 128);
+  const RendererBitmap expected = RenderDocumentWithBackend(expectedDoc, ActiveRendererBackend());
+  ExpectVisibleBitmap(expected, "dynamic_nested_viewport_gradient_expected");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       expected, "dynamic_nested_viewport_gradient",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

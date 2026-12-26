@@ -461,6 +461,21 @@ bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
          !PlacesContentInUserSpace(handle);
 }
 
+/// Returns the entity whose viewport establishes the `view-box` reference box for \p handle.
+EntityHandle NearestViewportEntity(EntityHandle handle) {
+  const Entity ancestor = ViewportAncestor(*handle.registry(), handle.entity());
+  return ancestor != entt::null ? EntityHandle(*handle.registry(), ancestor) : handle;
+}
+
+/// Returns the `view-box` reference size for \p handle's transform.
+Vector2d TransformViewBoxSize(LayoutSystem& layoutSystem, EntityHandle handle) {
+  if (const auto* externalInstance = ExternalUseInstance(*handle.registry());
+      externalInstance != nullptr && handle.entity() == externalInstance->root) {
+    return externalInstance->hostViewport.size();
+  }
+  return layoutSystem.getViewBox(NearestViewportEntity(handle)).size();
+}
+
 /// Resolve omitted dimensions without treating an SVG viewBox as its viewport size.
 Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProperties& properties,
                                    const Box2d& inheritedViewBox) {
@@ -2011,7 +2026,7 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
       // For non-root SVG elements (including <use> and nested <svg>), the view-box reference box
       // sits at user-space (0, 0) with the size of the nearest SVG viewport (or the host `<use>`
       // viewport for an externally instanced root).
-      bounds = Box2d::WithSize(getViewBoxAround(handle).size());
+      bounds = Box2d::WithSize(TransformViewBoxSize(*this, handle));
     } else {
       // For SVG elements without an associated CSS layout box, `content-box` maps to `fill-box`
       // and `border-box` maps to `stroke-box`.
