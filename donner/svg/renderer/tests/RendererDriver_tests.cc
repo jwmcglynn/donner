@@ -3914,5 +3914,93 @@ TEST_F(RendererDriverTest, FirstLineWrapTrimmingIsIndependentPerUseOccurrence) {
   EXPECT_TRUE(sharedText->needsWrappedFirstLineTrim);
 }
 
+TEST_F(RendererDriverTest, FirstLetterVarResolvesAgainstUseOccurrenceCustomProperties) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { fill: var(--line-accent); }
+      text::first-letter { fill: var(--accent, blue); }
+    </style>
+    <defs>
+      <text id="t" x="10" y="50" font-family="sans-serif" font-size="24">Hello</text>
+    </defs>
+    <use href="#t" style="--accent: red; --line-accent: green"/>
+    <use href="#t" y="40"/>
+  )svg",
+                                      Vector2i(200, 120));
+
+  std::vector<components::ResolvedPaintServer> firstLetterFills;
+  std::vector<components::ResolvedPaintServer> restFills;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstLetterFills.push_back(h->resolvedFill);
+            }
+            if (const auto* ello = FindSpanWithText(text, "ello")) {
+              restFills.push_back(ello->resolvedFill);
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  const PaintServer::Solid kGreen(css::Color(css::RGBA(0, 128, 0, 255)));
+  const PaintServer::Solid kBlue(css::Color(css::RGBA(0, 0, 255, 255)));
+  const PaintServer::Solid kBlack(css::Color(css::RGBA(0, 0, 0, 255)));
+  ASSERT_THAT(firstLetterFills, SizeIs(2));
+  ASSERT_THAT(restFills, SizeIs(2));
+  EXPECT_THAT(firstLetterFills[0], testing::VariantWith<PaintServer::Solid>(kRed));
+  EXPECT_THAT(firstLetterFills[1], testing::VariantWith<PaintServer::Solid>(kBlue));
+  EXPECT_THAT(restFills[0], testing::VariantWith<PaintServer::Solid>(kGreen));
+  EXPECT_THAT(restFills[1], testing::VariantWith<PaintServer::Solid>(kBlack));
+}
+
+TEST_F(RendererDriverTest, FirstLetterDecorationInheritsFirstLineStyleOnUseOccurrence) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-line { fill: blue; font-size: 40px; }
+      text::first-letter { text-decoration: underline; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="60" font-family="sans-serif">Hello</text>
+    </defs>
+    <use href="#t" fill="red" font-size="30"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<components::ResolvedPaintServer> underlineFill;
+  std::optional<double> underlineFontSize;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H"); h && h->decorations) {
+              for (const auto& origin : h->decorations->origins()) {
+                if (origin.lines == TextDecoration::Underline) {
+                  underlineFill = origin.fill;
+                  if (origin.font) {
+                    underlineFontSize = origin.font->usedSizePx;
+                  }
+                }
+              }
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kBlue(css::Color(css::RGBA(0, 0, 255, 255)));
+  EXPECT_THAT(underlineFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kBlue)));
+  EXPECT_THAT(underlineFontSize, testing::Optional(testing::DoubleNear(40.0, 1e-6)));
+}
+
 }  // namespace
 }  // namespace donner::svg

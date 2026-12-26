@@ -1378,7 +1378,7 @@ void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponen
 }
 
 const PropertyRegistry* ResolveSpanLayoutProperties(
-    const Registry& registry, Entity textRootEntity,
+    Registry& registry, Entity textRootEntity,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
     const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage) {
   if (!span.pseudoStyle) {
@@ -1386,8 +1386,9 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
   }
   if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
     mergedStorage.emplace(components::StyleSystem::resolveOccurrencePseudoStyle(
-        registry, textRootEntity, styleEntity, *occurrenceProperties, span.hasFirstLinePseudoStyle,
-        span.hasFirstLetterPseudoStyle, span.firstLineOverrideMask, span.firstLetterOverrideMask));
+        registry, textRootEntity, span.sourceEntity, styleEntity, *occurrenceProperties,
+        span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, span.firstLineOverrideMask,
+        span.firstLetterOverrideMask));
     return &*mergedStorage;
   }
   return span.pseudoStyle.get();

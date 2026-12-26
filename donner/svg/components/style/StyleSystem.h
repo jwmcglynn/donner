@@ -806,6 +806,7 @@ public:
    *
    * @param registry Registry containing the text root's pseudo-element declarations.
    * @param textRootEntity Originating `<text>` entity in the light tree.
+   * @param spanSourceEntity Originating `<text>` or `<tspan>` entity in the light tree.
    * @param styleEntity Occurrence style entity (shadow `<text>` / `<tspan>`).
    * @param occurrenceStyle Resolved style properties of \p styleEntity.
    * @param hasFirstLine True when the span carries `::first-line` styling.
@@ -815,7 +816,7 @@ public:
    * @return Merged PropertyRegistry with pseudo overrides resolved against \p occurrenceStyle.
    */
   static PropertyRegistry resolveOccurrencePseudoStyle(
-      const Registry& registry, Entity textRootEntity, Entity styleEntity,
+      Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
       const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
       const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
       const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask);

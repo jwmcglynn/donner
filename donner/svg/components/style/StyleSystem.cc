@@ -5250,85 +5250,108 @@ bool ResolvePseudoVariables(ComputedStyle& rawRecord, StyleResourceBudget& style
   return !styleBudget.rejected();
 }
 
+const std::bitset<PropertyRegistry::numProperties()>& AllowedTextPseudoPropertyMask() {
+  static const auto kMask = []() {
+    std::bitset<PropertyRegistry::numProperties()> mask;
+    const PropertyRegistry proto;
+    const auto tuple = proto.allProperties();
+    const auto mark = [&](const auto& target) {
+      PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+        if constexpr (std::is_same_v<decltype(std::get<index.value>(tuple)), decltype(target)>) {
+          if (&std::get<index.value>(tuple) == &target) {
+            mask.set(index.value);
+          }
+        }
+      });
+    };
+    mark(proto.color);
+    mark(proto.opacity);
+    mark(proto.fill);
+    mark(proto.fillRule);
+    mark(proto.fillOpacity);
+    mark(proto.stroke);
+    mark(proto.strokeOpacity);
+    mark(proto.strokeWidth);
+    mark(proto.strokeLinecap);
+    mark(proto.strokeLinejoin);
+    mark(proto.strokeMiterlimit);
+    mark(proto.strokeDasharray);
+    mark(proto.strokeDashoffset);
+    mark(proto.paintOrder);
+    mark(proto.fontFamily);
+    mark(proto.fontSize);
+    mark(proto.lineHeight);
+    mark(proto.fontWeight);
+    mark(proto.fontStyle);
+    mark(proto.fontStretch);
+    mark(proto.fontOpticalSizing);
+    mark(proto.fontVariationSettings);
+    mark(proto.fontVariant);
+    mark(proto.fontSynthesisSmallCaps);
+    mark(proto.fontSynthesisStyle);
+    mark(proto.fontKerning);
+    mark(proto.fontSizeAdjust);
+    mark(proto.textTransform);
+    mark(proto.textDecoration);
+    mark(proto.textDecorationStyle);
+    mark(proto.textDecorationColor);
+    mark(proto.textDecorationThickness);
+    mark(proto.dominantBaseline);
+    mark(proto.letterSpacing);
+    mark(proto.wordSpacing);
+    mark(proto.baselineShift);
+    mark(proto.alignmentBaseline);
+    return mask;
+  }();
+  return kMask;
+}
+
+std::shared_ptr<const PropertyRegistry> MakeRetainedPseudoProperties(StyleResourceBudget& budget,
+                                                                     PropertyRegistry&& props) {
+  const std::size_t bytes = sizeof(PropertyRegistry) + props.complexPropertyBytes();
+  const auto account = budget.retainedStyleBytes();
+  if (account && !account->reserve(bytes)) {
+    budget.noteRetainedCustomPropertyRefusal();
+    return nullptr;
+  }
+  auto* heapProps = new PropertyRegistry(std::move(props));
+  auto deleter = [account, bytes](const PropertyRegistry* ptr) {
+    delete ptr;
+    if (account) {
+      account->release(bytes);
+    }
+  };
+  return std::shared_ptr<const PropertyRegistry>(heapProps, std::move(deleter));
+}
+
 std::shared_ptr<const PropertyRegistry> FilterAllowedTextPseudoProperties(
     const Registry& registry, Entity entity, const PropertyRegistry& raw,
-    const PropertyRegistry& base, std::shared_ptr<const PropertyRegistry>* outRawFiltered) {
+    const PropertyRegistry& base, PropertyRegistry&& preVarRaw, StyleResourceBudget& styleBudget,
+    std::shared_ptr<const PropertyRegistry>* outRawFiltered) {
   PropertyRegistry filtered;
-  PropertyRegistry rawFiltered;
   bool anySet = false;
-  auto copy = [&](const auto& src, const auto& baseProp, auto& dst, auto& rawDst) {
-    if (src.isSpecified()) {
-      rawDst = src;
+  const auto& allowedMask = AllowedTextPseudoPropertyMask();
+  const auto rawTuple = raw.allProperties();
+  const auto baseTuple = base.allProperties();
+  auto dstTuple = filtered.allPropertiesMutable();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+    if (allowedMask.test(index.value)) {
+      CopyAllowedPseudoProperty(std::get<index.value>(rawTuple), std::get<index.value>(baseTuple),
+                                std::get<index.value>(dstTuple), anySet);
     }
-    CopyAllowedPseudoProperty(src, baseProp, dst, anySet);
-  };
+  });
 
-  // Color, paint, and opacity properties.
-  copy(raw.color, base.color, filtered.color, rawFiltered.color);
-  copy(raw.opacity, base.opacity, filtered.opacity, rawFiltered.opacity);
-  copy(raw.fill, base.fill, filtered.fill, rawFiltered.fill);
-  copy(raw.fillRule, base.fillRule, filtered.fillRule, rawFiltered.fillRule);
-  copy(raw.fillOpacity, base.fillOpacity, filtered.fillOpacity, rawFiltered.fillOpacity);
-  copy(raw.stroke, base.stroke, filtered.stroke, rawFiltered.stroke);
-  copy(raw.strokeOpacity, base.strokeOpacity, filtered.strokeOpacity, rawFiltered.strokeOpacity);
-  copy(raw.strokeWidth, base.strokeWidth, filtered.strokeWidth, rawFiltered.strokeWidth);
-  copy(raw.strokeLinecap, base.strokeLinecap, filtered.strokeLinecap, rawFiltered.strokeLinecap);
-  copy(raw.strokeLinejoin, base.strokeLinejoin, filtered.strokeLinejoin,
-       rawFiltered.strokeLinejoin);
-  copy(raw.strokeMiterlimit, base.strokeMiterlimit, filtered.strokeMiterlimit,
-       rawFiltered.strokeMiterlimit);
-  copy(raw.strokeDasharray, base.strokeDasharray, filtered.strokeDasharray,
-       rawFiltered.strokeDasharray);
-  copy(raw.strokeDashoffset, base.strokeDashoffset, filtered.strokeDashoffset,
-       rawFiltered.strokeDashoffset);
-  copy(raw.paintOrder, base.paintOrder, filtered.paintOrder, rawFiltered.paintOrder);
-
-  // Font properties.
-  copy(raw.fontFamily, base.fontFamily, filtered.fontFamily, rawFiltered.fontFamily);
-  copy(raw.fontSize, base.fontSize, filtered.fontSize, rawFiltered.fontSize);
-  copy(raw.lineHeight, base.lineHeight, filtered.lineHeight, rawFiltered.lineHeight);
-  copy(raw.fontWeight, base.fontWeight, filtered.fontWeight, rawFiltered.fontWeight);
-  copy(raw.fontStyle, base.fontStyle, filtered.fontStyle, rawFiltered.fontStyle);
-  copy(raw.fontStretch, base.fontStretch, filtered.fontStretch, rawFiltered.fontStretch);
-  copy(raw.fontOpticalSizing, base.fontOpticalSizing, filtered.fontOpticalSizing,
-       rawFiltered.fontOpticalSizing);
-  copy(raw.fontVariationSettings, base.fontVariationSettings, filtered.fontVariationSettings,
-       rawFiltered.fontVariationSettings);
-  copy(raw.fontVariant, base.fontVariant, filtered.fontVariant, rawFiltered.fontVariant);
-  copy(raw.fontSynthesisSmallCaps, base.fontSynthesisSmallCaps, filtered.fontSynthesisSmallCaps,
-       rawFiltered.fontSynthesisSmallCaps);
-  copy(raw.fontSynthesisStyle, base.fontSynthesisStyle, filtered.fontSynthesisStyle,
-       rawFiltered.fontSynthesisStyle);
-  copy(raw.fontKerning, base.fontKerning, filtered.fontKerning, rawFiltered.fontKerning);
-  copy(raw.fontSizeAdjust, base.fontSizeAdjust, filtered.fontSizeAdjust,
-       rawFiltered.fontSizeAdjust);
-
-  // Text properties.
-  copy(raw.textTransform, base.textTransform, filtered.textTransform, rawFiltered.textTransform);
-  copy(raw.textDecoration, base.textDecoration, filtered.textDecoration,
-       rawFiltered.textDecoration);
-  copy(raw.textDecorationStyle, base.textDecorationStyle, filtered.textDecorationStyle,
-       rawFiltered.textDecorationStyle);
-  copy(raw.textDecorationColor, base.textDecorationColor, filtered.textDecorationColor,
-       rawFiltered.textDecorationColor);
-  copy(raw.textDecorationThickness, base.textDecorationThickness, filtered.textDecorationThickness,
-       rawFiltered.textDecorationThickness);
-  copy(raw.dominantBaseline, base.dominantBaseline, filtered.dominantBaseline,
-       rawFiltered.dominantBaseline);
-  copy(raw.letterSpacing, base.letterSpacing, filtered.letterSpacing, rawFiltered.letterSpacing);
-  copy(raw.wordSpacing, base.wordSpacing, filtered.wordSpacing, rawFiltered.wordSpacing);
-  copy(raw.baselineShift, base.baselineShift, filtered.baselineShift, rawFiltered.baselineShift);
-  copy(raw.alignmentBaseline, base.alignmentBaseline, filtered.alignmentBaseline,
-       rawFiltered.alignmentBaseline);
-
-  if (!anySet) {
+  const bool hasPendingVars = preVarRaw.hasPendingVariableDeclarations();
+  if (!anySet && !hasPendingVars) {
     return nullptr;
   }
   if (outRawFiltered != nullptr) {
-    *outRawFiltered = std::make_shared<const PropertyRegistry>(std::move(rawFiltered));
+    *outRawFiltered = MakeRetainedPseudoProperties(styleBudget, std::move(preVarRaw));
   }
-  ResolvePseudoRelativeFontProperties(registry, entity, base, filtered);
-  return std::make_shared<const PropertyRegistry>(std::move(filtered));
+  if (anySet) {
+    ResolvePseudoRelativeFontProperties(registry, entity, base, filtered);
+  }
+  return MakeRetainedPseudoProperties(styleBudget, std::move(filtered));
 }
 
 bool ApplyPseudoSheetRules(const css::Stylesheet& sheet, const RuleIndex& index,
@@ -5563,6 +5586,7 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   if (budgetExhausted || styleBudget.rejected() || !anyMatched) {
     return nullptr;
   }
+  PropertyRegistry preVarRaw = rawRecord.properties;
   if (!ResolvePseudoVariables(rawRecord, styleBudget, metrics, layers, warningSink)) {
     return nullptr;
   }
@@ -5571,7 +5595,8 @@ std::shared_ptr<const PropertyRegistry> ComputePseudoElementProperties(
   }
 
   return FilterAllowedTextPseudoProperties(registry, inheritanceEntity, rawRecord.properties,
-                                           inheritedProperties, outRawFiltered);
+                                           inheritedProperties, std::move(preVarRaw), styleBudget,
+                                           outRawFiltered);
 }
 
 bool ApplyDescendantCustomPropSheetRules(
@@ -5780,17 +5805,56 @@ void ComputeAllTextPseudoStyles(Registry& registry, ParseWarningSink& warningSin
   }
 }
 
-void ApplyRawPseudoLayerToOccurrence(const Registry& registry, Entity styleEntity,
-                                     const PropertyRegistry& rawLayer,
-                                     const std::bitset<PropertyRegistry::numProperties()>& mask,
-                                     PropertyRegistry& merged) {
+bool ResolveOccurrencePseudoVariables(
+    Registry& registry, const PropertyRegistry& rawLayer,
+    std::shared_ptr<const CustomPropertyMap>& currentCustomProperties,
+    PropertyRegistry& outResolved) {
+  if (!rawLayer.hasPendingVariableDeclarations() && !HasLocalCustomProperties(rawLayer)) {
+    return false;
+  }
+  auto& styleBudget = GetStyleResourceBudget(registry);
+  if (styleBudget.rejected()) {
+    return false;
+  }
+  StyleCascadeMetrics& metrics = GetStyleCascadeMetrics(registry);
+  ComputedStyle tempRecord;
+  tempRecord.properties = rawLayer;
+  tempRecord.customProperties = currentCustomProperties;
+  ParseWarningSink localWarnings;
+  if (!ResolvePseudoVariables(tempRecord, styleBudget, metrics, /*layers=*/nullptr,
+                              localWarnings)) {
+    return false;
+  }
+  currentCustomProperties = std::move(tempRecord.customProperties);
+  outResolved = std::move(tempRecord.properties);
+  return true;
+}
+
+void ApplyRawPseudoLayerToOccurrence(
+    Registry& registry, Entity styleEntity, const PropertyRegistry& rawLayer,
+    const std::bitset<PropertyRegistry::numProperties()>& mask, bool allowAllResolvedVars,
+    bool allowInheritedResolvedVars,
+    std::shared_ptr<const CustomPropertyMap>& currentCustomProperties, PropertyRegistry& merged) {
+  PropertyRegistry varResolved;
+  const bool resolvedVars =
+      ResolveOccurrencePseudoVariables(registry, rawLayer, currentCustomProperties, varResolved);
+  const PropertyRegistry& activeLayer = resolvedVars ? varResolved : rawLayer;
+
   PropertyRegistry filtered;
   bool anySet = false;
-  const auto rawTuple = rawLayer.allProperties();
+  const auto& allowedMask = AllowedTextPseudoPropertyMask();
+  const auto rawTuple = activeLayer.allProperties();
   const auto baseTuple = merged.allProperties();
   auto dstTuple = filtered.allPropertiesMutable();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
-    if (mask.test(index.value)) {
+    if (!allowedMask.test(index.value)) {
+      return;
+    }
+    using PropType = std::decay_t<decltype(std::get<index.value>(rawTuple))>;
+    const bool allowInherited =
+        allowInheritedResolvedVars && PropType::kCascadeMode != PropertyCascade::None;
+    const bool allowVar = resolvedVars && (allowAllResolvedVars || allowInherited);
+    if (mask.test(index.value) || allowVar) {
       CopyAllowedPseudoProperty(std::get<index.value>(rawTuple), std::get<index.value>(baseTuple),
                                 std::get<index.value>(dstTuple), anySet);
     }
@@ -5802,7 +5866,7 @@ void ApplyRawPseudoLayerToOccurrence(const Registry& registry, Entity styleEntit
   const auto resolvedTuple = filtered.allProperties();
   auto mergedTuple = merged.allPropertiesMutable();
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
-    if (mask.test(index.value) && std::get<index.value>(resolvedTuple).isSpecified()) {
+    if (std::get<index.value>(resolvedTuple).isSpecified()) {
       std::get<index.value>(mergedTuple) = std::get<index.value>(resolvedTuple);
     }
   });
@@ -5821,21 +5885,32 @@ void StyleSystem::computeTextPseudoStylesForEntity(Registry& registry, Entity en
 }
 
 PropertyRegistry StyleSystem::resolveOccurrencePseudoStyle(
-    const Registry& registry, Entity textRootEntity, Entity styleEntity,
+    Registry& registry, Entity textRootEntity, Entity spanSourceEntity, Entity styleEntity,
     const PropertyRegistry& occurrenceStyle, bool hasFirstLine, bool hasFirstLetter,
     const std::bitset<PropertyRegistry::numProperties()>& firstLineMask,
     const std::bitset<PropertyRegistry::numProperties()>& firstLetterMask) {
   PropertyRegistry merged = occurrenceStyle;
+  if (GetStyleResourceBudget(registry).rejected()) {
+    return merged;
+  }
   const auto* pseudo = registry.try_get<ComputedTextPseudoStylesComponent>(textRootEntity);
   if (!pseudo) {
     return merged;
   }
+  const auto* occStyle = registry.try_get<ComputedStyleComponent>(styleEntity);
+  std::shared_ptr<const CustomPropertyMap> currentCustomProperties =
+      (occStyle && occStyle->style) ? occStyle->style->customProperties : nullptr;
+  const bool isRootSpan = spanSourceEntity == textRootEntity;
   if (hasFirstLine && pseudo->firstLineRaw) {
     ApplyRawPseudoLayerToOccurrence(registry, styleEntity, *pseudo->firstLineRaw, firstLineMask,
-                                    merged);
+                                    /*allowAllResolvedVars=*/isRootSpan,
+                                    /*allowInheritedResolvedVars=*/!isRootSpan,
+                                    currentCustomProperties, merged);
   }
   if (hasFirstLetter && pseudo->firstLetterRaw) {
     ApplyRawPseudoLayerToOccurrence(registry, styleEntity, *pseudo->firstLetterRaw, firstLetterMask,
+                                    /*allowAllResolvedVars=*/true,
+                                    /*allowInheritedResolvedVars=*/true, currentCustomProperties,
                                     merged);
   }
   return merged;
