@@ -878,6 +878,7 @@ donner_cc_test(
         "//donner/editor:frame_presentation",
         "//donner/editor:presented_frame_composer",
         "//donner/editor:select_tool",
+        "//donner/svg/internal:transient_transform",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1122,6 +1123,7 @@ donner_cc_test(
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/svg/compositor",
+        "//donner/svg/internal:transient_transform",
         "//donner/svg/renderer",
         "//donner/svg/renderer/geode:fake_browser_geode_context",
         "@com_google_gtest//:gtest_main",
@@ -1339,6 +1341,7 @@ donner_perf_cc_test(
         "//donner/editor:render_worker",
         "//donner/editor:async_svg_document",
         "//donner/svg/compositor",
+        "//donner/svg/internal:transient_transform",
         "//donner/svg/renderer",
         "@com_google_gtest//:gtest_main",
     ],

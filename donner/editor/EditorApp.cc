@@ -1514,7 +1514,7 @@ std::optional<std::vector<EditorCommand::TextSpanEdit>> BuildStyleSpanEdits(
     const svg::SVGDocument& doc, const svg::SVGStyleElement& style,
     std::string_view decodedStyleText,
     const std::vector<CssIdReferenceRewriter::Replacement>& replacements) {
-  if (!doc.hasSourceStore() || replacements.empty()) {
+  if (!doc.hasSourceStore() || replacements.empty() || style.firstChild().has_value()) {
     return std::nullopt;
   }
   const std::optional<xml::XMLNode> styleNode = xml::XMLNode::TryCast(style.entityHandle());

@@ -188,6 +188,9 @@ std::optional<ShadowExpansionCost> PreflightShadowExpansion(
     const auto& tree = registry.get<donner::components::TreeComponent>(work.entity);
     for (Entity child = tree.lastChild(); child != entt::null;
          child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      if (!registry.all_of<ElementTypeComponent>(child)) {
+        continue;
+      }
       stack.push_back({.entity = child,
                        .referenceDepth = work.referenceDepth,
                        .traversalDepth = work.traversalDepth + 1});

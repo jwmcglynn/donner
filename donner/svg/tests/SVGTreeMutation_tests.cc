@@ -179,11 +179,14 @@ TEST(SVGTreeMutationTests, RejectsCycleBeforeMutatingTree) {
   SVGRectElement rect = SVGRectElement::Create(document);
   root.appendChild(group);
   group.appendChild(rect);
+  const std::uint64_t revisionBefore = document.handle()->revision();
 
-  EXPECT_DEATH(
-      { rect.appendChild(group); }, "Cannot insert an ancestor as a child of its descendant");
+  const auto result = rect.appendChild(group);
+  ASSERT_FALSE(result.hasValue());
+  EXPECT_EQ(result.error().type, DomErrorType::HierarchyRequestError);
   EXPECT_EQ(group.parentElement(), root);
   EXPECT_EQ(rect.parentElement(), group);
+  EXPECT_EQ(document.handle()->revision(), revisionBefore);
 }
 
 TEST(SVGTreeMutationTests, RejectsReferenceNodeFromAnotherParentBeforeMutatingTree) {
@@ -196,11 +199,14 @@ TEST(SVGTreeMutationTests, RejectsReferenceNodeFromAnotherParentBeforeMutatingTr
   root.appendChild(parent);
   root.appendChild(otherParent);
   otherParent.appendChild(reference);
+  const std::uint64_t revisionBefore = document.handle()->revision();
 
-  EXPECT_DEATH(
-      { parent.insertBefore(inserted, reference); }, "referenceNode must be a child of parent");
+  const auto result = parent.insertBefore(inserted, reference);
+  ASSERT_FALSE(result.hasValue());
+  EXPECT_EQ(result.error().type, DomErrorType::NotFoundError);
   EXPECT_FALSE(inserted.parentElement().has_value());
   EXPECT_EQ(reference.parentElement(), otherParent);
+  EXPECT_EQ(document.handle()->revision(), revisionBefore);
 }
 
 }  // namespace
