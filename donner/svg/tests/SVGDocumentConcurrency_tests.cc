@@ -1699,9 +1699,8 @@ TEST(SVGDocumentConcurrencyTests, TextGettersLoadExternalFontOutsideWriteAccess)
     ParseWarningSink warnings = ParseWarningSink::Disabled();
     SVGDocument::Settings settings;
     settings.resourceLoader = std::move(loader);
-    auto parsed =
-        parser::SVGParser::ParseSVG(kSource, warnings, parser::SVGParser::Options(),
-                                    std::move(settings));
+    auto parsed = parser::SVGParser::ParseSVG(kSource, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
     EXPECT_THAT(parsed, NoParseError());
     SVGDocument doc = std::move(parsed.result());
     TrustFontSources(doc);
@@ -1739,8 +1738,8 @@ TEST(SVGDocumentConcurrencyTests, TextGettersLoadExternalFontOutsideWriteAccess)
   EXPECT_DOUBLE_EQ(text.getComputedTextLength(), expectedLength)
       << "ConcurrentDom text getter must load and apply external.ttf";
   EXPECT_EQ(text.getNumberOfChars(), 4);
-  EXPECT_TRUE(text.getSubStringLength(0, 2).hasResult());
-  EXPECT_FALSE(text.computedInkBounds().isEmpty());
+  EXPECT_TRUE(text.getSubStringLength(0, 2).has_value());
+  EXPECT_FALSE(text.inkBoundingBox().isEmpty());
   EXPECT_TRUE(sawFontFetch.load(std::memory_order_relaxed))
       << "Expected external.ttf fetch during ConcurrentDom text getter";
   EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed))

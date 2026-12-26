@@ -3600,7 +3600,7 @@ std::optional<DocumentWriteAccess> RendererDriver::acquireWriteAccessWithPrefetc
     if (auto* resourceManager =
             document.registry().ctx().find<components::ResourceManagerContext>()) {
       resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
-                                                        std::move(fetched));
+                                                      std::move(fetched));
     }
   }
 }

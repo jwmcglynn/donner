@@ -475,9 +475,8 @@ SVGDocument ParseWithExternalResources(std::string_view source,
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   SVGDocument::Settings settings;
   settings.resourceLoader = std::move(loader);
-  auto parsed =
-      parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
-                                  std::move(settings));
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
   EXPECT_THAT(parsed, NoParseError());
   SVGDocument doc = std::move(parsed.result());
   TrustStylesheetFontSources(doc);
@@ -702,28 +701,32 @@ TEST(RendererDrawAccessConcurrentTest,
   SVGDocument docA;
   SVGDocument docB;
   docA = ParseWithExternalResources(
-      kSourceA, std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
-        if (docA.handle()->currentThreadHasWriteAccess() ||
-            docB.handle()->currentThreadHasWriteAccess()) {
-          sawWriteAccess.store(true, std::memory_order_relaxed);
-        }
-        if (url == "a.ttf") {
-          sawAFont.store(true, std::memory_order_relaxed);
-        } else if (url == "a.png") {
-          sawAImage.store(true, std::memory_order_relaxed);
-        }
-      }),
+      kSourceA,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view url) {
+                                            if (docA.handle()->currentThreadHasWriteAccess() ||
+                                                docB.handle()->currentThreadHasWriteAccess()) {
+                                              sawWriteAccess.store(true, std::memory_order_relaxed);
+                                            }
+                                            if (url == "a.ttf") {
+                                              sawAFont.store(true, std::memory_order_relaxed);
+                                            } else if (url == "a.png") {
+                                              sawAImage.store(true, std::memory_order_relaxed);
+                                            }
+                                          }),
       ThreadingMode::ConcurrentDom);
   docB = ParseWithExternalResources(
-      kSourceB, std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
-        if (docA.handle()->currentThreadHasWriteAccess() ||
-            docB.handle()->currentThreadHasWriteAccess()) {
-          sawWriteAccess.store(true, std::memory_order_relaxed);
-        }
-        if (url == "b.png") {
-          sawBImage.store(true, std::memory_order_relaxed);
-        }
-      }),
+      kSourceB,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view url) {
+                                            if (docA.handle()->currentThreadHasWriteAccess() ||
+                                                docB.handle()->currentThreadHasWriteAccess()) {
+                                              sawWriteAccess.store(true, std::memory_order_relaxed);
+                                            }
+                                            if (url == "b.png") {
+                                              sawBImage.store(true, std::memory_order_relaxed);
+                                            }
+                                          }),
       ThreadingMode::ConcurrentDom);
 
   Renderer atlasRenderer;
@@ -741,14 +744,17 @@ TEST(RendererDrawAccessConcurrentTest,
   std::atomic<bool> sawElemWriteAccess = false;
   SVGDocument elemDoc;
   elemDoc = ParseWithExternalResources(
-      kSourceA, std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
-        if (elemDoc.handle()->currentThreadHasWriteAccess()) {
-          sawElemWriteAccess.store(true, std::memory_order_relaxed);
-        }
-        if (url == "a.ttf") {
-          sawElemFont.store(true, std::memory_order_relaxed);
-        }
-      }),
+      kSourceA,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view url) {
+                                            if (elemDoc.handle()->currentThreadHasWriteAccess()) {
+                                              sawElemWriteAccess.store(true,
+                                                                       std::memory_order_relaxed);
+                                            }
+                                            if (url == "a.ttf") {
+                                              sawElemFont.store(true, std::memory_order_relaxed);
+                                            }
+                                          }),
       ThreadingMode::ConcurrentDom);
   Renderer elemRenderer;
   const RendererImage image =
@@ -783,16 +789,19 @@ TEST(RendererDrawAccessConcurrentTest, DrawLoadsFallbackExternalFontSourcesOutsi
     std::atomic<bool> sawWorking = false;
     std::atomic<bool> sawWriteAccess = false;
     SVGDocument document;
-    document = ParseWithExternalResources(
-        svg, std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
-          if (document.handle()->currentThreadHasWriteAccess()) {
-            sawWriteAccess.store(true, std::memory_order_relaxed);
-          }
-          if (url == "working.ttf") {
-            sawWorking.store(true, std::memory_order_relaxed);
-          }
-        }),
-        ThreadingMode::ConcurrentDom);
+    document =
+        ParseWithExternalResources(svg,
+                                   std::make_unique<MapResourceLoader>(
+                                       files,
+                                       [&](std::string_view url) {
+                                         if (document.handle()->currentThreadHasWriteAccess()) {
+                                           sawWriteAccess.store(true, std::memory_order_relaxed);
+                                         }
+                                         if (url == "working.ttf") {
+                                           sawWorking.store(true, std::memory_order_relaxed);
+                                         }
+                                       }),
+                                   ThreadingMode::ConcurrentDom);
 
     Renderer renderer;
     renderer.draw(document);

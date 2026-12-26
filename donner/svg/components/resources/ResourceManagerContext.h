@@ -137,8 +137,8 @@ public:
    * stopping once exhausted), and \ref PendingExternalFetches::remainingAttempts. Multiple threads
    * may call `ResourceLoaderInterface::fetchExternalResource()` concurrently without holding
    * document access; callers replacing the loader via \ref setResourceLoader() in
-   * \ref ThreadingMode::ConcurrentDom must hold document write access while in-flight fetches remain
-   * memory-safe via shared ownership.
+   * \ref ThreadingMode::ConcurrentDom must hold document write access while in-flight fetches
+   * remain memory-safe via shared ownership.
    *
    * @param pending Batch collected under document write access.
    * @param shouldCancel Optional cancellation callback polled before each fetch. When triggered,

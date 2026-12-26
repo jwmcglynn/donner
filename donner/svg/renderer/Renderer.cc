@@ -1072,10 +1072,9 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
                               }),
                   lockOrder.end());
 
-  const bool anyCallerLocked = std::any_of(lockOrder.begin(), lockOrder.end(),
-                                           [](const SVGDocument* document) {
-                                             return document->handle()->currentThreadHasAccess();
-                                           });
+  const bool anyCallerLocked = std::any_of(
+      lockOrder.begin(), lockOrder.end(),
+      [](const SVGDocument* document) { return document->handle()->currentThreadHasAccess(); });
 
   std::optional<ScopedDocumentWriteAccessList> accessGuards;
   for (;;) {
@@ -1104,7 +1103,7 @@ RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
         if (auto* resourceManager =
                 document->registry().ctx().find<components::ResourceManagerContext>()) {
           resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
-                                                            std::move(fetched));
+                                                          std::move(fetched));
         }
       }
       prefetchedAny = true;

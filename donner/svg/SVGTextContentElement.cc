@@ -7,7 +7,6 @@
 #include "donner/base/Vector2.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
-#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -27,12 +26,9 @@ namespace donner::svg {
 
 namespace {
 
-DocumentWriteAccess acquireWriteAccessForTextQuery(const ElementAnchor& handle) {
-  SVGDocument document = [&handle] {
-    DocumentReadAccess readAccess = handle.readAccess();
-    return SVGDocument(
-        readAccess.registry().ctx().get<components::SVGDocumentContext>().getSharedDocumentState());
-  }();
+DocumentWriteAccess acquireWriteAccessForTextQuery(const SVGTextContentElement& element,
+                                                   const ElementAnchor& handle) {
+  SVGDocument document = const_cast<SVGTextContentElement&>(element).ownerDocument();
 
   if (document.threadingMode() != ThreadingMode::ConcurrentDom ||
       document.handle()->currentThreadHasAccess()) {
@@ -50,7 +46,7 @@ DocumentWriteAccess acquireWriteAccessForTextQuery(const ElementAnchor& handle) 
     components::StyleSystem::synchronizeDocumentFontFaces(registry);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     if (resourceManager->loadResourcesForFontQuery(disabledSink,
-                                                    TextEngine::fontSourceCheck(registry))) {
+                                                   TextEngine::fontSourceCheck(registry))) {
       return std::move(*access);
     }
 
@@ -66,7 +62,8 @@ DocumentWriteAccess acquireWriteAccessForTextQuery(const ElementAnchor& handle) 
     if (!handle.valid()) {
       return std::move(*access);
     }
-    if (auto* currentManager = document.registry().ctx().find<components::ResourceManagerContext>()) {
+    if (auto* currentManager =
+            document.registry().ctx().find<components::ResourceManagerContext>()) {
       currentManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
                                                      std::move(fetched));
     }
@@ -128,7 +125,7 @@ void SVGTextContentElement::invalidateTextGeometry() {
 }
 
 std::vector<Path> SVGTextContentElement::computedGlyphPaths() const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return {};
   }
@@ -136,7 +133,7 @@ std::vector<Path> SVGTextContentElement::computedGlyphPaths() const {
 }
 
 std::vector<TextGlyphOutline> SVGTextContentElement::computedGlyphOutlines() const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return {};
   }
@@ -159,7 +156,7 @@ std::vector<TextGlyphOutline> SVGTextContentElement::computedGlyphOutlines() con
 }
 
 Box2d SVGTextContentElement::computedInkBounds() const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return Box2d();
   }
@@ -167,7 +164,7 @@ Box2d SVGTextContentElement::computedInkBounds() const {
 }
 
 Box2d SVGTextContentElement::computedObjectBoundingBox() const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return Box2d();
   }
@@ -199,7 +196,7 @@ void SVGTextContentElement::setLengthAdjust(LengthAdjust value) {
 }
 
 long SVGTextContentElement::getNumberOfChars() const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return 0;
   }
@@ -207,7 +204,7 @@ long SVGTextContentElement::getNumberOfChars() const {
 }
 
 double SVGTextContentElement::getComputedTextLength() const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return 0.0;
   }
@@ -216,7 +213,7 @@ double SVGTextContentElement::getComputedTextLength() const {
 
 Expected<double, DomError> SVGTextContentElement::getSubStringLength(std::size_t charnum,
                                                                      std::size_t nchars) const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return CharacterIndexError();
   }
@@ -226,7 +223,7 @@ Expected<double, DomError> SVGTextContentElement::getSubStringLength(std::size_t
 
 Expected<Vector2d, DomError> SVGTextContentElement::getStartPositionOfChar(
     std::size_t charnum) const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return CharacterIndexError();
   }
@@ -236,7 +233,7 @@ Expected<Vector2d, DomError> SVGTextContentElement::getStartPositionOfChar(
 
 Expected<Vector2d, DomError> SVGTextContentElement::getEndPositionOfChar(
     std::size_t charnum) const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return CharacterIndexError();
   }
@@ -245,7 +242,7 @@ Expected<Vector2d, DomError> SVGTextContentElement::getEndPositionOfChar(
 }
 
 Expected<Box2d, DomError> SVGTextContentElement::getExtentOfChar(std::size_t charnum) const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return CharacterIndexError();
   }
@@ -253,7 +250,7 @@ Expected<Box2d, DomError> SVGTextContentElement::getExtentOfChar(std::size_t cha
 }
 
 Expected<double, DomError> SVGTextContentElement::getRotationOfChar(std::size_t charnum) const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return CharacterIndexError();
   }
@@ -261,7 +258,7 @@ Expected<double, DomError> SVGTextContentElement::getRotationOfChar(std::size_t 
 }
 
 long SVGTextContentElement::getCharNumAtPosition(const Vector2d& point) const {
-  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(handle_);
+  [[maybe_unused]] DocumentWriteAccess access = acquireWriteAccessForTextQuery(*this, handle_);
   if (!handle_.valid()) {
     return -1;
   }

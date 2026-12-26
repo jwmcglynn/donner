@@ -2569,10 +2569,9 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchMismatchedUrlAborts) {
   std::vector<ResourceManagerContext::PendingExternalUrl> entries = {{"expected.png", false}};
   std::vector<std::pair<std::string, ResourceManagerContext::FetchedExternalResource>> fetched = {
       {"different.png", std::vector<uint8_t>{1}}};
-  EXPECT_DEATH(
-      resourceManager_->commitFetchedExternalResources(resourceManager_->cacheGeneration(), entries,
-                                                       std::move(fetched)),
-      "Fetched external resource batch does not match collected metadata");
+  EXPECT_DEATH(resourceManager_->commitFetchedExternalResources(resourceManager_->cacheGeneration(),
+                                                                entries, std::move(fetched)),
+               "Fetched external resource batch does not match collected metadata");
 }
 
 TEST_F(ResourceManagerContextTest, BatchPrefetchCrossKindUrlChargesOnce) {
@@ -2611,7 +2610,8 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchPrechargedFontCreditExactAccount
 
   css::FontFace face;
   face.familyName = RcString("Exact");
-  face.sources.push_back(css::FontFaceSource{css::FontFaceSource::Kind::Url, RcString("exact.ttf")});
+  face.sources.push_back(
+      css::FontFaceSource{css::FontFaceSource::Kind::Url, RcString("exact.ttf")});
   exact.addFontFaces(std::span<const css::FontFace>(&face, 1));
 
   const auto pending = exact.collectPendingExternalFetches(
@@ -2637,8 +2637,8 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchScansPastDataAndFailedFontSource
 
   css::FontFace face;
   face.familyName = RcString("Fallback");
-  face.sources.push_back(css::FontFaceSource{
-      css::FontFaceSource::Kind::Url, RcString("data:font/ttf;base64,dGVzdA==")});
+  face.sources.push_back(css::FontFaceSource{css::FontFaceSource::Kind::Url,
+                                             RcString("data:font/ttf;base64,dGVzdA==")});
   face.sources.push_back(
       css::FontFaceSource{css::FontFaceSource::Kind::Url, RcString("broken.ttf")});
   face.sources.push_back(

@@ -1198,8 +1198,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
       UrlLoader::kDefaultMaximumResourceSize, remainingResourceBytes_, &prechargedExternalBytes_);
   const size_t prechargedCredit = PeekPrechargedCredit(&prechargedExternalBytes_, url);
   size_t remainingBytesForUrl = remainingResourceBytes_ + prechargedCredit;
-  UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize,
-                      &remainingBytesForUrl);
+  UrlLoader urlLoader(cachedLoader, UrlLoader::kDefaultMaximumResourceSize, &remainingBytesForUrl);
   auto fetchResult = urlLoader.fromUri(url);
   if (prechargedCredit > 0) {
     ErasePrechargedCredit(&prechargedExternalBytes_, url);
