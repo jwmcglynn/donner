@@ -308,5 +308,29 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
   EXPECT_TRUE(component->stylesheet.rules().empty());
 }
 
+TEST(SVGStyleElementTests, NonCssSetContentsEnforcesParsedPayloadBudget) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setType("text/plain");
+  style.setContents("initial");
+
+  auto& registry = document.registry();
+  const std::size_t initialBytes =
+      registry.ctx().get<components::ParsedPayloadResourceBudget>().securityStats().stylesheetBytes;
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = initialBytes + 64});
+  ASSERT_TRUE(budget.reserve(style.entityHandle().entity(), initialBytes,
+                             components::ParsedPayloadResourceBudget::Category::Stylesheet));
+
+  const std::string oversized(256, 'x');
+  style.setContents(oversized);
+
+  EXPECT_TRUE(budget.securityStats().rejected);
+  EXPECT_EQ(budget.securityStats().rejectedReservations, 1u);
+  EXPECT_EQ(budget.securityStats().stylesheetBytes, initialBytes);
+  EXPECT_EQ(style.textContent(), RcString("initial"));
+}
+
 }  // namespace
 }  // namespace donner::svg

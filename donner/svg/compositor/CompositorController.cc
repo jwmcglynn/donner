@@ -2301,8 +2301,9 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
               registry, *matchedLayer, viewport, surfaceFromCanvas, bitmapEntityFromEntity,
               settledPaintDirty,
               [this](Registry& reg, const CompositorLayer& layer, const RenderViewport& vp,
-                     const Transform2d& sfc, const Vector2d& trans) {
-                return canReuseTranslatedNonInteractionLayer(reg, layer, vp, sfc, trans);
+                     const Transform2d& surfaceFromCanvas, const Vector2d& trans) {
+                return canReuseTranslatedNonInteractionLayer(reg, layer, vp, surfaceFromCanvas,
+                                                             trans);
               })) {
         return false;
       }

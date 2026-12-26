@@ -50,6 +50,23 @@ bool ReserveStylesheetBudget(components::ParsedPayloadResourceBudget& budget, En
                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
 }
 
+bool TryReserveNonCssStyleText(components::ParsedPayloadResourceBudget* budget, Entity entity,
+                               std::string_view style) {
+  if (budget == nullptr) {
+    return true;
+  }
+  const std::optional<std::size_t> projectedSourceBytes =
+      style.empty()
+          ? std::optional<std::size_t>(0)
+          : components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(style.size(), 1);
+  if (!projectedSourceBytes.has_value()) {
+    budget->recordRejection();
+    return false;
+  }
+  return budget->reserve(entity, *projectedSourceBytes,
+                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
 }  // namespace
 
 SVGStyleElement SVGStyleElement::CreateOn(EntityHandle handle) {
@@ -81,20 +98,20 @@ void SVGStyleElement::setContents(std::string_view style) {
   DocumentWriteAccess contentsAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
   auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
+  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   if (!stylesheetComponent.isCssType()) {
+    if (!TryReserveNonCssStyleText(budget, handle_.entity(), style)) {
+      mutation.cancel();
+      return;
+    }
     components::ResetSelectorTextContent(unsafeEntityHandle());
     AppendStyleDataNode(unsafeEntityHandle(), style);
     stylesheetComponent = stylesheetComponent.withoutContents();
     stylesheetComponent.text = RcString(style);
-    if (auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>()) {
-      (void)budget->reserve(handle_.entity(), 0,
-                            components::ParsedPayloadResourceBudget::Category::Stylesheet);
-    }
     components::RenderingContext(*handle_.registry()).invalidateRenderTree();
     return;
   }
 
-  auto* budget = handle_.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   if (style.empty()) {
     components::ResetSelectorTextContent(unsafeEntityHandle());
     stylesheetComponent.parseStylesheet(style);
