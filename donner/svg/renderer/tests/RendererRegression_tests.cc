@@ -3800,23 +3800,47 @@ TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
       <feImage href="#source"/>
     </filter>)svg";
   const std::string host = R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg";
-  for (const std::string_view shape : {
-           R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg",
-           R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
-           R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
-           R"svg(<path d="M0 6H12" stroke="url(#p)" stroke-width="12"/>)svg",
-           R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+  struct FeImageCase {
+    std::string_view name;
+    std::string_view shape;
+    std::string_view expectedShape;
+  };
+  constexpr std::string_view kGreenSquare = R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg";
+  for (const FeImageCase& testCase : {
+           FeImageCase{"plain", kGreenSquare, kGreenSquare},
+           FeImageCase{"mask", R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+                       kGreenSquare},
+           FeImageCase{"pattern_fill", R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
+                       kGreenSquare},
+           FeImageCase{"pattern_stroke",
+                       R"svg(<path d="M0 6H12" stroke="url(#p)" stroke-width="12"/>)svg",
+                       kGreenSquare},
+           FeImageCase{"marker", R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+                       kGreenSquare},
            // The stem of the letter covers the whole left half.
-           R"svg(<text x="-9" y="50" font-size="100"><tspan fill="url(#p)">I</tspan></text>)svg",
+           FeImageCase{
+               "text_tspan_pattern",
+               R"svg(<text x="-9" y="50" font-size="100"><tspan fill="url(#p)">I</tspan>)svg"
+               "</text>",
+               R"svg(<text x="-9" y="50" font-size="100"><tspan fill="green">I</tspan>)svg"
+               "</text>"},
        }) {
-    const std::string content = "<g id=\"source\">" + std::string(shape) + "</g>";
+    SVGDocument expectedDocument =
+        ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg" +
+                 std::string(testCase.expectedShape) + "</svg>");
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "feimage_last_element_expected_" + std::string(testCase.name));
+    const std::string content = "<g id=\"source\">" + std::string(testCase.shape) + "</g>";
     // Content that the filter instantiates, and content that is in the render tree already.
     for (const std::string& body :
          {"<defs>" + content + "</defs>" + host, "<g opacity=\"0\">" + content + "</g>" + host}) {
       SCOPED_TRACE(body);
       SVGDocument document = ParseSvg(head + body + "</svg>");
-      EXPECT_THAT(PixelAt(RenderDocumentWithBackend(document, ActiveRendererBackend()), 6, 6),
-                  test::RgbaEq(0, 128, 0, 255));
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+          "feimage_last_element_" + std::string(testCase.name),
+          editor::tests::PixelmatchIdentityParams());
     }
   }
 }
@@ -3844,31 +3868,41 @@ TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
     <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
       <feImage href="#source"/>
     </filter>)svg";
-  const css::RGBA green(0, 128, 0, 255);
-  const css::RGBA transparent(0, 0, 0, 0);
-  // The shape, and the color that it has in the half that the mask hides.
-  for (const auto& [shape, right] : std::initializer_list<std::pair<std::string_view, css::RGBA>>{
-           {R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg", green},
-           {R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg", green},
-           {R"svg(<path d="M0 0H12V12H0Z" fill="url(#q)"/>)svg", green},
-           {R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg", green},
-           {R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg", transparent},
+  struct SharedFeImageCase {
+    std::string_view name;
+    std::string_view shape;
+    std::string_view expectedWidth;
+  };
+  for (const SharedFeImageCase& testCase : {
+           SharedFeImageCase{"plain", R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg", "12"},
+           SharedFeImageCase{"pattern", R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg", "12"},
+           SharedFeImageCase{"filtered_pattern",
+                             R"svg(<path d="M0 0H12V12H0Z" fill="url(#q)"/>)svg", "12"},
+           SharedFeImageCase{
+               "marker", R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg", "12"},
+           SharedFeImageCase{"mask",
+                             R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg", "8"},
        }) {
+    SVGDocument expectedDocument = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width=")svg" +
+        std::string(testCase.expectedWidth) +
+        R"svg(" height="12" fill="green"/><rect x="16" width=")svg" +
+        std::string(testCase.expectedWidth) + R"svg(" height="12" fill="green"/></svg>)svg");
+    const RendererBitmap expected =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    AssertVisibleFixture(expected, "feimage_shared_expected_" + std::string(testCase.name));
     // The left half uses the content first.
     for (const std::string_view first : {R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg",
                                          R"svg(<use href="#source"/>)svg"}) {
-      SCOPED_TRACE(std::string(shape) + " after " + std::string(first));
+      SCOPED_TRACE(std::string(testCase.name) + " after " + std::string(first));
       SVGDocument document = ParseSvg(
-          head + "<defs><g id=\"source\">" + std::string(shape) + "</g></defs>" +
+          head + "<defs><g id=\"source\">" + std::string(testCase.shape) + "</g></defs>" +
           std::string(first) +
           R"svg(<rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/></svg>)svg");
-      const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
-      for (const int left : {0, 16}) {
-        SCOPED_TRACE(left == 0 ? "first" : "second");
-        EXPECT_THAT(PixelAt(bitmap, left + 6, 6), test::RgbaEq(0, 128, 0, 255));
-        EXPECT_THAT(PixelAt(bitmap, left + 10, 6),
-                    test::RgbaEq(right.r, right.g, right.b, right.a));
-      }
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected,
+          "feimage_shared_" + std::string(testCase.name),
+          editor::tests::PixelmatchIdentityParams());
     }
   }
 }
@@ -3890,8 +3924,17 @@ TEST_F(RendererRegressionTests, FeImageOfAGroupAroundItsHostTerminates) {
           <rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/>
         </g>
       </svg>)svg");
+  SVGDocument expectedDocument = ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+        <rect width="12" height="12" fill="green"/>
+        <rect x="16" width="12" height="12" fill="green"/>
+      </svg>)svg");
+  const RendererBitmap expected =
+      RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  AssertVisibleFixture(expected, "feimage_group_around_host_expected");
   const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
-  EXPECT_THAT(PixelAt(bitmap, 6, 6), test::RgbaEq(0, 128, 0, 255));
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "feimage_group_around_host",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, RangeDrawsContentThatEarlierElementsUseToo) {
@@ -3932,7 +3975,7 @@ TEST_F(RendererRegressionTests, RangeDrawsContentThatEarlierElementsUseToo) {
     SCOPED_TRACE(shape);
     const std::string second = "<path id=\"second\" " + std::string(shape);
     const RendererBitmap alone = drawSecond("", second);
-    EXPECT_THAT(PixelAt(alone, 4, 4), test::RgbaEq(0, 128, 0, 255));
+    AssertVisibleFixture(alone, "range_shared_content_alone");
     editor::tests::CompareBitmapToBitmap(drawSecond("<use href=\"#second\"/>", second), alone,
                                          "range_shared_content",
                                          editor::tests::PixelmatchIdentityParams());
@@ -3967,8 +4010,22 @@ TEST_F(RendererRegressionTests, FeImageDrawsAGroupOfTheDocumentLikeOneInDefs) {
           "<g id=\"source\"" + std::string(attributes) + ">" + std::string(shape) + "</g>";
       SCOPED_TRACE(source);
       const RendererBitmap inDefs = draw("<defs>", source, "</defs>");
-      EXPECT_THAT(PixelAt(inDefs, 6, 6), testing::Not(test::RgbaEq(0, 0, 255, 255)));
-      EXPECT_THAT(PixelAt(inDefs, 14, 14), test::RgbaEq(0, 0, 255, 255));
+      SVGDocument blueDocument =
+          ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg"
+                   R"svg(<rect width="16" height="16" fill="blue"/></svg>)svg");
+      const RendererBitmap solidBlue =
+          RenderDocumentWithBackend(blueDocument, ActiveRendererBackend());
+      constexpr editor::tests::BitmapGoldenCompareParams kCountDiffs{
+          .threshold = 0.0f,
+          .maxMismatchedPixels = std::numeric_limits<int>::max(),
+          .includeAntiAliasing = true,
+      };
+      int changedFromBlue = 0;
+      editor::tests::CompareBitmapToBitmap(inDefs, solidBlue, "feimage_group_over_blue",
+                                           kCountDiffs, &changedFromBlue);
+      // Only the 12x12 group shape covers the 16x16 blue background; the 16x16 red sibling does
+      // not.
+      EXPECT_EQ(changedFromBlue, 12 * 12);
       editor::tests::CompareBitmapToBitmap(draw("", source, ""), inDefs, "feimage_group",
                                            editor::tests::PixelmatchIdentityParams());
       editor::tests::CompareBitmapToBitmap(draw("<g opacity=\"0\">", source, "</g>"), inDefs,
@@ -6386,7 +6443,7 @@ TEST_F(RendererRegressionTests, GroupsAndMasksEndAtAnElementWithItsOwnPattern) {
           R"svg(<rect x="140" y="140" width="40" height="40" fill="red"/>)svg");
     };
     const RendererBitmap actual = draw(testCase.last);
-    EXPECT_THAT(PixelAt(actual, 160, 160), test::RgbaEq(255, 0, 0, 255));
+    AssertVisibleFixture(actual, "ends_at_own_pattern_visible_" + std::string(testCase.label));
     editor::tests::CompareBitmapToBitmap(actual, draw(testCase.last + "<g/>"),
                                          "ends_at_own_pattern_" + std::string(testCase.label),
                                          editor::tests::PixelmatchIdentityParams());
