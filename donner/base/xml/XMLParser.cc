@@ -576,6 +576,18 @@ public:
            !warningSink_->resourceLimitExceeded();
   }
 
+  std::string_view rawSourceSlice(const FileOffset& start, const FileOffset& end) const {
+    if (!start.offset.has_value() || !end.offset.has_value()) {
+      return std::string_view();
+    }
+    const size_t startOff = *start.offset;
+    const size_t endOff = *end.offset;
+    if (endOff < startOff || endOff > str_.size()) {
+      return std::string_view();
+    }
+    return str_.substr(startOff, endOff - startOff);
+  }
+
   void checkPrefixedNamespaceDeclarationWarning(const ParsedAttribute& attribute) {
     const std::string_view name = attribute.name.name;
     const std::string_view value = attribute.value;
@@ -1764,15 +1776,15 @@ private:
       }
 
       const RcString dataStrAllocated = dataStr.toSingleRcString();
+      const FileOffset endOffset = currentOffset(remaining_);
       if (warningsActive() &&
-          std::string_view(dataStrAllocated).find("]]>") != std::string_view::npos) {
+          rawSourceSlice(startOffset, endOffset).find("]]>") != std::string_view::npos) {
         addWarning("Character data contains ']]>'", startOffset);
       }
 
       // Create new data node
       XMLNode data = XMLNode::CreateDataNode(document_, dataStrAllocated);
       data.setSourceStartOffset(startOffset);
-      const FileOffset endOffset = currentOffset(remaining_);
       data.setSourceEndOffset(endOffset);
       data.setValueLocation(SourceRange{startOffset, endOffset});
       node.appendChild(data);
@@ -2320,7 +2332,8 @@ private:
                 },
                 attribute.fullRange.start);
           }
-          if (std::string_view(attribute.value).find('<') != std::string_view::npos) {
+          if (rawSourceSlice(attribute.valueRange.start, attribute.valueRange.end).find('<') !=
+              std::string_view::npos) {
             addWarningLazy(
                 [&] {
                   return "Attribute value for '" + TruncateForWarning(attribute.name.toString()) +

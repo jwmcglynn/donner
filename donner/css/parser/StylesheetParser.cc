@@ -1528,11 +1528,28 @@ void HandleNamespaceRule(AtRule& atRule, StylesheetParseState& state,
   }
 }
 
-bool ResolveComplexSelectorNamespaces(ComplexSelector& complex, const StylesheetParseState& state);
+bool HasTypeOrNestingSelector(const CompoundSelector& compound) {
+  for (const CompoundSelector::Entry& simple : compound.entries) {
+    if (std::holds_alternative<TypeSelector>(simple) ||
+        std::holds_alternative<NestingSelector>(simple)) {
+      return true;
+    }
+  }
+  return false;
+}
 
-bool ResolveSelectorNamespaces(Selector& selector, const StylesheetParseState& state) {
+bool IsSubjectNamespaceExemptPseudo(const PseudoClassSelector& pseudo) {
+  return pseudo.ident.equalsLowercase("is") || pseudo.ident.equalsLowercase("where") ||
+         pseudo.ident.equalsLowercase("not");
+}
+
+bool ResolveComplexSelectorNamespaces(ComplexSelector& complex, const StylesheetParseState& state,
+                                      bool exemptSubjectDefaultNamespace = false);
+
+bool ResolveSelectorNamespaces(Selector& selector, const StylesheetParseState& state,
+                               bool exemptSubjectDefaultNamespace = false) {
   for (ComplexSelector& complex : selector.entries) {
-    if (!ResolveComplexSelectorNamespaces(complex, state)) {
+    if (!ResolveComplexSelectorNamespaces(complex, state, exemptSubjectDefaultNamespace)) {
       return false;
     }
   }
@@ -1579,15 +1596,16 @@ bool ResolvePseudoClassSelectorNamespace(PseudoClassSelector& pseudo,
   if (!pseudo.selector) {
     return true;
   }
+  const bool exemptSubject = IsSubjectNamespaceExemptPseudo(pseudo);
   const bool isForgiving =
       pseudo.ident.equalsLowercase("is") || pseudo.ident.equalsLowercase("where");
   if (isForgiving) {
     std::erase_if(pseudo.selector->entries, [&](ComplexSelector& nested) {
-      return !ResolveComplexSelectorNamespaces(nested, state);
+      return !ResolveComplexSelectorNamespaces(nested, state, exemptSubject);
     });
     return true;
   }
-  return ResolveSelectorNamespaces(*pseudo.selector, state);
+  return ResolveSelectorNamespaces(*pseudo.selector, state, exemptSubject);
 }
 
 bool ResolveSimpleSelectorNamespaces(CompoundSelector::Entry& simple,
@@ -1604,12 +1622,22 @@ bool ResolveSimpleSelectorNamespaces(CompoundSelector::Entry& simple,
   return true;
 }
 
-bool ResolveComplexSelectorNamespaces(ComplexSelector& complex, const StylesheetParseState& state) {
-  for (ComplexSelector::Entry& entry : complex.entries) {
-    for (CompoundSelector::Entry& simple : entry.compoundSelector.entries) {
+bool ResolveComplexSelectorNamespaces(ComplexSelector& complex, const StylesheetParseState& state,
+                                      bool exemptSubjectDefaultNamespace) {
+  for (std::size_t i = 0; i < complex.entries.size(); ++i) {
+    CompoundSelector& compound = complex.entries[i].compoundSelector;
+    for (CompoundSelector::Entry& simple : compound.entries) {
       if (!ResolveSimpleSelectorNamespaces(simple, state)) {
         return false;
       }
+    }
+    const bool isSubject = i + 1 == complex.entries.size();
+    if (state.defaultNamespace.has_value() && !(exemptSubjectDefaultNamespace && isSubject) &&
+        !HasTypeOrNestingSelector(compound)) {
+      TypeSelector implicitUniversal(xml::XMLQualifiedName(RcString(""), RcString("*")),
+                                     TypeNamespaceMatch::Unprefixed);
+      implicitUniversal.namespaceUri = *state.defaultNamespace;
+      compound.entries.insert(compound.entries.begin(), std::move(implicitUniversal));
     }
   }
   return true;

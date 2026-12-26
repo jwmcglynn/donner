@@ -1733,4 +1733,24 @@ TEST(StylesheetParser, NamespaceOrderingAndForgivingSelectorFiltering) {
   }
 }
 
+TEST(StylesheetParser, DefaultNamespaceImplicitUniversalPreservesSpecificity) {
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(
+      "@namespace \"urn:foreign\";"
+      ".hit { fill: red; }"
+      "#target { fill: green; }"
+      "[data-x] { fill: blue; }"
+      ":is(.hit) { fill: orange; }"
+      ":not(.hit) { fill: yellow; }"
+      "a.hit { fill: purple; }",
+      warnings);
+  ASSERT_EQ(sheet.rules().size(), 6u);
+  EXPECT_EQ(Specificity(sheet.rules()[0].selector.maxSpecificity()), Specificity::FromABC(0, 1, 0));
+  EXPECT_EQ(Specificity(sheet.rules()[1].selector.maxSpecificity()), Specificity::FromABC(1, 0, 0));
+  EXPECT_EQ(Specificity(sheet.rules()[2].selector.maxSpecificity()), Specificity::FromABC(0, 1, 0));
+  EXPECT_EQ(Specificity(sheet.rules()[3].selector.maxSpecificity()), Specificity::FromABC(0, 1, 0));
+  EXPECT_EQ(Specificity(sheet.rules()[4].selector.maxSpecificity()), Specificity::FromABC(0, 1, 0));
+  EXPECT_EQ(Specificity(sheet.rules()[5].selector.maxSpecificity()), Specificity::FromABC(0, 1, 1));
+}
+
 }  // namespace donner::css::parser

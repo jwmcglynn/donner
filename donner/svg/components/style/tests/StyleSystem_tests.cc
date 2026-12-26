@@ -5349,4 +5349,59 @@ TEST_F(StyleSystemTest, NamespaceAtRuleMatchesTypeAndAttributeSelectorsByUri) {
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)))));
 }
 
+TEST_F(StyleSystemTest, DefaultNamespaceAppliesToImplicitUniversalSelectors) {
+  auto document = ParseSVG(R"(
+    <s:svg xmlns:s="http://www.w3.org/2000/svg"
+           xmlns:f="urn:example:foreign">
+      <s:style>
+        @namespace "urn:example:foreign";
+        .hit { fill: red; }
+        #target { stroke: red; }
+        [data-x] { opacity: 0.2; }
+        :is(.hit) { fill: rgb(255, 1, 0); }
+        :not(.other) { stroke: rgb(255, 2, 0); }
+        *|*:is(.hit) { stroke-width: 3px; }
+        *|rect:not(.other) { stroke-width: 4px; }
+        a.hit { fill: rgb(255, 3, 0); }
+      </s:style>
+      <s:rect id="target" class="hit" data-x="1" width="10" height="10"/>
+      <s:rect id="svg-other" class="other" width="10" height="10"/>
+      <f:rect id="foreign-hit" class="hit" data-x="1"/>
+      <s:symbol id="svg-sym"/>
+      <f:symbol id="foreign-sym"/>
+    </s:svg>
+  )");
+
+  const auto svgRect = document.querySelector("#target");
+  ASSERT_THAT(svgRect, testing::Optional(testing::_));
+  EXPECT_EQ(svgRect->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)))));
+  EXPECT_EQ(svgRect->getComputedStyle().stroke.get(), PaintServer(PaintServer::None()));
+  EXPECT_THAT(svgRect->getComputedStyle().opacity.get(), testing::Optional(testing::DoubleEq(1.0)));
+  // Selectors 4 subject exception: inner .hit/.other without explicit * matches any namespace.
+  EXPECT_EQ(svgRect->getComputedStyle().strokeWidth.get(), Lengthd(4, Lengthd::Unit::Px));
+
+  const auto svgOther = document.querySelector("#svg-other");
+  ASSERT_THAT(svgOther, testing::Optional(testing::_));
+  EXPECT_EQ(svgOther->getComputedStyle().strokeWidth.get(), Lengthd(1, Lengthd::Unit::None));
+
+  const auto foreignHit = document.querySelector("#foreign-hit");
+  ASSERT_THAT(foreignHit, testing::Optional(testing::_));
+  EXPECT_EQ(foreignHit->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 1, 0, 255)))));
+  EXPECT_THAT(foreignHit->getComputedStyle().opacity.get(),
+              testing::Optional(testing::DoubleEq(0.2)));
+
+  // kUserAgentStylesheet declares @namespace url(http://www.w3.org/2000/svg):
+  // SVG symbol gets display:none and overflow:hidden; foreign symbol keeps defaults.
+  const auto svgSym = document.querySelector("#svg-sym");
+  const auto foreignSym = document.querySelector("#foreign-sym");
+  ASSERT_THAT(svgSym, testing::Optional(testing::_));
+  ASSERT_THAT(foreignSym, testing::Optional(testing::_));
+  EXPECT_EQ(svgSym->getComputedStyle().display.get(), Display::None);
+  EXPECT_EQ(svgSym->getComputedStyle().overflow.get(), Overflow::Hidden);
+  EXPECT_EQ(foreignSym->getComputedStyle().display.get(), Display::Inline);
+  EXPECT_EQ(foreignSym->getComputedStyle().overflow.get(), Overflow::Visible);
+}
+
 }  // namespace donner::svg::components

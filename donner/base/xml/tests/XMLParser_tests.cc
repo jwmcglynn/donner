@@ -4025,12 +4025,28 @@ TEST_F(XMLParserTests, WellFormednessWarningsAndAdversarialSafety) {
       testing::Contains(ParseErrorIs(testing::HasSubstr("Entity expansion depth limit exceeded"))));
   EXPECT_THAT(warningsFor(R"(<root a="x<y"/>)"),
               testing::Contains(ParseErrorIs(testing::HasSubstr("contains '<'"))));
+  EXPECT_THAT(warningsFor(R"(<root a="&lt;"/>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root a="&#60;"/>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root a="&#x3C;"/>)"), ElementsAre());
   EXPECT_THAT(warningsFor(R"(<!-- bad -- comment --><root/>)"),
               testing::Contains(ParseErrorIs(testing::HasSubstr("Comment contains '--'"))));
   EXPECT_THAT(warningsFor(R"(<!-- trailing dash ---><root/>)"),
               testing::Contains(ParseErrorIs(testing::HasSubstr("Comment contains '--'"))));
   EXPECT_THAT(warningsFor(R"(<root>a ]]> b</root>)"),
               testing::Contains(ParseErrorIs(testing::HasSubstr("Character data contains ']]>'"))));
+  EXPECT_THAT(warningsFor(R"(<root>]]&gt;</root>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root>]]&#62;</root>)"), ElementsAre());
+  EXPECT_THAT(warningsFor(R"(<root>]]&#x3E;</root>)"), ElementsAre());
+  {
+    ParseWarningSink warnings;
+    auto parsed = XMLParser::Parse(R"(<root a="&lt;">]]&gt;</root>)", warnings);
+    ASSERT_TRUE(parsed.hasResult());
+    EXPECT_THAT(warnings.warnings(), ElementsAre());
+    const auto root = parsed.result().root().firstChild();
+    ASSERT_TRUE(root.has_value());
+    EXPECT_EQ(root->getAttribute("a"), "<");
+    EXPECT_EQ(root->value(), "]]>");
+  }
   EXPECT_THAT(warningsFor(R"(<root a="1"b="2"/>)"),
               testing::Contains(ParseErrorIs(testing::HasSubstr("whitespace between attributes"))));
   EXPECT_THAT(warningsFor(R"(<!DOCTYPE root><!DOCTYPE root><root/>)"),
