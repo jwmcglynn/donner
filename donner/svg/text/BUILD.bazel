@@ -338,6 +338,7 @@ donner_cc_library(
     implementation_deps = select({
         "//donner/svg/renderer:text_enabled": [
             ":bidi_paragraph",
+            ":colr_glyph",
             ":open_type_svg_glyph",
         ],
         "//conditions:default": [],

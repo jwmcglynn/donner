@@ -54,6 +54,7 @@
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
 #endif
 #include "donner/svg/text/TextBackendSimple.h"
@@ -6012,22 +6013,38 @@ private:
     return result;
   }
 
-  /// Splits \p chunk into runs of clusters that share a face, in logical order.
+  size_t nextClusterEnd(size_t start, const ChunkRange& chunk, const PrimaryClusters& clusters,
+                        bool splitOnUnicodeRange) const {
+    size_t end = ClusterEnd(text_, start, chunk.byteEnd);
+    if (splitOnUnicodeRange) {
+      return end;
+    }
+    while (end < chunk.byteEnd && !clusters.clusterStart[end - chunk.byteStart]) {
+      end = ClusterEnd(text_, end, chunk.byteEnd);
+    }
+    return end;
+  }
+
+  FontHandle resolveClusterFace(size_t start, size_t end, const ChunkRange& chunk,
+                                const PrimaryClusters& clusters, bool restrictedPrimary) const {
+    const auto first =
+        clusters.notdef.begin() + static_cast<std::ptrdiff_t>(start - chunk.byteStart);
+    const auto last = clusters.notdef.begin() + static_cast<std::ptrdiff_t>(end - chunk.byteStart);
+    const bool needsFallback = composite_ || std::find(first, last, true) != last ||
+                               (restrictedPrimary && !coversUnicodeRange(run_.font, start, end));
+    return needsFallback ? clusterFace(start, end) : run_.font;
+  }
+
+  /// Splits \p chunk into runs of clusters that share a face, in logical order. When composite
+  /// `unicode-range` matching is active, step by grapheme cluster so a primary font's ligature
+  /// cannot swallow a code point belonging to an earlier restricted family.
   std::vector<Item> itemize(const ChunkRange& chunk, const PrimaryClusters& clusters) const {
     const bool restrictedPrimary = fallback_.fontManager.hasRestrictedUnicodeRange(run_.font);
+    const bool splitOnUnicodeRange = composite_ || restrictedPrimary;
     std::vector<Item> items;
     for (size_t start = chunk.byteStart; start < chunk.byteEnd;) {
-      size_t end = ClusterEnd(text_, start, chunk.byteEnd);
-      while (end < chunk.byteEnd && !clusters.clusterStart[end - chunk.byteStart]) {
-        end = ClusterEnd(text_, end, chunk.byteEnd);
-      }
-      const auto first =
-          clusters.notdef.begin() + static_cast<std::ptrdiff_t>(start - chunk.byteStart);
-      const auto last =
-          clusters.notdef.begin() + static_cast<std::ptrdiff_t>(end - chunk.byteStart);
-      const bool needsFallback = composite_ || std::find(first, last, true) != last ||
-                                 (restrictedPrimary && !coversUnicodeRange(run_.font, start, end));
-      const FontHandle face = needsFallback ? clusterFace(start, end) : run_.font;
+      const size_t end = nextClusterEnd(start, chunk, clusters, splitOnUnicodeRange);
+      const FontHandle face = resolveClusterFace(start, end, chunk, clusters, restrictedPrimary);
       if (!items.empty() && items.back().face == face) {
         items.back().range.byteEnd = end;
       } else {
@@ -10294,11 +10311,66 @@ void UpdateCachedCharacterGeometry(
   charGeom.advance += std::hypot(glyph.xAdvance, glyph.yAdvance);
 }
 
-/// Add the extent of the glyph's SVG document or bitmap, in the order the renderers prefer them,
-/// and report whether it replaces the scalable outline. An SVG document is resolved here, before
-/// any draw, so the answer never depends on whether the text was drawn.
+#ifdef DONNER_TEXT_ENABLED
+Transform2d ColrLayerPixelFromDesign(const Transform2d& glyphFromLayer, float glyphScale) {
+  Transform2d pixelFromDesign;
+  pixelFromDesign.data[0] = glyphFromLayer.data[0];
+  pixelFromDesign.data[1] = -glyphFromLayer.data[1];
+  pixelFromDesign.data[2] = -glyphFromLayer.data[2];
+  pixelFromDesign.data[3] = glyphFromLayer.data[3];
+  pixelFromDesign.data[4] = glyphFromLayer.data[4] * glyphScale;
+  pixelFromDesign.data[5] = -glyphFromLayer.data[5] * glyphScale;
+  return pixelFromDesign;
+}
+
+bool AddColrLayerExtent(TextEngine& engine, FontHandle font, const TextRun& run,
+                        const TextGlyph& glyph, float glyphScale, const ColrGlyphLayer& layer,
+                        components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
+                        components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+  Path raw = engine.glyphOutline(font, layer.glyphIndex, glyphScale, glyph.allowSyntheticOblique,
+                                 run.fontVariationSettings);
+  if (raw.empty()) {
+    return false;
+  }
+  if (!layer.glyphFromLayer.isIdentity()) {
+    raw = transformPath(raw, ColrLayerPixelFromDesign(layer.glyphFromLayer, glyphScale));
+  }
+  Path placed = PlaceCachedGlyphOutline(std::move(raw), run, glyph);
+  if (placed.empty()) {
+    return false;
+  }
+  const Box2d extent = placed.bounds();
+  addBox(cache.inkBounds, hasInkBounds, extent);
+  addBox(charGeom.extent, charGeom.hasExtent, extent);
+  return true;
+}
+
+bool CacheColrGlyphGeometry(TextEngine& engine, const FontManager& fonts, FontHandle font,
+                            const TextRun& run, const TextGlyph& glyph, float scale,
+                            components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
+                            components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+  if (glyph.glyphIndex == 0) {
+    return false;
+  }
+  const auto colrLayers = QueryColrGlyphLayers(fonts, font, glyph.glyphIndex);
+  if (!colrLayers) {
+    return false;
+  }
+  const float glyphScale = scale * glyph.fontSizeScale;
+  bool hasLayerBounds = false;
+  for (const ColrGlyphLayer& layer : *colrLayers) {
+    hasLayerBounds = AddColrLayerExtent(engine, font, run, glyph, glyphScale, layer, charGeom,
+                                        cache, hasInkBounds) ||
+                     hasLayerBounds;
+  }
+  return hasLayerBounds;
+}
+#endif
+
+/// Add the extent of the glyph's SVG document, COLR layers, or bitmap, in the order the renderers
+/// prefer them, and report whether it replaces the scalable outline.
 bool CacheIntrinsicGlyphGeometry(
-    TextEngine& engine, Registry& registry, FontManager& fonts, FontHandle font,
+    TextEngine& engine, Registry& registry, FontManager& fonts, FontHandle font, const TextRun& run,
     const TextGlyph& glyph, float scale, [[maybe_unused]] float pixelEm, TextGeometryWork& work,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
     components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
@@ -10318,6 +10390,10 @@ bool CacheIntrinsicGlyphGeometry(
       }
       return true;
     }
+  }
+  if (CacheColrGlyphGeometry(engine, fonts, font, run, glyph, scale, charGeom, cache,
+                             hasInkBounds)) {
+    return true;
   }
 #endif
   const float glyphScale = scale * glyph.fontSizeScale;
@@ -10366,7 +10442,7 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   const float emScale = font ? engine.scaleForEmToPixels(font, runFontSizePx) : 0.0f;
   std::optional<Box2d> intrinsicStrokedExtent;
   if (!run.stretchedTextPath &&
-      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, glyph, emScale,
+      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, run, glyph, emScale,
                                   runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
                                   hasInkBounds, intrinsicStrokedExtent)) {
     RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,

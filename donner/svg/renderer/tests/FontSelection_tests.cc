@@ -48,6 +48,7 @@
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextLayoutParams.h"
+#include "donner/svg/text/tests/SfntTableTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -891,6 +892,172 @@ TEST(FontSelection, UnicodeRangeFormsCompositeFontAndRestrictsCodepoints) {
   EXPECT_THAT(measureWith(restrictedBeforeFallback, "i"), testing::DoubleNear(serifI, 1e-3));
   EXPECT_THAT(measureWith(restrictedBeforeFallback, "Wi"),
               testing::DoubleNear(monoW + serifI, 1.0));
+}
+
+TEST(FontSelection, UnicodeRangeSplitsPrimaryLigatureBeforeShaping) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+      "<style>"
+      "@font-face { font-family: FOnly; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0066; }"
+      "@font-face { font-family: SerifFallback; src: url('" +
+      std::string(kSerifFile) +
+      "'); }"
+      "</style>"
+      "<text id='label' x='10' y='45' font-family='FOnly, SerifFallback' font-size='30'>fi</text>"
+      "</svg>";
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings, {});
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+      std::make_unique<VendoredFaceLoader>());
+  TrustDocumentFontFacesForTesting(document);
+
+  SVGTextElement label = document.querySelector("#label").value().cast<SVGTextElement>();
+  const double length = label.getComputedTextLength();
+
+  const auto measureSingle = [](std::string_view file, std::string_view text) {
+    ParseWarningSink singleWarnings = ParseWarningSink::Disabled();
+    auto singleParsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+        "<style>@font-face { font-family: Single; src: url('" +
+            std::string(file) +
+            "'); }</style>"
+            "<text id='label' x='10' y='45' font-family='Single' font-size='30'>" +
+            std::string(text) + "</text></svg>",
+        singleWarnings, {});
+    EXPECT_THAT(singleParsed.hasError(), testing::IsFalse());
+    SVGDocument singleDoc = std::move(singleParsed.result());
+    singleDoc.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+    TrustDocumentFontFacesForTesting(singleDoc);
+    return singleDoc.querySelector("#label").value().cast<SVGTextElement>().getComputedTextLength();
+  };
+
+  // Even when the unrestricted fallback font ligates "fi" into one cluster, 'f' (U+0066) must
+  // resolve to FOnly (Mono) and 'i' (U+0069) to SerifFallback (Serif).
+  const double monoF = measureSingle(kMonoFile, "f");
+  const double serifI = measureSingle(kSerifFile, "i");
+  EXPECT_THAT(length, testing::DoubleNear(monoF + serifI, 1.0));
+
+  auto& textEngine = document.registry().ctx().get<TextEngine>();
+  const auto& computedText =
+      document.registry().get<components::ComputedTextComponent>(label.entityHandle().entity());
+  TextLayoutParams params;
+  params.fontFamilies = {RcString("FOnly"), RcString("SerifFallback")};
+  params.fontSize = Lengthd(30.0, Lengthd::Unit::Px);
+  const auto runs = textEngine.layout(computedText, params);
+  ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[0].glyphs, testing::SizeIs(2u));
+  EXPECT_NE(runs[0].glyphs[0].font ? runs[0].glyphs[0].font : runs[0].font,
+            runs[0].glyphs[1].font ? runs[0].glyphs[1].font : runs[0].font);
+}
+
+TEST(FontSelection, ColrV1TranslatedLayerIncludedInInkBounds) {
+  auto appendBe24 = [](std::vector<std::uint8_t>& out, std::uint32_t value) {
+    out.push_back(static_cast<std::uint8_t>((value >> 16u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>((value >> 8u) & 0xFFu));
+    out.push_back(static_cast<std::uint8_t>(value & 0xFFu));
+  };
+  auto buildColrV1Font = [&](std::uint16_t glyphId, std::int16_t dx) {
+    Registry tmp;
+    FontManager fm(tmp);
+    const auto fallbackBytes = fm.fontData(fm.fallbackFont());
+    std::vector<std::uint8_t> fontBytes(fallbackBytes.begin(), fallbackBytes.end());
+
+    std::vector<std::uint8_t> cpal;
+    tests::AppendBe16(cpal, 0u);
+    tests::AppendBe16(cpal, 1u);
+    tests::AppendBe16(cpal, 1u);
+    tests::AppendBe16(cpal, 1u);
+    tests::AppendBe32(cpal, 14u);
+    tests::AppendBe16(cpal, 0u);
+    cpal.push_back(0x00u);
+    cpal.push_back(0x00u);
+    cpal.push_back(0xFFu);
+    cpal.push_back(0xFFu);
+
+    std::vector<std::uint8_t> colr;
+    tests::AppendBe16(colr, 1u);
+    tests::AppendBe16(colr, 0u);
+    tests::AppendBe32(colr, 0u);
+    tests::AppendBe32(colr, 0u);
+    tests::AppendBe16(colr, 0u);
+    tests::AppendBe32(colr, 34u);  // baseGlyphListOffset
+    tests::AppendBe32(colr, 0u);   // layerListOffset
+    tests::AppendBe32(colr, 0u);   // clipListOffset
+    tests::AppendBe32(colr, 0u);   // varIdxMapOffset
+    tests::AppendBe32(colr, 0u);   // itemVariationStoreOffset
+    tests::AppendBe32(colr, 1u);
+    tests::AppendBe16(colr, glyphId);
+    tests::AppendBe32(colr, 10u);
+    // PaintTranslate (dx, 0) -> PaintGlyph(glyphId) -> PaintSolid(0, 1.0)
+    colr.push_back(14u);
+    appendBe24(colr, 8u);
+    tests::AppendBe16(colr, static_cast<std::uint16_t>(dx));
+    tests::AppendBe16(colr, 0u);
+    colr.push_back(10u);
+    appendBe24(colr, 6u);
+    tests::AppendBe16(colr, glyphId);
+    colr.push_back(2u);
+    tests::AppendBe16(colr, 0u);
+    tests::AppendBe16(colr, 0x4000u);
+
+    fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+    return tests::WithSfntTable(fontBytes, "COLR", colr);
+  };
+
+  auto findFallbackGlyphA = []() -> std::uint16_t {
+    Registry tmp;
+    FontManager fm(tmp);
+    TextEngine te(fm, tmp);
+    TextLayoutParams p;
+    p.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    components::ComputedTextComponent dummy;
+    dummy.spans.push_back(
+        {.text = RcString("A"), .start = 0, .end = 1, .sourceEntity = entt::null});
+    const auto runs = te.layout(dummy, p);
+    return (!runs.empty() && !runs[0].glyphs.empty())
+               ? static_cast<std::uint16_t>(runs[0].glyphs[0].glyphIndex)
+               : std::uint16_t{0};
+  };
+  const std::uint16_t glyphA = findFallbackGlyphA();
+  ASSERT_GT(glyphA, 0u);
+
+  auto measureBounds = [&](bool withColr) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>"
+        "<text id='label' x='10' y='45' font-family='ColrTest' font-size='40'>A</text></svg>",
+        warnings, {});
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument doc = std::move(parsed.result());
+    auto& fm = doc.registry().ctx().emplace<FontManager>(doc.registry());
+    const auto baseBytes = fm.fontData(fm.fallbackFont());
+    std::vector<std::uint8_t> bytes =
+        withColr ? buildColrV1Font(glyphA, 1000)
+                 : std::vector<std::uint8_t>(baseBytes.begin(), baseBytes.end());
+    css::FontFace face;
+    face.familyName = RcString("ColrTest");
+    face.sources.push_back(css::FontFaceSource{
+        .kind = css::FontFaceSource::Kind::Data,
+        .payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes)),
+        .trusted = true,
+    });
+    fm.addFontFace(face);
+    doc.registry().ctx().emplace<TextEngine>(fm, doc.registry());
+    SVGTextElement label = doc.querySelector("#label").value().cast<SVGTextElement>();
+    return label.inkBoundingBox();
+  };
+
+  const Box2d plainBounds = measureBounds(false);
+  const Box2d colrBounds = measureBounds(true);
+  // PublicSans uses 2000 unitsPerEm, so translating by 1000 design units at 40px shifts ink by
+  // exactly 20px (within float rounding of the glyph scale).
+  EXPECT_NEAR(colrBounds.topLeft.x, plainBounds.topLeft.x + 20.0, 1e-3);
+  EXPECT_NEAR(colrBounds.bottomRight.x, plainBounds.bottomRight.x + 20.0, 1e-3);
 }
 
 /// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.
