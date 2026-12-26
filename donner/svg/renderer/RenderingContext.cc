@@ -3910,15 +3910,16 @@ namespace {
 void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler,
                                                  bool installedNewProvider) {
+  auto* fallback = registry.ctx().find<AnimationFallbackFontMetricsState>();
   if (StyleSystem::invalidateFontMetricStyles(registry)) {
-    std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
-  } else if (installedNewProvider) {
-    auto* fallback = registry.ctx().find<AnimationFallbackFontMetricsState>();
-    if (fallback && fallback->used) {
+    if (fallback) {
       fallback->used = false;
-      RestoreAnimationPresentation(registry);
-      ApplyAnimationPresentation(registry);
     }
+    std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
+  } else if (installedNewProvider && fallback && fallback->used) {
+    fallback->used = false;
+    RestoreAnimationPresentation(registry);
+    ApplyAnimationPresentation(registry);
   }
 }
 
