@@ -609,11 +609,12 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertIn("        name: Determine affected Bazel targets\n        shell: bash\n"
                       "        run: tools/ci/determine_targets.sh determine\n", determine)
         script = self._selection_script()
-        query = 'attr(\\"tags\\", \\"launches-browser\\", set($affected))'
-        self.assertIn(query, script)
+        query_file = '--query_file="$work_dir/browser-query.txt"'
+        self.assertIn(query_file, script)
+        self.assertIn('attr("tags", "launches-browser", set(', script)
         # The query runs on the filtered selection, against the PR's merge graph.
-        self.assertLess(script.index("manual_affected="), script.index(query))
-        self.assertIn('cd "$head_dir"', script.split(query, 1)[0].rsplit("if ", 1)[1])
+        self.assertLess(script.index("manual_affected="), script.index(query_file))
+        self.assertIn('cd "$head_dir"', script.split(query_file, 1)[0].rsplit("if ", 1)[1])
         failed = script.split('echo "Browser target query failed', 1)[1].split("fi\n", 1)[0]
         self.assertIn('echo "browser_affected=true" >> "$GITHUB_OUTPUT"', failed)
         # The query's two results, its failure, and both proven empty selections.
@@ -631,7 +632,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                         script.index('if [[ "$should_fallback" == "true" ]]; then'))
         opening = 'if [[ "$browser_inputs_changed" == "true" ]]; then\n'
         block = opening + script.split(opening, 1)[1].split("\n\n", 1)[0] + "\n"
-        self.assertLess(script.index(opening), script.index(query))
+        self.assertLess(script.index(opening), script.index(query_file))
         self.assertGreater(script.index(opening), script.index("manual_affected="))
         for listing, expected_affected, expected_output in (
             # The browser tests join the selection, so every lane runs them.
@@ -642,6 +643,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             with self.subTest(listing=listing), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "head").mkdir()
+                (root / "affected.txt").write_text("//a:b\n")
                 listing_file = root / "listing.txt"
                 listing_file.write_text(listing)
                 fake = root / "bazelisk"
@@ -653,15 +655,13 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                        "PATH": str(root) + os.pathsep + os.environ.get("PATH", "")}
                 result = self._run_script(
                     "set -euo pipefail\nbrowser_inputs_changed=true\nhead_dir=%s\n"
-                    "affected='//a:b'\n%secho \"affected<$affected>\"\n"
-                    % (root / "head", block), [], env=env)
+                    "work_dir=%s\n%scat \"$work_dir/affected.txt\" | tr '\\n' ' ' | sed 's/ $//'\n"
+                    % (root / "head", root, block), [], env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(output.read_text(), expected_output)
-                if expected_affected is None:
-                    self.assertNotIn("affected<", result.stdout)
-                else:
-                    shown = result.stdout.split("affected<", 1)[1].split(">", 1)[0]
-                    self.assertEqual(shown.split(), expected_affected.split())
+                if expected_affected is not None:
+                    self.assertEqual(result.stdout.splitlines()[-1].split(),
+                                     expected_affected.split())
 
     def test_native_browser_retains_test_artifacts_without_host_diagnostics(self):
         job = self._job_body("linux-self-hosted")
@@ -747,18 +747,37 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                              path.name)
         self.assertNotIn("DONNER_BROWSER_QUARANTINE_REPORT", self.bazelrc)
 
+    def test_editor_wasm_runs_on_every_input_of_its_chromium_lane(self):
+        # For a pull request that is not trusted, this workflow has the only Chromium run of the
+        # editor's browser specs. A change to anything its served package, comparator or browser
+        # specs are built from must start it: the editor sources, the module extension that
+        # configures them, the notice renderer embedded in the package and the package that
+        # defines it, the native pixel comparator, the build setup, and the scripts the job itself
+        # runs (the Xcode selection and its pin file, the runner disk check).
+        header = self.editor_wasm.split("\njobs:", 1)[0]
+        body = header.split("\n  pull_request:\n", 1)[1].split("\n  schedule:", 1)[0]
+        paths = re.findall(r'^      - "([^"]+)"$', body, re.MULTILINE)
+        for path in (".bazelrc", ".bazelversion", "BUILD.bazel", "MODULE.bazel",
+                     "MODULE.bazel.lock", "build_defs/**", "config/**", "donner/**",
+                     "third_party/**", "tools/BUILD.bazel", "tools/ci/**",
+                     "tools/ci_check_runner_disk.sh", "tools/ci_disk_cache.py",
+                     "tools/ci_macos_xcode.txt", "tools/ci_select_macos_xcode.sh",
+                     "tools/http/**", "tools/render_notice.py", "tools/run-browser-ci.sh",
+                     "tools/svg_suite/**"):
+            self.assertIn(path, paths)
+
     def test_editor_wasm_runs_on_schedule_and_dispatch_with_main_advanced_gate(self):
         header = self.editor_wasm.split("\njobs:", 1)[0]
         self.assertNotIn("\n  push:", header)
-        self.assertNotIn("\n  pull_request:", header)
         self.assertIn('  schedule:\n    - cron: "18 7 * * *"', header)
         self.assertIn("  workflow_dispatch:", header)
         gatekeeper = self._job_body("gatekeeper", self.editor_wasm)
         self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
                       gatekeeper)
+        self.assertIn("if: github.event_name != 'pull_request'", gatekeeper)
         build = self._job_body("build", self.editor_wasm)
-        self.assertIn("needs: gatekeeper", build)
-        self.assertIn("if: needs.gatekeeper.outputs.should_run == 'true'", build)
+        self.assertIn("needs: [gatekeeper, trust]", build)
+        self.assertIn("needs.gatekeeper.outputs.should_run == 'true' ||", build)
 
     def test_headed_browser_tests_have_a_single_native_owner(self):
         hosted = self._job_body("macos")
@@ -1341,6 +1360,9 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         # fails its own pull request; //tools/ci:determine_targets_tests runs the real call.
         script += 'generate_hashes() { echo "self_check=hashed" >> "$GITHUB_OUTPUT"; }\n'
         script += self._workflow_logic_function(job)
+        vr_start = self.determine_targets.index("\nvendored_repo_for_path() {\n")
+        vr_end = self.determine_targets.index("\n}\n", vr_start) + len("\n}\n")
+        script += self.determine_targets[vr_start:vr_end]
         script += textwrap.dedent(job[start:end])
         script += 'echo "incremental=true" >> "$GITHUB_OUTPUT"\n'
         full = "self_check=hashed\nfallback=true\naffected=\n"
@@ -1352,9 +1374,11 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             # the rest of tools/ci reaches the build graph and bazel-diff as usual.
             *[(path, full) for path in WORKFLOW_LOGIC_SCRIPTS],
             ("tools/ci/lane.sh", "incremental=true\n"),
-            # Rule definitions under build_defs reach every target; its other files are ordinary
-            # sources. Only this workflow and its base-change caller define these lanes.
-            ("build_defs/rules.bzl", full),
+            # build_defs/BUILD.bazel can change bool_flag defaults or config_settings without
+            # bazel-diff attributing select() consumers; build_defs/*.bzl rules/macros are
+            # hashed accurately by bazel-diff.
+            ("build_defs/BUILD.bazel", full),
+            ("build_defs/rules.bzl", "incremental=true\n"),
             ("build_defs/check_banned_patterns.py", "incremental=true\n"),
             (".github/workflows/pr_base_change.yml", full),
             # The composite action that pins bazel-diff.
@@ -1444,7 +1468,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         start = determine.index("          # The manual reference is removed")
         # The reference selection ends where the macos-metal selection begins.
         end = determine.index("          # BEGIN macos-metal selection", start)
-        self.assertLess(end, determine.index('          manual_affected="', start))
+        self.assertLess(end, determine.index('          printf \'attr("tags", "manual"', start))
         impacted_script = "#!/usr/bin/env bash\nset -euo pipefail\n"
         impacted_script += textwrap.dedent(determine[start:end])
         self.assertIn("labels(dep, tests(//tools/ci:linux_wgpu_resvg_reference))", impacted_script)
@@ -1474,9 +1498,11 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             )):
                 with self.subTest(affected=affected):
                     output = Path(directory) / ("outputs-%d" % index)
+                    (Path(directory) / "affected.txt").write_text(
+                        "\n".join(affected.split()) + "\n")
                     result = self._run_script(
                         impacted_script, [],
-                        env={**os.environ, "affected": affected,
+                        env={**os.environ, "work_dir": directory,
                              "head_dir": directory, "GITHUB_OUTPUT": str(output),
                              "PATH": directory + os.pathsep + os.environ.get("PATH", os.defpath)},
                     )
@@ -1486,9 +1512,10 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                         output.read_text() if output.exists() else "",
                     )
             fake_bazelisk.write_text("#!/bin/sh\nexit 0\n")
+            (Path(directory) / "affected.txt").write_text(reference + "\n")
             empty = self._run_script(
                 impacted_script, [],
-                env={**os.environ, "affected": reference, "head_dir": directory,
+                env={**os.environ, "work_dir": directory, "head_dir": directory,
                      "GITHUB_OUTPUT": str(Path(directory) / "empty-outputs"),
                      "PATH": directory + os.pathsep + os.environ.get("PATH", os.defpath)},
             )
@@ -1575,7 +1602,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         start = determine.index("          # BEGIN macos-metal selection (metal_affected).\n")
         end = determine.index("          # END macos-metal selection.\n", start)
         # It reads the selection before manual targets are filtered out.
-        self.assertLess(end, determine.index('          manual_affected="'))
+        self.assertLess(end, determine.index('          printf \'attr("tags", "manual"'))
         block = "#!/usr/bin/env bash\nset -euo pipefail\n" + textwrap.dedent(determine[start:end])
         suites = ("//tools/ci:metal_full_validation", "//tools/ci:metal_preflight",
                   "//tools/ci:metal_offline_compiler", "//tools/ci:metal_native")
@@ -1592,8 +1619,15 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         # A stand-in for Bazel: the suite query lists the suites' tests (SUITE_TESTS) and the
         # intersection query prints what Bazel would (INTERSECTION), failing with SUITE_STATUS or
         # INTERSECTION_STATUS. Each query is recorded so the test can read what was asked.
-        stub = ("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$QUERY_LOG\"\n"
-                "case \"$*\" in\n"
+        stub = ("#!/bin/sh\n"
+                "query_text=\"$*\"\n"
+                "for arg in \"$@\"; do\n"
+                "  case \"$arg\" in\n"
+                "    --query_file=*) query_text=$(cat \"${arg#--query_file=}\") ;;\n"
+                "  esac\n"
+                "done\n"
+                "printf '%s\\n' \"$query_text\" >> \"$QUERY_LOG\"\n"
+                "case \"$query_text\" in\n"
                 "  *intersect*) [ -n \"$INTERSECTION\" ] && printf '%s\\n' \"$INTERSECTION\"\n"
                 "               exit \"${INTERSECTION_STATUS:-0}\" ;;\n"
                 "  *) [ -n \"$SUITE_TESTS\" ] && printf '%s\\n' \"$SUITE_TESTS\"\n"
@@ -1630,9 +1664,10 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                 with self.subTest(index=index, affected=affected, changed=changed):
                     output = Path(directory) / ("outputs-%d" % index)
                     log = Path(directory) / ("queries-%d" % index)
+                    (Path(directory) / "quoted-affected.txt").write_text('"%s"' % affected)
                     result = self._run_script(
                         block, [],
-                        env={**os.environ, "affected": affected, "changed_files": changed,
+                        env={**os.environ, "work_dir": directory, "changed_files": changed,
                              "head_dir": directory, "GITHUB_OUTPUT": str(output),
                              "QUERY_LOG": str(log), "SUITE_TESTS": suite,
                              "INTERSECTION": intersection, "SUITE_STATUS": str(suite_status),
@@ -2214,10 +2249,10 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertEqual(1, self.renderer_wasm_build.count(marker))
         return self.renderer_wasm_build.split(marker, 1)[1].split("\n)", 1)[0]
 
-    def test_numeric_size_enforcement_is_retained_for_nightly_and_manual_runs(self):
+    def test_numeric_size_enforcement_is_retained_for_every_run(self):
         step = self._step_body(self.editor_wasm, "Build and size-check Geode editor Wasm package")
         self.assertIn("PAYLOAD_BUDGET_MODE: enforce", step)
-        self.assertNotIn("  pull_request:", self.editor_wasm)
+        self.assertIn("  pull_request:", self.editor_wasm)
         self.assertNotIn("  push:", self.editor_wasm)
         self.assertIn("  schedule:\n    - cron: \"18 7 * * *\"", self.editor_wasm)
         self.assertIn("  workflow_dispatch:", self.editor_wasm)

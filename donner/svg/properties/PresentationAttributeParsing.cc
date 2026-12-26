@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "donner/base/parser/NumberParser.h"
+#include "donner/svg/components/filter/FilterAttributeParser.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/StopComponent.h"
@@ -16,7 +17,6 @@
 #include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/text/TextPositioningPresentation.h"
-#include "donner/svg/parser/Number2dParser.h"
 
 namespace donner::svg::parser {
 
@@ -112,14 +112,13 @@ ParseResult<bool> ParseFeGaussianBlurPresentationAttribute(EntityHandle handle,
   }
 
   const std::string_view value = ValueString(params);
-  const auto maybeNumber2d = parser::Number2dParser::Parse(value);
-  if (!maybeNumber2d.hasResult() || maybeNumber2d.result().consumedChars != value.size()) {
+  const std::optional<Vector2d> stdDeviation = components::ParseFilterNumberPair(value);
+  if (!stdDeviation) {
     return InvalidAttributeValue(name, value);
   }
 
-  const parser::Number2dParser::Result number2d = maybeNumber2d.result();
-  component.stdDeviationX = number2d.numberX;
-  component.stdDeviationY = number2d.numberY;
+  component.stdDeviationX = stdDeviation->x;
+  component.stdDeviationY = stdDeviation->y;
   return true;
 }
 

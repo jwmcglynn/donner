@@ -56,7 +56,6 @@
 #include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
-#include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PointsListParser.h"  // IWYU pragma: keep, used by PointsListParser
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
@@ -769,18 +768,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEGaussianBlurElement>(
   } else if (name == XMLQualifiedNameRef("stdDeviation")) {
     const components::FEGaussianBlurComponent defaults;
     element.setStdDeviation(defaults.stdDeviationX, defaults.stdDeviationY);
-    const CssAttributeText attribute(value);
-    const std::string_view source = StringUtils::TrimCssWhitespace(attribute.text());
-    const auto maybeNumber2d = Number2dParser::Parse(source);
-    if (maybeNumber2d.hasResult()) {
-      const Number2dParser::Result number2d = maybeNumber2d.result();
-      if (number2d.consumedChars == source.size()) {
-        element.setStdDeviation(number2d.numberX, number2d.numberY);
-      } else {
-        ParseDiagnostic err;
-        err.reason = "Unexpected additional data in stdDeviation, '" + std::string(value) + "'";
-        context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
-      }
+    if (const std::optional<Vector2d> stdDeviation = components::ParseFilterNumberPair(value)) {
+      element.setStdDeviation(stdDeviation->x, stdDeviation->y);
     } else {
       ParseDiagnostic err;
       err.reason = "Invalid stdDeviation value '" + std::string(value) + "'";

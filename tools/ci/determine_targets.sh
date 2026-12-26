@@ -35,13 +35,13 @@
 
 set -euo pipefail
 
-# The largest affected-target list, in bytes, that `determine` publishes. The CI lanes receive it
-# in one environment variable and the queries below pass it as one argument, and Linux rejects
-# any single environment or argument string over 128 KiB: a longer one stops every process of the
-# job from starting, from its first step. 96 KiB is above the longest lists recent pull requests
-# selected (about 85 KB, 1700 labels) and leaves room for the queries' quoting, two bytes per
-# label, and their expression text. A longer list selects //... instead.
-readonly kMaxSelectionBytes=98304
+# The largest affected-target list, in bytes, that `determine` passes inline in a job output.
+# Downstream jobs put the inline output into one environment variable, and Linux rejects any
+# single environment or argument string over 128 KiB. When a selection exceeds 96 KiB, `determine`
+# writes it to `$RUNNER_TEMP/affected-targets.txt`, sets `affected_overflow=true` with an empty
+# `affected`, and the workflow hands the file to downstream jobs as a run artifact instead of
+# falling back to //... Queries inside this script always use `--query_file`.
+readonly kMaxInlineSelectionBytes=98304
 
 # `bazel run` starts in the runfiles tree; the selection reads the checkout.
 if [[ -n "${BUILD_WORKSPACE_DIRECTORY:-}" ]]; then
@@ -149,16 +149,126 @@ hosted_editor_unhashed_input() {
   return 1
 }
 
-# Selects //... when the affected-target list is longer than the lanes can receive.
-fall_back_if_too_large() {
+# Writes the final selection inline when it fits in one environment variable, or to
+# `$RUNNER_TEMP/affected-targets.txt` for artifact handoff when it does not.
+publish_selection() {
   local LC_ALL=C
-  if (( ${#1} <= kMaxSelectionBytes )); then
+  local affected="$1"
+  local affected_file="$2"
+  if (( ${#affected} <= kMaxInlineSelectionBytes )); then
+    echo "fallback=false" >> "$GITHUB_OUTPUT"
+    echo "affected=$affected" >> "$GITHUB_OUTPUT"
+    return
+  fi
+  if [[ -z "${RUNNER_TEMP:-}" ]]; then
+    echo "::error::RUNNER_TEMP is unset; cannot stage large affected-target list (${#affected} bytes)."
+    exit 1
+  fi
+  local staged="$RUNNER_TEMP/affected-targets.txt"
+  cp "$affected_file" "$staged"
+  echo "The affected-target list has ${#affected} bytes (over ${kMaxInlineSelectionBytes});" \
+    "staging it as $staged for artifact handoff instead of falling back to //...."
+  echo "fallback=false" >> "$GITHUB_OUTPUT"
+  echo "affected=" >> "$GITHUB_OUTPUT"
+  echo "affected_overflow=true" >> "$GITHUB_OUTPUT"
+}
+
+# Maps a changed path under a vendored local repository declared in MODULE.bazel to its
+# repository name. `determine_targets_tests.py` keeps this mapping equal to MODULE.bazel.
+vendored_repo_for_path() {
+  case "$1" in
+    third_party/css-parsing-tests/*) printf '%s\n' "css-parsing-tests" ;;
+    third_party/entt/*) printf '%s\n' "entt" ;;
+    third_party/stb/*) printf '%s\n' "stb" ;;
+    third_party/tiny-skia-cpp/*) printf '%s\n' "tiny-skia-cpp" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Adds the transitive main-repository consumers of each changed vendored local repository to
+# `$2` (the affected-targets file), using a single loading-phase query over `//...`. Assumes the
+# four vendored local repositories are leaf repos with no external-repo indirection between them
+# and the main repository. Fails (returns non-zero) if the query fails, the output cannot be
+# parsed, or any changed vendored repository has zero direct consumers in the main repository graph.
+add_vendored_repo_consumers() {
+  local head_dir="$1" affected_file="$2" repos_list="$3" graph_json="$4"
+  if ! (
+    cd "$head_dir" &&
+    bazelisk query --nokeep_going --noimplicit_deps --output=streamed_jsonproto \
+      --proto:output_rule_attrs=name --noproto:default_values 'kind(".* rule", //...)'
+  ) > "$graph_json"; then
     return 1
   fi
-  echo "The affected-target list has ${#1} bytes, more than the ${kMaxSelectionBytes} a CI lane" \
-    "can receive in one environment variable; falling back to //...."
-  echo "fallback=true" >> "$GITHUB_OUTPUT"
-  echo "affected=" >> "$GITHUB_OUTPUT"
+  python3 - "$graph_json" "$affected_file" "$repos_list" <<'PYTHON'
+from collections import defaultdict, deque
+import json
+from pathlib import Path
+import sys
+
+graph_path, affected_path = Path(sys.argv[1]), Path(sys.argv[2])
+repos = [repo for repo in sys.argv[3].splitlines() if repo]
+if not repos:
+    sys.exit(0)
+
+direct = {repo: set() for repo in repos}
+rdeps = defaultdict(set)
+rule_names = set()
+
+def matching_repo(label):
+    if not label.startswith("@") or "//" not in label:
+        return None
+    repo_part = label.split("//", 1)[0].lstrip("@")
+    for repo in repos:
+        if repo_part == repo or repo_part.endswith("+" + repo):
+            return repo
+    return None
+
+with graph_path.open(encoding="utf-8") as handle:
+    for line in handle:
+        line = line.strip()
+        if not line:
+            continue
+        item = json.loads(line)
+        rule = item.get("rule")
+        if not rule:
+            continue
+        name = rule["name"]
+        rule_names.add(name)
+        for out in rule.get("ruleOutput", []):
+            rdeps[name].add(out)
+        for inp in rule.get("ruleInput", []):
+            if inp.startswith("//"):
+                rdeps[inp].add(name)
+            else:
+                repo = matching_repo(inp)
+                if repo is not None:
+                    direct[repo].add(name)
+
+missing = [repo for repo in repos if not direct[repo]]
+if missing:
+    print(f"No direct main-repository consumers found for vendored repo(s): {', '.join(missing)}")
+    sys.exit(1)
+
+impacted = set()
+for repo in repos:
+    queue = deque(direct[repo])
+    visited = set(direct[repo])
+    while queue:
+        current = queue.popleft()
+        for parent in rdeps.get(current, ()):
+            if parent not in visited:
+                visited.add(parent)
+                queue.append(parent)
+    reached_rules = visited & rule_names
+    print(f"Vendored repo @{repo}: {len(direct[repo])} direct, {len(reached_rules)} transitive main-repo rule(s).")
+    impacted |= reached_rules
+
+impacted &= rule_names
+
+existing = {line.strip() for line in affected_path.read_text(encoding="utf-8").splitlines() if line.strip()}
+merged = sorted(existing | impacted)
+affected_path.write_text("\n".join(merged) + ("\n" if merged else ""), encoding="utf-8")
+PYTHON
 }
 
 determine() {
@@ -312,15 +422,19 @@ determine() {
   done <<< "$changed_files"
 
   # Inputs bazel-diff cannot attribute to targets: Bazel's own configuration and module
-  # definition, the rule definitions and BUILD file of build_defs (its other files are ordinary
-  # sources the graph diff tracks), the composite actions, and this workflow and the one that
-  # calls it on a base change. Another workflow cannot change this workflow's Bazel commands.
-  # Local repositories declared in MODULE.bazel are separate Bazel repositories that bazel-diff
-  # does not hash (--excludeExternalTargets skips //external), so a change below any of their
-  # paths forces full coverage and marks the WebGPU reference unknown. A policy test in
-  # determine_targets_tests.py keeps that path list equal to MODULE.bazel.
+  # definition, build_defs/BUILD.bazel (changing a bool_flag default or config_setting alters
+  # select() consumers that bazel-diff does not report), the composite actions, and this
+  # workflow and the one that calls it on a base change. Another workflow cannot change this
+  # workflow's Bazel commands, and bazel-diff accurately hashes build_defs/*.bzl rule/macro
+  # definitions and constants loaded by BUILD files.
+  # Vendored local repositories declared in MODULE.bazel are separate Bazel repositories that
+  # bazel-diff does not hash (--excludeExternalTargets skips //external), so a change below any
+  # of their paths is mapped to the exact transitive main-repository reverse-dependency closure
+  # below (failing closed to //... if the query fails or finds no direct consumers). A policy test
+  # in determine_targets_tests.py keeps vendored_repo_for_path equal to MODULE.bazel.
   should_fallback=false
   vendored_repo_changed=false
+  vendored_repos_changed=""
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
     if [[ "$should_fallback" != "true" ]]; then
@@ -329,7 +443,7 @@ determine() {
         should_fallback=true
       else
         case "$path" in
-          MODULE.bazel|.bazelversion|WORKSPACE|WORKSPACE.*|.bazelrc|build_defs/*.bzl|build_defs/BUILD.bazel)
+          MODULE.bazel|.bazelversion|WORKSPACE|WORKSPACE.*|.bazelrc|build_defs/BUILD.bazel)
             echo "Infra change requires full //... coverage: $path"
             should_fallback=true
             ;;
@@ -340,17 +454,15 @@ determine() {
         esac
       fi
     fi
-    case "$path" in
-      third_party/css-parsing-tests/*|third_party/entt/*|third_party/stb/*|third_party/tiny-skia-cpp/*)
-        if [[ "$vendored_repo_changed" != "true" ]]; then
-          echo "Vendored repository change requires full //... coverage: $path"
-          vendored_repo_changed=true
-          should_fallback=true
-        fi
-        ;;
-    esac
-    if [[ "$should_fallback" == "true" && "$vendored_repo_changed" == "true" ]]; then
-      break
+    if repo_name="$(vendored_repo_for_path "$path")"; then
+      vendored_repo_changed=true
+      case $'\n'"$vendored_repos_changed"$'\n' in
+        *$'\n'"$repo_name"$'\n'*) ;;
+        *)
+          echo "Vendored repository change maps to @${repo_name} consumers: $path"
+          vendored_repos_changed+="${vendored_repos_changed:+$'\n'}$repo_name"
+          ;;
+      esac
     fi
   done <<< "$changed_files"
 
@@ -468,6 +580,17 @@ determine() {
     return
   fi
 
+  if [[ "$vendored_repo_changed" == "true" ]]; then
+    if ! add_vendored_repo_consumers "$head_dir" "$work_dir/affected.txt" \
+        "$vendored_repos_changed" "$work_dir/main-rules.jsonl"; then
+      echo "Could not map vendored repository consumers; falling back to //...."
+      echo "fallback=true" >> "$GITHUB_OUTPUT"
+      echo "affected=" >> "$GITHUB_OUTPUT"
+      echo "wgpu_reference_unknown=true" >> "$GITHUB_OUTPUT"
+      exit 0
+    fi
+  fi
+
   if grep -Eq ':ci_(darwin_|linux_build_|linux_gpu_)|:linux_hardware_gpu_tests$' "$work_dir/affected.txt"; then
     (
       cd "$head_dir"
@@ -484,9 +607,15 @@ affected.write_text("".join(line for line in affected.read_text().splitlines(kee
 PYTHON
   fi
 
-  affected="$(
-    python3 -c 'import pathlib, sys; labels = [line.strip() for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip()]; print(" ".join(labels))' "$work_dir/affected.txt"
-  )"
+  # Drop blank lines and surrounding whitespace while preserving target order.
+  python3 - "$work_dir/affected.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+labels = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+path.write_text("\n".join(labels) + ("\n" if labels else ""), encoding="utf-8")
+PYTHON
 
   # An empty difference selects nothing only when it is proof that no target changed: both
   # revisions were hashed completely and compared (the hashing runs its queries without
@@ -497,7 +626,7 @@ PYTHON
   # files, third_party, which holds the source trees of local repositories, and the files the
   # native Metal job runs outside Bazel. The selection is then a target that builds and tests
   # nothing, so every lane reports an empty test set and the gated lanes skip.
-  if [[ -z "$affected" && "$browser_inputs_changed" != "true" ]] &&
+  if [[ ! -s "$work_dir/affected.txt" && "$browser_inputs_changed" != "true" ]] &&
       ! has_unhashed_input <<< "$changed_files"; then
     echo "bazel-diff hashed both revisions and found no affected target, and every changed" \
       "path is a file of the build graph; nothing to build or test."
@@ -507,16 +636,10 @@ PYTHON
     echo "affected=//tools/ci:no_affected_targets" >> "$GITHUB_OUTPUT"
     exit 0
   fi
-  if [[ -z "$affected" ]]; then
+  if [[ ! -s "$work_dir/affected.txt" ]]; then
     echo "bazel-diff produced no affected targets; falling back to //...."
     echo "fallback=true" >> "$GITHUB_OUTPUT"
     echo "affected=" >> "$GITHUB_OUTPUT"
-    exit 0
-  fi
-  # Before the queries that pass the list as one argument. The WebGPU reference is not decided
-  # yet, so it is reported unknown and runs.
-  if fall_back_if_too_large "$affected"; then
-    echo "wgpu_reference_unknown=true" >> "$GITHUB_OUTPUT"
     exit 0
   fi
 
@@ -531,12 +654,27 @@ PYTHON
     echo "::error::Linux WebGPU resvg suite has no test target."
     exit 1
   fi
-  for reference_target in $reference_targets; do
-    if [[ " $affected " == *" $reference_target "* ]]; then
-      echo "wgpu_reference_affected=true" >> "$GITHUB_OUTPUT"
-      break
-    fi
-  done
+  printf '%s\n' "$reference_targets" > "$work_dir/reference-targets.txt"
+  if python3 - "$work_dir/affected.txt" "$work_dir/reference-targets.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+affected = set(Path(sys.argv[1]).read_text(encoding="utf-8").splitlines())
+reference = {line.strip() for line in Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if line.strip()}
+sys.exit(0 if affected & reference else 1)
+PYTHON
+  then
+    echo "wgpu_reference_affected=true" >> "$GITHUB_OUTPUT"
+  fi
+
+  # Quote each label once: npm package labels contain query operators such as `+`.
+  python3 - "$work_dir/affected.txt" "$work_dir/quoted-affected.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+labels = [line.strip() for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip()]
+Path(sys.argv[2]).write_text(" ".join(f'"{label}"' for label in labels), encoding="utf-8")
+PYTHON
 
   # BEGIN macos-metal selection (metal_affected).
   # The native Metal job reruns fixed suites with test caching off, so it runs only when
@@ -560,13 +698,10 @@ PYTHON
   done <<< "$changed_files"
   if [[ "$metal_affected" != "true" ]]; then
     metal_suites='tests(//tools/ci:metal_full_validation + //tools/ci:metal_preflight + //tools/ci:metal_offline_compiler + //tools/ci:metal_native)'
-    # Intentional word splitting: each affected label is one argument. Labels are quoted
-    # because npm package labels contain query operators.
-    # shellcheck disable=SC2086
-    metal_set="$(python3 -c 'import sys; print(" ".join("\"%s\"" % label for label in sys.argv[1:]))' $affected)"
+    printf 'set(%s) intersect %s\n' "$(<"$work_dir/quoted-affected.txt")" "$metal_suites" > "$work_dir/metal-query.txt"
     if metal_tests="$(cd "$head_dir" && bazelisk query --keep_going "$metal_suites")" &&
         [[ -n "$metal_tests" ]] &&
-        metal_targets="$(cd "$head_dir" && bazelisk query --keep_going "set($metal_set) intersect $metal_suites")"; then
+        metal_targets="$(cd "$head_dir" && bazelisk query --keep_going --query_file="$work_dir/metal-query.txt")"; then
       if [[ -n "$metal_targets" ]]; then
         echo "Affected Metal suite tests:"
         printf '%s\n' "$metal_targets"
@@ -580,23 +715,26 @@ PYTHON
   echo "metal_affected=$metal_affected" >> "$GITHUB_OUTPUT"
   # END macos-metal selection.
 
+  printf 'attr("tags", "manual", set(%s))\n' "$(<"$work_dir/quoted-affected.txt")" > "$work_dir/manual-query.txt"
   manual_affected="$(
-    # Quote each label: npm package labels contain query operators such as `+`.
-    quoted_affected="$(
-      python3 -c 'import pathlib, sys; print(" ".join("\"%s\"" % line.strip() for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip()))' "$work_dir/affected.txt"
-    )"
     cd "$head_dir"
-    bazelisk query --keep_going "attr(\"tags\", \"manual\", set($quoted_affected))"
+    bazelisk query --keep_going --query_file="$work_dir/manual-query.txt"
   )"
   if [[ -n "$manual_affected" ]]; then
     printf '%s\n' "$manual_affected" > "$work_dir/manual-affected.txt"
-    affected="$(
-      python3 -c 'import pathlib, sys; manual = set(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()); labels = [line.strip() for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip() and line.strip() not in manual]; print(" ".join(labels))' "$work_dir/affected.txt" "$work_dir/manual-affected.txt"
-    )"
+    python3 - "$work_dir/affected.txt" "$work_dir/manual-affected.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+affected_path, manual_path = map(Path, sys.argv[1:])
+manual = {line.strip() for line in manual_path.read_text(encoding="utf-8").splitlines() if line.strip()}
+labels = [line.strip() for line in affected_path.read_text(encoding="utf-8").splitlines() if line.strip() and line.strip() not in manual]
+affected_path.write_text("\n".join(labels) + ("\n" if labels else ""), encoding="utf-8")
+PYTHON
     echo "Filtered $(grep -c . "$work_dir/manual-affected.txt") manual-tagged affected target(s)."
   fi
 
-  if [[ -z "$affected" ]]; then
+  if [[ ! -s "$work_dir/affected.txt" ]]; then
     echo "Only manual-tagged affected targets detected; falling back to //... coverage."
     echo "fallback=true" >> "$GITHUB_OUTPUT"
     echo "affected=" >> "$GITHUB_OUTPUT"
@@ -607,14 +745,18 @@ PYTHON
   # covers the full shaping tier's text cases in affected PRs. Omit the nontext
   # duplicate only when the default wrapper is in the exact selection. Wildcard
   # fallback and full-graph CI still run both max partitions.
-  local max_nontext="//donner/svg/renderer/tests:resvg_test_suite_max_nontext"
-  local default_resvg="//donner/svg/renderer/tests:resvg_test_suite_default_text"
-  if [[ " $affected " == *" $max_nontext "* && " $affected " == *" $default_resvg "* ]]; then
-    affected=" ${affected} "
-    affected="${affected/ $max_nontext / }"
-    affected="${affected# }"
-    affected="${affected% }"
-  fi
+  python3 - "$work_dir/affected.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+max_nontext = "//donner/svg/renderer/tests:resvg_test_suite_max_nontext"
+default_resvg = "//donner/svg/renderer/tests:resvg_test_suite_default_text"
+labels = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+if max_nontext in labels and default_resvg in labels:
+    labels = [label for label in labels if label != max_nontext]
+    path.write_text("\n".join(labels) + ("\n" if labels else ""), encoding="utf-8")
+PYTHON
 
   # Dependency manifests feed every browser test: add them all to the selection, so
   # each browser partition sees the changed dependency inputs. Fail closed: if they
@@ -629,13 +771,10 @@ PYTHON
       while IFS= read -r label; do
         if [[ -n "$label" ]]; then
           manifest_labels+=("$label")
+          printf '%s\n' "$label" >> "$work_dir/affected.txt"
         fi
       done <<< "$manifest_tests"
-      affected="$affected ${manifest_labels[*]}"
       echo "Added browser tests for changed dependency manifests: ${manifest_labels[*]}"
-      if fall_back_if_too_large "$affected"; then
-        exit 0
-      fi
     else
       echo "Could not list browser tests for changed dependency manifests; falling back to //...."
       echo "fallback=true" >> "$GITHUB_OUTPUT"
@@ -649,9 +788,17 @@ PYTHON
   # every transitive input in the build graph, including the Wasm package and the spec
   # files these tests read; changed dependency manifests added their tests above.
   # Fail closed: a failed query selects the browser job.
+  python3 - "$work_dir/affected.txt" "$work_dir/browser-query.txt" <<'PYTHON'
+from pathlib import Path
+import sys
+
+labels = [line.strip() for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip()]
+quoted = " ".join(f'"{label}"' for label in labels)
+Path(sys.argv[2]).write_text(f'attr("tags", "launches-browser", set({quoted}))\n', encoding="utf-8")
+PYTHON
   if browser_targets="$(
     cd "$head_dir"
-    bazelisk query --keep_going "attr(\"tags\", \"launches-browser\", set($affected))"
+    bazelisk query --keep_going --query_file="$work_dir/browser-query.txt"
   )"; then
     if [[ -n "$browser_targets" ]]; then
       echo "Affected browser targets:"
@@ -665,8 +812,10 @@ PYTHON
     echo "browser_affected=true" >> "$GITHUB_OUTPUT"
   fi
 
-  echo "fallback=false" >> "$GITHUB_OUTPUT"
-  echo "affected=$affected" >> "$GITHUB_OUTPUT"
+  affected="$(
+    python3 -c 'import pathlib, sys; labels = [line.strip() for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if line.strip()]; print(" ".join(labels))' "$work_dir/affected.txt"
+  )"
+  publish_selection "$affected" "$work_dir/affected.txt"
 }
 
 select_wgpu_reference() {
