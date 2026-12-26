@@ -211,6 +211,33 @@ class LaneTest(unittest.TestCase):
         self.assertEqual(self.bazel_calls(calls),
                          [["bazelisk", "build", "--config=ci", "--config=latest_llvm"]])
 
+    def test_overflow_selection_reads_artifact_and_uses_pattern_and_query_files(self):
+        overflow_dir = self.runner_temp / "affected-targets"
+        overflow_dir.mkdir()
+        (overflow_dir / "affected-targets.txt").write_text("//a:one\n//b:two\n", encoding="utf-8")
+        result, calls = self.run_phase("macos", "test", TARGETS_FALLBACK="false",
+                                       TARGETS_AFFECTED="", TARGETS_AFFECTED_OVERFLOW="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [call] = self.bazel_calls(calls)
+        self.assertTrue(call[-1].startswith("--target_pattern_file="), call)
+        self.reset()
+        result, calls = self.run_phase("macos-self-hosted", "browser_preflight",
+                                       {"bazelisk query": [["//a:one\n", 0]]},
+                                       TARGETS_FALLBACK="false", TARGETS_AFFECTED="",
+                                       TARGETS_AFFECTED_OVERFLOW="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        query_call, build_call = self.bazel_calls(calls)
+        self.assertEqual(query_call[:4], ["bazelisk", "--nohome_rc", "--nosystem_rc", "query"])
+        self.assertTrue(query_call[4].startswith("--query_file="), query_call)
+        self.assertEqual(build_call[-1], "//tools/ci:mac_browser_archive")
+        self.reset()
+        (overflow_dir / "affected-targets.txt").unlink()
+        result, calls = self.run_phase("macos", "test", TARGETS_FALLBACK="false",
+                                       TARGETS_AFFECTED="", TARGETS_AFFECTED_OVERFLOW="true")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read overflow target selection", result.stderr)
+        self.assertEqual(calls, [])
+
     def test_a_missing_selection_fails_instead_of_selecting_nothing(self):
         result, calls = self.run_phase("linux", "build")
         self.assertEqual(result.returncode, 1)

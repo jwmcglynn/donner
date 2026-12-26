@@ -143,8 +143,21 @@ if tool == "java":
     output.write_text("{}", encoding="utf-8")
     answer("")
 if tool == "bazelisk":
+    query_text = args[-1]
+    for arg in args:
+        if arg.startswith("--query_file="):
+            query_text = Path(arg.split("=", 1)[1]).read_text(encoding="utf-8")
+            with open(os.environ["CAPTURE"] + ".queries", "a", encoding="utf-8") as qlog:
+                qlog.write(json.dumps(query_text) + "\n")
+            break
+    if "--output=streamed_jsonproto" in args:
+        for fragment, output, status in config.get("queries", []):
+            if fragment in query_text:
+                answer(output, status)
+        if "main_rules_jsonl" in config:
+            answer(config["main_rules_jsonl"], config.get("main_rules_status", 0))
     for fragment, output, status in config.get("queries", []):
-        if fragment in args[-1]:
+        if fragment in query_text:
             answer(output, status)
     answer("")
 if tool == "curl":
@@ -208,6 +221,7 @@ class _ScriptTest(unittest.TestCase):
 
     def run_script(self, *args, config=None, event=None, cwd=None, **env):
         self.capture.write_text("", encoding="utf-8")
+        Path(str(self.capture) + ".queries").write_text("", encoding="utf-8")
         self.output.write_text("", encoding="utf-8")
         config_path = self.work / "config.json"
         config_path.write_text(json.dumps(config or {}), encoding="utf-8")
@@ -262,7 +276,19 @@ class DetermineTest(_ScriptTest):
         return self.run_script(mode, config=config, event=_pull_request(labels))
 
     def queried(self, calls):
-        return [call[-1] for call in calls if call[0] == "bazelisk"]
+        query_log = Path(str(self.capture) + ".queries")
+        file_queries = ([json.loads(line) for line in query_log.read_text(encoding="utf-8").splitlines()]
+                        if query_log.exists() else [])
+        file_iter = iter(file_queries)
+        result = []
+        for call in calls:
+            if call[0] != "bazelisk":
+                continue
+            if any(arg.startswith("--query_file=") for arg in call):
+                result.append(next(file_iter).rstrip("\n"))
+            else:
+                result.append(call[-1])
+        return result
 
     def test_hosted_selection_reads_raw_manual_roots(self):
         roots = "\n".join([*_HOSTED_BROWSERS, _HOSTED_PACKAGE, _HOSTED_LOCKFILE])
@@ -453,7 +479,6 @@ class DetermineTest(_ScriptTest):
                                                             "false"),
                               ("MODULE.bazel\n", "true"), (".github/workflows/main.yml\n", "true"),
                               (".github/workflows/pr_base_change.yml\n", "false"),
-                              ("build_defs/rules.bzl\n", "true"),
                               ("build_defs/BUILD.bazel\n", "true"),
                               ("tools/ci/determine_targets.sh\n", "true"),
                               ("tools/ci/fetch_bazel_diff.sh\n", "true"),
@@ -474,34 +499,66 @@ class DetermineTest(_ScriptTest):
                 self.assertFalse(Path(java[0][-1]).exists())
                 self.assertNotIn(["git", "worktree", "add"], [call[:3] for call in calls])
 
-    def test_vendored_repository_changes_fall_back_after_a_hashing_self_check(self):
-        # Vendored local repositories are separate Bazel repos that bazel-diff does not hash.
-        for changed in ("third_party/stb/stb_image.h",
-                        "third_party/entt/src/entt.hpp",
-                        "third_party/tiny-skia-cpp/src/lib.cc",
-                        "third_party/css-parsing-tests/one_rule.json",
-                        ".bazelversion\nthird_party/stb/stb_image.h"):
+    def test_vendored_repository_changes_map_to_transitive_main_repo_consumers(self):
+        # Vendored local repositories are separate Bazel repos that bazel-diff does not hash;
+        # map each changed repo to its transitive main-repository reverse-dependency closure.
+        graph = "\n".join(json.dumps({"rule": rule}) for rule in (
+            {"name": "//donner/base:core", "ruleInput": ["@@+local_repository+entt//:entt"]},
+            {"name": "//donner/css:parser_tests",
+             "ruleInput": ["@@+new_local_repository+css-parsing-tests//:one_rule.json"]},
+            {"name": "//donner/svg/renderer:tiny",
+             "ruleInput": ["@@+local_repository+tiny-skia-cpp//src:tiny_skia_lib"]},
+            {"name": "//donner/svg/resources:image",
+             "ruleInput": ["@@+new_local_repository+stb//:image"]},
+            {"name": "//donner/svg/renderer/tests:tiny_tests",
+             "ruleInput": ["//donner/svg/renderer:tiny"]},
+            {"name": "//unrelated:lib", "ruleInput": []},
+        )) + "\n"
+        cases = (
+            ("third_party/stb/stb_image.h", "stb", ["//donner/svg/resources:image"]),
+            ("third_party/entt/src/entt.hpp", "entt", ["//donner/base:core"]),
+            ("third_party/tiny-skia-cpp/src/lib.cc", "tiny-skia-cpp",
+             ["//donner/svg/renderer:tiny", "//donner/svg/renderer/tests:tiny_tests"]),
+            ("third_party/css-parsing-tests/one_rule.json", "css-parsing-tests",
+             ["//donner/css:parser_tests"]),
+        )
+        for changed, repo, expected in cases:
             with self.subTest(changed=changed):
-                expected_path = changed.splitlines()[-1]
-                result, calls, outputs = self.determine(changed="docs/a.md\n" + changed + "\n")
+                result, _, outputs = self.determine(
+                    changed="docs/a.md\n" + changed + "\n",
+                    affected="//existing:target\n",
+                    main_rules_jsonl=graph,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Vendored repository change maps to @{repo} consumers: {changed}",
+                              result.stdout)
+                self.assertNotIn("wgpu_reference_unknown=true", outputs)
+                self.assertTrue(outputs.endswith(
+                    "fallback=false\naffected=" + " ".join(sorted({"//existing:target", *expected})) + "\n"),
+                    outputs)
+
+    def test_vendored_repository_mapping_fails_closed_on_query_error_or_empty_consumers(self):
+        graph = json.dumps({"rule": {"name": "//unrelated:lib", "ruleInput": []}}) + "\n"
+        for label, extra in (
+            ("query failed", {"main_rules_jsonl": "", "main_rules_status": 1}),
+            ("no direct consumers", {"main_rules_jsonl": graph, "main_rules_status": 0}),
+        ):
+            with self.subTest(label):
+                result, _, outputs = self.determine(
+                    changed="third_party/stb/stb_image.h\n",
+                    affected="//existing:target\n",
+                    **extra,
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_outputs(outputs, "full_test=false", "wgpu_reference_changed=false",
                                     "fallback=true", "affected=", "wgpu_reference_unknown=true")
-                self.assertIn("Vendored repository change requires full //... coverage: "
-                              + expected_path, result.stdout)
-                java = [call for call in calls if call[0] == "java"]
-                self.assertEqual(len(java), 1, java)
-                self.assertEqual(java[0], _hashing(self.runner_temp, self.workspace.resolve(),
-                                                   java[0][-1]))
-                self.assertFalse(Path(java[0][-1]).exists())
-                self.assertNotIn(["git", "worktree", "add"], [call[:3] for call in calls])
+                self.assertIn("Could not map vendored repository consumers", result.stdout)
 
     def test_vendored_repository_change_keeps_full_hosted_editor_coverage(self):
         result, calls, outputs = self.determine(mode="determine-hosted-editor",
                                                 changed="third_party/stb/stb_image.h\n")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Vendored repository change requires full //... coverage: "
-                      "third_party/stb/stb_image.h", result.stdout)
+        self.assertIn("Hosted Editor Wasm input requires full graph coverage.", result.stdout)
         self.assertEqual([call for call in calls if call[0] == "java"], [])
         self.assertNotIn(["git", "worktree", "add"], [call[:3] for call in calls])
         self.assertNotIn("hosted_editor_mode=", outputs)
@@ -510,35 +567,41 @@ class DetermineTest(_ScriptTest):
         resolver = runfiles.Create()
         module_text = Path(resolver.Rlocation("donner/MODULE.bazel")).read_text(encoding="utf-8")
         tree = ast.parse(module_text)
-        module_paths = []
+        module_repos = {}
         for node in ast.walk(tree):
             if (isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
                     and node.func.id in ("local_repository", "new_local_repository")):
                 path_values = [kw.value for kw in node.keywords if kw.arg == "path"]
+                name_values = [kw.value for kw in node.keywords if kw.arg == "name"]
                 self.assertEqual(len(path_values), 1, ast.dump(node))
+                self.assertEqual(len(name_values), 1, ast.dump(node))
                 raw_path = ast.literal_eval(path_values[0])
+                repo_name = ast.literal_eval(name_values[0])
                 self.assertIsInstance(raw_path, str)
+                self.assertIsInstance(repo_name, str)
                 normalized = raw_path
                 while normalized.startswith("./"):
                     normalized = normalized[2:]
                 normalized = normalized.rstrip("/")
                 self.assertTrue(normalized, raw_path)
-                module_paths.append(normalized)
-        self.assertTrue(module_paths, "MODULE.bazel declared no local repositories")
+                module_repos[normalized] = repo_name
+        self.assertTrue(module_repos, "MODULE.bazel declared no local repositories")
 
         script_text = self.script.read_text(encoding="utf-8")
-        match = re.search(
-            r'^\s+([^\n]+)\)\s*\n\s+if \[\[ "\$vendored_repo_changed" != "true" \]\]; then',
-            script_text, re.MULTILINE)
-        self.assertIsNotNone(match, "missing vendored repository case arm in determine_targets.sh")
-        patterns = match.group(1).split("|")
-        listed = []
-        for pattern in patterns:
+        fn_match = re.search(
+            r'vendored_repo_for_path\(\) \{\n(.*?)\n\}', script_text, re.DOTALL)
+        self.assertIsNotNone(fn_match, "missing vendored_repo_for_path in determine_targets.sh")
+        arms = re.findall(
+            r'^\s+([^\s)]+)\)\s+printf\s+\'%s\\n\'\s+"([^"]+)"\s+;;$',
+            fn_match.group(1), re.MULTILINE)
+        listed = {}
+        for pattern, repo_name in arms:
             self.assertTrue(pattern.endswith("/*"), pattern)
-            listed.append(pattern[:-2])
-        self.assertEqual(len(listed), len(set(listed)), listed)
-        self.assertEqual(sorted(listed), sorted(module_paths))
+            path = pattern[:-2]
+            self.assertNotIn(path, listed, path)
+            listed[path] = repo_name
+        self.assertEqual(listed, module_repos)
 
     def test_non_vendored_third_party_prefix_does_not_trigger_vendored_fallback(self):
         result, calls, outputs = self.determine(changed="third_party/stb_extra/helper.h\n")
@@ -600,9 +663,12 @@ class DetermineTest(_ScriptTest):
                 self.assertIn("fallback=false\naffected=//a:example " + product, outputs)
 
     def test_graph_tracked_build_defs_and_other_workflows_select_incrementally(self):
-        # A lint script under build_defs is an ordinary source of its own tests, and another
-        # workflow cannot change what this one runs; bazel-diff attributes both.
-        for changed in ("build_defs/check_banned_patterns.py\n",
+        # build_defs/*.bzl rules/macros are hashed accurately by bazel-diff, a lint script under
+        # build_defs is an ordinary source of its own tests, and another workflow cannot change
+        # what this one runs.
+        for changed in ("build_defs/rules.bzl\n",
+                        "build_defs/macos_app_bundle.bzl\n",
+                        "build_defs/check_banned_patterns.py\n",
                         "build_defs/testdata/fixture.txt\n",
                         ".github/workflows/cmake.yml\n", ".github/workflows/editor_wasm.yml\n",
                         ".github/workflows/bcr_preflight.yml\n", ".github/workflows/lint.yml\n",
@@ -675,26 +741,34 @@ class DetermineTest(_ScriptTest):
                                     "metal_affected=false", "fallback=true", "affected=")
                 self.assertIn("Could not list browser tests", result.stdout)
 
-    def test_a_selection_longer_than_a_lane_can_receive_falls_back(self):
-        # 98304 bytes of labels is the bound: one byte more selects //... before any query.
+    def test_a_selection_longer_than_inline_env_uses_artifact_handoff(self):
+        # 98304 bytes fits inline; one byte more stages affected-targets.txt and keeps fallback=false.
         labels = ["//p:%s" % ("t" * 59)] * 1536
-        for extra, falls_back in ((0, False), (1, False), (2, True)):
+        staged = self.runner_temp / "affected-targets.txt"
+        for extra, overflows in ((0, False), (1, False), (2, True)):
             selection = labels[:-1] + [labels[-1] + "x" * extra]
             with self.subTest(bytes=len(" ".join(selection))):
                 self.assertEqual(len(" ".join(selection)), 98303 + extra)
+                if staged.exists():
+                    staged.unlink()
                 result, calls, outputs = self.determine(affected="\n".join(selection))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                if falls_back:
+                self.assertNotIn("wgpu_reference_unknown=true", outputs)
+                self.assertNotIn("fallback=true", outputs)
+                if overflows:
                     self.assert_outputs(outputs, "full_test=false",
-                                        "wgpu_reference_changed=false", "fallback=true",
-                                        "affected=", "wgpu_reference_unknown=true")
-                    self.assertIn("98305 bytes, more than the 98304 a CI lane", result.stdout)
-                    self.assertEqual([], self.queried(calls))
+                                        "wgpu_reference_changed=false", "metal_affected=false",
+                                        "browser_affected=true", "fallback=false", "affected=",
+                                        "affected_overflow=true")
+                    self.assertIn("staging it as", result.stdout)
+                    self.assertEqual(staged.read_text(encoding="utf-8").splitlines(), selection)
+                    self.assertTrue(self.queried(calls))
                 else:
                     self.assertIn("affected=" + " ".join(selection) + "\n", outputs)
-                    self.assertNotIn("more than the", result.stdout)
+                    self.assertNotIn("affected_overflow=true", outputs)
+                    self.assertFalse(staged.exists())
 
-    def test_browser_tests_added_past_the_bound_fall_back(self):
+    def test_browser_tests_added_past_inline_bound_use_artifact_handoff(self):
         label = "//p:%s" % ("t" * 59)
         manifest = "\n".join("//w:%s%d" % ("b" * 60, index) for index in range(20)) + "\n"
         result, calls, outputs = self.determine(
@@ -702,11 +776,13 @@ class DetermineTest(_ScriptTest):
             affected="\n".join([label] * 1520),
             queries=_queries(**{_MANIFEST_QUERY: (manifest, 0)}))
         self.assertEqual(result.returncode, 0, result.stderr)
-        # 1520 labels fit (97279 bytes); the 20 browser tests take the list past the bound.
-        self.assertTrue(outputs.endswith("fallback=true\naffected=\n"), outputs[-200:])
-        self.assertIn("more than the 98304 a CI lane", result.stdout)
-        self.assertFalse([query for query in self.queried(calls)
-                          if 'attr("tags", "launches-browser", set(' in query])
+        # 1520 labels fit (97279 bytes); the 20 browser tests take the list past the inline bound.
+        self.assertTrue(outputs.endswith("fallback=false\naffected=\naffected_overflow=true\n"),
+                        outputs[-200:])
+        staged = self.runner_temp / "affected-targets.txt"
+        self.assertEqual(len(staged.read_text(encoding="utf-8").splitlines()), 1540)
+        self.assertTrue([query for query in self.queried(calls)
+                         if 'attr("tags", "launches-browser", set(' in query])
 
     def test_affected_resvg_uses_default_for_all_cases_and_max_for_text(self):
         prefix = "//donner/svg/renderer/tests:resvg_test_suite_"

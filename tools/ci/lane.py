@@ -81,11 +81,26 @@ class _Context:
         """The selection as the step scripts derived it: the raw text and its words."""
         fallback = self.environ.get("TARGETS_FALLBACK")
         affected = self.environ.get("TARGETS_AFFECTED")
-        if fallback is None and affected is None:
+        overflow = self.environ.get("TARGETS_AFFECTED_OVERFLOW")
+        if fallback is None and affected is None and overflow is None:
             if self.dry_run:
                 return SELECTION_SYMBOL, [SELECTION_SYMBOL]
             raise PhaseFailed(1, "lane.py: TARGETS_FALLBACK and TARGETS_AFFECTED are unset")
-        raw = "//..." if fallback == "true" else (affected or "").rstrip("\n")
+        if fallback == "true":
+            return "//...", ["//..."]
+        if overflow == "true":
+            runner_temp = self.environ.get("RUNNER_TEMP")
+            if not runner_temp:
+                raise PhaseFailed(1, "lane.py: RUNNER_TEMP is unset for overflow target selection")
+            path = os.path.join(runner_temp, "affected-targets", "affected-targets.txt")
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    raw = handle.read().rstrip("\n")
+            except OSError as error:
+                raise PhaseFailed(1, "lane.py: cannot read overflow target selection %s: %s"
+                                  % (path, error))
+            return raw, _fields(raw)
+        raw = (affected or "").rstrip("\n")
         return raw, _fields(raw)
 
     def fixed_linux_tests(self):
@@ -166,7 +181,35 @@ def _settle(action, status, deferred):
         raise PhaseFailed(status)
 
 
+_LARGE_PATTERN_BYTES = 65536
+
+
+def _split_trailing_patterns(args):
+    """Splits `args` into (prefix, pattern_items) when all trailing items are Selected."""
+    split_at = next((index for index, item in enumerate(args) if isinstance(item, lanes.Selected)), None)
+    if split_at is None:
+        return None
+    pattern_items = args[split_at:]
+    if not all(isinstance(item, lanes.Selected) for item in pattern_items):
+        return None
+    return args[:split_at], pattern_items
+
+
 def _run_bazel(context, action, deferred):
+    split = _split_trailing_patterns(action.args)
+    if split is not None:
+        prefix_items, pattern_items = split
+        pattern_words = context.argv(pattern_items)
+        pattern_bytes = sum(len(word) + 1 for word in pattern_words)
+        if context.environ.get("TARGETS_AFFECTED_OVERFLOW") == "true" or pattern_bytes > _LARGE_PATTERN_BYTES:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as pattern_file:
+                pattern_file.write("\n".join(pattern_words) + ("\n" if pattern_words else ""))
+                pattern_file.flush()
+                argv = (context.argv(action.wrappers) + ["bazelisk"] + list(context.lane.startup)
+                        + list(action.startup) + context.argv(prefix_items)
+                        + ["--target_pattern_file=" + pattern_file.name])
+                _settle(action, _run(argv)[0], deferred)
+            return
     _settle(action, _run(context.bazel(action))[0], deferred)
 
 
@@ -230,7 +273,15 @@ def _run_linux_selection(context, action, deferred):
 
 
 def _run_query_tag(context, action, deferred):
-    output = _check(context.query(action.tag), stdout=subprocess.PIPE, universal_newlines=True)
+    expression = "attr('tags', '%s', tests(set(%s)))" % (action.tag, context.selection()[0])
+    if context.environ.get("TARGETS_AFFECTED_OVERFLOW") == "true" or len(expression) > _LARGE_PATTERN_BYTES:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as query:
+            query.write(expression)
+            query.flush()
+            output = _check(["bazelisk", *context.lane.startup, "query", "--query_file=" + query.name],
+                            stdout=subprocess.PIPE, universal_newlines=True)
+    else:
+        output = _check(context.query(action.tag), stdout=subprocess.PIPE, universal_newlines=True)
     if not output.rstrip("\n"):
         print(_NO_BROWSER_TARGETS, flush=True)
         raise _Done()
