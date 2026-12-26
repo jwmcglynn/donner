@@ -2557,19 +2557,15 @@ bool IsExclusiveLayerForEntity(
   return true;
 }
 
-bool IsPureContentFrameEntity(
-    Registry& registry, Entity entity,
-    const std::unordered_map<Entity, ScopedCompositorHint>& renderTargetHints) {
+bool IsPureContentFrameEntity(Registry& registry, Entity entity) {
   const auto* dirty = registry.try_get<components::DirtyFlagsComponent>(entity);
   if (dirty == nullptr) {
     return true;
   }
-  if (dirty->flags != components::DirtyFlagsComponent::ContentFrame || !registry.valid(entity) ||
-      !registry.all_of<components::RenderingInstanceComponent>(entity)) {
-    return false;
-  }
-  // A cleared render target must take the slow path so its animation hint is dropped.
-  return !renderTargetHints.contains(entity) ||
+  // Restrict to bound render targets: animated images decode frames during preparation, and cleared
+  // render targets must take the slow path so their animation hint is dropped.
+  return dirty->flags == components::DirtyFlagsComponent::ContentFrame && registry.valid(entity) &&
+         registry.all_of<components::RenderingInstanceComponent>(entity) &&
          registry.all_of<components::RenderTargetComponent>(entity);
 }
 
@@ -2631,7 +2627,7 @@ bool CompositorController::tryContentFrameFastPath(Registry& registry,
     if (registry.try_get<components::DirtyFlagsComponent>(entity) == nullptr) {
       continue;
     }
-    if (!IsPureContentFrameEntity(registry, entity, renderTargetHints_)) {
+    if (!IsPureContentFrameEntity(registry, entity)) {
       return false;
     }
     CompositorLayer* matchedLayer = findLayer(entity);
