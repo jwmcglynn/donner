@@ -42,6 +42,7 @@ donner_cc_binary(
     name = "generate_showcase_asset",
     srcs = ["GenerateShowcaseAssetMain.cc"],
     data = [":generate_showcase_asset_resources"],
+    renderer_backend = "inherit",
     visibility = ["//visibility:public"],
     deps = [
         ":showcase_asset_generator",

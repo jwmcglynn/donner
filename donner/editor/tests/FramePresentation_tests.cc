@@ -613,13 +613,56 @@ TEST_F(OverviewInfillTest, RasterOfTheFinalPoseIsSplitWhileTheReleaseSettles) {
   EXPECT_THAT(RectPositions(*frame), ElementsAre(30.0, 30.0));
 }
 
-TEST_F(OverviewInfillTest, ObjectThatTheRasterDoesNotKnowCountsAsMoved) {
+TEST_F(OverviewInfillTest, PressOnUnselectedObjectKeepsTheActiveTiles) {
+  const auto unselected =
+      CapturedPresentation::Capture(app_.document().document(), Identity(app_, 2), {});
+  ASSERT_THAT(unselected->pose(entity_), Eq(std::nullopt));
+  const auto rasters = Resources(unselected, unselected, 50.0);
+
+  // Without movement, the raster of the same revision matches the gesture-start pose.
+  auto pressed = InputAt(Vector2d(30, 25));
+  pressed.desired = tool_.activeDragPreview();
+  ASSERT_THAT(pressed.desired.has_value(), IsTrue());
+  const auto frame = FramePresentation::Build(rasters, pressed).frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("active", "active layer"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), ElementsAre("overview", "overview layer"));
+
+  // Once the pointer moves, the object counts as moved and switches to the overview alone.
+  tool_.onMouseMove(app_, Vector2d(35, 15), true);
+  auto movedInput = InputAt(Vector2d(30, 25));
+  movedInput.desired = tool_.activeDragPreview();
+  const auto moved = FramePresentation::Build(rasters, movedInput).frame;
+  ASSERT_THAT(moved, testing::NotNull());
+  EXPECT_THAT(Ids(moved->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(moved->overviewTiles()), IsEmpty());
+}
+
+TEST_F(OverviewInfillTest, UnselectedObjectWithDifferentRevisionUsesOverview) {
   const auto unselected =
       CapturedPresentation::Capture(app_.document().document(), Identity(app_, 2), {});
   ASSERT_THAT(unselected->pose(entity_), Eq(std::nullopt));
   auto pressed = InputAt(Vector2d(30, 25));
   pressed.desired = tool_.activeDragPreview();
   ASSERT_THAT(pressed.desired.has_value(), IsTrue());
+  ++pressed.desired->contentIdentity.documentRevision;
+  ASSERT_THAT(unselected->identity().documentRevision,
+              Ne(pressed.desired->contentIdentity.documentRevision));
+  const auto frame =
+      FramePresentation::Build(Resources(unselected, unselected, 50.0), pressed).frame;
+  ASSERT_THAT(frame, testing::NotNull());
+  EXPECT_THAT(Ids(frame->tiles()), ElementsAre("overview", "overview layer"));
+  EXPECT_THAT(Ids(frame->overviewTiles()), IsEmpty());
+}
+
+TEST_F(OverviewInfillTest, UnselectedObjectWithoutStartPoseUsesOverview) {
+  const auto unselected =
+      CapturedPresentation::Capture(app_.document().document(), Identity(app_, 2), {});
+  ASSERT_THAT(unselected->pose(entity_), Eq(std::nullopt));
+  auto pressed = InputAt(Vector2d(30, 25));
+  pressed.desired = tool_.activeDragPreview();
+  ASSERT_THAT(pressed.desired.has_value(), IsTrue());
+  pressed.desired->startPoses.clear();
   const auto frame =
       FramePresentation::Build(Resources(unselected, unselected, 50.0), pressed).frame;
   ASSERT_THAT(frame, testing::NotNull());

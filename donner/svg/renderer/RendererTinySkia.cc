@@ -43,6 +43,7 @@
 #include "donner/svg/renderer/OpenTypeSvgGlyphRenderer.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/TextEngineHelpers.h"
 #include "donner/svg/text/TextLayoutParams.h"
@@ -369,8 +370,15 @@ void FillTinyTextRun(tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_
   }
 }
 
+struct TinyColrLayer {
+  Path path;
+  std::optional<css::RGBA> color;
+  double foregroundAlpha = 1.0;
+};
+
 struct TinyColorGlyphOccurrence {
   std::shared_ptr<const PreparedOpenTypeSvgGlyph> svg;
+  std::vector<TinyColrLayer> colrLayers;
   std::optional<TextBackend::BitmapGlyph> bitmap;
 };
 
@@ -382,6 +390,88 @@ enum class TinyColorGlyphResult {
   Aborted,
 };
 
+Path BuildColrLayerPath(TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph,
+                        const GlyphFaceScale& face, const ColrGlyphLayer& layer,
+                        const Transform2d& localFromGlyph) {
+  const float glyphScale = face.scale * glyph.fontSizeScale;
+  Path raw = textEngine.glyphOutline(face.font, layer.glyphIndex, glyphScale,
+                                     glyph.allowSyntheticOblique, run.fontVariationSettings);
+  if (raw.empty()) {
+    return raw;
+  }
+  if (layer.glyphFromLayer.isIdentity()) {
+    return TransformPath(raw, localFromGlyph);
+  }
+  Transform2d pixelFromDesign;
+  pixelFromDesign.data[0] = layer.glyphFromLayer.data[0];
+  pixelFromDesign.data[1] = -layer.glyphFromLayer.data[1];
+  pixelFromDesign.data[2] = -layer.glyphFromLayer.data[2];
+  pixelFromDesign.data[3] = layer.glyphFromLayer.data[3];
+  pixelFromDesign.data[4] = layer.glyphFromLayer.data[4] * glyphScale;
+  pixelFromDesign.data[5] = -layer.glyphFromLayer.data[5] * glyphScale;
+  return raw.transformed(pixelFromDesign * localFromGlyph);
+}
+
+template <typename AdmitPredecodeFn, typename AdmitPlacedFn>
+std::vector<TinyColrLayer> PrepareTinyColrLayers(const FontManager& fontManager,
+                                                 TextEngine& textEngine, const TextRun& run,
+                                                 const TextGlyph& glyph, const GlyphFaceScale& face,
+                                                 const Transform2d& localFromGlyph,
+                                                 AdmitPredecodeFn&& admitPredecode,
+                                                 AdmitPlacedFn&& admitPlaced, bool& rejected) {
+  rejected = false;
+  const auto colrLayers = QueryColrGlyphLayers(fontManager, face.font, glyph.glyphIndex);
+  if (!colrLayers) {
+    return {};
+  }
+  std::vector<TinyColrLayer> built;
+  built.reserve(colrLayers->size());
+  for (const ColrGlyphLayer& layer : *colrLayers) {
+    bool hasComplexity = false;
+    if (!admitPredecode(layer.glyphIndex, hasComplexity)) {
+      rejected = true;
+      return {};
+    }
+    Path layerPath = BuildColrLayerPath(textEngine, run, glyph, face, layer, localFromGlyph);
+    if (!admitPlaced(hasComplexity, layerPath)) {
+      rejected = true;
+      return {};
+    }
+    if (!layerPath.empty()) {
+      built.push_back(TinyColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+    }
+  }
+  return built;
+}
+
+template <typename MakeSolidPaint, typename ConvertPath>
+void DrawTinyColrLayers(tiny_skia::MutablePixmapView& pixmap, std::span<const TinyColrLayer> layers,
+                        const std::optional<tiny_skia::Paint>& fillPaint,
+                        const tiny_skia::Transform& fillTransform, const tiny_skia::Mask* mask,
+                        const RendererDrawBudget& drawBudget, double opacity,
+                        MakeSolidPaint&& makeSolidPaint, ConvertPath&& convertPath) {
+  if (opacity <= 0.0) {
+    return;
+  }
+  for (const TinyColrLayer& layer : layers) {
+    const tiny_skia::Path tinyLayerPath = convertPath(layer.path);
+    const std::span<const tiny_skia::Path> onePath(&tinyLayerPath, 1);
+    if (layer.color) {
+      css::RGBA rgba = *layer.color;
+      rgba.a = static_cast<uint8_t>(
+          std::lround(static_cast<double>(rgba.a) * std::clamp(opacity, 0.0, 1.0)));
+      const tiny_skia::Paint layerPaint = makeSolidPaint(rgba);
+      FillTinyTextRun(pixmap, onePath, layerPaint, fillTransform, mask, drawBudget);
+    } else if (fillPaint) {
+      tiny_skia::Paint layerPaint = *fillPaint;
+      tiny_skia::applyShaderOpacity(layerPaint.shader,
+                                    NarrowToFloat(std::clamp(layer.foregroundAlpha, 0.0, 1.0)));
+      FillTinyTextRun(pixmap, onePath, layerPaint, fillTransform, mask, drawBudget);
+    }
+  }
+}
+
+template <typename AdmitPredecodeFn, typename AdmitPlacedFn>
 TinyColorGlyphResult PrepareTinyColorGlyph(
     RendererInterface& renderer, Registry& registry, FontManager& fontManager,
     TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph, const GlyphFaceScale& face,
@@ -389,6 +479,7 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
     const OpenTypeSvgGlyphContextPaint& contextPaint,
     RendererTextMaterializationBudget& materializationBudget, RendererDrawBudget& drawBudget,
     const std::function<bool()>& shouldCancel, OpenTypeSvgGlyphTextCache& svgGlyphs,
+    AdmitPredecodeFn&& admitPredecode, AdmitPlacedFn&& admitPlaced,
     TinyColorGlyphRun& colorGlyphs) {
   if (run.stretchedTextPath) {
     return TinyColorGlyphResult::NoColorResource;
@@ -402,8 +493,20 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
     return TinyColorGlyphResult::Aborted;
   }
   if (prepared) {
-    colorGlyphs[glyphIndex] =
-        TinyColorGlyphOccurrence{.svg = std::move(prepared), .bitmap = std::nullopt};
+    colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{
+        .svg = std::move(prepared), .colrLayers = {}, .bitmap = std::nullopt};
+    return TinyColorGlyphResult::Queued;
+  }
+  bool colrRejected = false;
+  auto colr = PrepareTinyColrLayers(fontManager, textEngine, run, glyph, face, localFromGlyph,
+                                    admitPredecode, admitPlaced, colrRejected);
+  if (colrRejected) {
+    drawBudget.reject();
+    return TinyColorGlyphResult::Aborted;
+  }
+  if (!colr.empty()) {
+    colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{
+        .svg = nullptr, .colrLayers = std::move(colr), .bitmap = std::nullopt};
     return TinyColorGlyphResult::Queued;
   }
 
@@ -414,20 +517,22 @@ TinyColorGlyphResult PrepareTinyColorGlyph(
     return TinyColorGlyphResult::Aborted;
   }
   if (bitmap) {
-    colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{.svg = nullptr, .bitmap = std::move(bitmap)};
+    colorGlyphs[glyphIndex] =
+        TinyColorGlyphOccurrence{.svg = nullptr, .colrLayers = {}, .bitmap = std::move(bitmap)};
     return TinyColorGlyphResult::Queued;
   }
   return TinyColorGlyphResult::NoColorResource;
 }
 
-template <typename MakeBitmapPaint>
+template <typename MakeBitmapPaint, typename MakeSolidPaint, typename ConvertPath>
 void PaintTinyTextRunWithColorGlyphs(
     RendererInterface& renderer, tiny_skia::MutablePixmapView& pixmap,
     std::span<const tiny_skia::Path> paths, std::span<const std::size_t> outlineGlyphIndices,
     TinyColorGlyphRun& colorGlyphs, std::span<const TextGlyph> glyphs,
     const std::optional<tiny_skia::Paint>& fillPaint, const tiny_skia::Transform& fillTransform,
     const tiny_skia::Mask* mask, const RendererDrawBudget& drawBudget, double opacity,
-    const Transform2d& deviceFromLocal, MakeBitmapPaint&& makeBitmapPaint) {
+    const Transform2d& deviceFromLocal, MakeBitmapPaint&& makeBitmapPaint,
+    MakeSolidPaint&& makeSolidPaint, ConvertPath&& convertPath) {
   const auto drawResources = [&](std::size_t first, std::size_t end) {
     for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
       std::optional<TinyColorGlyphOccurrence>& color = colorGlyphs[glyphIndex];
@@ -440,6 +545,11 @@ void PaintTinyTextRunWithColorGlyphs(
           (void)DrawPreparedOpenTypeSvgGlyph(renderer, *color->svg,
                                              OpenTypeSvgGlyphPlacementTransform(glyph), opacity);
         }
+        continue;
+      }
+      if (!color->colrLayers.empty()) {
+        DrawTinyColrLayers(pixmap, color->colrLayers, fillPaint, fillTransform, mask, drawBudget,
+                           opacity, makeSolidPaint, convertPath);
         continue;
       }
       TextBackend::BitmapGlyph& bitmap = *color->bitmap;
@@ -1387,8 +1497,9 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
 
   const bool objectBoundingBox =
       computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
+  const Box2d& userSpaceViewBox = computedGradient->userSpaceViewBox.value_or(viewBox);
   const std::optional<Transform2d> pathFromGradientUnits =
-      resolveGradientPathTransform(handle, ref, objectBoundingBox, pathBounds, viewBox);
+      resolveGradientPathTransform(handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox);
   if (!pathFromGradientUnits.has_value()) {
     return std::nullopt;
   }
@@ -1415,7 +1526,7 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return tiny_skia::Shader(stops.front().color);
   }
 
-  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
 
   if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
@@ -3034,6 +3145,18 @@ void RendererTinySkia::popMask() {
 
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
                                         const Transform2d& targetFromPattern) {
+  return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
+}
+
+bool RendererTinySkia::beginPatternWindow(const Box2d& windowRect,
+                                          const Transform2d& targetFromWindow,
+                                          const Vector2i& rasterSize) {
+  return beginPatternRaster(windowRect, targetFromWindow, rasterSize);
+}
+
+bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
+                                          const Transform2d& targetFromPattern,
+                                          const std::optional<Vector2i>& rasterSize) {
   if (rejectedFilterDepth_ != 0) {
     return false;
   }
@@ -3043,7 +3166,7 @@ bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
   frame.savedTransform = deviceFromLocalTransform_;
   const Transform2d deviceFromPattern = targetFromPattern * frame.savedTransform;
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
-      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern);
+      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
     return false;
   }
@@ -4028,7 +4151,15 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
           *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
           deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
-          params.shouldCancel, svgGlyphs, colorGlyphs);
+          params.shouldCancel, svgGlyphs,
+          [&](int layerGlyphIndex, bool& hasComplexity) {
+            return admitGlyphPredecode(textEngine, fontManager, face.font, layerGlyphIndex,
+                                       run.fontVariationSettings, false, hasComplexity);
+          },
+          [&](bool hasComplexity, const Path& layerPath) {
+            return admitPlacedGlyph(hasComplexity, layerPath);
+          },
+          colorGlyphs);
       if (colorResult == TinyColorGlyphResult::Aborted) {
         return;
       }
@@ -4075,10 +4206,12 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       PaintTinyTextRunWithColorGlyphs(
           *this, pixmapView, runGlyphPaths.fill(), outlineGlyphIndices, colorGlyphs, run.glyphs,
           spanFillPaint, toTinyTransform(deviceFromLocalTransform_), mask, *drawBudget_,
-          spanOpacity, deviceFromLocalTransform_, [&] {
+          spanOpacity, deviceFromLocalTransform_,
+          [&] {
             return makePixmapPaint(currentPixmap(),
                                    FilterQualityForImageRendering(ImageRendering::Auto));
-          });
+          },
+          makeSolidPaint, [](const Path& p) { return toTinyPath(p); });
     };
     const auto drawRunStroke = [&]() {
       if (!spanStrokePaint) {

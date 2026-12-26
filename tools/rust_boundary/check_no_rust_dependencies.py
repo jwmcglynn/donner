@@ -885,7 +885,7 @@ REFERENCE_CHAIN_PACKAGE_VISIBILITY = ("//donner/svg/renderer/tests:__pkg__",)
 # Any label in an archive repository, by apparent or canonical name.
 ARCHIVE_LABEL_RE = re.compile(r"@@?[^/@]*wgpu_native_[^/@]*//.*")
 BARE_TARGET_RE = re.compile(r"[A-Za-z0-9_.+=,-]+")
-# Spellings of the main repository: its canonical name, the apparent root, and its module name.
+# Spellings of the main repository: its canonical name, the apparent root, and its repo_name.
 MAIN_REPOSITORY_PREFIXES = ("@@//", "@//", "@donner//")
 STARLARK_FILE_RE = re.compile(
     r"(^|/)(BUILD(\.[^/]+)?|[^/]+\.bzl|MODULE\.bazel|WORKSPACE(\.bazel)?)$"

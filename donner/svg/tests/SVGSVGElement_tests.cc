@@ -1108,6 +1108,29 @@ TEST(SVGSVGElementTests, RectangleQueriesFindOnlyRenderedContent) {
   EXPECT_FALSE(svg.checkIntersection(Find(document, "#inDefs"), Rect(0, 0, 5, 5)));
 }
 
+/// A zero-size `viewBox` disables rendering of its element, so the content never matches.
+TEST(SVGSVGElementTests, RectangleQueriesSkipContentUnderZeroSizeViewBox) {
+  const auto expectMatches = [](std::string_view viewBox, const auto& matcher) {
+    SCOPED_TRACE(viewBox);
+    SVGDocument document = parseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <symbol id="s" viewBox=")svg" +
+        std::string(viewBox) +
+        R"svg("><rect width="10" height="10"/></symbol>
+                <rect id="plain" width="10" height="10"/>
+                <svg x="50" width="40" height="40" viewBox=")svg" +
+        std::string(viewBox) +
+        R"svg("><rect id="inner" width="10" height="10"/></svg>
+                <use id="use" href="#s" y="50" width="40" height="40"/></svg>)svg");
+    const SVGSVGElement svg = document.svgElement();
+    EXPECT_THAT(Ids(svg.getIntersectionList(Rect(0, 0, 100, 100))), matcher);
+    EXPECT_THAT(Ids(svg.getEnclosureList(Rect(0, 0, 100, 100))), matcher);
+  };
+  expectMatches("0 0 10 10", ElementsAre("plain", "inner", "use"));
+  expectMatches("0 0 0 10", ElementsAre("plain"));
+  expectMatches("0 0 10 0", ElementsAre("plain"));
+}
+
 /// Definitions and unchosen `switch` branches do not keep a container from matching.
 TEST(SVGSVGElementTests, CheckMethodsSkipDefinitionsAndUnchosenBranches) {
   SVGDocument document = parseSvg(R"(

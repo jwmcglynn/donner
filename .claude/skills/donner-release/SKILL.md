@@ -33,7 +33,7 @@ logs.
 1. Pre-release quality gates (below) — all green.
 2. Documentation audit (checklist §Pre-Release: Documentation).
 3. Write the `RELEASE_NOTES.md` entry for the new version.
-4. Bump `module(name = "donner", version = ...)` in `MODULE.bazel` to the release version (drop
+4. Bump `module(name = "donner-svg", version = ...)` in `MODULE.bazel` to the release version (drop
    the `-pre` suffix). Required for **every** release, not just BCR publishes — a tag whose
    MODULE.bazel still says `-pre` is a defect. `docs/release_checklists/release_checklist.md` has no version-bump
    item (the step only appears as BCR pre-flight gate #1 in 0018); do it anyway.
@@ -146,8 +146,8 @@ attempt. Do not create another release tag to retry a registry-only error. Usefu
 
 ```sh
 gh pr list --repo bazelbuild/bazel-central-registry --search "donner in:title" --state all
-gh run list --repo jwmcglynn/donner --workflow=publish_bcr.yml
-gh run view <run-id> --repo jwmcglynn/donner --log-failed
+gh run list --repo jwmcglynn/donner-svg --workflow=publish_bcr.yml
+gh run view <run-id> --repo jwmcglynn/donner-svg --log-failed
 ```
 
 ### How the pipeline works

@@ -18,12 +18,10 @@
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/LayerInspectorDiagnostics.h"
-#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/RuntimeBitmapUpload.h"
 #include "donner/editor/gui/UiTextureRegistration.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
 
 namespace donner::editor {
 
@@ -42,29 +40,7 @@ bool TileHasPresentableThumbnail(
          tile.thumbnailDims.y > 0;
 }
 
-#ifndef DONNER_EDITOR_WGPU
-/// True when a tile's thumbnail buffer holds a full tightly packed RGBA image of its own extent.
-/// The runtime uploader makes this check itself; the OpenGL path hands the buffer straight to the
-/// driver, so it has to make it here rather than read past the source.
-/// @param tile Composite tile whose thumbnail storage is being checked. Its extent must already
-///   be presentable.
-bool ThumbnailStorageCoversExtent(
-    const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
-  constexpr std::size_t kBytesPerPixel = 4u;
-  const std::size_t width = static_cast<std::size_t>(tile.thumbnailDims.x);
-  const std::size_t height = static_cast<std::size_t>(tile.thumbnailDims.y);
-  if (width > std::numeric_limits<std::size_t>::max() / kBytesPerPixel ||
-      width * kBytesPerPixel > std::numeric_limits<std::size_t>::max() / height) {
-    return false;
-  }
-  return tile.thumbnailPixels.size() >= width * height * kBytesPerPixel;
-}
-#endif
-
-#ifdef DONNER_EDITOR_WGPU
 constexpr std::size_t kRetiredSnapshotFrameLimit = 3;
-
-#endif
 
 const char* KindLabel(svg::compositor::CompositorController::CompositeTileSnapshot::Kind kind) {
   using Kind = svg::compositor::CompositorController::CompositeTileSnapshot::Kind;
@@ -160,22 +136,13 @@ std::string TelemetrySampleKey(
 CompositorDebugPanel::CompositorDebugPanel(
     std::shared_ptr<::donner::geode::GeodeDevice> geodeDevice,
     CompositorTelemetryFileAccess fileAccess)
-    : telemetryFileAccess_(std::move(fileAccess))
-#ifdef DONNER_EDITOR_WGPU
-      ,
-      geodeDevice_(std::move(geodeDevice))
-#endif
-{
-#ifndef DONNER_EDITOR_WGPU
-  (void)geodeDevice;
-#endif
+    : telemetryFileAccess_(std::move(fileAccess)), geodeDevice_(std::move(geodeDevice)) {
   const std::string defaultTelemetryPath = DefaultTelemetryPath();
   std::strncpy(telemetryPathBuffer_.data(), defaultTelemetryPath.c_str(),
                telemetryPathBuffer_.size() - 1u);
 }
 
 CompositorDebugPanel::~CompositorDebugPanel() {
-#ifdef DONNER_EDITOR_WGPU
   for (const auto& [_, entry] : textures_) {
     releaseImGuiTexture(entry.texture);
   }
@@ -187,13 +154,6 @@ CompositorDebugPanel::~CompositorDebugPanel() {
       releaseImGuiTexture(retired.texture);
     }
   }
-#else
-  for (auto& [_, entry] : textures_) {
-    if (entry.texture != 0) {
-      glDeleteTextures(1, &entry.texture);
-    }
-  }
-#endif
 }
 
 void CompositorDebugPanel::recordHeuristicTelemetrySamples(
@@ -246,7 +206,6 @@ void CompositorDebugPanel::dropThumbnailRegistration(const std::string& id) {
   if (it == textures_.end()) {
     return;
   }
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch retiredSnapshots;
   if (it->second.texture != 0) {
     retiredSnapshots.push_back(RetireSnapshot(it->second.texture,
@@ -255,12 +214,6 @@ void CompositorDebugPanel::dropThumbnailRegistration(const std::string& id) {
   }
   textures_.erase(it);
   retireSnapshots(std::move(retiredSnapshots));
-#else
-  if (it->second.texture != 0) {
-    glDeleteTextures(1, &it->second.texture);
-  }
-  textures_.erase(it);
-#endif
 }
 
 CompositorDebugPanel::ThumbnailTextureHandle CompositorDebugPanel::keepPreviousThumbnail(
@@ -277,7 +230,6 @@ CompositorDebugPanel::ThumbnailTextureHandle CompositorDebugPanel::keepPreviousT
   return it->second.texture;
 }
 
-#ifdef DONNER_EDITOR_WGPU
 CompositorDebugPanel::ThumbnailTextureHandle CompositorDebugPanel::publishSnapshotThumbnail(
     const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
   {
@@ -353,62 +305,22 @@ CompositorDebugPanel::ThumbnailTextureHandle CompositorDebugPanel::publishCpuThu
   retireSnapshots(std::move(retiredSnapshots));
   return entry.texture;
 }
-#endif
 
 CompositorDebugPanel::ThumbnailTextureHandle CompositorDebugPanel::uploadThumbnail(
     const svg::compositor::CompositorController::CompositeTileSnapshot& tile) {
-#ifdef DONNER_EDITOR_WGPU
   // A backend texture snapshot is presented directly, so only the CPU thumbnail path depends on
   // the downsample extent.
   const bool hasTextureSnapshot = tile.textureSnapshot != nullptr;
   const bool hasPresentablePayload = hasTextureSnapshot || TileHasPresentableThumbnail(tile);
-#else
-  const bool hasPresentablePayload = TileHasPresentableThumbnail(tile);
-#endif
   if (!hasPresentablePayload) {
     dropThumbnailRegistration(tile.id);
     return 0;
   }
 
-#ifdef DONNER_EDITOR_WGPU
   if (hasTextureSnapshot) {
     return publishSnapshotThumbnail(tile);
   }
   return publishCpuThumbnail(tile);
-#else
-  ThumbnailTexture& entry = textures_[tile.id];
-  const bool needsUpload = entry.texture == 0 || entry.uploadedGeneration != tile.generation ||
-                           entry.width != tile.thumbnailDims.x ||
-                           entry.height != tile.thumbnailDims.y;
-  if (!needsUpload) {
-    return entry.texture;
-  }
-
-  // glTexImage2D reads the whole extent, so a short buffer would read past the source. A refused
-  // upload keeps whatever this tile last published, matching the runtime path.
-  if (!ThumbnailStorageCoversExtent(tile)) {
-    return keepPreviousThumbnail(tile.id);
-  }
-
-  if (entry.texture == 0) {
-    glGenTextures(1, &entry.texture);
-    glBindTexture(GL_TEXTURE_2D, entry.texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  } else {
-    glBindTexture(GL_TEXTURE_2D, entry.texture);
-  }
-
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tile.thumbnailDims.x, tile.thumbnailDims.y, 0, GL_RGBA,
-               GL_UNSIGNED_BYTE, tile.thumbnailPixels.data());
-  entry.uploadedGeneration = tile.generation;
-  entry.width = tile.thumbnailDims.x;
-  entry.height = tile.thumbnailDims.y;
-  return entry.texture;
-#endif
 }
 
 void CompositorDebugPanel::evictAbsentTiles(
@@ -418,34 +330,23 @@ void CompositorDebugPanel::evictAbsentTiles(
   for (const auto& tile : tiles) {
     live.insert(tile.id);
   }
-#ifdef DONNER_EDITOR_WGPU
   RetiredSnapshotBatch retiredSnapshots;
-#endif
   for (auto it = textures_.begin(); it != textures_.end();) {
     if (live.find(it->first) == live.end()) {
-#ifndef DONNER_EDITOR_WGPU
-      if (it->second.texture != 0) {
-        glDeleteTextures(1, &it->second.texture);
-      }
-#else
       if (it->second.texture != 0) {
         retiredSnapshots.push_back(RetireSnapshot(it->second.texture,
                                                   std::move(it->second.textureSnapshot),
                                                   std::move(it->second.uploadedTexture)));
       }
-#endif
       it = textures_.erase(it);
     } else {
       ++it;
     }
   }
-#ifdef DONNER_EDITOR_WGPU
   retireSnapshots(std::move(retiredSnapshots));
-#endif
 }
 
 void CompositorDebugPanel::advancePresentationFrame() {
-#ifdef DONNER_EDITOR_WGPU
   if (!pendingRetiredSnapshots_.empty()) {
     retiredSnapshotFrames_.push_back(std::move(pendingRetiredSnapshots_));
     pendingRetiredSnapshots_.clear();
@@ -459,7 +360,6 @@ void CompositorDebugPanel::advancePresentationFrame() {
     }
     retiredSnapshotFrames_.pop_front();
   }
-#endif
 }
 
 bool CompositorDebugPanel::saveHeuristicTelemetry() {
@@ -493,9 +393,7 @@ void CompositorDebugPanel::render(
   ImGui::Text("State: hints=%u  layers=%u  split=%s  canvas=%d×%d", state.activeHintsCount,
               state.layerCount, state.splitPathActive ? "yes" : "no", state.canvasSize.x,
               state.canvasSize.y);
-#ifdef DONNER_EDITOR_WGPU
   ImGui::TextUnformatted("Presentation: WebGPU direct textures (CPU readback/upload disabled)");
-#endif
   // Three-way state: viewport.desired (what should be) vs
   // document.canvasSize() (what the commit pipeline has pushed) vs
   // compositor.staticSegmentsCanvas_ (what the compositor last
@@ -640,7 +538,6 @@ void CompositorDebugPanel::render(
     }
 
     ImGui::TableSetColumnIndex(0);
-#ifdef DONNER_EDITOR_WGPU
     const ThumbnailTextureHandle texture = uploadThumbnail(tile);
     if (texture != 0) {
       const float aspect = tile.bitmapDims.y > 0 ? static_cast<float>(tile.bitmapDims.x) /
@@ -652,18 +549,6 @@ void CompositorDebugPanel::render(
     } else {
       ImGui::TextDisabled("(none)");
     }
-#else
-    const ThumbnailTextureHandle texture = uploadThumbnail(tile);
-    if (texture != 0) {
-      const float aspect = tile.thumbnailDims.y > 0 ? static_cast<float>(tile.thumbnailDims.x) /
-                                                          static_cast<float>(tile.thumbnailDims.y)
-                                                    : 1.0f;
-      const ImVec2 displaySize(kThumbnailDisplayHeight * aspect, kThumbnailDisplayHeight);
-      ImGui::Image(static_cast<ImTextureID>(static_cast<std::uintptr_t>(texture)), displaySize);
-    } else {
-      ImGui::TextDisabled("(none)");
-    }
-#endif
 
     ImGui::TableSetColumnIndex(1);
     ImGui::TextUnformatted(KindLabel(tile.kind));
@@ -730,7 +615,6 @@ void CompositorDebugPanel::render(
   evictAbsentTiles(tiles);
 }
 
-#ifdef DONNER_EDITOR_WGPU
 CompositorDebugPanel::ThumbnailTextureHandle CompositorDebugPanel::registerSnapshotTexture(
     const svg::RendererTextureSnapshot* textureSnapshot) {
   if (textureSnapshot == nullptr) {
@@ -782,6 +666,5 @@ void CompositorDebugPanel::retireSnapshots(RetiredSnapshotBatch snapshots) {
                                   std::make_move_iterator(snapshots.begin()),
                                   std::make_move_iterator(snapshots.end()));
 }
-#endif
 
 }  // namespace donner::editor

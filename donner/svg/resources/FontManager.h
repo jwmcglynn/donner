@@ -206,6 +206,17 @@ public:
   bool fontDependenciesOverflowed() const { return fontDependenciesOverflowed_; }
 
   /**
+   * Check whether the bytes of \p source load as a font, before a face with this source is
+   * registered. The parsed font is kept for the face that uses the same bytes, so it is parsed and
+   * charged to the font budget once. If the budget is needed for another font first, the parsed
+   * font is released and the face parses the bytes again. Validation work of checks has its own
+   * limit, so checks do not use up the work that is left for faces in use.
+   *
+   * @param source Source that holds bytes.
+   */
+  FontSourceVerdict checkSource(const css::FontFaceSource& source);
+
+  /**
    * Register a `@font-face` declaration. Sources are resolved lazily on first `findFont()` call
    * for the corresponding family name.
    *
@@ -502,6 +513,31 @@ public:
   /// Returns whether @p handle was loaded from an explicitly trusted source.
   bool isTrustedFont(FontHandle handle) const;
 
+  /// Returns true if @p handle's `@font-face` `unicode-range` includes @p codepoint (or if no
+  /// `unicode-range` restriction applies to @p handle).
+  bool unicodeRangeIncludes(FontHandle handle, uint32_t codepoint) const;
+
+  /// Returns true if @p handle is backed by an `@font-face` with a non-empty `unicode-range`.
+  bool hasRestrictedUnicodeRange(FontHandle handle) const;
+
+  /// Returns true if any family in @p families has multiple `@font-face` rules (a composite font).
+  bool hasCompositeFamily(std::span<const RcString> families) const;
+
+  /**
+   * Resolve all loaded `@font-face` rules matching @p family with the best style/width/weight
+   * score, ordered by descending declaration order (last declared first, per CSS Fonts 4
+   * composite fonts). Falls back to \ref findFont when no `@font-face` matches @p family.
+   */
+  std::vector<FontHandle> findFonts(std::string_view family, int weight = 400, int style = 0,
+                                    int stretch = 5);
+
+  /**
+   * Resolve the highest-priority loaded face for @p family whose `unicode-range` includes
+   * @p codepoint, or an invalid handle when none matches.
+   */
+  FontHandle findFontForCodepoint(std::string_view family, uint32_t codepoint, int weight = 400,
+                                  int style = 0, int stretch = 5);
+
   /// Return a lifetime-safe O(1) pre-decode bound for a validated glyph.
   std::optional<GlyphOutlineComplexity> glyphOutlineComplexity(FontHandle handle,
                                                                int glyphIndex) const;
@@ -748,14 +784,15 @@ private:
   const css::FontFace& matchedFace(const FaceMatch& match) const;
 
   /// Load @p face's `data` sources into @p entity. A face of this document is admitted through
-  /// \ref admitReleasingIdleLentSets; a lent face never displaces another lent face.
+  /// \ref admitReleasingIdleFonts; a lent face never displaces another lent face.
   bool loadFaceData(Entity entity, const css::FontFace& face, bool lent);
 
   /**
-   * Run @p admit, and when the retained budget alone refused it, release the lent sets no overlay
-   * lends now and run it once more. Faces retained for a host that stopped lending them then never
-   * keep this document's own, provider or fallback faces out of its budget. A lent set in use is
-   * never released, and nothing is released unless admission would otherwise fail.
+   * Run @p admit, and when the retained budget alone refused it, release the fonts that no face
+   * uses now and run it once more: the lent sets no overlay lends, and the fonts that
+   * \ref checkSource keeps. These then never keep this document's own, provider or fallback faces
+   * out of its budget. A lent set in use is never released, and nothing is released unless
+   * admission would otherwise fail.
    *
    * @param admit Callable `bool(bool* retainedBudgetExceeded)` that attempts the admission and
    *   sets its argument when the retained budget refused it.
@@ -763,7 +800,7 @@ private:
    * @return Whether the last attempt succeeded.
    */
   template <typename Admit>
-  bool admitReleasingIdleLentSets(Admit&& admit, bool* retainedBudgetExceeded = nullptr);
+  bool admitReleasingIdleFonts(Admit&& admit, bool* retainedBudgetExceeded = nullptr);
 
   struct LentSet;
 
@@ -775,6 +812,13 @@ private:
   /// @p maximumFaces faces, or more than \ref kMaximumLentSets sets, are retained. Returns the
   /// number of faces released.
   size_t releaseLentSets(size_t maximumFaces);
+
+  /// Release the fonts that \ref checkSource keeps. Returns how many.
+  size_t releaseCheckedFonts();
+
+  /// Move the font that \ref checkSource keeps for @p data to @p entity. Returns false if none is.
+  bool takeCheckedFont(Entity entity, const std::shared_ptr<const std::vector<uint8_t>>& data,
+                       FontDataTrust trust);
 
   /// Drop every lent set's cached answers.
   void clearLentSetCaches();
@@ -928,6 +972,16 @@ private:
 
   /// Handle for the embedded Public Sans fallback, lazily loaded.
   FontHandle fallbackHandle_;
+
+  /// A font that \ref checkSource parsed and that no face uses yet.
+  struct CheckedFont {
+    std::weak_ptr<const std::vector<uint8_t>> data;
+    Entity entity = entt::null;
+  };
+
+  /// Fonts from \ref checkSource by the address of their source bytes. Like every loaded font, they
+  /// stay in the registry if this manager is destroyed first.
+  std::unordered_map<const std::vector<uint8_t>*, CheckedFont> checkedFonts_;
 
   /// Whether an overlay is lent now; its set is `lentSets_[activeDigest_]`.
   bool hostOverlayActive_ = false;

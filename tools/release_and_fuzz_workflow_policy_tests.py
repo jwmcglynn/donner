@@ -36,14 +36,14 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
 
     def test_release_pins_source_ref_and_hosted_runners_on_all_attestations(self):
         workflow = _read(".github/workflows/release.yml")
-        invocations = re.findall(r"gh attestation verify\b.*?> /dev/null", workflow, re.DOTALL)
+        invocations = re.findall(r"-m tools\.repository_identity verify-attestation\b.*?--ref \S+", workflow, re.DOTALL)
         self.assertEqual(len(invocations), 2)
         for invocation in invocations:
             with self.subTest(invocation=invocation):
-                self.assertIn("--source-ref refs/heads/main", invocation)
-                self.assertIn("--deny-self-hosted-runners", invocation)
-                self.assertIn('--source-digest "$GITHUB_SHA"', invocation)
-                self.assertIn("--signer-workflow jwmcglynn/donner/.github/workflows/", invocation)
+                self.assertIn("--ref refs/heads/main", invocation)
+                self.assertIn('--commit "$GITHUB_SHA"', invocation)
+                self.assertIn("--workflow .github/workflows/", invocation)
+        self.assertNotIn("gh attestation verify", workflow)
 
     def test_bcr_preflight_uploads_source_archive_before_third_party_actions(self):
         workflow = _read(".github/workflows/bcr_preflight.yml")

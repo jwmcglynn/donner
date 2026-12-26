@@ -35,6 +35,25 @@ class DarwinSelectionTests(unittest.TestCase):
         self.assertIn(r"attr(tags, '(\[|, )manual(, |\])', $input)", query)
         self.assertIn('union tests($roots)', query)
 
+    def test_query_subcommand_reads_overflow_target_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            overflow_dir = Path(directory) / "affected-targets"
+            overflow_dir.mkdir()
+            (overflow_dir / "affected-targets.txt").write_text("//a:one\n//b:two\n", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("TARGETS_FALLBACK", "TARGETS_AFFECTED", "TARGETS_AFFECTED_OVERFLOW", "RUNNER_TEMP")}
+            env.update({
+                "TARGETS_FALLBACK": "false",
+                "TARGETS_AFFECTED": "",
+                "TARGETS_AFFECTED_OVERFLOW": "true",
+                "RUNNER_TEMP": directory,
+            })
+            script = Path(__file__).resolve().parent / "darwin_selection.py"
+            result = subprocess.run([sys.executable, str(script), "query"], env=env,
+                                    capture_output=True, text=True, check=True)
+            self.assertIn('set("//a:one" "//b:two")', result.stdout)
+
     def test_affected_selection_preserves_exact_labels(self):
         query = root_query(False, "//:a //pkg:npm+target")
         self.assertIn('set("//:a" "//pkg:npm+target")', query)

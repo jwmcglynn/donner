@@ -147,7 +147,7 @@ Donner has a multi-level testing strategy and aims to make the library productio
 
 ### Unit Tests
 
-All components should be unit-tested, and test coverage is measured using [Codecov](https://app.codecov.io/gh/jwmcglynn/donner).
+All components should be unit-tested, and test coverage is measured using [Codecov](https://app.codecov.io/gh/jwmcglynn/donner-svg).
 
 ### Image Comparison Tests
 

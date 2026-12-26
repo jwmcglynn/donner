@@ -245,10 +245,12 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
       .startBoundsDoc = CombinedSelectionBounds(selectionBoundsDoc),
       .generation = nextDragGeneration_++,
       .contentIdentity =
-          PresentationIdentity{.documentGeneration = editor.document().documentGeneration(),
-                               .version = editor.document().currentFrameVersion(),
-                               .geometryRevision = editor.document().nonTransformRevision(),
-                               .fontResourceRevision = editor.document().fontResourceRevision()},
+          PresentationIdentity{
+              .documentGeneration = editor.document().documentGeneration(),
+              .documentRevision = editor.document().document().handle()->revision(),
+              .version = editor.document().currentFrameVersion(),
+              .geometryRevision = editor.document().nonTransformRevision(),
+              .fontResourceRevision = editor.document().fontResourceRevision()},
       .currentDocumentPoint = documentPoint,
       .committedDocumentPoint = documentPoint,
   };
@@ -404,6 +406,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
             .contentIdentity =
                 PresentationIdentity{
                     .documentGeneration = editor.document().documentGeneration(),
+                    .documentRevision = editor.document().document().handle()->revision(),
                     .version = editor.document().currentFrameVersion(),
                     .geometryRevision = editor.document().nonTransformRevision(),
                     .fontResourceRevision = editor.document().fontResourceRevision()},
@@ -511,10 +514,12 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
       .startBoundsDoc = CombinedSelectionBounds(dragStartBoundsDoc),
       .generation = nextDragGeneration_++,
       .contentIdentity =
-          PresentationIdentity{.documentGeneration = editor.document().documentGeneration(),
-                               .version = editor.document().currentFrameVersion(),
-                               .geometryRevision = editor.document().nonTransformRevision(),
-                               .fontResourceRevision = editor.document().fontResourceRevision()},
+          PresentationIdentity{
+              .documentGeneration = editor.document().documentGeneration(),
+              .documentRevision = editor.document().document().handle()->revision(),
+              .version = editor.document().currentFrameVersion(),
+              .geometryRevision = editor.document().nonTransformRevision(),
+              .fontResourceRevision = editor.document().fontResourceRevision()},
       .currentDocumentPoint = documentPoint,
       .committedDocumentPoint = documentPoint,
   };

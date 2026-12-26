@@ -27,7 +27,7 @@ class EditorBuildInfoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             module = root / "MODULE.bazel"
-            module.write_text('module(\n    name = "donner",\n    version = "0.8.0",\n)\n')
+            module.write_text('module(\n    name = "donner-svg",\n    version = "0.8.0",\n)\n')
             subprocess.run([self.tools["git"], "init", "-q", str(root)],
                            env=self.environment, check=True)
             subprocess.run([self.tools["git"], "add", "."], cwd=root,
@@ -49,7 +49,7 @@ class EditorBuildInfoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             module = root / "MODULE.bazel"
-            module.write_text('module(\n    name = "donner",\n    version = "0.8.0",\n)\n')
+            module.write_text('module(\n    name = "donner-svg",\n    version = "0.8.0",\n)\n')
             output = root / "identity.txt"
             for commit in ("a" * 40, "b" * 40):
                 subprocess.run([self.tools["bash"], script, str(module), str(output), commit],
@@ -77,7 +77,7 @@ class EditorBuildInfoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             module = root / "MODULE.bazel"
-            module.write_text('module(\n    name = "donner",\n    version = "0.8.0",\n)\n')
+            module.write_text('module(\n    name = "donner-svg",\n    version = "0.8.0",\n)\n')
             output = root / "identity.txt"
             subprocess.run([self.tools["bash"], script, str(module), str(output), commit],
                            env=self.environment, check=True)
@@ -125,7 +125,7 @@ class EditorBuildInfoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             module = root / "MODULE.bazel"
-            module.write_text('module(\n    name = "donner",\n    version = "0.8.0",\n)\n')
+            module.write_text('module(\n    name = "donner-svg",\n    version = "0.8.0",\n)\n')
             status_file = root / "stable-status.txt"
             output = root / "identity.txt"
             for commit in ("1" * 40, "2" * 40):

@@ -615,9 +615,42 @@ private:
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);
-  /// Render a pattern tile's content subtree with \p pattern on the active chain.
+  /// The surface that the content of a pattern tile is drawn into, in tile units.
+  struct PatternTileSurface {
+    Box2d visibleBounds;              ///< Bounds outside which content is not drawn.
+    Transform2d surfaceFromCanvas;    ///< Transform from the pattern's content.
+    Vector2d rasterFromSurfaceScale;  ///< Raster pixels per tile unit.
+  };
+  /// Render a pattern tile's content subtree into \p surface with \p pattern on the active chain.
   void renderPatternTileContents(RenderingInstanceView& view, Registry& registry, Entity pattern,
-                                 const components::SubtreeInfo& subtree, bool subtreeAhead);
+                                 const components::SubtreeInfo& subtree, bool subtreeAhead,
+                                 const PatternTileSurface& surface);
+  /// One pattern tile and its content, placed for one paint.
+  struct PlacedPatternTile {
+    Entity pattern;                   ///< The pattern element.
+    components::SubtreeInfo subtree;  ///< The content.
+    bool subtreeAhead;                ///< Whether the view has not passed the content yet.
+    Box2d bounds;                     ///< Tile bounds at the origin.
+    Transform2d tileFromContent;      ///< Transform from the content to the tile.
+    Transform2d targetFromPattern;    ///< Transform from the tile to the painted element.
+  };
+  /// Render \p tile, or the part of the pattern that \p instance can show when the tile is too
+  /// large. Ends with the pattern still open in the renderer.
+  /// @return False if the renderer refused it and nothing was drawn.
+  bool drawPatternTile(RenderingInstanceView& view, Registry& registry,
+                       const components::RenderingInstanceComponent& instance,
+                       const PlacedPatternTile& tile);
+  /// \ref drawPatternTile for a tile that is too large. @p rasterFromTile maps to raster pixels.
+  bool drawPatternWindow(RenderingInstanceView& view, Registry& registry,
+                         const components::RenderingInstanceComponent& instance,
+                         const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
+  /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
+  struct PaintBounds {
+    Box2d box;      ///< The bounds.
+    bool filtered;  ///< Whether a filter can move the paint, so \ref box may exceed the surface.
+  };
+  PaintBounds paintBounds(Registry& registry,
+                          const components::RenderingInstanceComponent& instance) const;
   /// True when \p pattern of \p registry's document is already being rendered further up the
   /// active chain.
   bool isActivePatternTile(const Registry& registry, Entity pattern) const;
@@ -915,7 +948,18 @@ private:
     const Vector2i size = cullingSurfaceSize();
     return cullingBounds_.value_or(Box2d(Vector2d::Zero(), Vector2d(size.x, size.y)));
   }
+  /// Surface-space bounds that a full draw of the frame can show.
+  [[nodiscard]] Box2d fullSurfaceBounds() const {
+    const Vector2i size = cullingSurfaceSize();
+    return fullSurfaceBounds_.value_or(Box2d(Vector2d::Zero(), Vector2d(size.x, size.y)));
+  }
+  /// Whether a draw with these surface-space bounds cannot change a pixel.
+  [[nodiscard]] bool cullsSurfaceBox(const Box2d& surfaceBox) const;
   std::optional<Box2d> cullingBounds_;
+  /// Set only inside a pattern tile; see \ref fullSurfaceBounds.
+  std::optional<Box2d> fullSurfaceBounds_;
+  /// Raster pixels per surface unit. It differs from one only inside a pattern tile.
+  Vector2d rasterFromSurfaceScale_ = Vector2d(1.0, 1.0);
   bool earlyLeafViewportCulling_ = false;
   bool damageMaskElisionEnabled_ = false;
   bool allowDamageMaskElisionInRange_ = false;

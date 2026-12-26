@@ -54,6 +54,8 @@
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/gui/EditorWindow.h"
+#include "donner/editor/gui/ImGuiRuntimeRenderer.h"
+#include "donner/editor/gui/UiTextureRegistry.h"
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
 #include "donner/editor/tests/AsyncTestPolling.h"
@@ -64,17 +66,13 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/graph/Reference.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
-#include "donner/svg/renderer/RendererImageIO.h"
-#include "donner/svg/renderer/tests/RendererImageTestUtils.h"
-#ifdef DONNER_EDITOR_WGPU
-#include "donner/editor/gui/ImGuiRuntimeRenderer.h"
-#include "donner/editor/gui/UiTextureRegistry.h"
 #include "donner/svg/renderer/RendererGeode.h"
+#include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
-#endif
-#include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::editor {
@@ -265,7 +263,6 @@ public:
 
   static EditorApp& App(EditorShell& shell) { return shell.app_; }
   static const EditorApp& App(const EditorShell& shell) { return shell.app_; }
-#ifdef DONNER_EDITOR_WGPU
   static svg::RendererReadbackStats PeekIconRendererReadbacks(const EditorShell& shell) {
     return shell.directOverlayRenderer_ != nullptr
                ? shell.directOverlayRenderer_->peekReadbackStats()
@@ -287,7 +284,6 @@ public:
   static std::optional<EditorCursorVariant> ActiveNativeCursor(const EditorShell& shell) {
     return shell.rotateCursorSet_.activeCursor();
   }
-#endif
 #endif
   static std::size_t PendingHistoryActionCount(const EditorShell& shell) {
     return shell.pendingHistoryActions_.size();
@@ -1501,7 +1497,6 @@ public:
     return shell.frameMissTelemetryWriteErrorLogged_;
   }
 
-#ifdef DONNER_EDITOR_WGPU
   static std::uint64_t UploadPresentationBitmapDeviceId(EditorShell& shell) {
     svg::RendererBitmap bitmap;
     bitmap.dimensions = Vector2i(1, 1);
@@ -1555,7 +1550,6 @@ public:
         static_cast<const svg::RendererGeodeTextureSnapshot*>(image.textureSnapshot().get());
     return snapshot->deviceId();
   }
-#endif
 };
 
 struct EditingScopeBreadcrumbItem {

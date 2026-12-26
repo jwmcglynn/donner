@@ -1151,19 +1151,19 @@ class RerunVerificationTests(unittest.TestCase):
             event_path = Path(directory) / "event.json"
             event = {"sender": {"login": "jwmcglynn"}, "pull_request": {
                 "user": {"login": "jwmcglynn"},
-                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
-                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+                "head": {"repo": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}},
+                "base": {"repo": {"id": 161747980, "full_name": "jwmcglynn/donner-svg"}, "ref": "main"},
             }}
             event_path.write_text(json.dumps(event), encoding="utf-8")
             trusted = dict(os.environ, GITHUB_ACTOR="jwmcglynn",
                            GITHUB_TRIGGERING_ACTOR="jwmcglynn",
                            GITHUB_EVENT_NAME="pull_request",
-                           GITHUB_REPOSITORY="jwmcglynn/donner",
+                           GITHUB_REPOSITORY_ID="161747980",
                            GITHUB_EVENT_PATH=str(event_path))
             self.assertTrue(turnstile.rerun_trusted(trusted))
             for change in ({"GITHUB_TRIGGERING_ACTOR": "other"},
                            {"GITHUB_EVENT_NAME": "push"},
-                           {"GITHUB_REPOSITORY": "other/donner"}):
+                           {"GITHUB_REPOSITORY_ID": "1"}, {"GITHUB_REPOSITORY_ID": ""}):
                 with self.subTest(change=change):
                     self.assertFalse(turnstile.rerun_trusted({**trusted, **change}))
 

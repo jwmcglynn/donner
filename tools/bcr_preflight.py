@@ -202,7 +202,9 @@ def consumer_plan(layout: Layout, workspace: str, commit: str) -> list[Command]:
 
 def trusted_native_delivery(environ: Mapping[str, str]) -> bool:
     """Select the paired producer only for trusted main release-candidate runs."""
-    return (environ.get("GITHUB_REPOSITORY") == "jwmcglynn/donner"
+    # The repository's ID: it stays when the repository is renamed, and a fork has another one.
+    # The literal keeps this file free of imports from tools, so that it also runs by its path.
+    return (environ.get("GITHUB_REPOSITORY_ID") == "161747980"
             and environ.get("GITHUB_REF") == "refs/heads/main"
             and environ.get("GITHUB_EVENT_NAME") in ("schedule", "workflow_dispatch"))
 

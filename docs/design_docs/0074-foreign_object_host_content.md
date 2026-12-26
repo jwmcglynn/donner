@@ -73,7 +73,7 @@ the whole path.
 
 ## Next Steps
 
-- Implement stage 5 (compositor performance for bound frames).
+- All planned stages are implemented. See Future Work for follow-ups.
 
 ## Implementation Plan
 
@@ -134,10 +134,10 @@ is on `main`.
   - [x] Readback accounting tests that require zero readbacks and zero uploads for GPU frames,
         including when the compositor re-rasterizes the segment or layer that draws one, counted
         for every renderer on the device.
-- [ ] Stage 5: compositor performance for bound frames.
-  - [ ] Publish a `HintSource::Animation` compositor hint for every element with a bound frame, so
+- [x] Stage 5: compositor performance for bound frames.
+  - [x] Publish a `HintSource::Animation` compositor hint for every element with a bound frame, so
         the element is promoted to its own layer.
-  - [ ] A per-layer fast path for content-frame marks on a promoted root, so a new frame
+  - [x] A per-layer fast path for content-frame marks on a promoted root, so a new frame
         re-rasterizes only that layer without the slow path's preparation.
 - [x] Stage 6: `examples/svg_video.cc`.
   - [x] Add the decoder as an example-only development dependency, with its license notice.

@@ -624,7 +624,7 @@ PR #483) with the new presubmit tooling and known CI behaviors.
 ### After opening a PR
 
 1. **Monitor CI and code review every ~7 minutes** using `gh pr checks <number>`
-   and `gh api repos/jwmcglynn/donner/pulls/<number>/comments`.
+   and `gh api repos/jwmcglynn/donner-svg/pulls/<number>/comments`.
 2. **Expect a Codex code review** within the first few minutes. Address feedback
    promptly via follow-up commits.
 3. **Distinguish transient from real failures**:

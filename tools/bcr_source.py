@@ -17,11 +17,16 @@ import subprocess
 import tarfile
 import tempfile
 
+from tools import repository_identity
+
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_FILES = 100000
 MAX_BYTES = 2 * 1024 * 1024 * 1024
+# The name in the Bazel registry. Archives, their top folder and C++ paths keep the name `donner`.
+MODULE_NAME = "donner-svg"
+REGISTRY_MODULE = f"modules/{MODULE_NAME}"
 # Generated reports and developer-only files that `.gitattributes` keeps out of the source archive.
 EXCLUDED_FILES = ("docs/reports/coverage.zip",)
 EXCLUDED_BASENAMES = frozenset({"AGENTS.md", "CLAUDE.md"})
@@ -62,6 +67,12 @@ def git(*args: str) -> str:
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
+def _module_name_fits(name: object, version: str) -> bool:
+    """The module was named `donner` through 0.8.0, and the docs still publish that release."""
+    return name == MODULE_NAME or (
+        name == "donner" and registry_version_key(version) <= registry_version_key("0.8.0"))
+
+
 def module_values(contents: str) -> dict[str, object]:
     calls = [node.value for node in ast.parse(contents).body
              if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
@@ -70,15 +81,17 @@ def module_values(contents: str) -> dict[str, object]:
         raise ValueError("MODULE.bazel must contain one module declaration")
     values = {item.arg: ast.literal_eval(item.value) for item in calls[0].keywords}
     version = values.get("version", "")
-    if values.get("name") != "donner" or not isinstance(version, str) or not VERSION.fullmatch(version):
-        raise ValueError("expected a donner module with a release version")
+    if (not isinstance(version, str) or not VERSION.fullmatch(version)
+            or not _module_name_fits(values.get("name"), version)):
+        raise ValueError("expected the donner-svg module with a release version")
     return values
 
 
 def source_url(version: str) -> str:
     if not VERSION.fullmatch(version):
         raise ValueError("invalid module version")
-    return f"https://github.com/jwmcglynn/donner/releases/download/v{version}/donner-{version}.tar.gz"
+    release = f"https://github.com/{repository_identity.NAME}/releases/download/v{version}"
+    return f"{release}/donner-{version}.tar.gz"
 
 
 def digest(path: Path) -> str:
@@ -160,14 +173,14 @@ def consumer_calls(contents: str):
 def verify_consumer(version: str) -> None:
     found = False
     for name, values in consumer_calls(Path("examples/bazel_consumer/MODULE.bazel").read_text()):
-        if name.endswith("_override") and values.get("module_name") == "donner":
-            raise ValueError("registry consumer must not override donner")
-        if name == "bazel_dep" and values.get("name") == "donner":
+        if name.endswith("_override") and values.get("module_name") == MODULE_NAME:
+            raise ValueError("registry consumer must not override donner-svg")
+        if name == "bazel_dep" and values.get("name") == MODULE_NAME:
             if values.get("version") != version:
                 raise ValueError("consumer version does not match the source module")
             found = True
     if not found:
-        raise ValueError("registry consumer must declare the donner version")
+        raise ValueError("registry consumer must declare the donner-svg version")
 
 
 def verify_templates(version: str) -> None:
@@ -187,6 +200,8 @@ def create_archive(output: Path) -> dict[str, object]:
         raise ValueError("source checkout must be clean before archiving")
     commit = git("rev-parse", "HEAD")
     values = module_values(git("show", f"{commit}:MODULE.bazel"))
+    if values["name"] != MODULE_NAME:
+        raise ValueError(f"a new archive must declare the module {MODULE_NAME}")
     version = values["version"]
     verify_templates(version)
     output.mkdir(parents=True, exist_ok=False)
@@ -293,9 +308,9 @@ def prepare_registry(upstream: Path, output: Path, version: str) -> None:
     for module in (upstream / "modules").iterdir():
         if module.is_symlink():
             raise ValueError("upstream registry contains a module symlink")
-        if module.is_dir() and module.name != "donner":
+        if module.is_dir() and module.name != MODULE_NAME:
             (output / "modules" / module.name).mkdir(parents=True)
-    copy_previous_versions(upstream / "modules/donner", output / "modules/donner", version)
+    copy_previous_versions(upstream / REGISTRY_MODULE, output / REGISTRY_MODULE, version)
     registry_git(output, "init", "-q", f"--initial-branch={REGISTRY_BASE_BRANCH}")
     registry_git(output, "add", "--", ".")
     registry_git(output, "commit", "-q", "-m", "Registry before the candidate entry")
@@ -322,7 +337,7 @@ def propose_entry(registry: Path, version: str) -> None:
     for path in paths:
         entry_bytes(registry / path)
     registry_git(registry, "add", "--", *paths)
-    registry_git(registry, "commit", "-q", "-m", f"Add donner@{version}")
+    registry_git(registry, "commit", "-q", "-m", f"Add {MODULE_NAME}@{version}")
     proposed = registry_paths(registry, "diff", "--name-only", f"{REGISTRY_BASE_BRANCH}...HEAD")
     if proposed != paths:
         raise ValueError(f"the candidate commit proposes {proposed}, not the entry {paths}")
@@ -359,7 +374,7 @@ def prepare_consumer(artifacts: Path, registry: Path, output: Path, commit: str)
             member = archive.getmember(f"donner-{version}/examples/bazel_consumer/{name}")
             (consumer / name).write_bytes(archive.extractfile(member).read())
     shutil.copytree(registry, output / "registry")
-    path = output / f"registry/modules/donner/{version}/source.json"
+    path = output / f"registry/{REGISTRY_MODULE}/{version}/source.json"
     source = json.loads(path.read_text())
     source["url"] = (artifacts / receipt["archive"]).resolve().as_uri()
     path.write_text(json.dumps(source, indent=4) + "\n")
@@ -376,7 +391,7 @@ def entry_paths(version: str) -> tuple[PurePosixPath, ...]:
     """The registry files one release adds or changes, relative to the registry root."""
     if not VERSION.fullmatch(version):
         raise ValueError("invalid module version")
-    root = PurePosixPath("modules/donner")
+    root = PurePosixPath(REGISTRY_MODULE)
     return (root / version / "MODULE.bazel", root / version / "presubmit.yml",
             root / version / "source.json", root / "metadata.json")
 
@@ -502,7 +517,7 @@ def _verify_admission_report(path: Path, version: str) -> None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise ValueError("registry entry admission report is not JSON") from None
     results = report.get("results") if isinstance(report, dict) else None
-    if (not isinstance(report, dict) or report.get("module") != f"donner@{version}" or
+    if (not isinstance(report, dict) or report.get("module") != f"{MODULE_NAME}@{version}" or
             type(report.get("upstream_exit_code")) is not int or
             report["upstream_exit_code"] not in ACCEPTED_ADMISSION_CODES or
             not isinstance(report.get("validator_revision"), str) or

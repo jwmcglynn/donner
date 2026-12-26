@@ -26,6 +26,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "gl_rnr_replay",
+    # Depends on Geode-only editor libraries.
+    variant_neutral = False,
     srcs = ["GlRnrReplay.cc"],
     hdrs = ["GlRnrReplay.h"],
     tags = [

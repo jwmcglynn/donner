@@ -112,14 +112,6 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
   return FontMetrics().rootFontSize;
 }
 
-void SynchronizeStylesheetFonts(ResourceManagerContext& resources, Registry& registry,
-                                Entity entity, const StylesheetComponent& stylesheet) {
-  const css::Stylesheet empty;
-  resources.synchronizeStylesheetFontFaces(
-      entity, HasSvgNamespace(registry, entity) ? stylesheet.cascadeFontFaces() : empty.fontFaces(),
-      stylesheet.fontFaceRevision);
-}
-
 /// Whether \p stylesheet has author rules that map to the document source, applied or not.
 bool IsSourceMappedAuthorStylesheet(const Registry& registry, Entity entity,
                                     const StylesheetComponent& stylesheet) {
@@ -3182,9 +3174,8 @@ FontMetrics ReadOnlyRootSizingMetrics(const PropertyRegistry* properties,
 
 std::optional<double> ReadOnlyRootAspect(const Registry& registry, Entity root) {
   const std::optional<Box2d> viewBox = PresentedViewBox(registry, root);
-  return viewBox && viewBox->height() > 0.0
-             ? std::make_optional(viewBox->width() / viewBox->height())
-             : std::nullopt;
+  return viewBox && !viewBox->isEmpty() ? std::make_optional(viewBox->width() / viewBox->height())
+                                        : std::nullopt;
 }
 
 std::optional<Vector2d> PublishedAutomaticViewportSize(const Registry& registry, Entity root) {
@@ -4790,18 +4781,12 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
 
 namespace {
 
-bool HasPotentialLayeredFonts(const StylesheetComponent& sheet) {
-  if (!sheet.isActive() || sheet.isUserAgentStylesheet || sheet.cascadeFontFaces().empty()) {
-    return false;
-  }
-  return sheet.stylesheet.layers() ||
-         std::ranges::any_of(sheet.importedStylesheets,
-                             [](const auto& imported) { return imported.layers(); });
-}
-
 class StylesheetFontOrder {
 public:
   explicit StylesheetFontOrder(ResourceManagerContext& resources) : resources_(resources) {}
+
+  /// Whether a face was left out because too many are registered.
+  bool refusedFace() const { return refusedFace_; }
 
   void add(const css::Stylesheet& sheet, const DocumentLayerOrder* layers) {
     const auto faces = sheet.fontFaces();
@@ -4837,7 +4822,10 @@ private:
   };
 
   void addFace(const css::FontFace& face, std::uint16_t rank) {
-    if (const auto index = resources_.registerStylesheetFontFace(face)) {
+    const auto index = resources_.registerStylesheetFontFace(face);
+    if (!index) {
+      refusedFace_ = true;
+    } else {
       if (*index >= priorities_.size()) {
         priorities_.resize(*index + 1);
       }
@@ -4847,8 +4835,9 @@ private:
   }
 
   ResourceManagerContext& resources_;
-  // Resource indices are stable and bounded by the registered face table. A zero rank denotes
-  // an entry that does not participate in authored layer order.
+  bool refusedFace_ = false;
+  // By index into the registered faces, which stays the same while this order is built. A zero rank
+  // denotes an entry that does not participate in authored layer order.
   std::vector<Priority> priorities_;
   std::size_t next_ = 0;
 };
@@ -4863,12 +4852,10 @@ void AddStylesheetFontLayers(StylesheetFontOrder& order, const StylesheetCompone
   order.add(sheet.stylesheet, layers);
 }
 
-void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resources) {
-  const auto* document = registry.ctx().find<SVGDocumentContext>();
-  const auto revision = document ? std::optional(document->mutationRevision()) : std::nullopt;
-  if (revision && resources.hasLayeredFontOrderFor(*revision)) {
-    return;
-  }
+/// Register the font faces that apply and set \p result to their indexes, the strongest one last.
+/// Returns false if some were left out because too many faces are registered.
+bool TryOrderStylesheetFonts(const Registry& registry, ResourceManagerContext& resources,
+                             std::vector<std::size_t>& result) {
   const auto layers = DocumentLayerOrder::Build(registry);
   const auto* activeLayers = layers && layers->hasRanks() ? layers.get() : nullptr;
   StylesheetFontOrder order(resources);
@@ -4878,12 +4865,13 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
       AddStylesheetFontLayers(order, sheet, activeLayers);
     }
   };
-  if (activeLayers) {
-    std::ranges::for_each(activeLayers->stylesheets(), add);
+  if (layers) {
+    std::ranges::for_each(layers->stylesheets(), add);
   } else {
     std::ranges::for_each(DocumentLayerOrder::StylesheetsInDocumentOrder(registry), add);
   }
-  resources.setLayeredStylesheetFontOrder(order.ordered(), revision);
+  result = order.ordered();
+  return !order.refusedFace();
 }
 
 }  // namespace
@@ -4891,20 +4879,27 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
 void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
   auto& resources = registry.ctx().get<ResourceManagerContext>();
   const auto view = registry.view<const StylesheetComponent>();
-  // Registration only ever adds faces, so a stylesheet that is disabled or whose media conditions
-  // changed also needs the explicit order, which leaves out the faces that no longer apply.
-  const auto needsFontOrder = [&](Entity entity) {
-    const auto& sheet = view.get<const StylesheetComponent>(entity);
-    return sheet.disabled || sheet.mediaHasChanged() || HasPotentialLayeredFonts(sheet);
+  const auto hasFontFaces = [&](Entity entity) {
+    return !view.get<const StylesheetComponent>(entity).cascadeFontFaces().empty();
   };
-  if (resources.layeredFontFaceOrder() || std::ranges::any_of(view, needsFontOrder)) {
-    UpdateLayeredFontOrder(registry, resources);
+  if (!resources.layeredFontFaceOrder() && std::ranges::none_of(view, hasFontFaces)) {
     return;
   }
-  for (Entity entity : view) {
-    SynchronizeStylesheetFonts(resources, registry, entity,
-                               view.get<const StylesheetComponent>(entity));
+
+  // The revision does not change between the edits of a mutation batch.
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  const auto revision = document && !document->hasUncountedMutation()
+                            ? std::optional(document->mutationRevision())
+                            : std::nullopt;
+  if (revision && resources.hasLayeredFontOrderFor(*revision)) {
+    return;
   }
+  std::vector<std::size_t> order;
+  if (!TryOrderStylesheetFonts(registry, resources, order) &&
+      resources.removeUnusedStylesheetFontFaces(order)) {
+    std::ignore = TryOrderStylesheetFonts(registry, resources, order);
+  }
+  resources.setLayeredStylesheetFontOrder(std::move(order), revision);
 }
 
 void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warningSink,

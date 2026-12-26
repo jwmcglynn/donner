@@ -4,11 +4,11 @@
 # everything from GitHub at runtime.
 #
 # Quick start (no clone required):
-#   curl -O https://raw.githubusercontent.com/jwmcglynn/donner/main/tools/fuzzing/docker-compose.yml
+#   curl -O https://raw.githubusercontent.com/jwmcglynn/donner-svg/main/tools/fuzzing/docker-compose.yml
 #   docker compose up -d
 #
 # Or build directly:
-#   docker build -t donner-fuzz https://github.com/jwmcglynn/donner.git#main:tools/fuzzing
+#   docker build -t donner-fuzz https://github.com/jwmcglynn/donner-svg.git#main:tools/fuzzing
 #   docker run -d --name donner-fuzz donner-fuzz
 
 FROM ubuntu:26.04
@@ -58,7 +58,7 @@ VOLUME /home/fuzzer/.cache/bazel
 #
 # entrypoint.sh is copied from the build context (tools/fuzzing/) so this
 # Dockerfile can be built standalone from a GitHub URL:
-#   docker build https://github.com/jwmcglynn/donner.git#main:tools/fuzzing
+#   docker build https://github.com/jwmcglynn/donner-svg.git#main:tools/fuzzing
 COPY --chown=fuzzer:fuzzer entrypoint.sh /home/fuzzer/entrypoint.sh
 
 ENTRYPOINT ["/home/fuzzer/entrypoint.sh"]

@@ -207,7 +207,7 @@ See `docs/design_docs/0016-ci_escape_prevention.md` for the full rationale behin
   back:
 
   ```sh
-  gh api -X PATCH repos/jwmcglynn/donner/issues/<number> -f type=Bug -q '.type.name'
+  gh api -X PATCH repos/jwmcglynn/donner-svg/issues/<number> -f type=Bug -q '.type.name'
   ```
 
   Use `Bug` for a defect in shipped behavior, including a flaky or crashing test; `Feature` for new

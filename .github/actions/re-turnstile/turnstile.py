@@ -145,7 +145,7 @@ def rerun_trusted(environ: Mapping[str, str]) -> bool:
             "PYTHONNOUSERSITE": "1",
             "ACTOR": environ.get("GITHUB_ACTOR") or "",
             "EVENT_NAME": environ.get("GITHUB_EVENT_NAME") or "",
-            "REPOSITORY": environ.get("GITHUB_REPOSITORY") or "",
+            "REPOSITORY_ID": environ.get("GITHUB_REPOSITORY_ID") or "",
             "TRIGGERING_ACTOR": environ.get("GITHUB_TRIGGERING_ACTOR") or "",
             "GITHUB_OUTPUT": str(output),
         })

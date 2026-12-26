@@ -170,4 +170,18 @@ private:
   ShadowSizedElementHandler sizedElementHandler_;
 };
 
+/**
+ * Returns the root of the offscreen shadow tree in which \p entity is the instance of a referenced
+ * \ref xml_pattern or \ref xml_marker, or `entt::null` if it is not one. SVG 2 keeps these
+ * available for referencing even when their `display` is `none`.
+ *
+ * The instance of a pattern that another pattern uses as its `href` template counts too: it is a
+ * child of the instance of that pattern. The instance that a \ref xml_use element creates does not
+ * count, since it is part of the tree of that element.
+ *
+ * @param registry The registry.
+ * @param entity Entity to check, which may be outside of any shadow tree.
+ */
+Entity ReferencedPatternOrMarkerRoot(const Registry& registry, Entity entity);
+
 }  // namespace donner::svg::components

@@ -5,7 +5,7 @@
 
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/Utils.h"
-// The browser tier is Geode-only, so `__EMSCRIPTEN__` always implies `DONNER_EDITOR_WGPU`.
+// The browser tier is Geode-only, so `__EMSCRIPTEN__` always uses WebGPU.
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/html5.h>
@@ -13,7 +13,7 @@
 #include "GLFW/emscripten_glfw3.h"
 #include "donner/editor/WholeAppWorkerBridge.h"
 #include "donner/gpu/browser/BrowserGpuOwner.h"
-#elif defined(DONNER_EDITOR_WGPU)
+#else
 #if defined(__APPLE__)
 #include "donner/editor/gui/EditorMetalLayer.h"
 #endif
@@ -24,10 +24,6 @@
 extern "C" {
 #include "GLFW/glfw3.h"
 }
-#else
-#include <glad/glad.h>
-// glad must be included before GLFW so it takes precedence.
-#include <GLFW/glfw3.h>
 #endif
 
 #include <array>
@@ -54,9 +50,6 @@ extern "C" {
 // `hasQueuedInputEvents` reads the context's pending-input queue on every
 // platform, so this is no longer an Emscripten-only dependency.
 #include "donner/editor/ImGuiInternalIncludes.h"
-#ifdef DONNER_EDITOR_WGPU
-// The UI is drawn through the runtime on every tier that defines DONNER_EDITOR_WGPU, including
-// the browser one, so these are not part of the desktop-only block above.
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistration.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
@@ -72,7 +65,6 @@ extern "C" {
 #include "donner/gpu/vulkan/VulkanDevice.h"
 #endif
 #endif
-#endif
 
 namespace donner::editor::gui {
 
@@ -83,7 +75,6 @@ double ElapsedMs(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
-#ifdef DONNER_EDITOR_WGPU
 struct SubmissionFenceCommit {
   gpu::Device& device;
   internal::PresentationSubmissionQueue& queue;
@@ -104,7 +95,6 @@ struct SubmissionFenceCommit {
     }
   }
 };
-#endif
 
 void GlfwErrorCallback(int error, const char* description) {
   // macOS: reading the clipboard when it holds no UTF-8 string (empty, or
@@ -171,7 +161,7 @@ void TerminateGlfw() {
 #endif
 }
 
-#if defined(__linux__) && defined(DONNER_EDITOR_WGPU)
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
 struct RetainedVulkanWindow {
   RetainedVulkanWindow* next = nullptr;
   GLFWwindow* window = nullptr;
@@ -199,7 +189,6 @@ void QuarantineVulkanWindow(
 }
 #endif
 
-#ifdef DONNER_EDITOR_WGPU
 /// WebGPU requires texture-to-buffer rows to be 256-byte aligned.
 constexpr uint32_t AlignTextureCopyBytesPerRow(uint32_t unpaddedBytesPerRow) {
   constexpr uint32_t kAlignment = 256u;
@@ -283,8 +272,6 @@ bool RecordRuntimeReadbackCopy(gpu::Device& device, const gpu::Texture& frameTar
   timing.readbackMs += ElapsedMs(readbackStart);
   return true;
 }
-
-#endif
 
 void ApplyInputOverride(const EditorWindowInputOverride& inputOverride) {
   ImGuiIO& io = ImGui::GetIO();
@@ -428,7 +415,6 @@ double CurrentDisplayScale() {
   return std::max(1.0, BrowserDevicePixelRatio());
 }
 
-#ifdef DONNER_EDITOR_WGPU
 struct WgpuReadbackStats {
   int samples = 0;
   int coloredPixels = 0;
@@ -792,7 +778,6 @@ bool StartRequestedSmokeReadback(bool requested, bool canReadBack,
                                         inFlight, alive, consecutiveFailures, timing);
 }
 #endif
-#endif
 
 }  // namespace
 
@@ -813,7 +798,6 @@ UiScaleConfig ComputeUiScaleConfig(int logicalWindowWidth, int framebufferWidth,
   return config;
 }
 
-#ifdef DONNER_EDITOR_WGPU
 namespace internal {
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
@@ -1228,9 +1212,7 @@ private:
 };
 
 }  // namespace internal
-#endif  // DONNER_EDITOR_WGPU
 
-#ifdef DONNER_EDITOR_WGPU
 /// Creates the UI renderer for \p device and uploads \p fonts into it, or returns null after
 /// reporting why. Kept out of the window's constructor so the constructor's shape is unchanged.
 /// @param device Device the renderer draws through.
@@ -1431,11 +1413,7 @@ struct EditorWindow::WgpuState {
            !presentationTerminal && (presentationRequired || offscreenTexture.isValid());
   }
 };
-#else
-struct EditorWindow::WgpuState {};
-#endif
 
-#ifdef DONNER_EDITOR_WGPU
 bool BrowserRuntimeSelectedForEditor(const geode::GpuRootSelection& selection) {
 #ifdef __EMSCRIPTEN__
   const char* backendRequest = std::getenv("DONNER_GPU_BACKEND");
@@ -1619,9 +1597,7 @@ std::unique_ptr<internal::PresentationSurface> RebuildBrowserCanvasSurface(
   return replacement;
 }
 #endif
-#endif
 
-#ifdef DONNER_EDITOR_WGPU
 std::shared_ptr<geode::GeodeGpuRoot> EditorWindow::selectGpuRootForWindow(bool offscreen,
                                                                           bool enableReadback) {
   geode::GpuRootSelection selection;
@@ -1667,10 +1643,9 @@ std::shared_ptr<geode::GeodeGpuRoot> EditorWindow::selectGpuRootForWindow(bool o
   }
   return root;
 }
-#endif
 
 EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(options)) {
-#if defined(__EMSCRIPTEN__) && defined(DONNER_EDITOR_WGPU)
+#ifdef __EMSCRIPTEN__
   // The worker-owned document canvas sits behind this ImGui surface. Keep
   // uncovered render-pane pixels transparent so the browser can composite the
   // worker's WebGPU surface underneath the UI chrome.
@@ -1697,15 +1672,6 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
       return;
     }
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_NULL);
-    // Force Mesa's software renderer (llvmpipe) for offscreen/headless replay.
-    // The null-platform path uses an EGL surfaceless context, which otherwise
-    // binds the host GPU when one is present (e.g. an Intel Arc dev box). That
-    // driver renders replay frames differently from CI's GPU-less software
-    // path, making golden/content checks host-dependent (gl_rnr_replay passed
-    // on CI but failed on Arc). CI already lands on llvmpipe because it has no
-    // GPU; set it explicitly so every host matches. overwrite=0 honors an
-    // operator who deliberately pre-set it.
-    setenv("LIBGL_ALWAYS_SOFTWARE", "1", /*overwrite=*/0);
   } else {
     // GLFW keeps init hints across termination; restore display detection after a null window.
     glfwInitHint(GLFW_PLATFORM, GLFW_ANY_PLATFORM);
@@ -1726,25 +1692,9 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   glfwWindowHint(GLFW_SCALE_FRAMEBUFFER, GLFW_TRUE);
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   emscripten_glfw_set_next_window_canvas_selector("#canvas");
-#elif defined(DONNER_EDITOR_WGPU)
+#else
   glfwWindowHint(GLFW_VISIBLE, options_.visible ? GLFW_TRUE : GLFW_FALSE);
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-#else
-  if (useNullPlatform) {
-    // GLFW's native context on the null platform is OSMesa. Use EGL instead so
-    // Linux CI exercises Mesa's surfaceless llvmpipe path on both Ubuntu and
-    // NixOS, without requiring a physical GPU or libOSMesa.
-    glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
-  }
-  // OpenGL 3.3 core is plenty - matches what imgui_impl_opengl3 targets
-  // by default and what glad was generated for.
-  glfwWindowHint(GLFW_VISIBLE, options_.visible ? GLFW_TRUE : GLFW_FALSE);
-  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-#ifdef __APPLE__
-  glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-#endif
 #endif
 
 #ifndef __EMSCRIPTEN__
@@ -1798,14 +1748,9 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   if (window_ == nullptr) {
     const char* glfwErrorDesc = nullptr;
     const int glfwErrorCode = glfwGetError(&glfwErrorDesc);
-    // A headless / GPU-less host with no software-GL fallback (e.g.
-    // GitHub-hosted macOS, whose NSGL path reports "Failed to find a suitable
-    // pixel format") genuinely cannot provide a GL context. GLFW surfaces that
-    // as one of the *_UNAVAILABLE codes or a platform error at window-creation
-    // time. Flag it so callers can distinguish "this environment has no usable
-    // GL" (skip GL-dependent work) from a real window-init regression on a
-    // capable host. Linux CI still exercises this path on llvmpipe, so genuine
-    // GL-init regressions remain covered there.
+    // Flag GLFW window-creation failures so callers can distinguish an
+    // environment that cannot open a window from a real init regression on a
+    // capable host.
     glUnavailable_ =
         glfwErrorCode == GLFW_FORMAT_UNAVAILABLE || glfwErrorCode == GLFW_API_UNAVAILABLE ||
         glfwErrorCode == GLFW_VERSION_UNAVAILABLE || glfwErrorCode == GLFW_PLATFORM_ERROR;
@@ -1846,12 +1791,11 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   emscripten_glfw_make_canvas_resizable(window_, "window", nullptr);
 #endif
 
-#ifdef DONNER_EDITOR_WGPU
   wgpuState_ = std::make_unique<WgpuState>();
   // The browser readback-stats lane keeps the real canvas surface rather than an offscreen mirror.
   const bool useOffscreenWgpuTarget = useNullPlatform || options_.forceOffscreenRenderTarget;
   bool enableSurfaceReadback = options_.enableFramebufferReadback;
-#if defined(__EMSCRIPTEN__) && defined(DONNER_EDITOR_WGPU)
+#ifdef __EMSCRIPTEN__
   enableSurfaceReadback = enableSurfaceReadback || WgpuReadbackStatsEnabled();
 #endif
   wgpuState_->surfaceReadbackEnabled = enableSurfaceReadback;
@@ -1950,19 +1894,6 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   }
   wgpuState_->configuredWidth = surfaceWidth;
   wgpuState_->configuredHeight = surfaceHeight;
-#else
-#ifndef __EMSCRIPTEN__
-  glfwMakeContextCurrent(window_);
-  glfwSwapInterval(1);  // vsync
-
-  if (gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress)) == 0) {
-    std::fprintf(stderr, "EditorWindow: glad failed to load GL symbols\n");
-    closeWindow();
-    return;
-  }
-
-#endif
-#endif
 
   // Dear ImGui setup. Matches the canonical example from the imgui docs.
   IMGUI_CHECKVERSION();
@@ -2014,7 +1945,6 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   // ImGui's stock dark ramp. This also publishes the active theme so raw
   // ImDrawList widgets (overlay, chips, toolbar selection) read the same tokens.
   EditorTheme::Dark(Accent::SignalTeal).applyToImGuiStyle(ImGui::GetStyle());
-#ifdef DONNER_EDITOR_WGPU
   if (!ImGui_ImplGlfw_InitForOther(window_, /*install_callbacks=*/true)) {
     std::fprintf(stderr, "EditorWindow: ImGui_ImplGlfw_InitForOther failed\n");
     return;
@@ -2026,17 +1956,6 @@ EditorWindow::EditorWindow(EditorWindowOptions options) : options_(std::move(opt
   if (wgpuState_->uiRenderer == nullptr) {
     return;
   }
-#else
-  if (!ImGui_ImplGlfw_InitForOpenGL(window_, /*install_callbacks=*/true)) {
-    std::fprintf(stderr, "EditorWindow: ImGui_ImplGlfw_InitForOpenGL failed\n");
-    return;
-  }
-  // The OpenGL backend is desktop-only; the browser tier is Geode-only.
-  if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
-    std::fprintf(stderr, "EditorWindow: ImGui_ImplOpenGL3_Init failed\n");
-    return;
-  }
-#endif
 #ifdef __EMSCRIPTEN__
   ImGui_ImplGlfw_InstallEmscriptenCallbacks(window_, "#canvas");
   // ImGui's window resize callback runs on this canvas-owning pthread and reads the canvas size
@@ -2065,36 +1984,23 @@ void EditorWindow::detachShell() {
 }
 
 EditorWindow::~EditorWindow() {
-#ifdef DONNER_EDITOR_WGPU
   if (wgpuState_ != nullptr && wgpuState_->framebufferGeodeDevice != nullptr) {
     wgpuState_->framebufferGeodeDevice->setIdleWakeCallback({});
   }
-#endif
-#if defined(__EMSCRIPTEN__) && defined(DONNER_EDITOR_WGPU)
+#ifdef __EMSCRIPTEN__
   if (wgpuState_ != nullptr) {
     wgpuState_->smokeReadbackAlive->store(false, std::memory_order_release);
   }
 #endif
   if (imguiInitialized_) {
-#ifdef DONNER_EDITOR_WGPU
     if (wgpuState_ != nullptr && wgpuState_->uiRenderer != nullptr) {
       wgpuState_->uiRenderer->uninstall();
       wgpuState_->uiRenderer.reset();
       wgpuState_->uiTextureRegistry.reset();
     }
-#else
-    ImGui_ImplOpenGL3_Shutdown();
-#endif
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
   }
-#ifndef DONNER_EDITOR_WGPU
-  if (textureId_ != 0) {
-    glDeleteTextures(1, &textureId_);
-    textureId_ = 0;
-  }
-#endif
-#ifdef DONNER_EDITOR_WGPU
   if (wgpuState_ != nullptr) {
     // The surface is completed against a device and may name runtime resources belonging to it,
     // so it is torn down first.
@@ -2108,18 +2014,15 @@ EditorWindow::~EditorWindow() {
     wgpuState_->framebufferGeodeDevice.reset();
     wgpuState_->geodeDevice.reset();
   }
-#endif
   closeWindow();
 }
 
 void EditorWindow::closeWindow() {
-#ifdef DONNER_EDITOR_WGPU
   if (wgpuState_ != nullptr && wgpuState_->presentation != nullptr) {
     wgpuState_->presentation->shutdown();
     wgpuState_->presentation.reset();
   }
-#endif
-#if defined(__linux__) && defined(DONNER_EDITOR_WGPU)
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
   if (wgpuState_ != nullptr && wgpuState_->nativeVulkanSurface != 0) {
     const bool released = wgpuState_->nativeVulkanRoot != nullptr &&
                           wgpuState_->nativeVulkanRoot->destroyExternalSurface(
@@ -2242,14 +2145,9 @@ GLFWscrollfun EditorWindow::setScrollCallback(GLFWscrollfun callback) {
 }
 
 std::shared_ptr<geode::GeodeDevice> EditorWindow::geodeDevice() const {
-#ifdef DONNER_EDITOR_WGPU
   return wgpuState_ != nullptr ? wgpuState_->geodeDevice : nullptr;
-#else
-  return nullptr;
-#endif
 }
 
-#ifdef DONNER_EDITOR_WGPU
 bool EditorWindow::usingOffscreenRenderTarget() const {
   return wgpuState_ != nullptr && wgpuState_->presentation == nullptr &&
          wgpuState_->offscreenTexture.isValid();
@@ -2291,7 +2189,6 @@ void EditorWindow::forcePresentationSurfaceLossForTesting() {
   }
 }
 #endif
-#endif
 
 void EditorWindow::pollEvents() {
   glfwPollEvents();
@@ -2317,7 +2214,6 @@ void EditorWindow::waitEventsTimeout(double timeoutSeconds) {
 #endif
 }
 
-#ifdef DONNER_EDITOR_WGPU
 void EditorWindow::setPresentationFrameIdentity(std::uint64_t frameId, std::uint64_t captureId,
                                                 std::uint64_t documentGeneration,
                                                 std::uint64_t frameVersion, double pointerX,
@@ -2739,10 +2635,8 @@ bool EditorWindow::observePresentationCompletion() {
   }
   return admission == internal::PresentationSubmissionQueue::Admission::Ready;
 }
-#endif
 
 void EditorWindow::pollIdleGpu() {
-#ifdef DONNER_EDITOR_WGPU
   if (wgpuState_ == nullptr) {
     return;
   }
@@ -2762,11 +2656,9 @@ void EditorWindow::pollIdleGpu() {
 #endif
     }
   }
-#endif
 }
 
 EditorWindow::PresentationProgress EditorWindow::pollDeferredPresentation() {
-#ifdef DONNER_EDITOR_WGPU
   if (presentationWasDeferred_ || presentationSubmissions_.pendingCount() != 0) {
     if (!hasPresentationDevice()) {
       return PresentationProgress::Failed;
@@ -2807,12 +2699,10 @@ EditorWindow::PresentationProgress EditorWindow::pollDeferredPresentation() {
         return timedOutPresentationProgress();
     }
   }
-#endif
   return PresentationProgress::Idle;
 }
 
 bool EditorWindow::hasIdleGpuWork() const {
-#ifdef DONNER_EDITOR_WGPU
   if (wgpuState_ != nullptr) {
     if (presentationSubmissions_.pendingCount() != 0 || presentationWasDeferred_) {
       return true;
@@ -2825,7 +2715,6 @@ bool EditorWindow::hasIdleGpuWork() const {
     return wgpuState_->framebufferGeodeDevice != nullptr &&
            wgpuState_->framebufferGeodeDevice->hasIdleWork();
   }
-#endif
   return false;
 }
 
@@ -2906,13 +2795,9 @@ void ApplyPostNewFrameStallClamp(float excessStallSeconds) {
 void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride) {
   ZoneScopedN("EditorWindow::beginFrame");
   const auto beginFrameStart = std::chrono::steady_clock::now();
-#ifdef DONNER_EDITOR_WGPU
   BeginUiFrame(wgpuState_->uiTextureRegistry.get(), wgpuState_->uiRenderer.get());
-#else
-  ImGui_ImplOpenGL3_NewFrame();
-#endif
   ImGui_ImplGlfw_NewFrame();
-#if defined(__EMSCRIPTEN__) && defined(DONNER_EDITOR_WGPU)
+#ifdef __EMSCRIPTEN__
   {
     ImGuiIO& io = ImGui::GetIO();
     const double displayScale = CurrentDisplayScale();
@@ -2975,7 +2860,6 @@ svg::RendererBitmap EditorWindow::endFrameAndReadPixels() {
   return readback;
 }
 
-#ifdef DONNER_EDITOR_WGPU
 gpu::Texture EditorWindow::acquirePresentationFrame(int framebufferWidth, int framebufferHeight,
                                                     EditorWindowFrameTiming& timing,
                                                     gpu::SurfaceStatus& status) {
@@ -3037,9 +2921,7 @@ std::unique_ptr<internal::PresentationSurface> EditorWindow::rebuildPresentation
   return replacement;
 #endif
 }
-#endif
 
-#ifdef DONNER_EDITOR_WGPU
 bool EditorWindow::configureFrameTarget(int displayW, int displayH) {
 #ifdef __APPLE__
   if (wgpuState_->presentation != nullptr) {
@@ -3214,47 +3096,6 @@ void EditorWindow::readFrameReadback(const gpu::Buffer& buffer, uint64_t byteSiz
   }
   (void)device.unmapBuffer(std::move(mapping).result());
 }
-#else
-void EditorWindow::endFrameGl(svg::RendererBitmap* readback, int displayW, int displayH,
-                              EditorWindowFrameTiming& timing) {
-  glViewport(0, 0, displayW, displayH);
-  glClearColor(options_.clearColor[0], options_.clearColor[1], options_.clearColor[2],
-               options_.clearColor[3]);
-  glClear(GL_COLOR_BUFFER_BIT);
-  {
-    ZoneScopedN("ImGui_ImplOpenGL3_RenderDrawData");
-    const auto imguiDrawStart = std::chrono::steady_clock::now();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-    timing.imguiDrawMs = ElapsedMs(imguiDrawStart);
-  }
-  if (readback != nullptr && displayW > 0 && displayH > 0) {
-    ZoneScopedN("glReadPixels");
-    const auto readbackStart = std::chrono::steady_clock::now();
-    constexpr int kChannels = 4;
-    const std::size_t rowBytes = static_cast<std::size_t>(displayW) * kChannels;
-    std::vector<uint8_t> bottomUp(rowBytes * static_cast<std::size_t>(displayH));
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadBuffer(GL_BACK);
-    glReadPixels(0, 0, displayW, displayH, GL_RGBA, GL_UNSIGNED_BYTE, bottomUp.data());
-    readback->dimensions = Vector2i(displayW, displayH);
-    readback->rowBytes = rowBytes;
-    readback->alphaType = svg::AlphaType::Premultiplied;
-    readback->pixels.resize(bottomUp.size());
-    for (int y = 0; y < displayH; ++y) {
-      const uint8_t* src = bottomUp.data() + static_cast<std::size_t>(displayH - 1 - y) * rowBytes;
-      uint8_t* dst = readback->pixels.data() + static_cast<std::size_t>(y) * rowBytes;
-      std::memcpy(dst, src, rowBytes);
-    }
-    timing.readbackMs = ElapsedMs(readbackStart);
-  }
-  {
-    ZoneScopedN("glfwSwapBuffers");
-    const auto presentStart = std::chrono::steady_clock::now();
-    glfwSwapBuffers(window_);
-    timing.presentMs = ElapsedMs(presentStart);
-  }
-}
-#endif
 
 namespace {
 
@@ -3294,7 +3135,6 @@ Vector2i RenderFrameDrawData([[maybe_unused]] GLFWwindow* window, EditorWindowFr
   return Vector2i(displayW, displayH);
 }
 
-#ifdef DONNER_EDITOR_WGPU
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
 /// Defer raw worker GPU batches only while the canvas acquisition is live.
 struct BrowserCanvasFrameScope {
@@ -3326,11 +3166,9 @@ Vector2d FramebufferFromLogicalScale(Vector2i size) {
   }
   return Vector2d(1.0, 1.0);
 }
-#endif
 
 }  // namespace
 
-#ifdef DONNER_EDITOR_WGPU
 /// Owns one frame's acquisition, diagnostic setup and retry state until drawing finishes.
 struct EditorWindow::GpuFrameSubmission {
   EditorWindow& window;
@@ -3547,7 +3385,6 @@ struct EditorWindow::GpuFrameSubmission {
     completed = true;
   }
 };
-#endif
 
 void EditorWindow::endFrameImpl(svg::RendererBitmap* readback) {
   ZoneScopedN("EditorWindow::endFrame");
@@ -3586,43 +3423,9 @@ void EditorWindow::endFrameImpl(svg::RendererBitmap* readback) {
       .surfacePresented = &surfacePresented,
   };
   const Vector2i framebufferSize = RenderFrameDrawData(window_, timing);
-#ifdef DONNER_EDITOR_WGPU
   GpuFrameSubmission frame{*this,    framebufferSize, timing,
                            readback, surfaceAcquired, surfacePresented};
   frame.draw();
-#else
-  endFrameGl(readback, framebufferSize.x, framebufferSize.y, timing);
-#endif
-}
-
-void EditorWindow::uploadBitmap(const svg::RendererBitmap& bitmap) {
-#ifdef DONNER_EDITOR_WGPU
-  (void)bitmap;
-  return;
-#else
-  if (bitmap.pixels.empty() || bitmap.dimensions.x <= 0 || bitmap.dimensions.y <= 0) {
-    return;
-  }
-
-  if (textureId_ == 0) {
-    glGenTextures(1, &textureId_);
-  }
-  glBindTexture(GL_TEXTURE_2D, textureId_);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-  const int strideInPixels =
-      bitmap.rowBytes > 0 ? static_cast<int>(bitmap.rowBytes / 4) : bitmap.dimensions.x;
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, strideInPixels);
-  glTexImage2D(GL_TEXTURE_2D, /*level=*/0, GL_RGBA, bitmap.dimensions.x, bitmap.dimensions.y,
-               /*border=*/0, GL_RGBA, GL_UNSIGNED_BYTE, bitmap.pixels.data());
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-
-  textureWidth_ = bitmap.dimensions.x;
-  textureHeight_ = bitmap.dimensions.y;
-#endif
 }
 
 }  // namespace donner::editor::gui

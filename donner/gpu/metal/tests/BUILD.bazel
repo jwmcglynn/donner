@@ -102,6 +102,8 @@ donner_cc_test(
 # Metal API validation is enabled so validation issues abort loudly.
 donner_cc_test(
     name = "metal_solid_fill_tests",
+    # Depends on Geode-only checkerboard_pipeline.
+    variant_neutral = False,
     srcs = [
         "MetalSolidFill_tests.cc",
         "MetalVertexBindings_tests.cc",

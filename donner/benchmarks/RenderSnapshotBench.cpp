@@ -27,6 +27,7 @@ using donner::Box2d;
 using donner::ParseWarningSink;
 using donner::Registry;
 using donner::Transform2d;
+using donner::Vector2i;
 using donner::svg::ImageParams;
 using donner::svg::ImageResource;
 using donner::svg::PaintParams;
@@ -67,6 +68,9 @@ public:
   void transitionMaskToContent() override {}
   void popMask() override {}
   bool beginPatternTile(const Box2d&, const Transform2d&) override { return true; }
+  bool beginPatternWindow(const Box2d&, const Transform2d&, const Vector2i&) override {
+    return true;
+  }
   void endPatternTile(bool, std::optional<std::uint64_t>) override {}
   void setPaint(const PaintParams&) override {}
   void drawPath(const PathShape&, const StrokeParams&) override {}
