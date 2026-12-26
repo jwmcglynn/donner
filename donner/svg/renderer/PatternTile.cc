@@ -48,7 +48,8 @@ std::optional<Vector2d> RequestedRasterPixels(const Box2d& tileRect,
 }
 
 bool FitsRasterLimit(const Vector2d& pixels) {
-  return std::max(pixels.x, pixels.y) <= kMaxPatternTileRasterDimension;
+  return std::isfinite(pixels.x) && std::isfinite(pixels.y) && pixels.x >= 1.0 && pixels.y >= 1.0 &&
+         std::max(pixels.x, pixels.y) <= kMaxPatternTileRasterDimension;
 }
 
 /// Whole raster pixels and tiles of the window on one axis, counted from the pattern origin.

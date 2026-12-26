@@ -101,6 +101,15 @@ TEST(PatternTile, RasterMetricsRejectUnsafeDimensionsAndTransforms) {
   nonFiniteTransform.data[5] = kInfinity;
   EXPECT_FALSE(
       ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 1.0, 1.0), nonFiniteTransform));
+  EXPECT_THAT(ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0), identity,
+                                              Vector2i(0, 10)),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0), identity,
+                                              Vector2i(-1, 10)),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ComputePatternTileRasterMetrics(Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0), identity,
+                                              Vector2i(10, 0)),
+              testing::Eq(std::nullopt));
 }
 
 TEST(PatternTile, RasterMetricsAcceptMaximumBoundedAllocation) {
