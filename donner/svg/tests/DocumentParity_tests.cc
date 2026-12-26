@@ -217,6 +217,27 @@ TEST(DocumentParityComparatorSelfTest, FailsWhenKnownFailureUnexpectedlyPasses) 
       "now passes document parity");
 }
 
+TEST(DocumentParityComparatorSelfTest, FailsOnRadialGradientTypedGetterMismatch) {
+  SVGDocument edited = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><radialGradient id="rg" cx="0.2" r="0.5"/></defs></svg>)");
+  SVGDocument fresh = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><defs><radialGradient id="rg" cx="0.2" r="0.5"/></defs></svg>)");
+
+  auto gradient = edited.querySelector("#rg");
+  ASSERT_THAT(gradient, Optional(testing::_));
+  gradient->cast<SVGRadialGradientElement>().setCx(Lengthd(0.8, Lengthd::Unit::None));
+
+  DocumentParityOptions opts;
+  opts.checkTree = false;
+  opts.checkText = false;
+  opts.checkNodePositions = false;
+  opts.checkRevision = false;
+
+  EXPECT_NONFATAL_FAILURE(
+      ExpectParityOk(CompareDocumentsParity(edited, fresh, edited.handle()->revision(), opts)),
+      "[TypedState]");
+}
+
 // =============================================================================
 // 2. Baseline Positive Parity Cases (DOM edits, Source edits, Sampled Pixels)
 // =============================================================================
@@ -833,13 +854,16 @@ TEST(DocumentParityTests, Issue3705_ReplaceTextSpansInStyleWithCommentDropsRules
     SVGDocument doc = MustParseSVG(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">#a{fill:red}<!--c-->#a{stroke:red}</style><rect id="b"/></svg>)");
     const std::uint64_t beforeRev = doc.handle()->revision();
+    // "#a{fill:red}" is 12 bytes and "<!--c-->" is 8 bytes, so the second "#a" starts at byte 20.
     const xml::XMLTextSpanEdit edits[2] = {
         xml::XMLTextSpanEdit{.startOffset = 0, .endOffset = 2, .replacement = "#b"},
-        xml::XMLTextSpanEdit{.startOffset = 19, .endOffset = 21, .replacement = "#b"},
+        xml::XMLTextSpanEdit{.startOffset = 20, .endOffset = 22, .replacement = "#b"},
     };
     const auto res = doc.replaceElementTextSpans(doc.querySelector("#s").value(), edits);
     EXPECT_TRUE(res.applied);
     EXPECT_THAT(res.diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(std::string(doc.source()),
+                testing::HasSubstr("#b{fill:red}<!--c-->#b{stroke:red}"));
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
   });
 }

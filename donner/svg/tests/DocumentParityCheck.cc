@@ -325,38 +325,218 @@ void AppendShapeTypedSummary(const SVGElement& el, std::ostringstream& os) {
   AppendPathAndPolyTypedSummary(el, os);
 }
 
+std::string FormatOptBox(const std::optional<Box2d>& value) {
+  if (!value) {
+    return "<none>";
+  }
+  std::ostringstream os;
+  os << *value;
+  return os.str();
+}
+
+std::string FormatOptDouble(const std::optional<double>& value) {
+  return value ? donner::detail::FormatNumberForSVG(*value) : std::string("<none>");
+}
+
+std::string FormatMarkerOrient(const MarkerOrient& orient) {
+  if (orient.type() == MarkerOrient::Type::Angle) {
+    return "angle(" +
+           donner::detail::FormatNumberForSVG(orient.computeAngleRadians(Vector2d(1.0, 0.0))) + ")";
+  }
+  return "type=" + std::to_string(static_cast<int>(orient.type()));
+}
+
+std::string FormatLengthList(const SmallVector<Lengthd, 1>& list) {
+  std::ostringstream os;
+  os << "[";
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    if (i > 0) {
+      os << " ";
+    }
+    os << list[i];
+  }
+  os << "]";
+  return os.str();
+}
+
+std::string FormatDoubleList(const SmallVector<double, 1>& list) {
+  std::ostringstream os;
+  os << "[";
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    if (i > 0) {
+      os << " ";
+    }
+    os << donner::detail::FormatNumberForSVG(list[i]);
+  }
+  os << "]";
+  return os.str();
+}
+
+void AppendGradientTypedSummary(const SVGElement& el, std::ostringstream& os) {
+  if (el.isa<SVGGradientElement>()) {
+    const auto g = el.cast<SVGGradientElement>();
+    os << " gradient(units=" << static_cast<int>(g.gradientUnits())
+       << ",spread=" << static_cast<int>(g.spreadMethod()) << ",transform=" << g.gradientTransform()
+       << ",href=" << FormatOptRcString(g.href()) << ")";
+  }
+  if (el.isa<SVGLinearGradientElement>()) {
+    const auto lg = el.cast<SVGLinearGradientElement>();
+    os << " linearGradient(x1=" << FormatOptLength(lg.x1()) << ",y1=" << FormatOptLength(lg.y1())
+       << ",x2=" << FormatOptLength(lg.x2()) << ",y2=" << FormatOptLength(lg.y2()) << ")";
+  } else if (el.isa<SVGRadialGradientElement>()) {
+    const auto rg = el.cast<SVGRadialGradientElement>();
+    os << " radialGradient(cx=" << FormatOptLength(rg.cx()) << ",cy=" << FormatOptLength(rg.cy())
+       << ",r=" << FormatOptLength(rg.r()) << ",fx=" << FormatOptLength(rg.fx())
+       << ",fy=" << FormatOptLength(rg.fy()) << ",fr=" << FormatOptLength(rg.fr()) << ")";
+  }
+}
+
 void AppendPaintServerTypedSummary(const SVGElement& el, std::ostringstream& os) {
+  AppendGradientTypedSummary(el, os);
   if (el.isa<SVGPatternElement>()) {
     const auto p = el.cast<SVGPatternElement>();
     os << " pattern(x=" << p.x() << ",y=" << p.y() << ",w=" << FormatOptLength(p.width())
-       << ",h=" << FormatOptLength(p.height()) << ",href=" << FormatOptRcString(p.href()) << ")";
-  } else if (el.isa<SVGLinearGradientElement>()) {
-    const auto g = el.cast<SVGLinearGradientElement>();
-    os << " linearGradient(x1=" << FormatOptLength(g.x1()) << ",y1=" << FormatOptLength(g.y1())
-       << ",x2=" << FormatOptLength(g.x2()) << ",y2=" << FormatOptLength(g.y2())
-       << ",href=" << FormatOptRcString(g.href()) << ")";
+       << ",h=" << FormatOptLength(p.height()) << ",units=" << static_cast<int>(p.patternUnits())
+       << ",contentUnits=" << static_cast<int>(p.patternContentUnits())
+       << ",transform=" << p.patternTransform() << ",viewBox=" << FormatOptBox(p.viewBox())
+       << ",par=" << p.preserveAspectRatio() << ",href=" << FormatOptRcString(p.href()) << ")";
   } else if (el.isa<SVGStopElement>()) {
     const auto s = el.cast<SVGStopElement>();
-    os << " stop(offset=" << s.offset() << ",opacity=" << s.stopOpacity() << ")";
+    os << " stop(offset=" << donner::detail::FormatNumberForSVG(s.offset())
+       << ",color=" << s.stopColor()
+       << ",opacity=" << donner::detail::FormatNumberForSVG(s.stopOpacity()) << ")";
+  } else if (el.isa<SVGMarkerElement>()) {
+    const auto m = el.cast<SVGMarkerElement>();
+    os << " marker(mw=" << m.markerWidth() << ",mh=" << m.markerHeight() << ",refX=" << m.refX()
+       << ",refY=" << m.refY() << ",units=" << static_cast<int>(m.markerUnits())
+       << ",orient=" << FormatMarkerOrient(m.orient()) << ",viewBox=" << FormatOptBox(m.viewBox())
+       << ",par=" << m.preserveAspectRatio() << ")";
+  }
+}
+
+void AppendViewportTypedSummary(const SVGElement& el, std::ostringstream& os) {
+  if (el.isa<SVGSVGElement>()) {
+    const auto s = el.cast<SVGSVGElement>();
+    os << " svg(x=" << s.x() << ",y=" << s.y() << ",w=" << FormatOptLength(s.width())
+       << ",h=" << FormatOptLength(s.height()) << ",viewBox=" << FormatOptBox(s.viewBox())
+       << ",par=" << s.preserveAspectRatio() << ")";
+  } else if (el.isa<SVGSymbolElement>()) {
+    const auto s = el.cast<SVGSymbolElement>();
+    os << " symbol(x=" << s.x() << ",y=" << s.y() << ",w=" << FormatOptLength(s.width())
+       << ",h=" << FormatOptLength(s.height()) << ",refX=" << s.refX() << ",refY=" << s.refY()
+       << ",viewBox=" << FormatOptBox(s.viewBox()) << ",par=" << s.preserveAspectRatio() << ")";
+  } else if (el.isa<SVGViewElement>()) {
+    const auto v = el.cast<SVGViewElement>();
+    os << " view(viewBox=" << FormatOptBox(v.viewBox()) << ",par=" << v.preserveAspectRatio()
+       << ")";
   }
 }
 
 void AppendUseStyleImageTypedSummary(const SVGElement& el, std::ostringstream& os) {
   if (el.isa<SVGUseElement>()) {
     const auto u = el.cast<SVGUseElement>();
-    os << " use(href=" << u.href().str() << ",x=" << u.x() << ",y=" << u.y() << ")";
+    os << " use(href=" << u.href().str() << ",x=" << u.x() << ",y=" << u.y()
+       << ",w=" << FormatOptLength(u.width()) << ",h=" << FormatOptLength(u.height()) << ")";
   } else if (el.isa<SVGStyleElement>()) {
     const auto s = el.cast<SVGStyleElement>();
-    os << " style(isCss=" << s.isCssType() << ",media=" << s.media().str() << ")";
+    os << " style(isCss=" << s.isCssType() << ",media=" << s.media().str()
+       << ",title=" << s.title().str() << ")";
   } else if (el.isa<SVGImageElement>()) {
     const auto i = el.cast<SVGImageElement>();
-    os << " image(href=" << i.href().str() << ",x=" << i.x() << ",y=" << i.y() << ")";
+    os << " image(href=" << i.href().str() << ",x=" << i.x() << ",y=" << i.y()
+       << ",w=" << FormatOptLength(i.width()) << ",h=" << FormatOptLength(i.height())
+       << ",par=" << i.preserveAspectRatio() << ")";
+  }
+}
+
+void AppendClipMaskForeignTypedSummary(const SVGElement& el, std::ostringstream& os) {
+  if (el.isa<SVGForeignObjectElement>()) {
+    const auto f = el.cast<SVGForeignObjectElement>();
+    os << " foreignObject(x=" << f.x() << ",y=" << f.y() << ",w=" << FormatOptLength(f.width())
+       << ",h=" << FormatOptLength(f.height()) << ")";
+  } else if (el.isa<SVGClipPathElement>()) {
+    const auto c = el.cast<SVGClipPathElement>();
+    os << " clipPath(units=" << static_cast<int>(c.clipPathUnits()) << ")";
+  } else if (el.isa<SVGMaskElement>()) {
+    const auto m = el.cast<SVGMaskElement>();
+    os << " mask(x=" << FormatOptLength(m.x()) << ",y=" << FormatOptLength(m.y())
+       << ",w=" << FormatOptLength(m.width()) << ",h=" << FormatOptLength(m.height())
+       << ",units=" << static_cast<int>(m.maskUnits())
+       << ",contentUnits=" << static_cast<int>(m.maskContentUnits()) << ")";
+  }
+}
+
+void AppendTextAndLinkTypedSummary(const SVGElement& el, std::ostringstream& os) {
+  if (el.isa<SVGTextContentElement>()) {
+    const auto t = el.cast<SVGTextContentElement>();
+    os << " textContent(len=" << FormatOptLength(t.textLength())
+       << ",adjust=" << static_cast<int>(t.lengthAdjust()) << ")";
+  }
+  if (el.isa<SVGTextPositioningElement>()) {
+    const auto t = el.cast<SVGTextPositioningElement>();
+    os << " textPos(x=" << FormatLengthList(t.xList()) << ",y=" << FormatLengthList(t.yList())
+       << ",dx=" << FormatLengthList(t.dxList()) << ",dy=" << FormatLengthList(t.dyList())
+       << ",r=" << FormatDoubleList(t.rotateList()) << ")";
+  }
+  if (el.isa<SVGTextPathElement>()) {
+    const auto tp = el.cast<SVGTextPathElement>();
+    os << " textPath(href=" << FormatOptRcString(tp.href())
+       << ",startOffset=" << FormatOptLength(tp.startOffset())
+       << ",method=" << static_cast<int>(tp.method())
+       << ",spacing=" << static_cast<int>(tp.spacing()) << ",side=" << static_cast<int>(tp.side())
+       << ")";
+  }
+  if (el.isa<SVGAElement>()) {
+    const auto a = el.cast<SVGAElement>();
+    os << " a(href=" << FormatOptRcString(a.href()) << ",target=" << FormatOptRcString(a.target())
+       << ")";
+  } else if (el.isa<SVGMPathElement>()) {
+    const auto m = el.cast<SVGMPathElement>();
+    os << " mpath(href=" << FormatOptRcString(m.href()) << ")";
+  }
+}
+
+void AppendFilterTypedSummary(const SVGElement& el, std::ostringstream& os) {
+  if (el.isa<SVGFilterElement>()) {
+    const auto f = el.cast<SVGFilterElement>();
+    os << " filter(x=" << f.x() << ",y=" << f.y() << ",w=" << f.width() << ",h=" << f.height()
+       << ",units=" << static_cast<int>(f.filterUnits())
+       << ",primUnits=" << static_cast<int>(f.primitiveUnits())
+       << ",href=" << FormatOptRcString(f.href()) << ")";
+  } else if (el.isa<SVGFEOffsetElement>()) {
+    const auto f = el.cast<SVGFEOffsetElement>();
+    os << " feOffset(dx=" << donner::detail::FormatNumberForSVG(f.dx())
+       << ",dy=" << donner::detail::FormatNumberForSVG(f.dy())
+       << ",result=" << FormatOptRcString(f.result()) << ")";
+  } else if (el.isa<SVGFEGaussianBlurElement>()) {
+    const auto f = el.cast<SVGFEGaussianBlurElement>();
+    os << " feGaussianBlur(sx=" << donner::detail::FormatNumberForSVG(f.stdDeviationX())
+       << ",sy=" << donner::detail::FormatNumberForSVG(f.stdDeviationY())
+       << ",result=" << FormatOptRcString(f.result()) << ")";
+  } else if (el.isa<SVGFEBlendElement>()) {
+    const auto f = el.cast<SVGFEBlendElement>();
+    os << " feBlend(in1=" << FormatOptRcString(f.in1()) << ",in2=" << FormatOptRcString(f.in2())
+       << ",mode=" << static_cast<int>(f.mode()) << ",result=" << FormatOptRcString(f.result())
+       << ")";
+  } else if (el.isa<SVGFECompositeElement>()) {
+    const auto f = el.cast<SVGFECompositeElement>();
+    os << " feComposite(in1=" << FormatOptRcString(f.in1()) << ",in2=" << FormatOptRcString(f.in2())
+       << ",op=" << static_cast<int>(f.compositeOperator())
+       << ",k1=" << donner::detail::FormatNumberForSVG(f.k1())
+       << ",k2=" << donner::detail::FormatNumberForSVG(f.k2())
+       << ",k3=" << donner::detail::FormatNumberForSVG(f.k3())
+       << ",k4=" << donner::detail::FormatNumberForSVG(f.k4())
+       << ",result=" << FormatOptRcString(f.result()) << ")";
   }
 }
 
 void AppendResourceTypedSummary(const SVGElement& el, std::ostringstream& os) {
   AppendPaintServerTypedSummary(el, os);
+  AppendViewportTypedSummary(el, os);
   AppendUseStyleImageTypedSummary(el, os);
+  AppendClipMaskForeignTypedSummary(el, os);
+  AppendTextAndLinkTypedSummary(el, os);
+  AppendFilterTypedSummary(el, os);
 }
 
 std::string CaptureTypedElementSummary(const SVGElement& el) {
@@ -366,8 +546,7 @@ std::string CaptureTypedElementSummary(const SVGElement& el) {
     os << " transform=" << el.cast<SVGGraphicsElement>().transform();
   }
   if (el.isa<SVGGeometryElement>()) {
-    const auto pl = el.cast<SVGGeometryElement>().pathLength();
-    os << " pathLength=" << (pl ? std::to_string(*pl) : "<none>");
+    os << " pathLength=" << FormatOptDouble(el.cast<SVGGeometryElement>().pathLength());
   }
   AppendShapeTypedSummary(el, os);
   AppendResourceTypedSummary(el, os);
