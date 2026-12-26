@@ -15601,6 +15601,48 @@ TEST_F(RendererRegressionTests, CssMaskRepeatingZeroSpanGradientUsesAverageColor
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed) {
+  RendererTinySkia renderer;
+  // Admit frame target + outer mask + bottom composite layer (3 surfaces), then reject the 2nd
+  // composite layer (`Subtract`) so `popMaskCompositeLayer` must fail closed and clear the mask.
+  renderer.replaceSurfaceBudgetLimitsForTesting(
+      {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 3});
+  renderer.beginFrame(RenderViewport{.size = Vector2d(16.0, 16.0), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+
+  PaintParams whiteFill;
+  whiteFill.fill = PaintServer::Solid{css::Color(css::RGBA(255, 255, 255, 255))};
+  whiteFill.stroke = PaintServer::None{};
+  whiteFill.opacity = 1.0;
+  whiteFill.fillOpacity = 1.0;
+
+  renderer.pushMaskCompositeLayer(MaskCompositeMode::Add);
+  renderer.setPaint(whiteFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMaskCompositeLayer();
+
+  renderer.pushMaskCompositeLayer(MaskCompositeMode::Subtract);
+  renderer.setPaint(whiteFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMaskCompositeLayer();
+  ASSERT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
+
+  renderer.transitionMaskToContent();
+  PaintParams greenFill;
+  greenFill.fill = PaintServer::Solid{css::Color(css::RGBA(0, 128, 0, 255))};
+  greenFill.stroke = PaintServer::None{};
+  greenFill.opacity = 1.0;
+  greenFill.fillOpacity = 1.0;
+  renderer.setPaint(greenFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+
+  const RendererBitmap actual = renderer.takeSnapshot();
+  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
+  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {

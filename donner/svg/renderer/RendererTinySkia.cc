@@ -3179,6 +3179,9 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskCompositeMode mode) {
     return;
   }
   frame.pixmap = createTransparentPixmap(width, height);
+  if (frame.pixmap.width() == 0 || frame.pixmap.height() == 0) {
+    frame.allocationRejected = true;
+  }
   surfaceStack_.push_back(std::move(frame));
 }
 
@@ -3192,6 +3195,10 @@ void RendererTinySkia::popMaskCompositeLayer() {
   SurfaceFrame frame = std::move(surfaceStack_.back());
   surfaceStack_.pop_back();
   if (frame.allocationRejected) {
+    // Fail closed: clear the accumulated mask pixmap so a rejected composite layer cannot leave
+    // prior coverage intact and reveal masked-out content.
+    auto dstData = currentPixmap().data();
+    std::fill(dstData.begin(), dstData.end(), std::uint8_t{0});
     return;
   }
   if (frame.maskCompositeMode == MaskCompositeMode::Add) {
