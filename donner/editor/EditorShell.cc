@@ -992,6 +992,11 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   // Native OS cursor objects require CPU pixels. Keep the standard platform cursor through the
   // first completed document presentation, then perform the one explicit cursor-atlas readback.
   nativeCursorInitializationPending_ = window_.rawHandle() != nullptr;
+#else
+  // Browser cursors register CSS SVG data without GPU readback, so initialize them directly.
+  if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
+    std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
+  }
 #endif
 
   // INVARIANT: The sleeping host relies on a worker-result wake. The externally owned window
