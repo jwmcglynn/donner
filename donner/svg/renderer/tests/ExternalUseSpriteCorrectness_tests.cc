@@ -2305,11 +2305,13 @@ void ExpectPresentAndMissingIds(const ExternalUseDocument& host) {
 TEST(ExternalDocumentIdLookupTest, IdsAreKnownWheneverTheDocumentIsLoaded) {
   constexpr std::string_view kSheet = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16"
       height="16"><rect id="present" width="8" height="8" fill="lime"/></svg>)svg";
+  const RendererBitmap expected =
+      RenderStandalone(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)svg"
+                       R"svg(<rect width="8" height="8" fill="lime"/></svg>)svg");
   for (const std::string_view reference : {"<use id=\"r\"", "<image id=\"r\""}) {
     const std::string host = R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)" +
                              std::string(reference) +
                              R"( width="16" height="16" href="sprites.svg#present"/></svg>)";
-    std::optional<RendererBitmap> expected;
     for (int load = 0; load < 2; ++load) {
       SCOPED_TRACE(testing::Message() << reference << " load " << load);
       std::optional<ExternalUseDocument> loaded =
@@ -2322,14 +2324,9 @@ TEST(ExternalDocumentIdLookupTest, IdsAreKnownWheneverTheDocumentIsLoaded) {
         renderer.draw(loaded->document);
         ExpectPresentAndMissingIds(*loaded);
       }
-      const RendererBitmap bitmap = renderer.takeSnapshot();
-      EXPECT_TRUE(std::any_of(bitmap.pixels.begin(), bitmap.pixels.end(),
-                              [](std::uint8_t value) { return value != 0; }));
-      if (expected) {
-        editor::tests::CompareBitmapToBitmap(bitmap, *expected, "external-document-loaded-again",
-                                             editor::tests::PixelmatchIdentityParams());
-      }
-      expected = bitmap;
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                           "external-document-loaded-again",
+                                           editor::tests::PixelmatchIdentityParams());
     }
   }
 }
