@@ -867,8 +867,10 @@ private:
     const MarkerComponent marker = *PresentedMarkerComponent(registry_, markerElement.entity());
     // Marker percentages resolve against the viewport around the marker definition.
     const Box2d percentViewport = layout_.getViewBoxAround(markerElement);
-    const Vector2d dimensions =
-        lengths ? Vector2d(lengths->width, lengths->height) : MarkerSize(marker, percentViewport);
+    const FontMetrics markerFontMetrics =
+        LayoutSystem::resolveFontMetrics(registry_, markerElement.entity(), percentViewport);
+    const Vector2d dimensions = lengths ? Vector2d(lengths->width, lengths->height)
+                                        : MarkerSize(marker, percentViewport, markerFontMetrics);
     if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {
       return std::nullopt;
     }
@@ -880,8 +882,9 @@ private:
       }
     }
     const Vector2d referencePoint =
-        lengths ? Vector2d(lengths->refX, lengths->refY)
-                : MarkerReferencePoint(marker, viewBox.value_or(percentViewport));
+        lengths
+            ? Vector2d(lengths->refX, lengths->refY)
+            : MarkerReferencePoint(marker, viewBox.value_or(percentViewport), markerFontMetrics);
     const double markerScale =
         marker.markerUnits == MarkerUnits::StrokeWidth ? ResolveComputedStrokeWidth(element) : 1.0;
     const Transform2d markerUnitsFromViewBox =
@@ -909,14 +912,16 @@ private:
     return overflow != Overflow::Visible && overflow != Overflow::Auto;
   }
 
-  static Vector2d MarkerSize(const MarkerComponent& marker, const Box2d& viewport) {
-    return Vector2d(marker.markerWidth.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
-                    marker.markerHeight.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y));
+  static Vector2d MarkerSize(const MarkerComponent& marker, const Box2d& viewport,
+                             const FontMetrics& fontMetrics) {
+    return Vector2d(marker.markerWidth.toPixels(viewport, fontMetrics, Lengthd::Extent::X),
+                    marker.markerHeight.toPixels(viewport, fontMetrics, Lengthd::Extent::Y));
   }
 
-  static Vector2d MarkerReferencePoint(const MarkerComponent& marker, const Box2d& viewport) {
-    return Vector2d(marker.refX.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
-                    marker.refY.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y));
+  static Vector2d MarkerReferencePoint(const MarkerComponent& marker, const Box2d& viewport,
+                                       const FontMetrics& fontMetrics) {
+    return Vector2d(marker.refX.toPixels(viewport, fontMetrics, Lengthd::Extent::X),
+                    marker.refY.toPixels(viewport, fontMetrics, Lengthd::Extent::Y));
   }
 
   OptionalBox measureMarker(EntityHandle element, const Reference& reference,

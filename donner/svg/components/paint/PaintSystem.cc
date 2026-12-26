@@ -341,6 +341,10 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
   InheritPaintTransform(handle, inheritanceChain);
   computedGradient.userSpaceViewBox = LayoutSystem().getViewBoxAround(handle);
 
+  const Box2d gradientViewBox = LayoutSystem().getViewBoxAround(handle);
+  computedGradient.fontMetrics =
+      LayoutSystem::resolveFontMetrics(registry, handle.entity(), gradientViewBox);
+
   //
   // 2. Find the tree containing the `<stop>` elements.
   //
@@ -395,9 +399,11 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
                                 ? Box2d(Vector2d(), Vector2d(1.0, 1.0))
                                 : LayoutSystem().getViewBoxAround(handle);
 
+  const FontMetrics patternFontMetrics =
+      LayoutSystem::resolveFontMetrics(registry, handle.entity(), tileViewBox);
   computedPattern.tileRect = LayoutSystem().computeSizeProperties(
       handle, computedPattern.sizeProperties, style.properties()->unparsedProperties, tileViewBox,
-      FontMetrics(), warningSink);
+      patternFontMetrics, warningSink);
 }
 
 std::vector<Entity> PaintSystem::getInheritanceChain(EntityHandle handle,

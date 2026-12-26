@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ParseResult.h"
 #include "donner/base/xml/XMLDocument.h"
@@ -249,6 +250,28 @@ public:
    * @return true if \p str is one well-formed opening tag with this name and nothing else.
    */
   static bool IsCompleteOpeningTag(std::string_view str, const XMLQualifiedNameRef& tagName);
+
+  /// A single parsed pseudo-attribute (`name="value"`) from a processing instruction such as
+  /// `<?xml-stylesheet ...?>`.
+  struct XMLPseudoAttribute {
+    RcString name;   ///< Pseudo-attribute name.
+    RcString value;  ///< Decoded pseudo-attribute value.
+  };
+
+  /**
+   * Parse W3C XML pseudo-attributes from a processing instruction data payload using the shared
+   * XML attribute and predefined-entity parser.
+   *
+   * Rejects malformed syntax, namespace-prefixed names, duplicate names, unseparated attributes,
+   * unescaped `<`, custom/unknown entity references, and payloads exceeding \p maxAttributes.
+   *
+   * @param data Processing instruction data payload.
+   * @param maxAttributes Maximum number of pseudo-attributes permitted.
+   * @return Parsed pseudo-attributes in source order, or `std::nullopt` if malformed or
+   *   exceeding \p maxAttributes.
+   */
+  static std::optional<std::vector<XMLPseudoAttribute>> ParsePseudoAttributes(
+      std::string_view data, std::size_t maxAttributes = 64);
 };
 
 }  // namespace donner::xml

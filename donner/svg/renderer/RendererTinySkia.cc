@@ -1313,14 +1313,16 @@ inline Lengthd toPercent(Lengthd value, bool numbersArePercent) {
   return value;
 }
 
-inline double resolveGradientCoord(Lengthd value, const Box2d& viewBox, bool numbersArePercent) {
-  return toPercent(value, numbersArePercent).toPixels(viewBox, FontMetrics());
+inline double resolveGradientCoord(Lengthd value, const Box2d& viewBox, bool numbersArePercent,
+                                   const FontMetrics& fontMetrics) {
+  return toPercent(value, numbersArePercent).toPixels(viewBox, fontMetrics);
 }
 
-Vector2d resolveGradientCoords(Lengthd x, Lengthd y, const Box2d& viewBox, bool numbersArePercent) {
+Vector2d resolveGradientCoords(Lengthd x, Lengthd y, const Box2d& viewBox, bool numbersArePercent,
+                               const FontMetrics& fontMetrics) {
   return Vector2d(
-      toPercent(x, numbersArePercent).toPixels(viewBox, FontMetrics(), Lengthd::Extent::X),
-      toPercent(y, numbersArePercent).toPixels(viewBox, FontMetrics(), Lengthd::Extent::Y));
+      toPercent(x, numbersArePercent).toPixels(viewBox, fontMetrics, Lengthd::Extent::X),
+      toPercent(y, numbersArePercent).toPixels(viewBox, fontMetrics, Lengthd::Extent::Y));
 }
 
 /// Whether a radial gradient's start and end circles count as identical, the one case in which a
@@ -1346,14 +1348,14 @@ bool radialCirclesCoincide(const Vector2d& center, double radius, const Vector2d
 
 std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
-    const Box2d& viewBox) {
+    const Box2d& viewBox, const FontMetrics& fontMetrics) {
   if (maybeTransformComponent == nullptr) {
     return Transform2d();
   }
 
   const Vector2d origin = maybeTransformComponent->transformOrigin;
   const std::optional<Transform2d> maybeParentFromEntity =
-      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, FontMetrics());
+      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, fontMetrics);
   if (!maybeParentFromEntity.has_value()) {
     return std::nullopt;
   }
@@ -1373,7 +1375,7 @@ std::optional<Transform2d> resolveGradientTransform(
 
 std::optional<Transform2d> resolveGradientPathTransform(
     EntityHandle handle, const components::PaintResolvedReference& ref, bool objectBoundingBox,
-    const Box2d& pathBounds, const Box2d& viewBox) {
+    const Box2d& pathBounds, const Box2d& viewBox, const FontMetrics& fontMetrics) {
   // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
   // element's space: objectBoundingBox units resolve against the context element's bounding box,
   // and the gradient is remapped from the context element's user space into path-local space.
@@ -1387,8 +1389,9 @@ std::optional<Transform2d> resolveGradientPathTransform(
 
   Transform2d pathFromGradientUnits;
   if (objectBoundingBox) {
-    const std::optional<Transform2d> maybeUnitBoxFromGradientUnits = resolveGradientTransform(
-        handle.try_get<components::ComputedLocalTransformComponent>(), kUnitPathBounds);
+    const std::optional<Transform2d> maybeUnitBoxFromGradientUnits =
+        resolveGradientTransform(handle.try_get<components::ComputedLocalTransformComponent>(),
+                                 kUnitPathBounds, fontMetrics);
     if (!maybeUnitBoxFromGradientUnits.has_value()) {
       return std::nullopt;
     }
@@ -1398,7 +1401,7 @@ std::optional<Transform2d> resolveGradientPathTransform(
     pathFromGradientUnits = *maybeUnitBoxFromGradientUnits * objectBoundingBoxFromUnitBox;
   } else {
     const std::optional<Transform2d> maybeContextFromGradientUnits = resolveGradientTransform(
-        handle.try_get<components::ComputedLocalTransformComponent>(), viewBox);
+        handle.try_get<components::ComputedLocalTransformComponent>(), viewBox, fontMetrics);
     if (!maybeContextFromGradientUnits.has_value()) {
       return std::nullopt;
     }
@@ -1422,8 +1425,10 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
     const tiny_skia::Transform& shaderTransform) {
-  const Vector2d start = resolveGradientCoords(linear.x1, linear.y1, bounds, numbersArePercent);
-  const Vector2d end = resolveGradientCoords(linear.x2, linear.y2, bounds, numbersArePercent);
+  const Vector2d start = resolveGradientCoords(linear.x1, linear.y1, bounds, numbersArePercent,
+                                               computedGradient.fontMetrics);
+  const Vector2d end = resolveGradientCoords(linear.x2, linear.y2, bounds, numbersArePercent,
+                                             computedGradient.fontMetrics);
   const tiny_skia::Point tinyStart = toTinyPoint(start);
   const tiny_skia::Point tinyEnd = toTinyPoint(end);
   const float length = (tinyEnd - tinyStart).length();
@@ -1454,11 +1459,15 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
     const tiny_skia::Transform& shaderTransform) {
-  const double radius = resolveGradientCoord(radial.r, bounds, numbersArePercent);
-  const Vector2d center = resolveGradientCoords(radial.cx, radial.cy, bounds, numbersArePercent);
-  const double focalRadius = resolveGradientCoord(radial.fr, bounds, numbersArePercent);
-  const Vector2d focalCenter = resolveGradientCoords(
-      radial.fx.value_or(radial.cx), radial.fy.value_or(radial.cy), bounds, numbersArePercent);
+  const double radius =
+      resolveGradientCoord(radial.r, bounds, numbersArePercent, computedGradient.fontMetrics);
+  const Vector2d center = resolveGradientCoords(radial.cx, radial.cy, bounds, numbersArePercent,
+                                                computedGradient.fontMetrics);
+  const double focalRadius =
+      resolveGradientCoord(radial.fr, bounds, numbersArePercent, computedGradient.fontMetrics);
+  const Vector2d focalCenter =
+      resolveGradientCoords(radial.fx.value_or(radial.cx), radial.fy.value_or(radial.cy), bounds,
+                            numbersArePercent, computedGradient.fontMetrics);
 
   if (NearZero(radius)) {
     return tiny_skia::Shader(stops.back().color);
@@ -1498,8 +1507,8 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   const bool objectBoundingBox =
       computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
   const Box2d& userSpaceViewBox = computedGradient->userSpaceViewBox.value_or(viewBox);
-  const std::optional<Transform2d> pathFromGradientUnits =
-      resolveGradientPathTransform(handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox);
+  const std::optional<Transform2d> pathFromGradientUnits = resolveGradientPathTransform(
+      handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox, computedGradient->fontMetrics);
   if (!pathFromGradientUnits.has_value()) {
     return std::nullopt;
   }

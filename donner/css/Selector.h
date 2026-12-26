@@ -151,6 +151,202 @@ bool IsDocumentRootElement(const T& element) {
 }
 
 template <ElementLike T>
+bool IsHyperlinkElement(const T& element) {
+  if constexpr (requires {
+                  { element.isLink() } -> std::same_as<bool>;
+                }) {
+    return element.isLink();
+  }
+  return element.tagName().name.equalsLowercase("a") &&
+         (element.getAttribute(xml::XMLQualifiedNameRef("href")).has_value() ||
+          element.getAttribute(xml::XMLQualifiedNameRef("xlink", "href")).has_value());
+}
+
+template <ElementLike T>
+bool IsVisitedLinkElement(const T& element) {
+  if (!IsHyperlinkElement(element)) {
+    return false;
+  }
+  if constexpr (requires {
+                  { element.isVisited() } -> std::same_as<bool>;
+                }) {
+    return element.isVisited();
+  }
+  return false;
+}
+
+template <ElementLike T>
+bool IsFocusedElement(const T& element) {
+  if constexpr (requires {
+                  { element.isFocused() } -> std::same_as<bool>;
+                }) {
+    return element.isFocused();
+  }
+  return false;
+}
+
+inline bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const unsigned char ca = static_cast<unsigned char>(a[i]);
+    const unsigned char cb = static_cast<unsigned char>(b[i]);
+    const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+    const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+    if (la != lb) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline std::string_view NextLanguageSubtag(std::string_view text, std::size_t& pos, bool& hasMore) {
+  if (!hasMore) {
+    return std::string_view();
+  }
+  const std::size_t dash = text.find('-', pos);
+  if (dash == std::string_view::npos) {
+    const std::string_view part = text.substr(pos);
+    pos = text.size();
+    hasMore = false;
+    return part;
+  }
+  const std::string_view part = text.substr(pos, dash - pos);
+  pos = dash + 1;
+  return part;
+}
+
+inline bool AdvanceToMatchingSubtag(std::string_view tag, std::size_t& tPos, bool& tMore,
+                                    std::string_view rangeSubtag) {
+  while (tMore) {
+    const std::string_view t = NextLanguageSubtag(tag, tPos, tMore);
+    if (t.empty()) {
+      return false;
+    }
+    if (EqualsAsciiIgnoreCase(rangeSubtag, t)) {
+      return true;
+    }
+    if (t.size() == 1) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/// RFC 4647 section 3.3.2 extended language range filtering used by Selectors Level 4 `:lang()`.
+inline bool MatchesLanguageRange(std::string_view tag, std::string_view range) {
+  if (tag.empty() || range.empty()) {
+    return false;
+  }
+  std::size_t rPos = 0;
+  std::size_t tPos = 0;
+  bool rMore = true;
+  bool tMore = true;
+
+  const std::string_view r0 = NextLanguageSubtag(range, rPos, rMore);
+  const std::string_view t0 = NextLanguageSubtag(tag, tPos, tMore);
+  if (r0.empty() || t0.empty() || (r0 != "*" && !EqualsAsciiIgnoreCase(r0, t0))) {
+    return false;
+  }
+  while (rMore) {
+    const std::string_view r = NextLanguageSubtag(range, rPos, rMore);
+    if (r.empty()) {
+      return false;
+    }
+    if (r != "*" && !AdvanceToMatchingSubtag(tag, tPos, tMore, r)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Selectors Level 4 `:lang()` matcher: an empty range matches only untagged elements.
+inline bool MatchesSelectorLanguageRange(std::string_view tag, std::string_view range) {
+  return range.empty() ? tag.empty() : MatchesLanguageRange(tag, range);
+}
+
+template <ElementLike T>
+std::optional<RcString> ResolveElementLanguage(const T& element,
+                                               SelectorTraversalBudget* traversalBudget) {
+  if constexpr (requires {
+                  {
+                    element.resolvedLanguage(traversalBudget)
+                  } -> std::same_as<std::optional<RcString>>;
+                }) {
+    return element.resolvedLanguage(traversalBudget);
+  }
+  std::optional<T> current = element;
+  while (current) {
+    if (traversalBudget != nullptr && !traversalBudget->consume()) {
+      return std::nullopt;
+    }
+    if (auto xmlLang = current->getAttribute(xml::XMLQualifiedNameRef("xml", "lang"))) {
+      return xmlLang->empty() ? std::nullopt : xmlLang;
+    }
+    if (auto lang = current->getAttribute(xml::XMLQualifiedNameRef("lang"))) {
+      return lang->empty() ? std::nullopt : lang;
+    }
+    current = current->parentElement();
+  }
+  return std::nullopt;
+}
+
+template <ElementLike T>
+std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::matchesInteractiveState(
+    const T& element, SelectorTraversalBudget* traversalBudget) const {
+  if (ident.equalsLowercase("link")) {
+    return IsHyperlinkElement(element) && !IsVisitedLinkElement(element);
+  }
+  if (ident.equalsLowercase("visited")) {
+    return IsVisitedLinkElement(element);
+  }
+  if (ident.equalsLowercase("any-link")) {
+    return IsHyperlinkElement(element);
+  }
+  if (ident.equalsLowercase("hover")) {
+    if constexpr (requires {
+                    { element.isHovered() } -> std::same_as<bool>;
+                  }) {
+      return element.isHovered();
+    }
+    return false;
+  }
+  if (ident.equalsLowercase("active")) {
+    if constexpr (requires {
+                    { element.isActive() } -> std::same_as<bool>;
+                  }) {
+      return element.isActive();
+    }
+    return false;
+  }
+  if (ident.equalsLowercase("focus")) {
+    return IsFocusedElement(element);
+  }
+  if (ident.equalsLowercase("focus-visible")) {
+    if constexpr (requires {
+                    { element.isFocusVisible() } -> std::same_as<bool>;
+                  }) {
+      return element.isFocusVisible();
+    }
+    return false;
+  }
+  if (ident.equalsLowercase("focus-within")) {
+    if constexpr (requires {
+                    { element.isFocusWithin(traversalBudget) } -> std::same_as<bool>;
+                  }) {
+      return element.isFocusWithin(traversalBudget);
+    } else if constexpr (requires {
+                           { element.isFocusWithin() } -> std::same_as<bool>;
+                         }) {
+      return element.isFocusWithin();
+    }
+    return IsFocusedElement(element);
+  }
+  return std::nullopt;
+}
+
+template <ElementLike T>
 bool NestingSelector::matches(const T& element, const SelectorMatchOptions<T>& options) const {
   return options.scopeElement ? element == *options.scopeElement : IsDocumentRootElement(element);
 }
@@ -188,7 +384,7 @@ std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::match
   if (ident.equalsLowercase("defined")) {
     return element.isKnownType();
   }
-  return std::nullopt;
+  return matchesInteractiveState(element, options.traversalBudget);
 }
 
 template <ElementLike T>
@@ -275,6 +471,29 @@ PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matchesNthFunction(
 }
 
 template <ElementLike T>
+PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matchesLangFunction(
+    const T& element, const SelectorMatchOptions<T>& options) const {
+  if (langRanges.empty()) {
+    return false;
+  }
+  const std::optional<RcString> resolved = ResolveElementLanguage(element, options.traversalBudget);
+  if (options.traversalBudget != nullptr && options.traversalBudget->rejected()) {
+    return false;
+  }
+  const std::string_view resolvedTag = resolved ? std::string_view(*resolved) : std::string_view();
+  for (const RcString& range : langRanges) {
+    if (options.traversalBudget != nullptr &&
+        !options.traversalBudget->consumeTextBytes(resolvedTag.size() + range.size())) {
+      return false;
+    }
+    if (MatchesSelectorLanguageRange(resolvedTag, range)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+template <ElementLike T>
 PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matches(
     const T& element, const SelectorMatchOptions<T>& options) const {
   if (!argsIfFunction) {
@@ -282,6 +501,9 @@ PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matches(
       return *result;
     }
     return matchesTypeState(element, options).value_or(PseudoMatchResult(false));
+  }
+  if (ident.equalsLowercase("lang")) {
+    return matchesLangFunction(element, options);
   }
   if (auto result = matchesSelectorFunction(element, options)) {
     return *result;

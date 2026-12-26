@@ -122,6 +122,11 @@ struct StylesheetComponent {
   /// constant for Donner (it can be overridden, but the base style cannot be changed by the user).
   bool isUserAgentStylesheet = false;
 
+  /// True if this stylesheet was linked from a document-level `<?xml-stylesheet?>` processing
+  /// instruction or an XHTML-namespace `<link rel="stylesheet">` element rather than an SVG
+  /// `<style>` element.
+  bool isDocumentLinkedStylesheet = false;
+
   /// True if the document's user turned this stylesheet off with \ref SVGStyleElement::setDisabled.
   /// Belongs to the current \ref text: a stylesheet with other text starts enabled.
   bool disabled = false;

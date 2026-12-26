@@ -94,11 +94,13 @@ concept OptionalSelectorLike = requires(const T t, const ElementType element) {
  *   https://www.w3.org/TR/selectors-4/#structural-pseudos
  */
 struct PseudoClassSelector {
-  /// The supported pseudo-classes without an argument. A name in none of these three lists is
-  /// invalid, and the style cascade fuzzer generates selectors from the lists.
-  static constexpr std::array<std::string_view, 10> kSimpleNames = {
-      "root",       "scope",      "defined",       "empty",        "first-child",
-      "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type"};
+  /// The supported pseudo-classes without an argument. A name in none of these lists is invalid,
+  /// and the style cascade fuzzer generates selectors from the lists.
+  static constexpr std::array<std::string_view, 18> kSimpleNames = {
+      "root",       "scope",         "defined",       "empty",        "first-child",
+      "last-child", "only-child",    "first-of-type", "last-of-type", "only-of-type",
+      "link",       "visited",       "any-link",      "hover",        "active",
+      "focus",      "focus-visible", "focus-within"};
   /// The supported pseudo-classes with an An+B argument.
   static constexpr std::array<std::string_view, 4> kAnbNames = {"nth-child", "nth-last-child",
                                                                 "nth-of-type", "nth-last-of-type"};
@@ -116,6 +118,9 @@ struct PseudoClassSelector {
   /// The selector of the pseudo-class, for pseudo-classes such as `:is()` and `:not()`, or
   /// `:nth-child(An+B of S)`.
   std::unique_ptr<Selector> selector;
+
+  /// Language range arguments for `:lang(...)`, in source order.
+  std::vector<RcString> langRanges;
 
   /**
    * Create a PseudoClassSelector with the given ident.
@@ -187,6 +192,10 @@ private:
                                                       const SelectorMatchOptions<T>& options) const;
 
   template <ElementLike T>
+  std::optional<PseudoMatchResult> matchesInteractiveState(
+      const T& element, SelectorTraversalBudget* traversalBudget) const;
+
+  template <ElementLike T>
   std::optional<PseudoMatchResult> matchesTypeState(const T& element,
                                                     const SelectorMatchOptions<T>& options) const;
 
@@ -201,6 +210,10 @@ private:
   template <ElementLike T>
   PseudoMatchResult matchesNthFunction(const T& element,
                                        const SelectorMatchOptions<T>& options) const;
+
+  template <ElementLike T>
+  PseudoMatchResult matchesLangFunction(const T& element,
+                                        const SelectorMatchOptions<T>& options) const;
 
   /**
    * The 1-based position of \p element among its siblings that match \p matchingType, counted

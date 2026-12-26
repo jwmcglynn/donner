@@ -686,7 +686,7 @@ bool LoadFontFace(css::FontFace& face, UrlLoader& urlLoader, bool loaderAvailabl
 bool IsAuthorCssStylesheet(const Registry& registry, Entity entity,
                            const StylesheetComponent& stylesheet) {
   return !stylesheet.isUserAgentStylesheet && stylesheet.isActive() &&
-         HasSvgNamespace(registry, entity);
+         (stylesheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity));
 }
 
 /// Why an external stylesheet import may not be fetched at all, or nullptr if it may.

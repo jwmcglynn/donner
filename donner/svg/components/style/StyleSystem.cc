@@ -125,8 +125,8 @@ css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent
 
 bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent& stylesheet,
                             Entity stylesheetEntity, Entity dataEntity) {
-  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isActive() ||
-      !IsSelectorElement(registry, dataEntity)) {
+  if ((!stylesheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) ||
+      !stylesheet.isActive() || !IsSelectorElement(registry, dataEntity)) {
     return false;
   }
   if (!stylesheet.isUserAgentStylesheet) {
@@ -847,6 +847,68 @@ struct ShadowedElementAdapter {
     // XML elements without an SVG element type are matched too.
     const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
     return type != nullptr && type->type() != svg::ElementType::Unknown;
+  }
+
+  bool isLink() const {
+    observeOtherKey();
+    if (!tagName().name.equalsLowercase("a")) {
+      return false;
+    }
+    return hasAttribute(xml::XMLQualifiedNameRef("href")) ||
+           hasAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  }
+
+  bool isVisited() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->visited;
+  }
+
+  bool isHovered() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->hovered;
+  }
+
+  bool isActive() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->active;
+  }
+
+  bool isFocused() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->focused;
+  }
+
+  bool isFocusVisible() const {
+    observeOtherKey();
+    const auto* state = registry_.get().try_get<PseudoClassStateComponent>(dataEntity_);
+    return state != nullptr && state->focusVisible;
+  }
+
+  bool isFocusWithin(css::SelectorTraversalBudget* budget = nullptr) const {
+    observeOccurrence();
+    for (const auto [entity, state] :
+         registry_.get().view<const PseudoClassStateComponent>().each()) {
+      if (budget != nullptr && !budget->consume()) {
+        return false;
+      }
+      if (!state.focused) {
+        continue;
+      }
+      for (Entity current = entity; current != entt::null;
+           current = StyleParentElement(registry_.get(), current)) {
+        if (budget != nullptr && !budget->consume()) {
+          return false;
+        }
+        if (current == treeEntity_) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   RcString id() const {
@@ -4861,7 +4923,8 @@ bool TryOrderStylesheetFonts(const Registry& registry, ResourceManagerContext& r
   StylesheetFontOrder order(resources);
   const auto add = [&](Entity entity) {
     const auto& sheet = registry.get<StylesheetComponent>(entity);
-    if (sheet.isActive() && HasSvgNamespace(registry, entity)) {
+    if (sheet.isActive() &&
+        (sheet.isDocumentLinkedStylesheet || HasSvgNamespace(registry, entity))) {
       AddStylesheetFontLayers(order, sheet, activeLayers);
     }
   };
@@ -5043,10 +5106,16 @@ void StyleSystem::computeStylesFor(Registry& registry, std::span<const Entity> e
 bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
                                                        std::string_view localName) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
-    if (!HasSvgNamespace(registry, stylesheetEntity)) {
+    const auto& sheet = view.get<StylesheetComponent>(stylesheetEntity);
+    if (!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) {
       continue;
     }
-    if (view.get<StylesheetComponent>(stylesheetEntity).usesAttributeInSelector(localName)) {
+    // The UA stylesheet's `a:link, a:visited` rule only depends on `href` for `<a>` elements,
+    // whose attribute writes already request a full style recompute; `<use>` retargeting does not.
+    if (sheet.isUserAgentStylesheet && localName == "href") {
+      continue;
+    }
+    if (sheet.usesAttributeInSelector(localName)) {
       return true;
     }
   }
@@ -5265,7 +5334,8 @@ std::uint8_t StyleSystem::styleEditDependencies(const Registry& registry,
   std::uint8_t relations = 0;
   for (auto view = registry.view<const StylesheetComponent>(); auto entity : view) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    if (!HasSvgNamespace(registry, entity) || !sheet.isActive()) {
+    if ((!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, entity)) ||
+        !sheet.isActive()) {
       continue;
     }
     const auto& summary = sheet.dependencySummary;
@@ -5374,6 +5444,17 @@ std::optional<uint32_t> StyleSystem::retainedStyleOrder(const Registry& registry
 
 void StyleSystem::invalidateComputed(EntityHandle handle) {
   handle.remove<ComputedStyleComponent>();
+}
+
+void StyleSystem::invalidateForInteractiveStateChange(EntityHandle handle) {
+  if (!handle) {
+    return;
+  }
+  Registry& registry = *handle.registry();
+  discardComputedStyles(registry);
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->requestFullStyleRecompute();
+  }
 }
 
 void StyleSystem::invalidateAll(EntityHandle handle) {

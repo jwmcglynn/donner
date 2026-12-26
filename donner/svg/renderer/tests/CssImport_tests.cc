@@ -932,5 +932,277 @@ TEST_F(CssImportTest, ImportsInsideConditionalBlocksAreNeverFetched) {
   EXPECT_THAT(fill(document), Optional(kGreen));
 }
 
+TEST_F(CssImportTest, XmlStylesheetAndHtmlLinkLoadInDocumentOrder) {
+  respond("pi.css", "rect { fill: red; }");
+  respond("link.css", "rect { fill: blue; }");
+  respond("later.css", "rect { fill: green; }");
+
+  auto parseFull = [&](std::string_view xml,
+                       ProcessingMode mode = ProcessingMode::DynamicInteractive) {
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+    settings.processingMode = mode;
+    ParseWarningSink parseWarnings;
+    auto result = parser::SVGParser::ParseSVG(xml, parseWarnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_FALSE(result.hasError());
+    return std::move(result.result());
+  };
+
+  // 1. <?xml-stylesheet?> before <svg> loads and applies.
+  {
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<rect id='r' width='10' height='10'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(fill(doc), Optional(kRed));
+  }
+
+  // 2. HTML-namespace <link rel="stylesheet"> loads and overrides earlier <?xml-stylesheet?>.
+  {
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='link.css'/>"
+        "<rect id='r' width='10' height='10'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(fill(doc), Optional(kBlue));
+  }
+
+  // 3. Inline <style> after <link> overrides <link>, and later <link> overrides <style>.
+  {
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='link.css'/>"
+        "<style>rect { fill: red; }</style>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='later.css'/>"
+        "<rect id='r' width='10' height='10'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(fill(doc), Optional(kGreen));
+  }
+
+  // 4. Non-CSS type, alternate, non-matching media, and SecureStatic are ignored/refused.
+  {
+    state_->requests.clear();
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/xsl' href='pi.css'?>"
+        "<?xml-stylesheet type='text/css' href='pi.css' alternate='yes'?>"
+        "<?xml-stylesheet type='text/css' href='pi.css' media='print'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='alternate stylesheet' href='link.css'/>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' media='print' "
+        "href='link.css'/>"
+        "<rect id='r' width='10' height='10' fill='green'/></svg>");
+    prepare(doc);
+    EXPECT_THAT(state_->requests, IsEmpty());
+    EXPECT_THAT(fill(doc), Optional(kGreen));
+  }
+
+  {
+    state_->requests.clear();
+    SVGDocument doc = parseFull(
+        "<?xml-stylesheet type='text/css' href='pi.css'?>"
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+        "<link xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='link.css'/>"
+        "<rect id='r' width='10' height='10' fill='green'/></svg>",
+        ProcessingMode::SecureStatic);
+    prepare(doc);
+    EXPECT_THAT(state_->requests, IsEmpty());
+    EXPECT_THAT(fill(doc), Optional(kGreen));
+  }
+}
+
+TEST_F(CssImportTest, XmlStylesheetRejectsExcessivePseudoAttributes) {
+  respond("pi.css", "rect { fill: red; }");
+
+  std::string pi = "<?xml-stylesheet type='text/css' href='pi.css'";
+  for (int i = 0; i < 200; ++i) {
+    pi += " a" + std::to_string(i) + "='1'";
+  }
+  pi += "?>";
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      pi + "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+           "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(state_->requests, IsEmpty());
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
+TEST_F(CssImportTest, HtmlLinkStylesheetRefreshesAfterDomAttributeEdits) {
+  respond("a.css", "rect { fill: red; }");
+  respond("b.css", "rect { fill: blue; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+      "<link id='lnk' xmlns='http://www.w3.org/1999/xhtml' rel='stylesheet' href='a.css'/>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  auto link = doc.querySelector("#lnk");
+  ASSERT_THAT(link, Optional(testing::_));
+
+  // Changing `href` replaces the linked stylesheet.
+  link->setAttribute("href", "b.css");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // Changing `media` to a non-matching query deactivates the sheet; restoring reactivates it.
+  link->setAttribute("media", "print");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  link->setAttribute("media", "all");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // Non-CSS `type` deactivates the sheet; removing `type` restores default CSS handling.
+  link->setAttribute("type", "text/plain");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  link->removeAttribute("type");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // Changing or removing `rel` removes the linked stylesheet; restoring `rel="stylesheet"` re-adds
+  // it.
+  link->setAttribute("rel", "icon");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  link->setAttribute("rel", "stylesheet");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  link->removeAttribute("rel");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
+TEST_F(CssImportTest, XmlStylesheetRefreshesAfterIncrementalSourceEdits) {
+  respond("a.css", "rect { fill: red; }");
+  respond("b.css", "rect { fill: blue; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<?xml-stylesheet type='text/css' media='all' href='a.css'?>"
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  auto replaceSubstring = [&](std::string_view needle, std::string_view replacement) {
+    const std::size_t pos = doc.source().find(needle);
+    ASSERT_NE(pos, std::string_view::npos);
+    const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + needle.size())},
+        .replacement = std::string(replacement),
+        .sourceVersion = doc.sourceVersion(),
+    });
+    ASSERT_TRUE(edit.applied);
+    ASSERT_FALSE(edit.diagnostic.has_value());
+  };
+
+  // 1. Editing `href` in place replaces the active stylesheet.
+  replaceSubstring("a.css", "b.css");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // 2. Editing `media` toggles the PI stylesheet.
+  replaceSubstring("media='all'", "media='print'");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  replaceSubstring("media='print'", "media='all'");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // 3. Editing `type` to non-CSS removes the PI stylesheet; restoring `text/css` re-attaches it.
+  replaceSubstring("text/css", "text/xsl");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  replaceSubstring("text/xsl", "text/css");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // 4. Clearing `href` removes the PI stylesheet; restoring `a.css` activates it again.
+  replaceSubstring("href='b.css'", "href=''");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  replaceSubstring("href=''", "href='a.css'");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  // 5. Inserting a PI inside `<svg>` (not in the prolog) must not activate its stylesheet.
+  replaceSubstring("<rect", "<?xml-stylesheet type='text/css' href='b.css'?><rect");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+}
+
+TEST_F(CssImportTest, DescendantHtmlLinkResynchronizesOnNamespaceDeclarationEdit) {
+  respond("a.css", "rect { fill: red; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg' xmlns:h='http://www.w3.org/1999/xhtml' "
+      "width='10' height='10'>"
+      "<g><h:link rel='stylesheet' href='a.css'/></g>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  // Changing `xmlns:h` on `<svg>` away from XHTML deactivates the descendant `<h:link>`.
+  doc.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "h"), "urn:other");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  // Restoring `xmlns:h` to XHTML re-activates the descendant `<h:link>`.
+  doc.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "h"),
+                                "http://www.w3.org/1999/xhtml");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  // Removing `xmlns:h` deactivates the descendant `<h:link>`.
+  doc.svgElement().removeAttribute(xml::XMLQualifiedNameRef("xmlns", "h"));
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+}
+
 }  // namespace
 }  // namespace donner::svg

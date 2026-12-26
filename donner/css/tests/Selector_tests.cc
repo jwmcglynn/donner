@@ -973,13 +973,15 @@ TEST_F(SelectorTests, RelativeSelectorMatchingCoversSiblingAndColumnCombinators)
 }
 
 TEST_F(SelectorTests, PseudoClassSelectorValidityCoversSupportedNames) {
-  for (const char* ident : {"root", "empty", "first-child", "last-child", "only-child",
-                            "first-of-type", "last-of-type", "only-of-type"}) {
+  for (const char* ident :
+       {"root", "empty", "first-child", "last-child", "only-child", "first-of-type", "last-of-type",
+        "only-of-type", "link", "visited", "any-link", "hover", "active", "focus", "focus-visible",
+        "focus-within"}) {
     PseudoClassSelector selector{RcString(ident)};
     EXPECT_TRUE(selector.isValid()) << ident;
   }
 
-  PseudoClassSelector invalidNonFunction(RcString("hover"));
+  PseudoClassSelector invalidNonFunction(RcString("unsupported"));
   EXPECT_FALSE(invalidNonFunction.isValid());
 }
 
@@ -1035,13 +1037,13 @@ TEST_F(SelectorTests, DependsOnTreePosition) {
 
   EXPECT_TRUE(dependsOnTreePosition(":scope"));
   EXPECT_TRUE(dependsOnPseudoTreePosition("focus-within"));
+  EXPECT_TRUE(dependsOnPseudoTreePosition("lang"));
   EXPECT_TRUE(dependsOnTreePosition("g:has(> rect)"));
 
   // State pseudo-classes and pseudo-elements match on the element alone.
   EXPECT_FALSE(dependsOnPseudoTreePosition("hover"));
   EXPECT_FALSE(dependsOnPseudoTreePosition("visited"));
   EXPECT_FALSE(dependsOnPseudoTreePosition("any-link"));
-  EXPECT_FALSE(dependsOnPseudoTreePosition("lang"));
   EXPECT_FALSE(dependsOnTreePosition("rect::before"));
 
   // `:is()`, `:not()` and `:where()` inherit the answer from the selectors inside them.
@@ -1456,6 +1458,66 @@ TEST_F(SelectorTests, SubstringAttributeSelectorMutatedMatcherFallsBackUntilRepr
   // Toggling `caseInsensitive` directly without calling `prepare()` also falls back safely.
   attribute->matcher->caseInsensitive = true;
   EXPECT_THAT(parsed.result().matches(upperTarget).matched, testing::IsTrue());
+}
+
+TEST_F(SelectorTests, PseudoClassSelectorLinkAndLang) {
+  FakeElement root("svg");
+  root.setAttribute(XMLQualifiedNameRef("xml", "lang"), "en-Latn-US");
+
+  FakeElement link("a");
+  link.setAttribute("href", "https://example.com");
+  FakeElement plainAnchor("a");
+  FakeElement resetLang("g");
+  resetLang.setAttribute(XMLQualifiedNameRef("xml", "lang"), "");
+  FakeElement swiss("g");
+  swiss.setAttribute(XMLQualifiedNameRef("xml", "lang"), "de-CH");
+  FakeElement singleton("g");
+  singleton.setAttribute(XMLQualifiedNameRef("xml", "lang"), "en-x-US");
+
+  root.appendChild(link);
+  root.appendChild(plainAnchor);
+  root.appendChild(resetLang);
+  root.appendChild(swiss);
+  root.appendChild(singleton);
+
+  EXPECT_TRUE(matches(":link", link));
+  EXPECT_TRUE(matches(":any-link", link));
+  EXPECT_FALSE(matches(":visited", link));
+  EXPECT_FALSE(matches(":link", plainAnchor));
+  EXPECT_FALSE(matches(":any-link", plainAnchor));
+
+  // Inherited xml:lang and RFC 4647 extended filtering.
+  EXPECT_TRUE(matches(":lang(en)", link));
+  EXPECT_TRUE(matches(":lang(EN-us)", link));
+  EXPECT_FALSE(matches(":lang(fr)", link));
+  EXPECT_TRUE(matches(":lang(fr, \"en-US\")", link));
+  EXPECT_FALSE(matches(":lang(en)", resetLang));
+  EXPECT_FALSE(matches(":lang(\"*\")", resetLang));
+  EXPECT_TRUE(matches(":lang(\"\")", resetLang));
+  EXPECT_TRUE(matches(":lang(fr, \"\")", resetLang));
+  EXPECT_FALSE(matches(":lang(\"\")", link));
+  EXPECT_TRUE(matches(":lang(\"*-CH\")", swiss));
+  EXPECT_FALSE(matches(":lang(en-US)", singleton));
+  EXPECT_TRUE(matches(":lang(en)", singleton));
+
+  // `:lang("")` matches elements with no inherited language, but fails closed when traversal
+  // budget is exhausted before ancestor resolution completes.
+  FakeElement untaggedRoot("svg");
+  FakeElement untaggedGroup("g");
+  FakeElement untaggedChild("rect");
+  untaggedRoot.appendChild(untaggedGroup);
+  untaggedGroup.appendChild(untaggedChild);
+
+  EXPECT_TRUE(matches(":lang(\"\")", untaggedChild));
+  EXPECT_FALSE(matches(":lang(\"*\")", untaggedChild));
+
+  const auto emptyLangSelector = SelectorParser::Parse(":lang(\"\")");
+  ASSERT_THAT(emptyLangSelector, NoParseError());
+  SelectorTraversalBudget exhaustedBudget(1);
+  SelectorMatchOptions<FakeElement> budgetedOptions;
+  budgetedOptions.traversalBudget = &exhaustedBudget;
+  EXPECT_FALSE(emptyLangSelector.result().matches(untaggedChild, budgetedOptions).matched);
+  EXPECT_TRUE(exhaustedBudget.rejected());
 }
 
 TEST_F(SelectorTests, NestingSelectorMatchesScopeWithZeroSpecificity) {

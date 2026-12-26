@@ -21,6 +21,7 @@
 #include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
+#include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
 #include "donner/css/Color.h"
 #include "donner/svg/SVGDocumentHandle.h"
@@ -701,6 +702,12 @@ struct FilterNode {
 
   /// Per-primitive color-interpolation-filters. When set, overrides the graph-level default.
   std::optional<ColorInterpolationFilters> colorInterpolationFilters;
+
+  /// Originating filter primitive entity, used to resolve element font metrics during execution.
+  Entity primitiveEntity = entt::null;
+
+  /// Resolved font metrics of the originating filter primitive element for `em`/`rem` subregions.
+  FontMetrics fontMetrics;
 };
 
 /**

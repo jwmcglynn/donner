@@ -903,6 +903,18 @@ public:
    */
   void invalidateComputed(EntityHandle handle);
 
+  /**
+   * Invalidate cached computed styles for all selector subjects that may depend on an element's
+   * interactive or link pseudo-class state (`:hover`, `:active`, `:focus`, `:focus-visible`,
+   * `:focus-within`, `:link`, `:visited`, `:any-link`), including descendants (e.g., `g:hover
+   * rect`), following siblings (e.g., `a:focus + rect`), ancestors, and `<use>` shadow instances.
+   *
+   * Call this after mutating or emplacing \ref PseudoClassStateComponent.
+   *
+   * @param handle Entity whose \ref PseudoClassStateComponent changed.
+   */
+  void invalidateForInteractiveStateChange(EntityHandle handle);
+
   /// Register the font faces of the stylesheets that apply, and their order of precedence.
   static void synchronizeDocumentFontFaces(Registry& registry);
 
