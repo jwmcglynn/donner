@@ -1099,5 +1099,74 @@ TEST_F(CssImportTest, HtmlLinkStylesheetRefreshesAfterDomAttributeEdits) {
   EXPECT_THAT(fill(doc), Optional(kGreen));
 }
 
+TEST_F(CssImportTest, XmlStylesheetRefreshesAfterIncrementalSourceEdits) {
+  respond("a.css", "rect { fill: red; }");
+  respond("b.css", "rect { fill: blue; }");
+
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<RecordingResourceLoader>(state_);
+  settings.processingMode = ProcessingMode::DynamicInteractive;
+  ParseWarningSink parseWarnings;
+  auto result = parser::SVGParser::ParseSVG(
+      "<?xml-stylesheet type='text/css' media='all' href='a.css'?>"
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>"
+      "<rect id='r' width='10' height='10' fill='green'/></svg>",
+      parseWarnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_FALSE(result.hasError());
+
+  SVGDocument doc = std::move(result.result());
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  auto replaceSubstring = [&](std::string_view needle, std::string_view replacement) {
+    const std::size_t pos = doc.source().find(needle);
+    ASSERT_NE(pos, std::string_view::npos);
+    const xml::ApplySourceEditResult edit = doc.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(pos), FileOffset::Offset(pos + needle.size())},
+        .replacement = std::string(replacement),
+        .sourceVersion = doc.sourceVersion(),
+    });
+    ASSERT_TRUE(edit.applied);
+    ASSERT_FALSE(edit.diagnostic.has_value());
+  };
+
+  // 1. Editing `href` in place replaces the active stylesheet.
+  replaceSubstring("a.css", "b.css");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // 2. Editing `media` toggles the PI stylesheet.
+  replaceSubstring("media='all'", "media='print'");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  replaceSubstring("media='print'", "media='all'");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // 3. Editing `type` to non-CSS removes the PI stylesheet; restoring `text/css` re-attaches it.
+  replaceSubstring("text/css", "text/xsl");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  replaceSubstring("text/xsl", "text/css");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kBlue));
+
+  // 4. Clearing `href` removes the PI stylesheet; restoring `a.css` activates it again.
+  replaceSubstring("href='b.css'", "href=''");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kGreen));
+
+  replaceSubstring("href=''", "href='a.css'");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+
+  // 5. Inserting a PI inside `<svg>` (not in the prolog) must not activate its stylesheet.
+  replaceSubstring("<rect", "<?xml-stylesheet type='text/css' href='b.css'?><rect");
+  prepare(doc);
+  EXPECT_THAT(fill(doc), Optional(kRed));
+}
+
 }  // namespace
 }  // namespace donner::svg

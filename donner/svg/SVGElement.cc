@@ -1371,13 +1371,7 @@ bool IsHtmlLinkElement(const std::optional<xml::XMLNode>& node) {
          node->getNamespaceUri(tagName.namespacePrefix) == "http://www.w3.org/1999/xhtml";
 }
 
-struct HtmlLinkStylesheetSpec {
-  RcString href;
-  RcString type;
-  RcString media;
-};
-
-std::optional<HtmlLinkStylesheetSpec> ExtractActiveHtmlLinkSpec(
+std::optional<components::ExternalStylesheetSpec> ExtractActiveHtmlLinkSpec(
     const donner::components::AttributesComponent& attrs) {
   const std::optional<RcString> rel = attrs.getAttribute("rel");
   const std::optional<RcString> href = attrs.getAttribute("href");
@@ -1388,7 +1382,7 @@ std::optional<HtmlLinkStylesheetSpec> ExtractActiveHtmlLinkSpec(
   if (linkType && !linkType->empty() && !linkType->equalsIgnoreCase("text/css")) {
     return std::nullopt;
   }
-  return HtmlLinkStylesheetSpec{
+  return components::ExternalStylesheetSpec{
       .href = *href,
       .type = linkType.value_or(RcString()),
       .media = attrs.getAttribute("media").value_or(RcString()),
@@ -1410,28 +1404,14 @@ void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
     return;
   }
 
-  const std::optional<HtmlLinkStylesheetSpec> spec = ExtractActiveHtmlLinkSpec(*attrs);
+  const std::optional<components::ExternalStylesheetSpec> spec = ExtractActiveHtmlLinkSpec(*attrs);
   if (!spec) {
     RemoveLinkedStylesheet(handle);
     return;
   }
 
-  css::ImportRule importRule;
-  importRule.url = spec->href;
-  importRule.sourceOffset = node->sourceStartOffset().value_or(FileOffset::Offset(0));
-  std::vector<css::ImportRule> imports;
-  imports.push_back(std::move(importRule));
-  css::Stylesheet::SecurityStats stats;
-  stats.hasImportRule = true;
-
-  auto& component = handle.emplace_or_replace<components::StylesheetComponent>();
-  component.isDocumentLinkedStylesheet = true;
-  component.type = spec->type;
-  component.applyMediaEnvironment(components::DocumentMediaEnvironment(*handle.registry()));
-  if (!spec->media.empty()) {
-    std::ignore = component.setMedia(spec->media);
-  }
-  component.stylesheet = css::Stylesheet({}, {}, std::move(imports), stats);
+  components::AttachExternalStylesheet(handle, *spec,
+                                       node->sourceStartOffset().value_or(FileOffset::Offset(0)));
   components::StyleSystem::discardComputedStyles(*handle.registry());
 }
 
