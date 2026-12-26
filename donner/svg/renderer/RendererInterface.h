@@ -1475,6 +1475,19 @@ public:
                                               const Transform2d& targetFromPattern) = 0;
 
   /**
+   * Like \ref beginPatternTile, for the visible part of a pattern whose tile is too large. The
+   * content drawn until \ref endPatternTile covers \p windowRect, not one tile.
+   *
+   * @param windowRect The window at the origin, in pattern units.
+   * @param targetFromWindow Transform from the window to target element space.
+   * @param rasterSize Raster size of the window; see \ref ComputePatternTileWindow.
+   * @return True when recording started. False rejects the window without allocating resources.
+   */
+  [[nodiscard]] virtual bool beginPatternWindow(const Box2d& windowRect,
+                                                const Transform2d& targetFromWindow,
+                                                const Vector2i& rasterSize) = 0;
+
+  /**
    * Ends pattern tile recording and sets the resulting tiled shader as the current fill or stroke
    * paint, or stores it in a text span pattern slot.
    *

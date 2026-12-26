@@ -213,6 +213,11 @@ public:
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
 
+  /// See \ref RendererInterface::beginPatternWindow.
+  [[nodiscard]] bool beginPatternWindow(const Box2d& windowRect,
+                                        const Transform2d& targetFromWindow,
+                                        const Vector2i& rasterSize) override;
+
   /**
    * Ends pattern recording and stores the resulting pattern paint.
    *
@@ -388,6 +393,9 @@ public:
   }
 
 private:
+  /// Begins a pattern tile or window, with \p rasterSize for a window.
+  bool beginPatternRaster(const Box2d& rect, const Transform2d& targetFromPattern,
+                          const std::optional<Vector2i>& rasterSize);
   struct DashedPathWorkBudget;
 
   /// Shared body of both \ref draw overloads; a null @p warningSink keeps the verbose-only default.

@@ -309,6 +309,11 @@ public:
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
 
+  /// See \ref RendererInterface::beginPatternWindow.
+  [[nodiscard]] bool beginPatternWindow(const Box2d& windowRect,
+                                        const Transform2d& targetFromWindow,
+                                        const Vector2i& rasterSize) override;
+
   /**
    * Ends pattern recording and stores the resulting pattern paint.
    *

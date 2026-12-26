@@ -11444,6 +11444,16 @@ void RendererGeode::popMaskCompositeLayer() {
 }
 
 bool RendererGeode::beginPatternTile(const Box2d& tileRect, const Transform2d& targetFromPattern) {
+  return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
+}
+
+bool RendererGeode::beginPatternWindow(const Box2d& windowRect, const Transform2d& targetFromWindow,
+                                       const Vector2i& rasterSize) {
+  return beginPatternRaster(windowRect, targetFromWindow, rasterSize);
+}
+
+bool RendererGeode::beginPatternRaster(const Box2d& tileRect, const Transform2d& targetFromPattern,
+                                       const std::optional<Vector2i>& rasterSize) {
   if (impl_->frameRecordingAbandoned || impl_->frameGpuEncoder == nullptr ||
       impl_->rejectedFilterDepth != 0 || !impl_->device || !impl_->pipeline) {
     return false;
@@ -11451,7 +11461,7 @@ bool RendererGeode::beginPatternTile(const Box2d& tileRect, const Transform2d& t
 
   const Transform2d deviceFromPattern = targetFromPattern * impl_->deviceFromLocalTransform;
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
-      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern);
+      ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
     return false;
   }

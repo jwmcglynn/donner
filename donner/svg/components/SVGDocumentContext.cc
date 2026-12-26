@@ -21,6 +21,7 @@ SVGDocumentContext::SVGDocumentContext(InternalCtorTag, SVGDocumentHandle docume
   }
   std::shared_ptr<Registry> registry = documentState->sharedRegistry();
   registry->on_construct<IdComponent>().connect<&SVGDocumentContext::onIdSet>(this);
+  registry->on_update<IdComponent>().connect<&SVGDocumentContext::onIdUpdate>(this);
   registry->on_destroy<IdComponent>().connect<&SVGDocumentContext::onIdDestroy>(this);
 }
 

@@ -135,6 +135,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "render_coordinator_test_access",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     testonly = 1,
     hdrs = ["RenderCoordinatorTestAccess.h"],
     deps = [
@@ -270,8 +272,9 @@ _EDITOR_SHELL_TEST_DEPS = [
     "//donner/base:optional_test_utils",
     "//donner/base/encoding:base64",
     "//donner/editor:clipboard_interface",
-    "//donner/editor:embedded_svg_icon",
+    "//donner/editor:editor_dock_layout",
     "//donner/editor:editor_shell",
+    "//donner/editor:embedded_svg_icon",
     "//donner/editor:imgui_headers",
     "//donner/editor:layers_panel",
     "//donner/editor/gui:editor_window",
@@ -289,6 +292,8 @@ _EDITOR_SHELL_TEST_DEPS = [
 
 donner_cc_library(
     name = "editor_shell_test_fixture",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     testonly = 1,
     srcs = ["EditorShellTestFixture.cc"],
     hdrs = ["EditorShellTestFixture.h"],
@@ -297,6 +302,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "editor_shell_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     # INVARIANT: Held-drag rendering at 2x content scale can exceed the small-test timeout
     # under AddressSanitizer while still making progress. AsyncTestPolling.h guards each wait.
     size = "medium",
@@ -316,6 +323,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_document_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellDocument_tests.cc"],
     opens_gpu_device = True,
@@ -329,6 +338,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_tools_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellTools_tests.cc"],
     opens_gpu_device = True,
@@ -342,6 +353,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_canvas_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellCanvas_tests.cc"],
     opens_gpu_device = True,
@@ -355,6 +368,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_panels_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellPanels_tests.cc"],
     opens_gpu_device = True,
@@ -368,6 +383,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_paint_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellPaint_tests.cc"],
     opens_gpu_device = True,
@@ -381,6 +398,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_shell_presentation_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     size = "medium",
     srcs = ["EditorShellPresentation_tests.cc"],
     opens_gpu_device = True,
@@ -447,6 +466,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "sample_picker_presenter_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["SamplePickerPresenter_tests.cc"],
     opens_gpu_device = True,
     renderer_backend = "geode",
@@ -495,6 +516,8 @@ donner_cc_test(
 donner_cc_test(
     name = "editor_window_tests",
     srcs = ["EditorWindow_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     data = [
         "//:donner_splash.svg",
     ] + glob(
@@ -602,6 +625,8 @@ sh_test(
 donner_cc_test(
     name = "editor_window_offscreen_target_tests",
     srcs = ["EditorWindowOffscreenTarget_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
@@ -776,6 +801,8 @@ donner_cc_test(
 donner_cc_test(
     name = "document_presenter_tests",
     srcs = ["DocumentPresenter_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
@@ -794,6 +821,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_pane_presenter_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderPanePresenter_tests.cc"],
     deps = [
         "//donner/base",
@@ -809,6 +838,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_pane_presenter_visual_repro_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderPanePresenterVisualRepro_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
@@ -844,6 +875,8 @@ donner_cc_test(
 
 donner_cc_library(
     name = "frame_presentation_test_access",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     testonly = True,
     hdrs = ["FramePresentationTestAccess.h"],
     deps = ["//donner/editor:frame_presentation"],
@@ -851,6 +884,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "frame_presentation_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["FramePresentation_tests.cc"],
     deps = [
         ":frame_presentation_test_access",
@@ -865,6 +900,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "composited_presentation_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["CompositedPresentation_tests.cc"],
     deps = [
         ":frame_presentation_test_access",
@@ -876,6 +913,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "presentation_render_scheduler_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["PresentationRenderScheduler_tests.cc"],
     deps = [
         "//donner/editor:presentation_render_scheduler",
@@ -910,6 +949,8 @@ donner_cc_test(
 
 donner_perf_cc_test(
     name = "filter_drag_repro_tests",
+    # Sees DONNER_EDITOR_WGPU through //donner/editor:render_coordinator under the geode backend.
+    variant_neutral = False,
     srcs = [
         "FilterDragReproTestUtils.cc",
         "FilterDragReproTestUtils.h",
@@ -988,6 +1029,8 @@ donner_cc_test(
 
 donner_cc_library(
     name = "render_worker_test_utils",
+    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    variant_neutral = False,
     testonly = 1,
     srcs = ["RenderWorkerTestMain.cc"],
     hdrs = ["RenderWorkerTestUtils.h"],
@@ -996,6 +1039,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "render_worker_tests",
+    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderWorker_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1011,6 +1056,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_compositing_tests",
+    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderWorkerCompositing_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1024,6 +1071,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_e2e_tests",
+    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderWorkerE2E_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1037,6 +1086,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_coordinator_tests",
+    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderWorkerCoordinator_tests.cc"],
     data = [
         "//:donner_splash.svg",
@@ -1052,6 +1103,8 @@ donner_cc_test(
 # and device load cannot change the measured count.
 donner_cc_test(
     name = "browser_owner_round_trip_tests",
+    # Depends on Geode-only fake_browser_geode_context.
+    variant_neutral = False,
     srcs = ["BrowserOwnerRoundTrip_tests.cc"],
     data = [
         "//:geode_splash.svg",
@@ -1070,6 +1123,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_coordinator_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["RenderCoordinator_tests.cc"],
     data = ["//:geode_splash.svg"],
     deps = [
@@ -1095,6 +1150,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "render_worker_wallclock_tests",
+    # Sees DONNER_EDITOR_WGPU through _RENDER_WORKER_TEST_DEPS under the geode backend.
+    variant_neutral = False,
     srcs = [
         "RenderWorkerCoordinator_tests.cc",
         "RenderWorkerE2E_tests.cc",
@@ -1113,6 +1170,8 @@ donner_cc_test(
 donner_cc_test(
     name = "gl_texture_cache_tests",
     srcs = ["GlTextureCache_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_EDITOR_WGPU"],
         "//conditions:default": [],
@@ -1140,6 +1199,8 @@ donner_cc_test(
 # builds. Exercise allocation rejection without opening a window surface.
 donner_cc_test(
     name = "runtime_bitmap_upload_tests",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["RuntimeBitmapUpload_tests.cc"],
     opens_gpu_device = True,
     renderer_backend = "geode",
@@ -1645,6 +1706,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "drag_release_pop_back_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["DragReleasePopBack_tests.cc"],
     deps = [
         "//donner/editor:composited_presentation",
@@ -1697,6 +1760,8 @@ donner_cc_binary(
 donner_cc_test(
     name = "gl_rnr_replay_tests",
     size = "large",
+    # Compiles with DONNER_GL_RNR_GEODE_BACKEND under the geode backend.
+    variant_neutral = False,
     # INVARIANT: Allow slow software replays to finish under the target backstop. The
     # per-case timeout names a hung replay before Bazel kills the whole test process.
     timeout = "long",
@@ -1818,6 +1883,8 @@ donner_cc_test(
 # INVARIANT: Keep every composite-tile row reachable by the panel scrollbar at any size.
 donner_cc_test(
     name = "compositor_debug_panel_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["CompositorDebugPanel_tests.cc"],
     deps = [
         ":compositor_debug_panel_test_access",
@@ -1832,6 +1899,8 @@ donner_cc_test(
 # preview state.
 donner_cc_library(
     name = "compositor_debug_panel_test_access",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     testonly = 1,
     hdrs = ["CompositorDebugPanelTestAccess.h"],
     deps = [
@@ -1943,6 +2012,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Compiles with DONNER_GEODE_BACKEND_AVAILABLE and geode_device headers in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = [
         "//donner/base",
@@ -2099,6 +2170,8 @@ donner_cc_test(
 donner_cc_test(
     name = "layers_panel_tests",
     srcs = ["LayersPanel_tests.cc"],
+    # Compiles with DONNER_EDITOR_WGPU under the geode backend.
+    variant_neutral = False,
     data = [
         "//:donner_splash.svg",
     ] + glob(["testdata/layer_thumbnails/*.png"]),
@@ -2143,6 +2216,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
+    # Compiles with DONNER_GEODE_BACKEND_AVAILABLE in geode.
+    variant_neutral = False,
     variants = ["geode"],
     deps = [
         ":bitmap_golden_compare",
@@ -2254,6 +2329,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "svg_suite_animation_tests",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["SvgSuiteAnimation_tests.cc"],
     data = glob(["svg_suite_animation/*"]),
     opens_gpu_device = True,

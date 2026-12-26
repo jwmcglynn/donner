@@ -727,6 +727,30 @@ TEST(TransformParserCss, MathFunctionsAndDeferredScale) {
   EXPECT_THAT(resolved, TransformIs(s, 0, 0, s, 20.0, 10.0));
 }
 
+TEST(TransformParserCss, UsesViewBox) {
+  const auto usesViewBox = [](std::string_view input) -> ParseResult<bool> {
+    const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(input);
+    auto parsed = CssTransformParser::Parse(components);
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
+    }
+    return parsed.result().usesViewBox();
+  };
+  for (const std::string_view input :
+       {"none", "translate(1px, 2em) scale(2) rotate(45deg)", "scale(50%)",
+        "scale(calc(1em / 2px))", "translate(calc(1px + 1em), 0)"}) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(usesViewBox(input), ParseResultIs(false));
+  }
+  for (const std::string_view input :
+       {"translate(50%, 0)", "translate(0, 50%)", "translateX(calc(1px + 10%))",
+        "scale(2) translate(10vw, 0)", "scale(calc(10vw / 1px))", "rotate(calc(1vh / 1px * 1deg))",
+        "skewX(calc(1vh / 1px * 1deg))", "matrix(1, 0, 0, 1, calc(1vw / 1px), 0)"}) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(usesViewBox(input), ParseResultIs(true));
+  }
+}
+
 TEST(TransformParserCss, ComputeClampsUnitOverflowsAndSuppressesComposedOverflows) {
   constexpr double kMax = std::numeric_limits<double>::max();
   constexpr double kMin = std::numeric_limits<double>::lowest();
@@ -887,6 +911,19 @@ TEST(TransformParserCss, TryComputeDistinguishesOverflowFromAuthoredZeroScale) {
     EXPECT_THAT(parsed.result().compute(referenceBox, defaultMetrics),
                 TransformEq(Transform2d::Scale(0.0, 0.0)));
   }
+}
+
+TEST(TransformParserCss, IsConstantUnlessLengthsAreDeferred) {
+  const auto isConstant = [](std::string_view str) {
+    auto parsed = CssTransformParser::Parse(css::parser::ValueParser::Parse(str));
+    EXPECT_THAT(parsed, NoParseError()) << str;
+    return parsed.hasResult() && parsed.result().isConstant();
+  };
+  EXPECT_THAT(CssTransform().isConstant(), testing::IsTrue());
+  EXPECT_THAT(isConstant("none"), testing::IsTrue());
+  EXPECT_THAT(isConstant("scale(2) rotate(45deg) matrix(1, 0, 0, 1, 2, 3)"), testing::IsTrue());
+  EXPECT_THAT(isConstant("translate(50%, 0)"), testing::IsFalse());
+  EXPECT_THAT(isConstant("scale(2) translate(1em)"), testing::IsFalse());
 }
 
 }  // namespace donner::svg::parser

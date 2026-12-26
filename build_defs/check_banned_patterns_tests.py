@@ -43,6 +43,19 @@ def _write_xml_scan_allowlist_files(root: Path) -> None:
         )
 
 
+def _write_gpu_readback_allowlist_files(root: Path) -> None:
+    """Create every GPU readback allowlisted file with exactly its capped site count."""
+    for relative_path, cap in check_banned_patterns._GPU_READBACK_ALLOWLIST.items():
+        path = root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Preserve any XML-scan calls if a future file appears in both allowlists.
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        calls = "".join(
+            f"void Readback{i}(Renderer& r) {{ (void)r.takeSnapshot(); }}\n" for i in range(cap)
+        )
+        path.write_text(existing + calls, encoding="utf-8")
+
+
 class CheckBannedPatternsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -112,7 +125,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
             ("donner/gpu/browser/BrowserGpuOwner.cc",
              '// std::abort();\nconst char* text = "abort()";\n'),
             ("donner/gpu/browser/BrowserGpuOwner.cc", "void Fail() { controller.abort(); }"),
-            ("donner/editor/RenderWorker.cc", "void Fail() { std::abort(); }"),
+            ("donner/editor/NativePanel.cc", "void Fail() { std::abort(); }"),
         )
         for path, source in cases:
             with self.subTest(path=path, source=source):
@@ -124,7 +137,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
              "bool canCompose() { return renderer.supportsTextureSnapshotCompositing(); }"),
             ("donner/svg/compositor/CompositorController_tests.cc",
              "void test() { ON_CALL(renderer, requiresTextureSnapshotPresentation()); }"),
-            ("donner/editor/RenderWorker.cc",
+            ("donner/editor/NativePanel.cc",
              "bool handoff() { return renderer.requiresTextureSnapshotPresentation(); }"),
             ("donner/svg/renderer/RendererGeode.h",
              "bool requiresTextureSnapshotPresentation() const { return false; }"),
@@ -241,6 +254,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             _write_xml_scan_allowlist_files(root)
+            _write_gpu_readback_allowlist_files(root)
             if missing:
                 (root / missing).unlink()
             return subprocess.run(
@@ -313,6 +327,171 @@ class CheckBannedPatternsTests(unittest.TestCase):
              "remove the entry or move it to the new path"],
             problems,
         )
+
+    _GPU_READBACK = "unreviewed GPU readback call"
+
+    def test_blocks_unallowlisted_gpu_readbacks_in_svg_and_editor(self):
+        for path in (
+            "donner/svg/renderer/NewRendererHelper.cc",
+            "donner/editor/NewEditorPanel.cc",
+            "donner/editor/wasm/NewBridge.cc",
+            "workspace/tests/donner/svg/renderer/NewRendererHelper.cc",
+            "workspace/tool/donner/editor/NewPanel.cc",
+        ):
+            for call in (
+                "renderer.takeSnapshot()",
+                "renderer->takeSnapshot()",
+                "renderer.takeSnapshot ()",
+                "renderer->\n  takeSnapshotInterruptibly\n  (cancel)",
+                "renderer.takeSnapshotInterruptibly(cancel)",
+                "renderer->takeSnapshotInterruptibly(cancel)",
+            ):
+                with self.subTest(path=path, call=call):
+                    self.assertEqual(
+                        [self._GPU_READBACK],
+                        self._descriptions_at_path(f"void Draw() {{ (void){call}; }}\n", path),
+                    )
+
+        for snippet in (
+            'void Draw() { const char* url = "http://example.com"; (void)r.takeSnapshot(); }\n',
+            'void Draw() {\n  const char* a = "/*";\n  (void)r.takeSnapshot();\n'
+            '  const char* b = "*/";\n}\n',
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertEqual(
+                    [self._GPU_READBACK],
+                    self._descriptions_at_path(snippet, "donner/svg/renderer/NewRendererHelper.cc"),
+                )
+
+    def test_gpu_readback_allowlist_rejects_count_increase(self):
+        path = "donner/svg/renderer/RendererDriver.cc"
+        self.assertEqual(2, check_banned_patterns._GPU_READBACK_ALLOWLIST[path])
+        two_calls = (
+            "void First() { (void)renderer_.takeSnapshot(); }\n"
+            "void Second() { (void)offscreen.takeSnapshot(); }\n"
+        )
+        self.assertEqual([], self._descriptions_at_path(two_calls, path))
+
+        three_calls = two_calls + "void Third() { (void)other->takeSnapshotInterruptibly({}); }\n"
+        self.assertEqual(
+            [f"{self._GPU_READBACK} (3 sites, allowlist cap 2)"] * 3,
+            self._descriptions_at_path(three_calls, path),
+        )
+
+    def test_gpu_readback_allowlist_allows_exact_counts(self):
+        for path, cap in check_banned_patterns._GPU_READBACK_ALLOWLIST.items():
+            with self.subTest(path=path, cap=cap):
+                source = "".join(
+                    f"void Site{i}() {{ (void)r.takeSnapshot(); }}\n" for i in range(cap)
+                )
+                self.assertEqual([], self._descriptions_at_path(source, path))
+
+    def test_gpu_readback_ignores_comments_strings_and_excluded_paths(self):
+        self.assertEqual(
+            [],
+            self._descriptions_at_path(
+                "// renderer.takeSnapshot();\n"
+                "/*\n"
+                " * renderer->takeSnapshotInterruptibly(cancel);\n"
+                " */\n"
+                'const char* msg = "renderer.takeSnapshot()";\n'
+                'const char* raw = R"(renderer->takeSnapshotInterruptibly(cancel))";\n'
+                'const char* multiline = R"(\n'
+                "renderer.takeSnapshot();\n"
+                ')";\n'
+                'const char* delimited = R"tag(a) renderer.takeSnapshot() )tag";\n'
+                'const char* embedded = R"(a) renderer.takeSnapshot())";\n',
+                "donner/svg/renderer/NewRendererHelper.cc",
+            ),
+        )
+        call = "void Read() { (void)renderer.takeSnapshotInterruptibly({}); }\n"
+        for path in (
+            "donner/svg/renderer/tests/Some_tests.cc",
+            "donner/editor/tests/Some_tests.cc",
+            "donner/svg/renderer/Some_tests.cc",
+            "donner/editor/Some_test.h",
+            "donner/svg/fuzz/SomeFuzzer.cc",
+            "donner/editor/repro/Repro.cc",
+            "donner/svg/renderer/benchmarks/Bench.cc",
+            "donner/svg/tool/Tool.cc",
+            "examples/svg_to_png.cc",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual([], self._descriptions_at_path(call, path))
+
+    def test_gpu_readback_allowlist_rejects_stale_cap(self):
+        cases = (
+            (
+                "donner/editor/RotateCursorSet.cc",
+                "void Unused() {}\n",
+                "stale unreviewed GPU readback call allowlist cap (0 sites, allowlist cap 1)",
+                "remove this file's entry",
+            ),
+            (
+                "donner/svg/renderer/RendererDriver.cc",
+                "void One() { (void)renderer_.takeSnapshot(); }\n",
+                "stale unreviewed GPU readback call allowlist cap (1 sites, allowlist cap 2)",
+                "lower this file's cap to 1",
+            ),
+        )
+        for path, source, description, action in cases:
+            with self.subTest(path=path):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    source_path = Path(temp_dir) / path
+                    source_path.parent.mkdir(parents=True)
+                    source_path.write_text(source, encoding="utf-8")
+                    errors = check_banned_patterns.check_file(source_path)
+                self.assertEqual([description], [error[1] for error in errors])
+                self.assertIn(action, errors[0][2])
+
+    def test_gpu_readback_allowlist_entries_must_name_existing_files(self):
+        missing = "donner/editor/app/EditorApp.cc"
+        completed = self._run_checker_requiring_allowlisted_files(missing)
+        self.assertEqual(1, completed.returncode, completed.stdout)
+        self.assertIn(f"{missing}: listed in _GPU_READBACK_ALLOWLIST but does not exist",
+                      completed.stdout)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _write_xml_scan_allowlist_files(root)
+            _write_gpu_readback_allowlist_files(root)
+            (root / missing).unlink()
+            allowlist_only = subprocess.run(
+                [sys.executable, str(_CHECKER_PATH), "--allowlist-only"],
+                cwd=root, check=False, capture_output=True, text=True,
+            )
+        self.assertEqual(1, allowlist_only.returncode, allowlist_only.stdout)
+        self.assertIn(f"{missing}: listed in _GPU_READBACK_ALLOWLIST but does not exist",
+                      allowlist_only.stdout)
+
+    def test_gpu_readback_allowlist_entries_must_be_positive_normalized_and_exact(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _write_gpu_readback_allowlist_files(root)
+            (root / "donner/editor/lowercase.cc").write_text("", encoding="utf-8")
+            cases = {
+                "donner/editor/app/EditorApp.cc": (
+                    0, "cap 0; remove the entry, a cap must be positive"
+                ),
+                "./donner/editor/app/EditorApp.cc": (
+                    1, "is not a normalized repository-relative path"
+                ),
+                "donner\\editor\\app\\EditorApp.cc": (
+                    1, "is not a normalized repository-relative path"
+                ),
+                "donner/editor/LowerCase.cc": (
+                    1, "does not exist; remove the entry or move it to the new path"
+                ),
+            }
+            for path, (cap, problem) in cases.items():
+                with self.subTest(path=path):
+                    with mock.patch.dict(
+                        check_banned_patterns._GPU_READBACK_ALLOWLIST, {path: cap}, clear=True
+                    ):
+                        problems = check_banned_patterns._invalid_gpu_readback_list_entries(root)
+                    self.assertEqual(1, len(problems), problems)
+                    self.assertIn(problem, problems[0])
+                    self.assertTrue(problems[0].startswith(path + ": "), problems[0])
 
     def test_lint_on_explicit_paths_ignores_missing_allowlisted_file(self):
         completed = self._run_lint_in_git_repo(
@@ -1115,6 +1294,7 @@ const char* text = "it's quoted";
                 ["git", "config", "user.name", "Lint Test"], cwd=repo, check=True
             )
             _write_xml_scan_allowlist_files(repo)
+            _write_gpu_readback_allowlist_files(repo)
             if missing_allowlisted_file:
                 (repo / missing_allowlisted_file).unlink()
             write_source(10)

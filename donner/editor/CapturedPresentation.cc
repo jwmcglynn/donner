@@ -443,8 +443,9 @@ std::shared_ptr<const CapturedPresentation> CapturedPresentation::Capture(
   auto snapshot = std::shared_ptr<CapturedPresentation>(new CapturedPresentation());
   snapshot->independentlyMovable_.insert(independentlyMovable.begin(), independentlyMovable.end());
   snapshot->canvasSize_ = document.canvasSize();
+  const std::optional<Box2d> presentedViewBox = svg::internal::PresentedRootViewBox(document);
   snapshot->documentOrigin_ =
-      svg::internal::PresentedRootViewBox(document).value_or(Box2d()).topLeft;
+      (presentedViewBox && !presentedViewBox->isEmpty()) ? presentedViewBox->topLeft : Vector2d();
   if (!snapshot->captureSelected(document, selection, livePath)) {
     return nullptr;
   }

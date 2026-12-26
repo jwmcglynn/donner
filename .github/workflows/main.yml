@@ -114,6 +114,7 @@ jobs:
     outputs:
       fallback: ${{ steps.determine.outputs.fallback }}
       affected: ${{ steps.determine.outputs.affected }}
+      affected_overflow: ${{ steps.determine.outputs.affected_overflow }}
       full_test: ${{ steps.determine.outputs.full_test }}
       browser_affected: ${{ steps.determine.outputs.browser_affected }}
       metal_affected: ${{ steps.determine.outputs.metal_affected }}
@@ -146,6 +147,16 @@ jobs:
         name: Determine affected Bazel targets
         shell: bash
         run: tools/ci/determine_targets.sh determine
+
+      - name: Upload large affected-target list
+        if: steps.determine.outputs.affected_overflow == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: affected-targets
+          path: ${{ runner.temp }}/affected-targets.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
 
       # A failed pre-warm removes its partial file; saving a missing path only warns.
       - name: Save main bazel-diff base hashes
@@ -190,11 +201,19 @@ jobs:
       # The planner's selection, which tools/ci/lane.py reads.
       TARGETS_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
+      TARGETS_AFFECTED_OVERFLOW: ${{ needs.determine-targets.outputs.affected_overflow }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Download large affected-target list
+        if: needs.determine-targets.outputs.affected_overflow == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: affected-targets
+          path: ${{ runner.temp }}/affected-targets
 
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
@@ -398,6 +417,7 @@ jobs:
       # The planner's selection, which tools/ci/lane.py reads.
       TARGETS_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
+      TARGETS_AFFECTED_OVERFLOW: ${{ needs.determine-targets.outputs.affected_overflow }}
     steps:
       # A targeted rerun inherits successful prerequisite jobs from an older attempt. Revalidate
       # before candidate checkout or any Bazel work, using only current main's admission code, in a
@@ -450,6 +470,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Download large affected-target list
+        if: needs.determine-targets.outputs.affected_overflow == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: affected-targets
+          path: ${{ runner.temp }}/affected-targets
+
       - name: Record target selection
         shell: bash
         run: |
@@ -463,6 +490,8 @@ jobs:
           } | tee "$DIAG_DIR/manifest.txt"
           if [[ "${{ needs.determine-targets.outputs.fallback }}" == "true" ]]; then
             echo "//..." > "$DIAG_DIR/target-list.txt"
+          elif [[ "${TARGETS_AFFECTED_OVERFLOW:-}" == "true" ]]; then
+            cp "$RUNNER_TEMP/affected-targets/affected-targets.txt" "$DIAG_DIR/target-list.txt"
           else
             echo "${{ needs.determine-targets.outputs.affected }}" | tr ' ' '\n' > "$DIAG_DIR/target-list.txt"
           fi
@@ -524,7 +553,7 @@ jobs:
           : > "$ordinary"
           : > "$linux"
           requested=(//...)
-          if [[ "$TARGETS_FALLBACK" != true ]]; then read -ra requested <<< "$TARGETS_AFFECTED"; fi
+          if [[ "$TARGETS_FALLBACK" != true && "${TARGETS_AFFECTED_OVERFLOW:-}" == true ]]; then mapfile -t requested < "$RUNNER_TEMP/affected-targets/affected-targets.txt"; elif [[ "$TARGETS_FALLBACK" != true ]]; then read -ra requested <<< "$TARGETS_AFFECTED"; fi
           if [[ "$TARGETS_AFFECTED" != //tools/ci:no_affected_targets ]]; then
             python3 tools/ci/darwin_selection.py query > "$ordinary.query"
             bazelisk query --nokeep_going --output=streamed_jsonproto --proto:rule_inputs_and_outputs=false \
@@ -664,6 +693,7 @@ jobs:
       # The planner's selection, which tools/ci/lane.py reads.
       TARGETS_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
+      TARGETS_AFFECTED_OVERFLOW: ${{ needs.determine-targets.outputs.affected_overflow }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -678,6 +708,13 @@ jobs:
         id: xcode
         shell: bash
         run: tools/ci_select_macos_xcode.sh
+
+      - name: Download large affected-target list
+        if: needs.determine-targets.outputs.affected_overflow == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: affected-targets
+          path: ${{ runner.temp }}/affected-targets
 
       # The xcode-27 image starts with far less free disk than a cold build of the tree needs.
       - name: Free hosted macOS disk

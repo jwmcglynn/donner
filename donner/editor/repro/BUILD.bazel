@@ -26,6 +26,8 @@ donner_cc_library(
 
 donner_cc_library(
     name = "gl_rnr_replay",
+    # Sees DONNER_EDITOR_WGPU through deps under the geode backend.
+    variant_neutral = False,
     srcs = ["GlRnrReplay.cc"],
     hdrs = ["GlRnrReplay.h"],
     tags = [

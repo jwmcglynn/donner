@@ -3788,6 +3788,11 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         checkout_match = re.search(
             r"      - name: Checkout\n        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
             r"        with:\n          persist-credentials: false\n\n"
+            r"      - name: Download large affected-target list\n"
+            r"        if: needs\.determine-targets\.outputs\.affected_overflow == 'true'\n"
+            r"        uses: actions/download-artifact@[0-9a-f]{40} # v[0-9.]+\n"
+            r"        with:\n          name: affected-targets\n"
+            r"          path: \$\{\{ runner\.temp \}\}/affected-targets\n\n"
             r"      - name: Record target selection\n",
             files[main],
         )

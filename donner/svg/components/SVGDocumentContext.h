@@ -222,12 +222,16 @@ public:
    * @param id ID to find the entity for.
    */
   Entity getEntityById(const RcString& id) const {
-    const auto it = idToEntity_.find(id);
-    return (it != idToEntity_.end()) ? it->second : entt::null;
+    const auto it = elementsById_.find(id);
+    return (it != elementsById_.end()) ? it->second.mapped : entt::null;
   }
 
+  /// Returns true if any element has \p id, including duplicates that \ref getEntityById does not
+  /// return and elements outside the document tree.
+  bool hasElementWithId(const RcString& id) const { return elementsById_.contains(id); }
+
   /// Make \p id refer to \p entity, which must have that ID, instead of the element it refers to.
-  void setEntityForId(const RcString& id, Entity entity) { idToEntity_[id] = entity; }
+  void setEntityForId(const RcString& id, Entity entity) { elementsById_[id].mapped = entity; }
 
   /// Mark the backing document state as mutated.
   void bumpMutationRevision() const { getSharedDocumentState()->bumpMutationRevision(); }
@@ -280,27 +284,50 @@ private:
   /// Called when an ID is added to an element.
   void onIdSet(Registry& registry, Entity entity) {
     auto& idComponent = registry.get<IdComponent>(entity);
-    const auto [it, inserted] = idToEntity_.try_emplace(idComponent.id(), entity);
-    if (!inserted && !IsEntityAttachedToDocument(registry, it->second) &&
-        IsEntityAttachedToDocument(registry, entity)) {
-      it->second = entity;
+    ElementsWithId& elements = elementsById_[idComponent.id()];
+    ++elements.count;
+    if (elements.mapped == entt::null || (!IsEntityAttachedToDocument(registry, elements.mapped) &&
+                                          IsEntityAttachedToDocument(registry, entity))) {
+      elements.mapped = entity;
     }
   }
 
+  /// Called when an \ref IdComponent is replaced or changed in place. The old value is gone then,
+  /// so the elements that have it could no longer be counted.
+  void onIdUpdate(Registry& /*registry*/, Entity /*entity*/) {
+    UTILS_RELEASE_ASSERT_MSG(false, "Remove the IdComponent and emplace a new one to change an ID");
+  }
+
   /// Called when an ID is removed from an element.
+  ///
+  /// The registry removes the component only after all listeners of this signal ran. Do not look up
+  /// the ID from another listener: until then a lookup may return \p entity or no element,
+  /// depending on the order of the listeners and on other elements with the ID.
   void onIdDestroy(Registry& registry, Entity entity) {
     auto& idComponent = registry.get<IdComponent>(entity);
-    if (const auto it = idToEntity_.find(idComponent.id());
-        it != idToEntity_.end() && it->second == entity) {
-      idToEntity_.erase(it);
+    const auto it = elementsById_.find(idComponent.id());
+    if (it == elementsById_.end()) {
+      return;
+    }
+    if (it->second.mapped == entity) {
+      it->second.mapped = entt::null;
+    }
+    if (--it->second.count == 0) {
+      elementsById_.erase(it);
     }
   }
 
   /// Shared document state reference, owned by SVGDocument and retained public DOM handles.
   std::weak_ptr<DocumentState> documentState_;
 
-  /// Mapping from ID to entity.
-  std::unordered_map<RcString, Entity> idToEntity_;
+  /// The elements that have one ID, in or outside the document tree.
+  struct ElementsWithId {
+    Entity mapped = entt::null;  ///< What the ID refers to, null after that element lost the ID.
+    std::size_t count = 0;       ///< Number of elements with the ID, always positive in the map.
+  };
+
+  /// Mapping from ID to the elements that have it.
+  std::unordered_map<RcString, ElementsWithId> elementsById_;
 };
 
 }  // namespace donner::svg::components
