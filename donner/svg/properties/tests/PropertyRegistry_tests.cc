@@ -4834,4 +4834,66 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
   }
 }
 
+TEST(PropertyRegistry, ComplexPropertyBytesChargesAllMaskLonghandVectors) {
+  auto makeRepeated = [](std::string_view item, std::size_t count) {
+    std::string out;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (i > 0) {
+        out += ", ";
+      }
+      out += item;
+    }
+    return out;
+  };
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-size: " + makeRepeated("10px 20px", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskSize));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-size: " + makeRepeated("calc(10px + 20%) calc(5px + 10%)", 4));
+    PropertyRegistry plain;
+    plain.parseStyle("mask-size: " + makeRepeated("10px 5px", 4));
+    EXPECT_GT(registry.complexPropertyBytes(), plain.complexPropertyBytes());
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-position: " + makeRepeated("10px 20px", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskPosition));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-repeat: " + makeRepeated("repeat-x", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskRepeat));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-clip: " + makeRepeated("fill-box", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskGeometryBox));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-origin: " + makeRepeated("view-box", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskGeometryBox));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-composite: " + makeRepeated("exclude", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskComposite));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-mode: " + makeRepeated("alpha", 64));
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * sizeof(MaskMode));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: " + makeRepeated("url(#mask_long_identifier_name)", 64));
+    const std::size_t hrefBytes = std::string_view("#mask_long_identifier_name").size();
+    EXPECT_GE(registry.complexPropertyBytes(), 64u * (sizeof(MaskImageSource) + hrefBytes));
+  }
+}
+
 }  // namespace donner::svg

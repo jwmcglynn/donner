@@ -7488,8 +7488,8 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
         break;
       }
       renderer_.pushMaskCompositeLayer(mode);
-      const bool layerOk = renderMaskLayerIntoActiveTarget(
-          view, registry, instance, layer, fillBox, strokeBox, coverRect, surfaceFromEntity);
+      const bool layerOk = renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox,
+                                                           strokeBox, coverRect, surfaceFromEntity);
       renderer_.popMaskCompositeLayer();
       if (!layerOk) {
         ClearAccumulatedMaskOnRejection(renderer_, drewAnyLayer);

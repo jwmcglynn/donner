@@ -3962,16 +3962,69 @@ void AddDasharrayAndFontBytes(std::size_t& result, const StrokeDasharray* dashar
   }
 }
 
+template <typename T>
+void AddVectorCapacityBytes(std::size_t& result, const std::vector<T>* values) {
+  if (values != nullptr) {
+    SaturatingAddArrayBytes(result, values->capacity(), sizeof(T));
+  }
+}
+
+void AddGradientStopsBytes(std::size_t& result, const std::vector<CssGradientStop>& stops) {
+  SaturatingAddArrayBytes(result, stops.capacity(), sizeof(CssGradientStop));
+  for (const CssGradientStop& stop : stops) {
+    if (stop.position.has_value()) {
+      AddLengthMathBytes(result, *stop.position);
+    }
+  }
+}
+
 void AddMaskImageBytes(std::size_t& result, const std::vector<MaskImageSource>* maskImages) {
   if (!maskImages) {
     return;
   }
   SaturatingAddArrayBytes(result, maskImages->capacity(), sizeof(MaskImageSource));
   for (const MaskImageSource& source : *maskImages) {
-    if (const auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
-      SaturatingAddArrayBytes(result, lin->stops.capacity(), sizeof(CssGradientStop));
+    if (const auto* ref = std::get_if<Reference>(&source.value)) {
+      SaturatingAdd(result, ref->href.size());
+    } else if (const auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
+      AddGradientStopsBytes(result, lin->stops);
     } else if (const auto* rad = std::get_if<CssRadialGradient>(&source.value)) {
-      SaturatingAddArrayBytes(result, rad->stops.capacity(), sizeof(CssGradientStop));
+      AddGradientStopsBytes(result, rad->stops);
+      if (rad->radiusX.has_value()) {
+        AddLengthMathBytes(result, *rad->radiusX);
+      }
+      if (rad->radiusY.has_value()) {
+        AddLengthMathBytes(result, *rad->radiusY);
+      }
+      AddLengthMathBytes(result, rad->center.x.offset);
+      AddLengthMathBytes(result, rad->center.y.offset);
+    }
+  }
+}
+
+void AddMaskLonghandBytes(std::size_t& result, const PropertyRegistry& registry) {
+  AddMaskImageBytes(result, registry.maskImage.getStoredValue());
+  AddVectorCapacityBytes(result, registry.maskMode.getStoredValue());
+  AddVectorCapacityBytes(result, registry.maskRepeat.getStoredValue());
+  AddVectorCapacityBytes(result, registry.maskClip.getStoredValue());
+  AddVectorCapacityBytes(result, registry.maskOrigin.getStoredValue());
+  AddVectorCapacityBytes(result, registry.maskComposite.getStoredValue());
+  if (const auto* positions = registry.maskPosition.getStoredValue()) {
+    SaturatingAddArrayBytes(result, positions->capacity(), sizeof(MaskPosition));
+    for (const MaskPosition& pos : *positions) {
+      AddLengthMathBytes(result, pos.x.offset);
+      AddLengthMathBytes(result, pos.y.offset);
+    }
+  }
+  if (const auto* sizes = registry.maskSize.getStoredValue()) {
+    SaturatingAddArrayBytes(result, sizes->capacity(), sizeof(MaskSize));
+    for (const MaskSize& size : *sizes) {
+      if (size.width.has_value()) {
+        AddLengthMathBytes(result, *size.width);
+      }
+      if (size.height.has_value()) {
+        AddLengthMathBytes(result, *size.height);
+      }
     }
   }
 }
@@ -3986,7 +4039,7 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
                            fontVariationSettings.getStoredValue());
   AddFilterEffectsBytes(result, filter.getStoredValue());
   AddClipPathBytes(result, clipPath.getStoredValue());
-  AddMaskImageBytes(result, maskImage.getStoredValue());
+  AddMaskLonghandBytes(result, *this);
   bool hasSharedDeclarations = false;
   for (const auto& entry : unparsedProperties) {
     const parser::UnparsedProperty& property = entry.second;
