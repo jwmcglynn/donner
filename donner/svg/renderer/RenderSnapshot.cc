@@ -1,5 +1,6 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <memory>
@@ -463,9 +464,19 @@ private:
   components::ResolvedMask mapMask(components::ResolvedMask mask) {
     mask.reference = mapReference(mask.reference);
     mask.subtreeInfo.reset();
-    for (auto& layer : mask.layers) {
-      layer.reference = mapReference(layer.reference);
-      layer.subtreeInfo.reset();
+    const auto layers = mask.layers();
+    const bool needsLayerRemap =
+        std::any_of(layers.begin(), layers.end(), [](const components::ResolvedMaskLayer& layer) {
+          return layer.reference.valid() || layer.subtreeInfo.has_value();
+        });
+    if (needsLayerRemap) {
+      std::vector<components::ResolvedMaskLayer> mapped(layers.begin(), layers.end());
+      for (auto& layer : mapped) {
+        layer.reference = mapReference(layer.reference);
+        layer.subtreeInfo.reset();
+      }
+      mask.sharedLayers =
+          std::make_shared<const std::vector<components::ResolvedMaskLayer>>(std::move(mapped));
     }
     return mask;
   }
@@ -511,7 +522,7 @@ std::size_t CountReferenceToRegistry(const PaintParams& paint, const Registry& r
 std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
                                      const Registry& registry) {
   std::size_t count = CountReferenceToRegistry(mask.reference, registry);
-  for (const auto& layer : mask.layers) {
+  for (const auto& layer : mask.layers()) {
     count += CountReferenceToRegistry(layer.reference, registry);
   }
   return count;

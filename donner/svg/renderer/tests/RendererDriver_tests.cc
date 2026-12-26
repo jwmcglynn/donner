@@ -3583,28 +3583,83 @@ TEST_F(RendererDriverTest, SharedStylesheetMaskGradientsShareImmutablePayloadsAc
   components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
 
   const void* sharedOwner = nullptr;
+  const void* sharedLayerVec = nullptr;
   const CssLinearGradient* sharedLayer0 = nullptr;
   int maskedRects = 0;
   for (auto view = document.registry().view<components::RenderingInstanceComponent>();
        auto entity : view) {
     const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
-    if (!instance.mask.has_value() || instance.mask->layers.empty()) {
+    if (!instance.mask.has_value() || instance.mask->layers().empty()) {
       continue;
     }
     ASSERT_NE(instance.mask->computedStyleOwner, nullptr);
-    const auto* lin = std::get_if<const CssLinearGradient*>(&instance.mask->layers[0].cssImage);
+    ASSERT_NE(instance.mask->sharedLayers, nullptr);
+    const auto* lin = std::get_if<const CssLinearGradient*>(&instance.mask->layers()[0].cssImage);
     ASSERT_NE(lin, nullptr);
     ASSERT_NE(*lin, nullptr);
     if (sharedOwner == nullptr) {
       sharedOwner = instance.mask->computedStyleOwner.get();
+      sharedLayerVec = instance.mask->sharedLayers.get();
       sharedLayer0 = *lin;
     } else {
       EXPECT_EQ(instance.mask->computedStyleOwner.get(), sharedOwner);
+      EXPECT_EQ(instance.mask->sharedLayers.get(), sharedLayerVec);
       EXPECT_EQ(*lin, sharedLayer0);
     }
     ++maskedRects;
   }
   EXPECT_EQ(maskedRects, 128);
+  const auto* layerBudget =
+      document.registry().ctx().find<components::ResolvedMaskLayerResourceBudget>();
+  ASSERT_NE(layerBudget, nullptr);
+  EXPECT_FALSE(layerBudget->rejected());
+  EXPECT_EQ(layerBudget->allocatedLayers(), 16u);
+}
+
+TEST_F(RendererDriverTest, UniqueInlineMaskLayersExceedingBudgetFailClosed) {
+  std::string body;
+  for (int i = 0; i < 8; ++i) {
+    std::string layers;
+    for (int l = 0; l < 8; ++l) {
+      if (l > 0) {
+        layers += ", ";
+      }
+      layers += "linear-gradient(" + std::to_string(i * 8 + l) + "deg, white, transparent)";
+    }
+    body += R"svg(<rect width="8" height="8" fill="green" style="mask-image: )svg" + layers +
+            R"svg("/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(8, 8));
+  auto& layerBudget =
+      document.registry().ctx().emplace<components::ResolvedMaskLayerResourceBudget>();
+  layerBudget.setLimitForTesting(32u);
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  EXPECT_TRUE(layerBudget.rejected());
+  EXPECT_EQ(layerBudget.allocatedLayers(), 32u);
+
+  int admittedRects = 0;
+  int failClosedRects = 0;
+  for (auto view = document.registry().view<components::RenderingInstanceComponent>();
+       auto entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    if (!instance.mask.has_value()) {
+      continue;
+    }
+    const auto layers = instance.mask->layers();
+    if (layers.size() == 8u) {
+      ++admittedRects;
+    } else {
+      ASSERT_EQ(layers.size(), 1u);
+      EXPECT_TRUE(layers[0].isNone);
+      EXPECT_EQ(instance.mask->sharedLayers, components::ResolvedMask::RejectedEmptyMaskLayers());
+      ++failClosedRects;
+    }
+  }
+  EXPECT_EQ(admittedRects, 4);
+  EXPECT_EQ(failClosedRects, 4);
 }
 
 TEST_F(RendererDriverTest, MultiMaskUrlFanoutStopsImmediatelyAfterShadowBudgetRejection) {

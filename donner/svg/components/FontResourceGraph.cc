@@ -483,7 +483,7 @@ void FontResourceGraph::addInstanceReferences(const Registry& registry, std::siz
   }
   if (instance.mask) {
     addSubtree(instance.mask->subtreeInfo);
-    for (const auto& layer : instance.mask->layers) {
+    for (const auto& layer : instance.mask->layers()) {
       addSubtree(layer.subtreeInfo);
     }
   }

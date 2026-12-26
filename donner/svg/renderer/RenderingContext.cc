@@ -2233,12 +2233,28 @@ public:
     return values.empty() ? fallback : values[index % values.size()];
   }
 
-  ResolvedMask resolveMaskLayers(EntityHandle styleHandle, const PropertyRegistry& properties) {
-    const auto* images = properties.maskImage.getStoredValue();
-    if (!images || images->empty()) {
-      return {};
+  ResolvedMaskLayerResourceBudget& maskLayerBudget() {
+    if (auto* budget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
+      return *budget;
     }
+    return registry_.ctx().emplace<ResolvedMaskLayerResourceBudget>();
+  }
 
+  static bool IsCssOnlyMaskImages(const std::vector<MaskImageSource>& images) {
+    return std::none_of(images.begin(), images.end(), [](const MaskImageSource& src) {
+      return std::holds_alternative<Reference>(src.value);
+    });
+  }
+
+  static ResolvedMask MakeRejectedMask() {
+    ResolvedMask rejected;
+    rejected.sharedLayers = ResolvedMask::RejectedEmptyMaskLayers();
+    return rejected;
+  }
+
+  std::shared_ptr<const std::vector<ResolvedMaskLayer>> buildMaskLayers(
+      EntityHandle styleHandle, const PropertyRegistry& properties,
+      const std::vector<MaskImageSource>& images, bool& outAnyValidLayer) {
     const auto modes =
         properties.maskMode.get().value_or(std::vector<MaskMode>{MaskMode::MatchSource});
     const auto repeats =
@@ -2256,13 +2272,10 @@ public:
     const EntityHandle shadowTreeHost = resolveOffscreenShadowHost(styleHandle);
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
 
-    ResolvedMask result;
-    if (const auto* styleComp = styleHandle.try_get<ComputedStyleComponent>()) {
-      result.computedStyleOwner = styleComp->style;
-    }
-    result.layers.reserve(images->size());
-    bool anyValidLayer = false;
-    for (std::size_t i = 0; i < images->size(); ++i) {
+    std::vector<ResolvedMaskLayer> built;
+    built.reserve(images.size());
+    outAnyValidLayer = false;
+    for (std::size_t i = 0; i < images.size(); ++i) {
       ResolvedMaskLayer layer;
       layer.mode = IndexedMaskProp(modes, i, MaskMode::MatchSource);
       layer.repeat = IndexedMaskProp(repeats, i, MaskRepeat{});
@@ -2271,20 +2284,73 @@ public:
       layer.origin = IndexedMaskProp(origins, i, MaskGeometryBox::BorderBox);
       layer.size = IndexedMaskProp(sizes, i, MaskSize{});
       layer.composite = IndexedMaskProp(composites, i, MaskComposite::Add);
-      anyValidLayer |=
-          populateMaskLayerSource(styleHandle, shadowTreeHost, computedShadow, (*images)[i], layer);
-      result.layers.push_back(std::move(layer));
+      outAnyValidLayer |=
+          populateMaskLayerSource(styleHandle, shadowTreeHost, computedShadow, images[i], layer);
+      built.push_back(std::move(layer));
     }
+    if (!outAnyValidLayer) {
+      return nullptr;
+    }
+    return std::make_shared<const std::vector<ResolvedMaskLayer>>(std::move(built));
+  }
 
-    if (!anyValidLayer) {
+  std::optional<ResolvedMask> lookupCachedCssMaskLayers(
+      const std::shared_ptr<const void>& styleOwner) const {
+    const auto it = sharedCssMaskLayersCache_.find(styleOwner);
+    if (it == sharedCssMaskLayersCache_.end()) {
+      return std::nullopt;
+    }
+    if (it->second == nullptr) {
+      return ResolvedMask{};
+    }
+    ResolvedMask cached;
+    cached.sharedLayers = it->second;
+    cached.computedStyleOwner = styleOwner;
+    return cached;
+  }
+
+  static ResolvedMask FinalizeResolvedMask(
+      std::shared_ptr<const std::vector<ResolvedMaskLayer>> shared,
+      std::shared_ptr<const void> styleOwner) {
+    if (shared == nullptr || shared->empty()) {
       return {};
     }
-    if (result.layers.size() == 1 && result.layers[0].isMaskElement()) {
-      result.reference = result.layers[0].reference;
-      result.subtreeInfo = result.layers[0].subtreeInfo;
-      result.contentUnits = result.layers[0].contentUnits;
+    ResolvedMask result;
+    result.sharedLayers = std::move(shared);
+    result.computedStyleOwner = std::move(styleOwner);
+    if (result.sharedLayers->size() == 1 && (*result.sharedLayers)[0].isMaskElement()) {
+      result.reference = (*result.sharedLayers)[0].reference;
+      result.subtreeInfo = (*result.sharedLayers)[0].subtreeInfo;
+      result.contentUnits = (*result.sharedLayers)[0].contentUnits;
     }
     return result;
+  }
+
+  ResolvedMask resolveMaskLayers(EntityHandle styleHandle, const PropertyRegistry& properties) {
+    const auto* images = properties.maskImage.getStoredValue();
+    if (!images || images->empty()) {
+      return {};
+    }
+
+    const auto* styleComp = styleHandle.try_get<ComputedStyleComponent>();
+    const std::shared_ptr<const void> styleOwner = styleComp ? styleComp->style : nullptr;
+    const bool cacheable = styleOwner != nullptr && IsCssOnlyMaskImages(*images);
+    if (cacheable) {
+      if (auto cached = lookupCachedCssMaskLayers(styleOwner)) {
+        return std::move(*cached);
+      }
+    }
+
+    if (!maskLayerBudget().reserve(images->size())) {
+      return MakeRejectedMask();
+    }
+
+    bool anyValidLayer = false;
+    auto shared = buildMaskLayers(styleHandle, properties, *images, anyValidLayer);
+    if (cacheable) {
+      sharedCssMaskLayersCache_.emplace(styleOwner, shared);
+    }
+    return anyValidLayer ? FinalizeResolvedMask(std::move(shared), styleOwner) : ResolvedMask{};
   }
 
   std::optional<ResolvedMarkerLengths> resolveMarkerLengths(EntityHandle dataHandle,
@@ -2474,6 +2540,12 @@ private:
   /// active while all markers on one host shape are resolved, so a reciprocal marker does not
   /// expand the same cycle again from the opposite endpoint.
   std::set<std::pair<Entity, Entity>> cyclicMarkerReferences_;
+
+  /// Per-rebuild cache of immutable CSS-only resolved mask layers keyed by the shared immutable
+  /// ComputedStyleComponent::style payload, preventing O(N * L) per-instance copies.
+  std::unordered_map<std::shared_ptr<const void>,
+                     std::shared_ptr<const std::vector<ResolvedMaskLayer>>>
+      sharedCssMaskLayersCache_;
 };
 
 /**
@@ -2930,6 +3002,11 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
     return ComputedComponentsResult::Cancelled;
   }
   ShadowTreeSystem::beginRebuild(registry_);
+  if (auto* maskLayerBudget = registry_.ctx().find<ResolvedMaskLayerResourceBudget>()) {
+    maskLayerBudget->reset();
+  } else {
+    registry_.ctx().emplace<ResolvedMaskLayerResourceBudget>();
+  }
   const auto shadowView = registry_.view<ComputedShadowTreeComponent>();
   const std::vector<Entity> shadowHosts(shadowView.begin(), shadowView.end());
   for (const Entity entity : shadowHosts) {

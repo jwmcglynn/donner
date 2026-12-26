@@ -6,12 +6,14 @@
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
 #include <memory>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/core/ClipPathUnits.h"
 #include "donner/svg/core/MarkerUnits.h"
@@ -137,6 +139,44 @@ struct ResolvedMaskLayer {
 };
 
 /**
+ * Aggregate budget bounding newly allocated \ref ResolvedMaskLayer records during a render-tree
+ * rebuild so unique inline styles or mask-element stacks cannot retain unbounded memory.
+ */
+class ResolvedMaskLayerResourceBudget {
+public:
+  /// Maximum newly allocated \ref ResolvedMaskLayer entries per render-tree rebuild.
+  static constexpr std::size_t kMaximumLayers = 16 * 1024;
+
+  /// Reset counters before a full render-tree rebuild while preserving any test-configured limit.
+  void reset() {
+    allocatedLayers_ = 0;
+    rejected_ = false;
+  }
+
+  /// Reserve \p layerCount newly allocated \ref ResolvedMaskLayer entries.
+  [[nodiscard]] bool reserve(std::size_t layerCount) {
+    if (rejected_ || layerCount > limit_ - allocatedLayers_) {
+      rejected_ = true;
+      return false;
+    }
+    allocatedLayers_ += layerCount;
+    return true;
+  }
+
+  /// Newly allocated layers admitted in the current rebuild (shared cache hits do not charge).
+  [[nodiscard]] std::size_t allocatedLayers() const { return allocatedLayers_; }
+  /// Whether any allocation exceeded the layer limit.
+  [[nodiscard]] bool rejected() const { return rejected_; }
+  /// Override the layer limit for unit tests.
+  void setLimitForTesting(std::size_t limit) { limit_ = limit; }
+
+private:
+  std::size_t limit_ = kMaximumLayers;
+  std::size_t allocatedLayers_ = 0;
+  bool rejected_ = false;
+};
+
+/**
  * Contains resolved information about the `mask` / `mask-image` properties, including single-mask
  * fast-path fields and the full ordered CSS mask layer stack.
  */
@@ -147,16 +187,35 @@ struct ResolvedMask {
   std::optional<SubtreeInfo> subtreeInfo;
   /// The mask content units to use for this mask.
   MaskContentUnits contentUnits = MaskContentUnits::Default;
-  /// Ordered CSS mask layers (front-to-back, matching CSS Masking 1).
-  std::vector<ResolvedMaskLayer> layers;
+  /// Shared immutable ordered CSS mask layers (front-to-back, matching CSS Masking 1).
+  std::shared_ptr<const std::vector<ResolvedMaskLayer>> sharedLayers;
   /// Shared immutable computed-style record owning any CSS gradient payloads referenced by
-  /// \ref layers.
+  /// \ref sharedLayers.
   std::shared_ptr<const void> computedStyleOwner;
 
-  /// Returns true if a single `<mask>` reference or any mask layer is present.
-  bool valid() const { return reference.valid() || !layers.empty(); }
+  /// Read-only view of the ordered CSS mask layers.
+  [[nodiscard]] std::span<const ResolvedMaskLayer> layers() const UTILS_LIFETIME_BOUND {
+    return sharedLayers ? std::span<const ResolvedMaskLayer>(*sharedLayers)
+                        : std::span<const ResolvedMaskLayer>{};
+  }
 
-  /// Deep copy.
+  /// Shared singleton representing a fail-closed empty (`none`) mask used when the resolved
+  /// mask-layer budget is exceeded, requiring zero per-instance allocation.
+  static std::shared_ptr<const std::vector<ResolvedMaskLayer>> RejectedEmptyMaskLayers() {
+    static const auto kRejected = [] {
+      ResolvedMaskLayer layer;
+      layer.isNone = true;
+      return std::make_shared<const std::vector<ResolvedMaskLayer>>(1, layer);
+    }();
+    return kRejected;
+  }
+
+  /// Returns true if a single `<mask>` reference or any mask layer is present.
+  bool valid() const {
+    return reference.valid() || (sharedLayers != nullptr && !sharedLayers->empty());
+  }
+
+  /// Deep copy (shares immutable layer payloads and style owner).
   ResolvedMask deepCopy() const { return *this; }
 };
 
