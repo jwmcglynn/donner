@@ -5620,6 +5620,49 @@ TEST_F(XMLDocumentTests, SetElementTextOnSourcelessElementInSourceDocumentFails)
   EXPECT_FALSE(text.value().has_value());
 }
 
+TEST_F(XMLDocumentTests, ReplaceElementContentReplacesEveryNode) {
+  for (const std::string_view content :
+       {"", "one", "<e/>", "one<e><f/></e>two", "<!--c--><e/>", "<?p d?><![CDATA[one]]><e/>"}) {
+    for (const std::string_view value : {"new & <text>", ""}) {
+      SCOPED_TRACE(content);
+      SCOPED_TRACE(value);
+      XMLDocument doc = ParseDocument("<svg><q>" + std::string(content) + "</q><r/></svg>");
+      XMLNode parent = doc.root().firstChild()->firstChild().value();
+
+      EXPECT_THAT(doc.replaceElementContent(parent, value).diagnostic, Eq(std::nullopt));
+
+      EXPECT_THAT(NodeType(parent.firstChild()), Eq(std::nullopt));
+      EXPECT_THAT(doc.source(), Eq(value.empty() ? "<svg><q></q><r/></svg>"
+                                                 : "<svg><q>new &amp; &lt;text&gt;</q><r/></svg>"));
+    }
+  }
+}
+
+TEST_F(XMLDocumentTests, ReplaceElementContentLeavesRemovedNodesWithoutASourceRange) {
+  XMLDocument doc = ParseDocument("<svg><q>one<e><f/></e></q></svg>");
+  XMLNode parent = doc.root().firstChild()->firstChild().value();
+  XMLNode child = ElementChild(parent, 0);
+  XMLNode grandchild = child.firstChild().value();
+
+  EXPECT_THAT(doc.replaceElementContent(parent, "new").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(child.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(child.getNodeLocation(), Eq(std::nullopt));
+  EXPECT_THAT(grandchild.parentElement(), testing::Optional(Eq(child)));
+  EXPECT_THAT(grandchild.getNodeLocation(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, ReplaceElementContentRefusesTextThatXmlCannotHold) {
+  XMLDocument doc = ParseDocument("<svg><q>one<e/></q></svg>");
+  XMLNode parent = doc.root().firstChild()->firstChild().value();
+
+  EXPECT_THAT(doc.replaceElementContent(parent, "\x01"),
+              DiagnosticReasonContains("cannot be represented"));
+
+  EXPECT_THAT(doc.source(), Eq("<svg><q>one<e/></q></svg>"));
+  EXPECT_THAT(NodeType(parent.firstChild()), testing::Ne(std::nullopt));
+}
+
 //
 // applySourceEdit - scope-detection edge cases and reparse error paths.
 //
@@ -7886,6 +7929,36 @@ TEST(XMLDocument, MoveOfElementWithTreeOnlyChildrenFollowsTheSource) {
   EXPECT_THAT(ElementChild(moved, 0), IsNode(first));
   EXPECT_THAT(ElementChild(moved, 1), IsNode(second));
   EXPECT_THAT(treeOnly.parentElement(), Eq(std::nullopt));
+}
+
+// Comments, CDATA sections and processing instructions are children here, so the text after them is
+// not next to the opening tag.
+TEST(XMLDocument, NewTextKeepsAnElementSplitOffInTheSource) {
+  for (const std::string_view child : {"<!--c-->", "<![CDATA[c]]>", "<?c d?>", "<c/>"}) {
+    for (const bool replaceElements : {false, true}) {
+      SCOPED_TRACE(testing::Message() << child << " " << replaceElements);
+      XMLDocument document = ParseDocument("<r><a>x" + std::string(child) + "@</a></r>",
+                                           XMLParser::Options::ParseAll());
+      const std::size_t start = document.source().find('@');
+      ASSERT_THAT(document
+                      .applySourceEdit(XMLEditIntent{
+                          .range = {FileOffset::Offset(start), FileOffset::Offset(start + 1)},
+                          .replacement = "y</a><b/><a>z",
+                          .sourceVersion = document.sourceVersion(),
+                      })
+                      .applied,
+                  Eq(true));
+      const std::string source(document.source());
+      const XMLNode element = ElementChild(ElementChild(document.root(), 0), 0);
+
+      const ApplySourceEditResult result = replaceElements
+                                               ? document.replaceElementContent(element, "new")
+                                               : document.setElementText(element, "new");
+
+      EXPECT_THAT(result, DiagnosticReasonContains("complete source boundaries"));
+      EXPECT_THAT(document.source(), Eq(source));
+    }
+  }
 }
 
 }  // namespace donner::xml

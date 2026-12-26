@@ -280,17 +280,18 @@ INSTANTIATE_TEST_SUITE_P(
         Edit("IconsStyle", Document::Icons, kIconsTarget, CascadeEdit::Style, kIconsNarrowEdit)),
     CaseName);
 
+// With CSS nesting, ClosingBraceDeleted absorbs the following rules as nested child rules,
+// so all 1380 rules remain candidates while only 1240 match.
 INSTANTIATE_TEST_SUITE_P(
     KeystrokeFrame, CssCascadeWorkTest,
-    ::testing::Values(
-        Keystroke("DeclarationValue", CascadeKeystroke::DeclarationValue, {1, 3, 3, 3, 0, 0}),
-        Keystroke("SelectorLetterInserted", CascadeKeystroke::Selector, {1, 2, 2, 2, 0, 0},
-                  kForwardKeystroke),
-        // The unclosed rule absorbs the rules after it, so fewer rules are candidates.
-        Keystroke("ClosingBraceDeleted", CascadeKeystroke::ClosingBrace,
-                  {621, 1242, 1240, 1241, 1, 0}, kForwardKeystroke),
-        Keystroke("ClassLetterInserted", CascadeKeystroke::ClassAttribute,
-                  {176, 352, 352, 352, 0, 0}, kForwardKeystroke)),
+    ::testing::Values(Keystroke("DeclarationValue", CascadeKeystroke::DeclarationValue,
+                                {1, 3, 3, 3, 0, 0}),
+                      Keystroke("SelectorLetterInserted", CascadeKeystroke::Selector,
+                                {1, 2, 2, 2, 0, 0}, kForwardKeystroke),
+                      Keystroke("ClosingBraceDeleted", CascadeKeystroke::ClosingBrace,
+                                {621, 1380, 1240, 1241, 1, 0}, kForwardKeystroke),
+                      Keystroke("ClassLetterInserted", CascadeKeystroke::ClassAttribute,
+                                {176, 352, 352, 352, 0, 0}, kForwardKeystroke)),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(

@@ -225,28 +225,4 @@ void SVGTextContentElement::advanceTextChunk() {
   invalidateTextGeometry();
 }
 
-void SVGTextContentElement::setTextContent(std::string_view text) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  const EntityHandle selectorHandle = unsafeEntityHandle();
-  const bool wasEmpty =
-      components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr);
-  components::ResetSelectorTextContent(unsafeEntityHandle());
-  auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
-  textComponent.text = text;
-  textComponent.textChunks.clear();
-  textComponent.textChunks.emplace_back(text);
-  components::PlaceTextBeforeChildren(selectorHandle);
-  invalidateTextGeometry();
-  if (wasEmpty !=
-      components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr)) {
-    components::TreeMutation::InvalidateTextContentStyles(selectorHandle);
-  }
-}
-
-RcString SVGTextContentElement::textContent() const {
-  const auto* component = handle_.try_get<components::TextComponent>();
-  return component ? component->text : "";
-}
-
 }  // namespace donner::svg

@@ -1056,6 +1056,8 @@ test("CI discovers Firefox, WebKit, and real Safari compatibility regressions", 
     String(firefox.grep),
     /Firefox never exposes the checkerboard while dragging a Splash letter/,
   );
+  assert.match(String(firefox.grep), /animation preview plays/);
+  assert.match(String(firefox.grep), /page screenshots keep the canvas/);
 
   const webkit = projects.get("webkit-geode-carousel");
   assert.ok(webkit, "missing WebKit Geode carousel project");

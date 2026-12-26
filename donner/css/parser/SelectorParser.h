@@ -32,6 +32,14 @@ public:
   static ParseResult<Selector> ParseComponents(std::span<const ComponentValue> components);
 
   /**
+   * Parse a relative CSS selector list from a list of ComponentValues, allowing a leading
+   * combinator (`>`, `+`, `~`) on each entry, as used for CSS nested style rule preludes.
+   *
+   * @param components The list of ComponentValues to parse.
+   */
+  static ParseResult<Selector> ParseRelativeComponents(std::span<const ComponentValue> components);
+
+  /**
    * Parse CSS selector from a string.
    *
    * @param str The string to parse.
