@@ -115,8 +115,7 @@ Notes:
 
 ## Consuming Donner from Bazel
 
-**Known broken as of 2026-07 for non-root consumers.** The intended recipe
-(`docs/getting_started.md`) is a consumer `MODULE.bazel` with a released version:
+The recipe (`docs/getting_started.md`) is a consumer `MODULE.bazel` with a released version:
 
 ```py
 bazel_dep(name = "donner-svg", version = "<released version>", repo_name = "donner")
@@ -135,22 +134,9 @@ git_override(
 ```
 
 then `deps = ["@donner"]` on any `cc_binary`/`cc_library` (`@donner` is the root
-`donner_cc_library` in `BUILD.bazel`: SVG DOM + the active renderer). But today the `@donner`
-package fails to even _load_ from an external module: root `BUILD.bazel` loads
-`//build_defs:rules.bzl`, whose line 7 unconditionally loads `@rules_python//python:defs.bzl`,
-and `rules_python` is declared `dev_dependency = True` (`MODULE.bazel:139`) — invisible whenever
-donner is not the root module. Error signature:
-`No repository visible as '@rules_python' from repository '@@donner-svg+'`. The consumer cannot fix
-this by adding rules_python to their own MODULE.bazel (each module resolves its own repo
-mapping). Until donner makes that load non-dev or conditional, point consumers at the CMake
-path below (verified working end-to-end) — or a source checkout where donner is the root.
-
-If/when the load bug is fixed, two more prerequisites for a from-scratch consumer:
-
-- **Pin Bazel to donner's version** (`.bazelversion`, currently 8.7.0). Newer Bazel (9.x)
-  fails inside `build_defs/rules.bzl` with `The CcInfo symbol has been removed ...`.
-- Modern bzlmod has no native `cc_binary`: the consumer needs
-  `bazel_dep(name = "rules_cc", ...)` + `load("@rules_cc//cc:cc_binary.bzl", "cc_binary")`.
+`donner_cc_library` in `BUILD.bazel`: SVG DOM + the active renderer). Load `cc_binary` from
+`rules_cc`, as `examples/bazel_consumer` does. The source tree works with the Bazel versions in
+`.bcr/presubmit.yml`; v0.8.1 does not load with Bazel 9.
 
 BCR entry preparation uses `.bcr/` and the manual `.github/workflows/publish_bcr.yml` after a
 qualified GitHub Release (see **donner-release**). Check the registry for an available Donner

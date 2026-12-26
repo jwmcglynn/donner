@@ -30,8 +30,8 @@ git_override(
 )
 ```
 
-v0.8.1 needs Bazel 7 or 8, and its license notice targets need Bazel 8. The current source tree also
-works with Bazel 9.
+v0.8.1 needs Bazel 7 or 8, and its license notice targets need Bazel 8. The current source tree
+works with Bazel 7, 8 and 9.
 
 Use standard `rules_cc` targets in `BUILD.bazel`:
 

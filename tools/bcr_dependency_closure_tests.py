@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,36 @@ BASE_ROWS = (
     "alias rule @bazel_tools//tools/cpp:link_dynamic_library (e062f01)",
 )
 BASE = "\n".join(BASE_ROWS) + "\n"
+
+
+# Every repository that MODULE.bazel gives to projects that depend on Donner, with a target of
+# theirs that needs it. Nothing else may be declared without `dev_dependency = True`.
+CONSUMER_REPOSITORIES = {
+    "apple_support": "//donner/gpu/metal:metal_device",  # The Objective-C++ toolchain on macOS.
+    "bazel_features": "//donner/base:base",  # Loaded by //build_defs:rules.bzl.
+    "bazel_skylib": "//donner/base:base",  # Loaded by its BUILD file.
+    "donner_config": "//donner/svg/renderer:renderer",  # Loaded by its BUILD file.
+    "entt": "//donner/base:base",
+    "freetype": "//third_party:freetype",
+    "libpng": "//third_party/licenses:notice_default",
+    "platforms": "//donner/base:base",
+    "rules_cc": "//donner/base:base",
+    "rules_license": "//third_party/licenses:notice_default",
+    "rules_python": "//donner/base:base",  # Loaded by its BUILD file.
+    "rules_shell": "//donner/base:base",  # Loaded by its BUILD file.
+    "sheenbidi": "//donner/svg/text:bidi_paragraph",
+    "stb": "//donner/svg/renderer:renderer_image_io",
+    "tiny-skia-cpp": "//donner/svg/renderer:renderer_tiny_skia",
+    "vulkan_headers": "//donner/gpu/vulkan:vulkan_device",
+    "zlib": "//third_party:zlib",
+}
+
+
+def repository_text(path: str) -> str:
+    located = runfiles.Create().Rlocation("donner/" + path)
+    if not located or not Path(located).is_file():
+        raise FileNotFoundError(f"//:{path} is not in this test's data")
+    return Path(located).read_text(encoding="utf-8")
 
 
 def parse(text: str) -> tuple[closure.ConfiguredTarget, ...]:
@@ -281,10 +312,7 @@ class RepositoryModuleTest(unittest.TestCase):
     """Reads the repository's own MODULE.bazel as the BCR consumer job does."""
 
     def test_repository_module_lists_its_development_only_repositories(self) -> None:
-        path = runfiles.Create().Rlocation("donner/MODULE.bazel")
-        self.assertTrue(path and Path(path).is_file(), "//:MODULE.bazel is not in this test's data")
-
-        dev = closure.dev_repository_names(Path(path).read_text(encoding="utf-8"))
+        dev = closure.dev_repository_names(repository_text("MODULE.bazel"))
 
         expected = {"clang_format_linux_aarch64", "clang_format_linux_x86_64",
                     "clang_format_macos_arm64", "com_google_gtest", "llvm_toolchain",
@@ -293,6 +321,52 @@ class RepositoryModuleTest(unittest.TestCase):
         self.assertEqual(expected - dev, set(), "development-only repositories not found")
         self.assertEqual(dev & {"entt", "rules_cc", "stb", "tiny-skia-cpp", "zlib", "sheenbidi"}, set(),
                          "production repositories classified as development-only")
+
+    def test_consumers_get_only_the_repositories_they_need(self) -> None:
+        declared = closure.consumer_repository_names(repository_text("MODULE.bazel"))
+
+        self.assertEqual(declared - CONSUMER_REPOSITORIES.keys(), set(),
+                         "declared without `dev_dependency = True`: add it, or name the target "
+                         "that a consumer builds with this in CONSUMER_REPOSITORIES")
+        self.assertEqual(CONSUMER_REPOSITORIES.keys() - declared, set(),
+                         "no longer declared for consumers: remove it from CONSUMER_REPOSITORIES")
+
+    def test_consumer_repositories_leave_out_every_development_only_kind(self) -> None:
+        module = MODULE + '''
+archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+new_local_repository = use_repo_rule("//:local.bzl", "new_local_repository")
+local_repository = use_repo_rule("//:local.bzl", "local_repository")
+archive(name = "fetched")
+archive(name = "fetched_for_tests", dev_dependency = True)
+settings = use_extension("//:extensions.bzl", "settings")
+use_repo(settings, "settings_config")
+'''
+        self.assertEqual(closure.consumer_repository_names(module),
+                         {"rules_cc", "sheenbidi", "entt", "stb", "fetched", "settings_config"})
+
+
+class BazelVersionsTest(unittest.TestCase):
+    """The registry entry, the preflight and the documentation name the same Bazel versions."""
+
+    def test_every_place_names_the_same_versions(self) -> None:
+        presubmit = repository_text(".bcr/presubmit.yml")
+        lists = [re.findall(r"- (\S+)", items) for items in
+                 re.findall(r"^ *bazel:\n((?: *- \S+\n)+)", presubmit, re.MULTILINE)]
+        self.assertEqual(len(lists), 2, "expected one list for the targets and one for the module")
+        self.assertEqual(lists[0], lists[1])
+        versions = lists[0]
+
+        preflight = re.findall(r"^ *bazel: \[(.*)\]$",
+                               repository_text(".github/workflows/bcr_preflight.yml"), re.MULTILINE)
+        self.assertEqual(preflight, [", ".join(f"'{version}'" for version in versions)])
+
+        majors = [version.removesuffix(".x") for version in versions]
+        documented = f"Bazel {', '.join(majors[:-1])} and {majors[-1]}"
+        for page in ("docs/building.md", "docs/getting_started.md",
+                     "docs/design_docs/0018-bcr_release.md"):
+            with self.subTest(page=page):
+                self.assertTrue(documented in " ".join(repository_text(page).split()),
+                                f"{page} does not say `{documented}`")
 
 
 if __name__ == "__main__":
