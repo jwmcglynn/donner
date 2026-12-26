@@ -8,56 +8,62 @@
 ![Test lines of code](https://gist.githubusercontent.com/jwmcglynn/91f7f490a72af9c06506c8176729d218/raw/loc-tests.svg)
 ![Comments %](https://gist.githubusercontent.com/jwmcglynn/91f7f490a72af9c06506c8176729d218/raw/comments.svg)
 
-A native SVG editor built on its own SVG2 and CSS3 engine, written from scratch in C++20. The
-engine targets browser-grade correctness, security, and performance, and you can embed it in your
-own application.
+Donner is a native SVG editor, and the SVG2 and CSS3 engine that powers it, written from scratch in
+C++20. The engine aims for the correctness, security, and performance you'd expect from a browser,
+and you can embed it in your own application.
 
 ![Donner splash image](donner_splash.svg)
 
-[Try it out online!](https://jwmcglynn.github.io/donner-editor/)
+[Try the editor in your browser](https://jwmcglynn.github.io/donner-editor/)
 
 ## Why Donner
 
-- **Editor**: select, move, resize, and rotate shapes, draw paths with the pen tool, and edit text
-  with real fonts. Layers, undo, and an XML source view that stays in sync with the canvas. The
-  document you edit is the SVG file itself, on desktop or in the browser.
-- **Animation**: declarative SVG animation (`<animate>`, `<set>`, `<animateTransform>`,
-  `<animateMotion>`), on by default with a host-controlled clock. The editor's Preview mode plays
-  it and responds to pointer events, and the CLI exports animated GIFs.
-- **Rendering**: SVG 2 with CSS3 styling, gradients, patterns, markers, masks, clipping, and all
-  17 filter primitives, checked against the resvg test suite in CI.
-- **Two backends, one API**: a compact tiny_skia CPU renderer (the default) and Geode, a GPU
-  renderer for Vulkan, Metal, and WebGPU that drives the editor canvas.
-- **Text**: `<text>`, `<tspan>`, and `<textPath>` with a compact built-in font stack, or an
-  optional full stack with FreeType, HarfBuzz shaping, and WOFF2 web fonts. Both stacks resolve
-  bidirectional ordering for ordinary unwrapped horizontal text; the full stack also joins Arabic
-  across compatible paint spans. See the [text layout profile](docs/design_docs/0069-bidi_text_layout.md#current-implementation-scope).
-- **Security**: designed for untrusted input, with bounded parsing and decoding, continuous
-  fuzzing, and no network access unless the host application supplies a resource loader.
-- **Embedding**: a C++20 Bazel module with an exception-free, RTTI-free API, a size-optimized
-  build, and CMake support.
+- **Editor**: Move, resize, and rotate shapes, draw paths with the pen tool, and edit text using
+  real fonts. There are layers and undo, and the XML source sits next to the canvas: change one and
+  the other follows. You're always editing the SVG file itself, on the desktop or in the browser.
+- **Animation**: `<animate>`, `<set>`, `<animateTransform>`, and `<animateMotion>` work by default,
+  and your application controls the clock. You can play animations and try out pointer events in the
+  editor's Preview mode, or export an animated GIF from the command line.
+- **Rendering**: Donner supports SVG 2 with CSS3 styling, including gradients, patterns, markers,
+  masks, clipping, and all 17 filter primitives. CI checks the results against the resvg test suite.
+- **CPU or GPU**: Both renderers share one API. The default is tiny_skia, a compact CPU renderer.
+  Geode renders on the GPU with Vulkan, Metal, or WebGPU, and it's what draws the editor's canvas.
+- **Text**: The small built-in font stack handles `<text>`, `<tspan>`, and `<textPath>`. For more
+  complex scripts and WOFF2 web fonts, switch to the full stack, which uses FreeType and HarfBuzz.
+  The [text layout notes](docs/design_docs/0069-bidi_text_layout.md#current-implementation-scope)
+  explain what works today for right-to-left and mixed-direction text.
+- **Security**: Donner is designed to open files you don't trust. Parsing and decoding have limits,
+  fuzzers run continuously, and nothing touches the network unless your application provides a
+  resource loader.
+- **Embedding**: Add Donner to your project as a Bazel module or with CMake. The C++20 API doesn't
+  use exceptions or RTTI, and there's a build optimized for size.
 
-See the [SVG element reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html) for
-per-element detail and the [issue tracker](https://github.com/jwmcglynn/donner-svg/issues) for known
-gaps.
+The [SVG element reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html) covers
+each element in detail, and known gaps are in the
+[issue tracker](https://github.com/jwmcglynn/donner-svg/issues).
 
-## CLI Tool: donner-cli
+## Command line: donner-cli
+
+Use `donner-cli` to render an SVG to a file or look at it right in your terminal:
 
 ```sh
-bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --output output.png  # Render to PNG
-bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --preview  # Terminal preview
-bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --interactive  # Mouse selection
+bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --output output.png  # Save as PNG
+bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --preview  # Show it in the terminal
+bazel run //donner/svg/tool:donner-cli -- donner_splash.svg --interactive  # Select with the mouse
 ```
 
-The deprecated Bazel label `//donner/svg/tool:donner-svg` resolves to the same executable
-and will be removed at the next breaking version. `:tool` remains a convenience alias.
+The [donner-cli docs](https://jwmcglynn.github.io/donner-svg/DonnerSvgTool.html) list every option,
+including animated GIF export.
 
-See the [donner-cli CLI docs](https://jwmcglynn.github.io/donner-svg/DonnerSvgTool.html) for all
-options, including animated GIF export.
+If you still use the old Bazel label `//donner/svg/tool:donner-svg`, please switch to `:donner-cli`.
+The old label runs the same program, but it's deprecated and will be removed in the next breaking
+version. The short alias `:tool` still works too.
 
 ## C++ API examples
 
 ### Inspect and edit an SVG
+
+Parse a document, find an element, measure its path, and change its style:
 
 ```cpp
 const std::string_view source =
@@ -76,11 +82,13 @@ if (auto spline = path.computedSpline()) {
 path.setStyle("stroke: red");
 ```
 
-Full program: [svg_tree_interaction.cc](examples/svg_tree_interaction.cc)
-([annotated](https://jwmcglynn.github.io/donner-svg/svg_tree_interaction_8cc-example.html)), run with
-`bazel run //examples:svg_tree_interaction`.
+The full program is in [svg_tree_interaction.cc](examples/svg_tree_interaction.cc), and there's an
+[annotated version](https://jwmcglynn.github.io/donner-svg/svg_tree_interaction_8cc-example.html) in
+the docs. To run it: `bazel run //examples:svg_tree_interaction`.
 
 ### Render an SVG to PNG
+
+Load a file, draw it, and save the result:
 
 ```cpp
 if (argc != 2) return 1;
@@ -98,47 +106,49 @@ renderer.draw(document);
 return renderer.save("output.png") ? 0 : 1;
 ```
 
-Full program: [svg_to_png.cc](examples/svg_to_png.cc)
-([annotated](https://jwmcglynn.github.io/donner-svg/svg_to_png_8cc-example.html)), run with
-`bazel run //examples:svg_to_png -- donner_splash.svg`.
+The full program is in [svg_to_png.cc](examples/svg_to_png.cc), and there's an
+[annotated version](https://jwmcglynn.github.io/donner-svg/svg_to_png_8cc-example.html) in the docs.
+To run it: `bazel run //examples:svg_to_png -- donner_splash.svg`.
 
 ## Documentation
 
-- [Getting Started](https://jwmcglynn.github.io/donner-svg/GettingStarted.html),
-  [API Documentation](https://jwmcglynn.github.io/donner-svg/DonnerAPI.html), and
-  [Examples](https://jwmcglynn.github.io/donner-svg/examples.html)
-- [SVG Element Reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html)
-- [System Architecture](https://jwmcglynn.github.io/donner-svg/SystemArchitecture.html) and
-  [Threat Model](docs/threat-model.md)
-- [Building Donner](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html), including the
-  [CMake build](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html#cmake-build) with the
-  tiny_skia backend
-- [Project Status](https://github.com/jwmcglynn/donner/issues/149) and
-  [Build Report](docs/build_report.md)
+- New to Donner? Start with [Getting Started](https://jwmcglynn.github.io/donner-svg/GettingStarted.html), then try the
+  [examples](https://jwmcglynn.github.io/donner-svg/examples.html).
+- For details, see the [API documentation](https://jwmcglynn.github.io/donner-svg/DonnerAPI.html) and the
+  [SVG element reference](https://jwmcglynn.github.io/donner-svg/SvgElementReference.html).
+- [Building Donner](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html) covers Bazel and the
+  [CMake build](https://jwmcglynn.github.io/donner-svg/BuildingDonner.html#cmake-build), which uses the tiny_skia renderer.
+- To see how it all fits together, read about the
+  [system architecture](https://jwmcglynn.github.io/donner-svg/SystemArchitecture.html) and the
+  [threat model](docs/threat-model.md).
+- [Project Status](https://github.com/jwmcglynn/donner-svg/issues/149) shows what's done and what's
+  next, and the [build report](docs/build_report.md) has code size and test coverage.
 
-## Other Libraries
+## Other libraries
 
-- C++ | **[LunaSVG](https://github.com/sammycage/lunasvg)**: A lightweight library with an embedded
-  renderer, suitable for embedded applications
+If Donner isn't the right fit, one of these might be:
+
+- C++ | **[LunaSVG](https://github.com/sammycage/lunasvg)**: A lightweight library with its own
+  renderer, well suited to embedded applications.
 - C++ | **[ThorVG](https://github.com/thorvg/thorvg)**: A production vector graphics engine with
-  software, OpenGL/ES, and WebGPU backends and Lottie support; targets SVG Tiny 1.2 rather than full
-  SVG
-- C | **[NanoSVG](https://github.com/memononen/nanosvg)**: A minimal single-header SVG parser and
-  rasterizer, widely embedded where footprint matters; supports a small subset of SVG
-- Rust | **[librsvg](https://gitlab.gnome.org/GNOME/librsvg)**: Renders SVGs in one shot; does not
-  provide a DOM or animation
-- Rust | **[resvg](https://github.com/RazrFalcon/resvg)**: Library that focuses on correctness,
-  safety, and portability for static SVGs
-- Rust | **[Vello](https://github.com/linebender/vello)**: A GPU compute-centric 2D renderer from
-  the Linebender ecosystem; renders SVG through companion crates rather than natively
-- Java | **[Apache Batik](https://xmlgraphics.apache.org/batik/)**: A full dynamic SVG
-  implementation with DOM, scripting, and declarative animation; the closest reference for
-  browser-style dynamic SVG outside a browser engine
+  software, OpenGL/ES, and WebGPU backends. It also plays Lottie animations, and targets SVG Tiny
+  1.2 rather than full SVG.
+- C | **[NanoSVG](https://github.com/memononen/nanosvg)**: A minimal single-header parser and
+  rasterizer. It supports a small subset of SVG and is widely used where size matters.
+- Rust | **[librsvg](https://gitlab.gnome.org/GNOME/librsvg)**: Renders an SVG in one go, without a
+  DOM or animation.
+- Rust | **[resvg](https://github.com/RazrFalcon/resvg)**: Focuses on correctness, safety, and
+  portability for static SVGs.
+- Rust | **[Vello](https://github.com/linebender/vello)**: A 2D renderer from the Linebender project
+  that does most of its work in GPU compute shaders. SVG support comes from companion crates.
+- Java | **[Apache Batik](https://xmlgraphics.apache.org/batik/)**: A full implementation of dynamic
+  SVG, with a DOM, scripting, and declarative animation. It's the closest you'll get to a browser's
+  dynamic SVG outside a browser.
 
 ## Acknowledgments
 
-Donner's CI uses remote build execution and caching provided by
-[BuildBuddy](https://www.buildbuddy.io/).
+Thanks to [BuildBuddy](https://www.buildbuddy.io/) for providing remote build execution and caching
+for Donner's CI.
 
 <a href="https://www.buildbuddy.io/">
   <picture>
