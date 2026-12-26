@@ -4949,16 +4949,46 @@ TEST_F(StyleSystemTest, FocusWithinDoesNotLeakIntoUseShadowTreeAndRespectsBudget
     ASSERT_THAT(shadowProps, NotNull());
     EXPECT_EQ(shadowProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
 
-    // Exhausting the selector traversal budget causes `:focus-within` to fail closed.
+    // Measure the exact unbudgeted selector traversal steps needed to match `:focus-within`, then
+    // verify that trimming by 1 step rejects `:focus-within` while preserving `g { fill: blue; }`.
+    access.registry().ctx().erase<StyleResourceBudget>();
+    auto& measureBudget =
+        access.registry().ctx().emplace<StyleResourceBudget>(StyleResourceBudget::Limits{});
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+    const auto& measuredProps =
+        styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
+    ASSERT_THAT(measuredProps, NotNull());
+    EXPECT_FALSE(measureBudget.selectorTraversal().rejected());
+    EXPECT_EQ(measuredProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+    const std::size_t stepsWithFocusWithin = measureBudget.selectorTraversal().steps();
+    ASSERT_GT(stepsWithFocusWithin, 1u);
+
+    // Exhausting the selector traversal budget inside `:focus-within` causes it to fail closed
+    // while earlier matching rules (`g { fill: blue; }`) still apply.
     access.registry().ctx().erase<StyleResourceBudget>();
     auto& budget = access.registry().ctx().emplace<StyleResourceBudget>(
-        StyleResourceBudget::Limits{.selectorTraversalSteps = 2});
+        StyleResourceBudget::Limits{.selectorTraversalSteps = stepsWithFocusWithin - 1});
     styleSystem.invalidateComputed(defGroup->entityHandle());
     const auto& budgetedProps =
         styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
     ASSERT_THAT(budgetedProps, NotNull());
     EXPECT_TRUE(budget.selectorTraversal().rejected());
-    EXPECT_EQ(budgetedProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255))));
+    EXPECT_EQ(budgetedProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+
+    // Verify that `isFocusWithin` itself charges ancestor-walk steps by comparing against the
+    // unfocused case (same single `PseudoClassStateComponent`, no ancestor walk).
+    inner->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = false});
+    access.registry().ctx().erase<StyleResourceBudget>();
+    auto& unfocusedBudget =
+        access.registry().ctx().emplace<StyleResourceBudget>(StyleResourceBudget::Limits{});
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+    const auto& unfocusedProps =
+        styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
+    ASSERT_THAT(unfocusedProps, NotNull());
+    EXPECT_EQ(unfocusedProps->fill.get(),
+              PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+    EXPECT_GT(stepsWithFocusWithin, unfocusedBudget.selectorTraversal().steps());
   }
 }
 
