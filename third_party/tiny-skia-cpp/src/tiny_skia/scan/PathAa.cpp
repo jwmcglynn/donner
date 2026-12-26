@@ -90,16 +90,7 @@ AlphaU8 snapAlpha(AlphaU8 alpha) {
 
 class AdditiveBlitter {
  public:
-  // Skia's MaskAdditiveBlitter thresholds for small paths.
-  static constexpr int kMaskMaxWidth = 32;
-  static constexpr int kMaskMaxStorage = 1024;
-
-  static bool shouldUseMaskMode(std::int64_t pathWidth, std::int64_t pathHeight) {
-    return pathWidth <= kMaskMaxWidth && pathWidth * pathHeight <= kMaskMaxStorage;
-  }
-
-  AdditiveBlitter(Blitter& realBlitter, std::int32_t left, std::int32_t width, std::int32_t top,
-                  bool useMaskMode)
+  AdditiveBlitter(Blitter& realBlitter, std::int32_t left, std::int32_t width, std::int32_t top)
       : realBlitter_(realBlitter),
         left_(left),
         width_(width),
@@ -107,9 +98,7 @@ class AdditiveBlitter {
         currY_(top - 1),
         dirtyMin_(width),
         dirtyMax_(-1),
-        row_(static_cast<std::size_t>(width) + 2, 0),
-        // Match Skia: small paths use MaskAdditiveBlitter which doesn't snap alpha.
-        useMaskMode_(useMaskMode) {}
+        row_(static_cast<std::size_t>(width) + 2, 0) {}
 
   ~AdditiveBlitter() { flush(); }
 
@@ -185,10 +174,7 @@ class AdditiveBlitter {
     int end = dirtyMax_ + 1;
 
     while (i < end) {
-      AlphaU8 a = row_[static_cast<std::size_t>(i)];
-      if (!useMaskMode_) {
-        a = snapAlpha(a);
-      }
+      AlphaU8 a = snapAlpha(row_[static_cast<std::size_t>(i)]);
 
       if (a == 0) {
         ++i;
@@ -199,9 +185,7 @@ class AdditiveBlitter {
         int start = i;
         ++i;
         while (i < end) {
-          AlphaU8 next = row_[static_cast<std::size_t>(i)];
-          if (!useMaskMode_) next = snapAlpha(next);
-          if (next != 0xFF) break;
+          if (snapAlpha(row_[static_cast<std::size_t>(i)]) != 0xFF) break;
           ++i;
         }
         realBlitter_.blitH(static_cast<std::uint32_t>(left_ + start), uy,
@@ -226,7 +210,6 @@ class AdditiveBlitter {
   int dirtyMin_;
   int dirtyMax_;
   std::vector<AlphaU8> row_;
-  bool useMaskMode_;  ///< When true, skip snapAlpha (matches Skia's MaskAdditiveBlitter).
 };
 
 // ── Trapezoid row blitting ───────────────────────────────────────────────────
@@ -1404,13 +1387,9 @@ void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Bl
            bounds.right() <= edgeClip->right() && bounds.bottom() <= edgeClip->bottom();
   }();
 
-  const bool useMaskMode = AdditiveBlitter::shouldUseMaskMode(
-      static_cast<std::int64_t>(boundsOpt->width()),
-      static_cast<std::int64_t>(boundsOpt->height()));
-
   AdditiveBlitter additiveBlitter(
       blitter, static_cast<std::int32_t>(clip.x()), static_cast<std::int32_t>(clip.width()),
-      static_cast<std::int32_t>(clip.y()), useMaskMode);
+      static_cast<std::int32_t>(clip.y()));
 
   aaaFillPath(path, fillRule, clip, *edgeClip, additiveBlitter, static_cast<int>(boundsOpt->y()),
               static_cast<int>(boundsOpt->y() + boundsOpt->height()), pathContainedInClip);
@@ -1422,12 +1401,10 @@ void fillPathImpl(const Path& path, FillRule fillRule, const IntRect& bounds,
   if (tryFillLinearPath(path, fillRule, clipRect.toRect(), startY, stopY, blitter)) {
     return;
   }
-  const bool useMaskMode = AdditiveBlitter::shouldUseMaskMode(
-      static_cast<std::int64_t>(bounds.width()), static_cast<std::int64_t>(bounds.height()));
   // Analytic coverage is independent of shiftEdgesUp.
   AdditiveBlitter additiveBlitter(
       blitter, static_cast<std::int32_t>(clipRect.x()), static_cast<std::int32_t>(clipRect.width()),
-      static_cast<std::int32_t>(clipRect.y()), useMaskMode);
+      static_cast<std::int32_t>(clipRect.y()));
 
   aaaFillPath(path, fillRule, clipRect, clipRect.toRect(), additiveBlitter, startY, stopY,
               pathContainedInClip);
