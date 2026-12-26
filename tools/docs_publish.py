@@ -415,14 +415,22 @@ def _fetch_pages(record: dict, work: Path, bundle: Path | None = None) -> None:
         _bundle_attestation(archive, bundle, record["workflow_commit"], work / "pages-attestation.json")
     site.unpack(archive, work / "site")
     site.verify_site(work / "site", record["manifest_sha256"])
-    # A site's selector, styles and version links name the address that it was composed for.
-    site.require(_composed_base(work / "site") == repository_identity.site_base(),
-                 "the site was composed for another address; compose it again")
+    _require_current_address(work / "site")
 
 
 def _composed_base(root: Path) -> str | None:
     manifest = root / "_docs/versions.json"
     return site.read_json(manifest).get("base") if manifest.is_file() else None
+
+
+def _require_current_address(root: Path) -> None:
+    """Refuse to deploy a verified site whose selector, styles and version links are dead here.
+
+    They name the address that the site was composed for, and the live checks compare only hashes.
+    """
+    site.require(_composed_base(root) == repository_identity.site_base(),
+                 "the site was composed for another address; "
+                 "compose it again and publish that composition")
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -1003,6 +1011,7 @@ def rollback_preflight(target: str, snapshot: str, prior: str, work: Path, api=N
     site.require("pending" not in current, "unfinished automatic publication must be reconciled first")
     site.require(current["current"] == prior, "prior composition differs")
     record, _ = _restore_composition(api, snapshot, target, work / "target")
+    _require_current_address(work / "target/site")
     shutil.copytree(work / "target/pages", work / "pages")
     shutil.copytree(work / "target/site", work / "site")
     _, prior_identity = _previous(api, snapshot, prior, work)

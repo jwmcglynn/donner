@@ -1539,6 +1539,47 @@ class DocsPublishTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "composed for another address"):
                         publish._fetch_pages(record, work)
 
+    def test_rollback_needs_a_target_composed_for_the_current_address(self):
+        current = {"current": "f" * 64}
+        for number, (target_base, prior_base, name) in enumerate((
+                ("/donner-svg/", "/donner-svg/", "donner-svg"),
+                ("/donner-svg/", "/donner/", "donner-svg"),
+                ("/donner/", "/donner-svg/", "donner-svg"),
+                ("/donner/", "/donner/", "donner-svg"),
+                ("/donner/", "/donner/", "donner"),
+                ("/donner-svg/", "/donner/", "donner"))):
+            work = self.root / f"rollback-{number}"
+
+            def restore(api, snapshot, composition, output):
+                (output / "pages").mkdir(parents=True)
+                (output / "pages/artifact.tar").write_bytes(composition.encode())
+                self.composed_for(target_base if composition == "b" * 64 else prior_base,
+                                  output.relative_to(self.root) / "site")
+                return {"archive_sha256": composition}, {}
+
+            with self.subTest(target=target_base, prior=prior_base, name=name), \
+                 mock.patch.dict(os.environ, GITHUB_REPOSITORY="jwmcglynn/" + name), \
+                 mock.patch.object(publish.store, "index", return_value=current), \
+                 mock.patch.object(publish.store, "commit") as commit, \
+                 mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+                 mock.patch.object(publish.site, "verify_site", return_value={}), \
+                 mock.patch.object(publish, "_live_identity", return_value=True), \
+                 mock.patch.object(publish, "deploy") as deploy:
+                def admit():
+                    publish.rollback_preflight("b" * 64, "c" * 40, "f" * 64, work, self.api)
+                if target_base == "/" + name + "/":
+                    admit()
+                    self.assertEqual(publish._read_preflight_plan(work)["record"],
+                                     {"archive_sha256": "b" * 64})
+                    self.assertEqual((work / "pages/artifact.tar").read_bytes(), b"b" * 64)
+                else:
+                    with self.assertRaisesRegex(ValueError, "compose it again and publish"):
+                        admit()
+                    # The workflow uploads and deploys only what lies beside the plan.
+                    self.assertEqual([path.name for path in work.iterdir()], ["target"])
+                deploy.assert_not_called()
+                commit.assert_not_called()
+
     def pending_fixture(self):
         work, record, selected, durable, approved, api, current = self.recovery_fixture()
         candidate = record["archive_sha256"]
