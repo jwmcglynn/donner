@@ -80,8 +80,7 @@ bool PendingChangeMayMoveRootViewport(const Registry& registry) {
 std::optional<Box2d> PresentedRootViewBox(const SVGDocument& document) {
   const DocumentReadAccess access = document.readAccess();
   const Registry& registry = access.registry();
-  const std::optional<Box2d> viewBox = components::PresentedViewBox(registry, RootEntity(registry));
-  return components::ViewBoxDisablesRendering(viewBox) ? std::nullopt : viewBox;
+  return components::PresentedViewBox(registry, RootEntity(registry));
 }
 
 PreserveAspectRatio PresentedRootPreserveAspectRatio(const SVGDocument& document) {
