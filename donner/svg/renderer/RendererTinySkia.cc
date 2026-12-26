@@ -2037,6 +2037,9 @@ void RendererTinySkia::resetOwnedFrameBudgets() {
   if (ownsFilterPreparationBudget_) {
     filterPreparationBudget_->reset();
   }
+  if (ownsCssMaskRasterWorkBudget_) {
+    cssMaskRasterWorkBudget_->reset();
+  }
 }
 
 void RendererTinySkia::beginFrameResourceScope() {
@@ -4252,6 +4255,8 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
   renderer->ownsFilterExecutionBudget_ = false;
   renderer->filterPreparationBudget_ = filterPreparationBudget_;
   renderer->ownsFilterPreparationBudget_ = false;
+  renderer->cssMaskRasterWorkBudget_ = cssMaskRasterWorkBudget_;
+  renderer->ownsCssMaskRasterWorkBudget_ = false;
   renderer->drawBudget_ = drawBudget_;
   renderer->ownsDrawBudget_ = false;
   renderer->surfaceBudget_ = surfaceBudget_;
@@ -4266,6 +4271,10 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
 
 RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
   return filterPreparationBudget_.get();
+}
+
+RendererCssMaskRasterWorkBudget* RendererTinySkia::cssMaskRasterWorkBudget() {
+  return cssMaskRasterWorkBudget_.get();
 }
 
 void RendererTinySkia::strokeWithinLimits(const tiny_skia::Path& path,

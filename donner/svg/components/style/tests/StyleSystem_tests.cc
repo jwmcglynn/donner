@@ -1884,13 +1884,14 @@ TEST_F(StyleSystemTest, MaskImageComputesFontMetricLengthsBeforeInheritance) {
     metrics.exUnitInEm = 0.5;
     return metrics;
   };
-  document.registry().ctx().insert_or_assign<FontMetricsProvider>(FontMetricsProvider{
+  FontMetricsProvider provider{
       [resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
         return resolve(registry, entity, viewBox);
       },
       [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
         return resolve(registry, entity, viewBox);
-      }});
+      }};
+  document.registry().ctx().insert_or_assign<FontMetricsProvider>(std::move(provider));
   ParseWarningSink warningSink;
   StyleSystem().computeAllStyles(document.registry(), warningSink);
 

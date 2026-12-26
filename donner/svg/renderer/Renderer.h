@@ -423,6 +423,7 @@ public:
   [[nodiscard]] RendererResourceStats resourceStats() const override;
 
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskRasterWorkBudget* cssMaskRasterWorkBudget() override;
 
   /// Creates an offscreen renderer of the active backend type.
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;

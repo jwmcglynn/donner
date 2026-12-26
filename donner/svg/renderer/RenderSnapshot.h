@@ -163,6 +163,7 @@ public:
                 const TextParams& params) override;
   [[nodiscard]] RendererBitmap takeSnapshot() const override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskRasterWorkBudget* cssMaskRasterWorkBudget() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 
 private:

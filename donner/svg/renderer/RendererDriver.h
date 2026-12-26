@@ -75,28 +75,11 @@ public:
       .decodeWork = 64 * 1024 * 1024};
   /// Per-frame aggregate work budget for CPU rasterization of CSS mask image layers
   /// (charged as `pixels * stopCount` across all masked elements and sub-documents in a frame).
-  static constexpr std::uint64_t kMaxCssMaskRasterWorkUnitsPerFrame = 16ULL * 1024 * 1024;
+  static constexpr std::uint64_t kMaxCssMaskRasterWorkUnitsPerFrame =
+      RendererCssMaskRasterWorkBudget::kMaxWorkUnitsPerFrame;
 
-  /// Per-frame aggregate budget for CPU CSS mask rasterization work.
-  struct CssMaskRasterWorkBudget {
-    std::uint64_t remainingUnits = kMaxCssMaskRasterWorkUnitsPerFrame;
-    bool exhausted = false;
-
-    void reset() {
-      remainingUnits = kMaxCssMaskRasterWorkUnitsPerFrame;
-      exhausted = false;
-    }
-
-    bool reserve(std::uint64_t units) {
-      if (exhausted || units > remainingUnits) {
-        exhausted = true;
-        remainingUnits = 0;
-        return false;
-      }
-      remainingUnits -= units;
-      return true;
-    }
-  };
+  /// Alias for the frame-shared CPU CSS mask rasterization work budget.
+  using CssMaskRasterWorkBudget = RendererCssMaskRasterWorkBudget;
 
   /// Optional diagnostics for structured fuzzers and embedders auditing rejected preparation.
   struct SecurityStats {

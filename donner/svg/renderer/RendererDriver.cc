@@ -3431,6 +3431,9 @@ RendererDriver::RendererDriver(
   if (RendererFilterPreparationBudget* shared = renderer_.filterPreparationBudget()) {
     filterPreparationBudget_ = shared;
   }
+  if (RendererCssMaskRasterWorkBudget* shared = renderer_.cssMaskRasterWorkBudget()) {
+    cssMaskRasterWorkBudget_ = shared;
+  }
 }
 
 RendererDriver::~RendererDriver() = default;

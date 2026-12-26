@@ -454,6 +454,7 @@ public:
                 const TextParams& params) override;
 
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskRasterWorkBudget* cssMaskRasterWorkBudget() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 
   /// Install a zero-default hook entered after the new renderer owns its device.

@@ -381,6 +381,34 @@ struct RendererFilterPreparedImage {
  * The renderer family owns cached payloads. Document identities in keys are
  * weak, while a backend texture snapshot retains the device needed to retire its backing safely.
  */
+/// Per-frame aggregate budget for CPU rasterization of CSS mask image layers, shared across
+/// nested sub-documents and compositor tile drivers within one renderer family.
+struct RendererCssMaskRasterWorkBudget {
+  /// Default aggregate work ceiling per frame (`pixels * stopCount`).
+  static constexpr std::uint64_t kMaxWorkUnitsPerFrame = 16ULL * 1024 * 1024;
+
+  std::uint64_t remainingUnits = kMaxWorkUnitsPerFrame;  ///< Remaining work units in this frame.
+  bool exhausted = false;                                ///< Latched true after a rejected reserve.
+
+  /// Reset the budget for a new top-level frame.
+  void reset() {
+    remainingUnits = kMaxWorkUnitsPerFrame;
+    exhausted = false;
+  }
+
+  /// Reserve \p units of CPU mask rasterization work, returning false and latching exhaustion if
+  /// the frame budget would be exceeded.
+  bool reserve(std::uint64_t units) {
+    if (exhausted || units > remainingUnits) {
+      exhausted = true;
+      remainingUnits = 0;
+      return false;
+    }
+    remainingUnits -= units;
+    return true;
+  }
+};
+
 class RendererFilterPreparationBudget {
 public:
   /// Maximum filter graph attempts in one frame.
@@ -1609,6 +1637,11 @@ public:
 
   /// Shared driver-side filter preparation budget for this renderer family, when supported.
   [[nodiscard]] virtual RendererFilterPreparationBudget* filterPreparationBudget() {
+    return nullptr;
+  }
+
+  /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
+  [[nodiscard]] virtual RendererCssMaskRasterWorkBudget* cssMaskRasterWorkBudget() {
     return nullptr;
   }
 

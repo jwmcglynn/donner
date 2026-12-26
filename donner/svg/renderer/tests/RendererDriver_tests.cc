@@ -3519,5 +3519,43 @@ TEST_F(RendererDriverTest, CssMaskRasterPollsCancellationCallback) {
   EXPECT_GE(polls, 50);
 }
 
+TEST_F(RendererDriverTest, CssMaskRasterWorkBudgetIsSharedAcrossIndependentTileDrivers) {
+  std::string stops;
+  for (int i = 0; i < 40; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  const std::string body =
+      R"svg(<rect width="512" height="512" fill="green" style="mask-image: linear-gradient()svg" +
+      stops + R"svg()"/>)svg";
+  SVGDocument doc1 = makeDocument(body, Vector2i(512, 512));
+  SVGDocument doc2 = makeDocument(body, Vector2i(512, 512));
+
+  RendererCssMaskRasterWorkBudget sharedBudget;
+  ::testing::NiceMock<tests::MockRendererInterface> tile1;
+  ::testing::NiceMock<tests::MockRendererInterface> tile2;
+  ON_CALL(tile1, cssMaskRasterWorkBudget()).WillByDefault(::testing::Return(&sharedBudget));
+  ON_CALL(tile2, cssMaskRasterWorkBudget()).WillByDefault(::testing::Return(&sharedBudget));
+
+  // 512*512*40 = 10,485,760 units: tile 1 fits under 16M, tile 2 exceeds the shared frame cap.
+  EXPECT_CALL(tile1, drawImage(_, _)).Times(1);
+  EXPECT_CALL(tile2, drawImage(_, _)).Times(0);
+
+  RendererDriver::SecurityStats stats1;
+  RendererDriver driver1(tile1, /*verbose=*/false, &stats1);
+  driver1.draw(doc1);
+  EXPECT_FALSE(stats1.cssMaskRasterRejected);
+  EXPECT_FALSE(sharedBudget.exhausted);
+  EXPECT_LT(sharedBudget.remainingUnits, RendererCssMaskRasterWorkBudget::kMaxWorkUnitsPerFrame);
+
+  RendererDriver::SecurityStats stats2;
+  RendererDriver driver2(tile2, /*verbose=*/false, &stats2);
+  driver2.draw(doc2);
+  EXPECT_TRUE(stats2.cssMaskRasterRejected);
+  EXPECT_TRUE(sharedBudget.exhausted);
+}
+
 }  // namespace
 }  // namespace donner::svg

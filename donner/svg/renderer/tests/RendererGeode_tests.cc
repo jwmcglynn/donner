@@ -16905,5 +16905,69 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
   }
 }
 
+TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBudget) {
+  // Single multi-layer `exclude` mask charges the frame filter execution budget.
+  {
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs>
+            <mask id="a"><rect width="40" height="64" fill="white"/></mask>
+            <mask id="b"><rect x="20" width="44" height="64" fill="white"/></mask>
+          </defs>
+          <rect width="64" height="64" fill="green" style="mask: url(#a) exclude, url(#b)"/>
+        </svg>)svg",
+        warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_GE(stats.filterExecutions, 1u);
+    EXPECT_GT(stats.filterWorkUnits, 0u);
+    EXPECT_FALSE(stats.filterBudgetRejected);
+  }
+
+  // Repeated masked elements with `exclude` layers exhaust the shared frame filter budget cleanly
+  // instead of submitting unbounded GPU filter passes.
+  {
+    std::string images;
+    std::string composites;
+    for (int i = 0; i < 20; ++i) {
+      if (i > 0) {
+        images += ", ";
+        composites += ", ";
+      }
+      images += "url(#m)";
+      composites += "exclude";
+    }
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+    for (int i = 0; i < 64; ++i) {
+      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
+      svg += images;
+      svg += "; mask-composite: ";
+      svg += composites;
+      svg += R"svg("/>)svg";
+    }
+    svg += "</svg>";
+
+    ParseWarningSink warnings;
+    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(maybeDoc, NoParseError());
+    SVGDocument document = std::move(maybeDoc.result());
+    document.setCanvasSize(64, 64);
+
+    RendererGeode renderer = createRenderer();
+    renderer.draw(document);
+    const RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_TRUE(stats.filterBudgetRejected);
+    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

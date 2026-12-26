@@ -2595,6 +2595,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::shared_ptr<RendererFilterPreparationBudget> filterPreparationBudget =
       std::make_shared<RendererFilterPreparationBudget>();
   bool ownsFilterPreparationBudget = true;
+  std::shared_ptr<RendererCssMaskRasterWorkBudget> cssMaskRasterWorkBudget =
+      std::make_shared<RendererCssMaskRasterWorkBudget>();
+  bool ownsCssMaskRasterWorkBudget = true;
   /// Per-path encoder limits; tests lower them to reach the limit with small paths.
   geode::GeodePathEncoder::Limits pathEncoderLimits;
   std::shared_ptr<geode::GeodeFrameGeometryBudget> geometryBudget =
@@ -4382,6 +4385,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   void compositeMaskLayerWithFilter(MaskCompositeStackFrame& frame) {
     const gpu::Extent2d extent = frame.layerDesc.size;
+    if (filterExecutionBudget->rejected()) {
+      reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+      releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
+      return;
+    }
     if (!canCopyFrom(frame.savedTarget) || !ensureMaskCompositeBackdrop(extent)) {
       reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/false);
       encoder->blitFullTarget(frame.layerTexture, 1.0);
@@ -4398,8 +4406,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (suspendFrameForFilter()) {
       const Box2d pixelRegion = Box2d::FromXYWH(0.0, 0.0, extent.width, extent.height);
       filtered = filterEngine().execute(graph, frame.layerTexture, frame.layerDesc, pixelRegion,
-                                        Transform2d(), *this, nullptr, std::nullopt, this,
-                                        &maskCompositeBackdrop, &maskCompositeBackdropDesc);
+                                        Transform2d(), *this, filterExecutionBudget.get(),
+                                        std::nullopt, this, &maskCompositeBackdrop,
+                                        &maskCompositeBackdropDesc);
     }
     if (frameGpuEncoder == nullptr && !restoreFrameAfterFilter()) {
       retainTextureWithoutCompletionProof(std::move(filtered.texture), filtered.desc);
@@ -9976,6 +9985,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (ownsFilterPreparationBudget) {
       filterPreparationBudget->reset();
     }
+    if (ownsCssMaskRasterWorkBudget) {
+      cssMaskRasterWorkBudget->reset();
+    }
     if (ownsGeometryBudget) {
       geometryBudget->reset();
       documentGeometryFrameState->reset();
@@ -12605,6 +12617,8 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
   renderer->impl_->ownsFilterExecutionBudget = false;
   renderer->impl_->filterPreparationBudget = impl_->filterPreparationBudget;
   renderer->impl_->ownsFilterPreparationBudget = false;
+  renderer->impl_->cssMaskRasterWorkBudget = impl_->cssMaskRasterWorkBudget;
+  renderer->impl_->ownsCssMaskRasterWorkBudget = false;
   renderer->impl_->geometryBudget = impl_->geometryBudget;
   renderer->impl_->ownsGeometryBudget = false;
   renderer->impl_->surfaceBudget = impl_->surfaceBudget;
@@ -12620,6 +12634,10 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
 
 RendererFilterPreparationBudget* RendererGeode::filterPreparationBudget() {
   return impl_->filterPreparationBudget.get();
+}
+
+RendererCssMaskRasterWorkBudget* RendererGeode::cssMaskRasterWorkBudget() {
+  return impl_->cssMaskRasterWorkBudget.get();
 }
 
 void RendererGeode::setOffscreenCreationHookForTesting(std::function<void()> hook) {

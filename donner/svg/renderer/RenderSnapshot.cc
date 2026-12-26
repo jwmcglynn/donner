@@ -1168,6 +1168,10 @@ RendererFilterPreparationBudget* RenderSnapshotRecorder::filterPreparationBudget
   return offscreenFactory_.filterPreparationBudget();
 }
 
+RendererCssMaskRasterWorkBudget* RenderSnapshotRecorder::cssMaskRasterWorkBudget() {
+  return offscreenFactory_.cssMaskRasterWorkBudget();
+}
+
 std::unique_ptr<RendererInterface> RenderSnapshotRecorder::createOffscreenInstance() const {
   return offscreenFactory_.createOffscreenInstance();
 }

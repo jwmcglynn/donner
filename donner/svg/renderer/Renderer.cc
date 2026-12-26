@@ -1285,6 +1285,10 @@ RendererFilterPreparationBudget* Renderer::filterPreparationBudget() {
   return impl_->filterPreparationBudget();
 }
 
+RendererCssMaskRasterWorkBudget* Renderer::cssMaskRasterWorkBudget() {
+  return impl_->cssMaskRasterWorkBudget();
+}
+
 std::unique_ptr<RendererInterface> Renderer::createOffscreenInstance() const {
   return impl_->createOffscreenInstance();
 }

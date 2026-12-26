@@ -304,6 +304,7 @@ public:
 
   [[nodiscard]] RendererResourceStats resourceStats() const override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
+  [[nodiscard]] RendererCssMaskRasterWorkBudget* cssMaskRasterWorkBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;
 
@@ -713,6 +714,9 @@ private:
   std::shared_ptr<RendererFilterPreparationBudget> filterPreparationBudget_ =
       std::make_shared<RendererFilterPreparationBudget>();
   bool ownsFilterPreparationBudget_ = true;
+  std::shared_ptr<RendererCssMaskRasterWorkBudget> cssMaskRasterWorkBudget_ =
+      std::make_shared<RendererCssMaskRasterWorkBudget>();
+  bool ownsCssMaskRasterWorkBudget_ = true;
   std::shared_ptr<RendererDrawBudget> drawBudget_ = std::make_shared<RendererDrawBudget>();
   bool ownsDrawBudget_ = true;
   std::shared_ptr<RendererSurfaceBudget> surfaceBudget_ = std::make_shared<RendererSurfaceBudget>();
