@@ -954,19 +954,19 @@ filters_core	el:feFuncG	conformant	-	-	yes
 filters_core	el:feFuncB	conformant	-	-	yes
 filters_core	el:feFuncA	conformant	-	-	yes
 filters_core	el:feComposite	conformant	-	-	yes
-filters_core	el:feConvolveMatrix	partial	medium	M	yes
+filters_core	el:feConvolveMatrix	partial	low	S	yes
 filters_core	el:feDisplacementMap	partial	low	S	yes
 filters_core	el:feDropShadow	conformant	-	-	yes
 filters_core	attr:amplitude@feFuncA, feFuncB, feFuncG, feFuncR	conformant	-	-	yes
 filters_core	attr:bias@feConvolveMatrix	conformant	-	-	yes
-filters_core	attr:divisor@feConvolveMatrix	partial	low	S	yes
+filters_core	attr:divisor@feConvolveMatrix	conformant	-	-	yes
 filters_core	attr:dx@feDropShadow	conformant	-	-	yes
 filters_core	attr:dy@feDropShadow	conformant	-	-	yes
 filters_core	attr:edgeMode@feConvolveMatrix	partial	low	S	yes
 filters_core	attr:exponent@feFuncA, feFuncB, feFuncG, feFuncR	conformant	-	-	yes
 filters_core	attr:filterUnits@filter	conformant	-	-	yes
-filters_core	attr:height@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	partial	low	S	yes
-filters_core	attr:width@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	partial	low	S	yes
+filters_core	attr:height@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	conformant	-	-	yes
+filters_core	attr:width@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	conformant	-	-	yes
 filters_core	attr:x@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	conformant	-	-	yes
 filters_core	attr:y@feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDropShadow, feFlood, feGaussianBlur, feImage, feMerge, feMorphology, feOffset, feSpecularLighting, feTile, feTurbulence	conformant	-	-	yes
 filters_core	attr:height@filter	conformant	-	-	yes
@@ -983,7 +983,7 @@ filters_core	attr:k2@feComposite	conformant	-	-	yes
 filters_core	attr:k3@feComposite	conformant	-	-	yes
 filters_core	attr:k4@feComposite	conformant	-	-	yes
 filters_core	attr:kernelMatrix@feConvolveMatrix	divergent	low	S	yes
-filters_core	attr:kernelUnitLength@feConvolveMatrix	missing	low	M	no
+filters_core	attr:kernelUnitLength@feConvolveMatrix	conformant	-	-	yes
 filters_core	attr:mode@feBlend	conformant	-	-	yes
 filters_core	attr:offset@feFuncA, feFuncB, feFuncG, feFuncR	conformant	-	-	yes
 filters_core	attr:operator@feComposite	conformant	-	-	yes
@@ -1044,13 +1044,13 @@ filters_core	val:order/non-integer-truncation	conformant-untested	low	S	no
 filters_core	val:order/zero-or-negative	spec-ambiguity	low	S	yes
 filters_core	val:order/orderY-defaults-to-orderX	conformant	-	-	yes
 filters_core	val:kernelMatrix/count-mismatch	divergent	low	S	yes
-filters_core	val:divisor/zero-uses-default	divergent	low	S	yes
+filters_core	val:divisor/zero-uses-default	conformant	-	-	yes
 filters_core	val:divisor/default-is-kernel-sum-or-one	conformant	-	-	yes
 filters_core	val:targetX/out-of-range	spec-ambiguity	low	S	yes
 filters_core	val:edgeMode@feConvolveMatrix/duplicate	partial	low	S	yes
 filters_core	val:edgeMode@feConvolveMatrix/wrap	conformant	-	-	yes
 filters_core	val:edgeMode@feConvolveMatrix/none	conformant	-	-	yes
-filters_core	val:kernelUnitLength/non-positive-uses-default	missing	low	S	no
+filters_core	val:kernelUnitLength/non-positive-uses-default	conformant	-	-	yes
 filters_core	val:preserveAlpha/false	conformant	-	-	yes
 filters_core	val:preserveAlpha/true	conformant	-	-	yes
 filters_core	val:scale/zero-is-no-effect	conformant-untested	low	S	no
@@ -1109,14 +1109,14 @@ filters_core	feat:filter-effects-1/filter-region-hard-clip	conformant	-	-	yes
 filters_core	feat:filter-effects-1/filter-region-zero-or-negative-size	spec-ambiguity	low	S	yes
 filters_core	feat:filter-effects-1/empty-bbox-with-objectBoundingBox	conformant	-	-	yes
 filters_core	feat:filter-effects-1/filterRes-removed	conformant-untested	-	-	no
-filters_core	feat:filter-effects-1/operating-coordinate-space	partial	low	S	yes
+filters_core	feat:filter-effects-1/operating-coordinate-space	conformant	-	-	yes
 filters_core	feat:filter-effects-1/number-optional-number-expansion	conformant	-	-	yes
 filters_core	feat:filter-effects-1/subregion-default-union-of-inputs	partial	low	S	yes
 filters_core	feat:filter-effects-1/subregion-default-standard-input	partial	low	S	yes
 filters_core	feat:filter-effects-1/subregion-default-no-inputs	conformant	-	-	yes
 filters_core	feat:filter-effects-1/subregion-default-feTile	conformant	-	-	yes
 filters_core	feat:filter-effects-1/subregion-percentages	conformant	-	-	yes
-filters_core	feat:filter-effects-1/subregion-negative-or-zero-size	partial	low	S	yes
+filters_core	feat:filter-effects-1/subregion-negative-or-zero-size	conformant	-	-	yes
 filters_core	feat:filter-effects-1/subregion-clips-result	conformant	-	-	yes
 filters_core	feat:filter-effects-1/in-default-first-primitive	conformant	-	-	yes
 filters_core	feat:filter-effects-1/in-default-subsequent-primitive	conformant	-	-	yes
@@ -2863,7 +2863,7 @@ css_syntax_values	feat:css-syntax-3/would-start-number	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/consume-name	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-stylesheet	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-stylesheet-contents	conformant	-	-	yes
-css_syntax_values	feat:css-syntax-3/parse-block-contents	divergent	medium	M	yes
+css_syntax_values	feat:css-syntax-3/parse-block-contents	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-rule	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-declaration	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/parse-component-value	conformant	-	-	yes
@@ -2874,7 +2874,7 @@ css_syntax_values	feat:css-syntax-3/consume-stylesheet-contents	conformant	-	-	y
 css_syntax_values	feat:css-syntax-3/consume-at-rule	partial	low	S	yes
 css_syntax_values	feat:css-syntax-3/consume-qualified-rule	partial	low	S	yes
 css_syntax_values	feat:css-syntax-3/consume-block	conformant	-	-	yes
-css_syntax_values	feat:css-syntax-3/consume-block-contents	divergent	medium	M	yes
+css_syntax_values	feat:css-syntax-3/consume-block-contents	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/consume-declaration	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/declaration-important	conformant	-	-	yes
 css_syntax_values	feat:css-syntax-3/declaration-brace-block-restriction	missing	low	S	no
@@ -3132,13 +3132,13 @@ css_syntax_values	feat:css-namespaces-3/prefix-declaration	missing	low	S	no
 css_syntax_values	feat:css-namespaces-3/default-namespace	divergent	low	M	yes
 css_syntax_values	feat:css-namespaces-3/qualified-name-in-type-selector	divergent	low	M	yes
 css_syntax_values	feat:css-namespaces-3/qualified-name-in-attribute-selector	divergent	low	S	yes
-css_syntax_values	feat:css-nesting-1/nested-style-rules	missing	medium	M	no
-css_syntax_values	feat:css-nesting-1/nested-relative-selectors	missing	low	S	no
-css_syntax_values	feat:css-nesting-1/nesting-selector	missing	medium	S	no
-css_syntax_values	feat:css-nesting-1/nested-group-rules	missing	low	M	no
+css_syntax_values	feat:css-nesting-1/nested-style-rules	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nested-relative-selectors	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nesting-selector	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nested-group-rules	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/nested-scope-rules	missing	low	M	no
-css_syntax_values	feat:css-nesting-1/mixing-declarations-and-rules	missing	low	S	no
-css_syntax_values	feat:css-nesting-1/nested-declarations-rule	missing	low	S	no
+css_syntax_values	feat:css-nesting-1/mixing-declarations-and-rules	conformant	-	-	yes
+css_syntax_values	feat:css-nesting-1/nested-declarations-rule	conformant	-	-	yes
 css_syntax_values	feat:css-nesting-1/cssom	not-applicable	-	-	no
 css_syntax_values	feat:css-style-attr/declaration-list-syntax	conformant	-	-	yes
 css_syntax_values	feat:css-style-attr/forward-compatible-parsing	conformant	-	-	yes

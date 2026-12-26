@@ -201,7 +201,7 @@ MACOS_TEST = {lane: ("--config=lane-%s" % config,) for lane, config in (
     ("macos-self-hosted", "macos-vm"), ("macos-vm-qualification", "macos-vm-qualification"),
     ("macos-metal", "macos-metal"))}
 # Enables the browser tests' timeout recorder (browser-stall-diagnostics.mjs). It records host
-# load, memory and process call graphs, so only the ephemeral hosted job sets it; a persistent
+# load, memory and process call graphs, so only ephemeral hosted jobs set it; a persistent
 # self-hosted runner never publishes them.
 BROWSER_STALL = ("--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=1",)
 # Exercises the Geode editor configuration through transitioned wrappers, which locate declared
@@ -275,7 +275,8 @@ MACOS_LANES = {
             bazel("test", "--config=ci", "--test_output=errors",
                   tags("-manual", "-perf", "-requires_metal_toolchain",
                        "-requires_shader_validation", "-ci-remote-gpu", "-launches-browser",
-                       "-fuzz_soak"),
+                       "-editor-wasm-package", "-fuzz_soak"),
+                  "--build_tag_filters=-editor-wasm-package",
                   "--config=hosted-macos-unvalidated",
                   *_macos("macos"), *BROWSER_STALL, "--nobuild_tests_only", SELECTED,
                   wrappers=TEST_WRAPPER),
@@ -289,7 +290,8 @@ MACOS_LANES = {
             bazel("test", "--config=ci", "--test_output=errors", "--local_test_jobs=1",
                   bep("browser_test"),
                   tags("launches-browser", "-manual", "-perf", "-requires_metal_toolchain",
-                       "-ci-remote-gpu", "-editor-wasm-browser", "-fuzz_soak"),
+                       "-ci-remote-gpu", "-editor-wasm-package", "-fuzz_soak"),
+                  "--build_tag_filters=-editor-wasm-package",
                   *_macos("macos"), *BROWSER_STALL,
                   SELECTED, wrappers=TEST_WRAPPER),
         )),

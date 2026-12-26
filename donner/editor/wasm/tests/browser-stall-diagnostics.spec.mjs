@@ -14,11 +14,13 @@ import {
   formatStallSummary,
   kDeadlineToleranceMs,
   kEnableVariable,
+  kLaunchProbeOnly,
   kMaxSampledProcesses,
   kMaxWindowSeconds,
   parseElapsedSeconds,
   parseProcessTable,
   recordBrowserStall,
+  recordCloseStall,
   runBounded,
   selectSampledProcesses,
   shouldRecordBrowserStall,
@@ -112,12 +114,16 @@ test("process roles come from fixed command-line switches only", () => {
       classifyBrowserProcess("x/chrome_crashpad_handler --database=/x", false),
       classifyBrowserProcess("x --headless", true),
       classifyBrowserProcess("x --headless", false),
+      classifyBrowserProcess("x/Playwright --inspector-pipe --headless", false, /--inspector-pipe/),
+      classifyBrowserProcess("x --headless", true, /--inspector-pipe/),
     ],
     [
       "gpu-process",
       "renderer",
       "utility:network.mojom.NetworkService",
       "utility",
+      "other",
+      "browser",
       "other",
       "browser",
       "other",
@@ -363,6 +369,7 @@ test("only a macOS test that ended at its deadline in the hosted job is recorded
       enabled,
     ],
     ["linux", "linux", pollCutOff, enabled],
+    ["launch probe only", "darwin", pollCutOff, { [kEnableVariable]: kLaunchProbeOnly }],
   ];
   assert.deepEqual(
     cases.map(([name, platform, testInfo, env]) => [
@@ -382,6 +389,7 @@ test("only a macOS test that ended at its deadline in the hosted job is recorded
       ["passed at the deadline", false],
       ["interrupted", false],
       ["linux", false],
+      ["launch probe only", false],
     ],
   );
   assert.equal(kDeadlineToleranceMs, 500);
@@ -412,6 +420,109 @@ test("without the hosted switch the recorder collects and prints nothing", async
     },
   });
   assert.deepEqual([lines, printed, collected, await readdir(outputRoot)], [[], [], 0, []]);
+});
+
+const kCloseStall = { browserName: "chromium", pendingMs: 7_500, budgetMs: 18_000 };
+
+test("a pending probe close is recorded without the web server as a browser", async () => {
+  const webServer =
+    "  620   500 S          01:20   0:00.10   9000 /bin/sh -c node remote-webserver.mjs";
+  for (const value of ["1", kLaunchProbeOnly]) {
+    const outputRoot = await scratch("close-stall");
+    const printed = [];
+    const sampleTimeouts = new Set();
+    const run = (file, args, timeoutMs) => ({
+      pid: 700,
+      done: (async () => {
+        if (file === "/bin/ps") {
+          return { ok: true, stdout: `${webServer}\n${kProcessTable}`, error: "" };
+        }
+        if (file === "/usr/bin/sample") {
+          sampleTimeouts.add(timeoutMs);
+          await writeFile(args[args.indexOf("-file") + 1], kSampleReport);
+        }
+        return { ok: true, stdout: "{ 9.00 8.00 7.00 }\n40\n", error: "" };
+      })(),
+    });
+    await recordCloseStall(kCloseStall, {
+      platform: "darwin",
+      env: {
+        [kEnableVariable]: value,
+        TEST_TMPDIR: outputRoot,
+        TEST_UNDECLARED_OUTPUTS_DIR: outputRoot,
+      },
+      rootPid: kWorkerPid,
+      log: (line) => printed.push(line),
+      collect: (options) => collectBrowserStallDiagnostics({ ...options, run }),
+    });
+    assert.equal(
+      printed[0],
+      "browser-stall-diagnostics launch probe: chromium close pending for 7500 ms",
+    );
+    // CI selects GPU comparison reruns on this marker, which belongs to a test's deadline.
+    assert.ok(!printed.some((line) => line.includes("browser-stall-diagnostics deadline")));
+    assert.deepEqual(
+      printed.filter((line) => / process /.test(line))
+        .map((line) => /kind=(\S+) pid=(\d+)/.exec(line).slice(1)),
+      [
+        ["other", "620"],
+        ["browser", "610"],
+        ["gpu-process", "611"],
+        ["utility:network.mojom.NetworkService", "612"],
+        ["renderer", "613"],
+        ["other", "614"],
+        ["renderer", "615"],
+      ],
+    );
+    // ps may take 3 s and the final writes 1 s of the 18 s budget.
+    assert.deepEqual([...sampleTimeouts], [14_000]);
+    const files = await readdir(path.join(outputRoot, "browser-close-stall-chromium"));
+    assert.deepEqual(files.sort(), [
+      "sample-browser-610.txt",
+      "sample-gpu-process-611.txt",
+      "sample-renderer-613.txt",
+      "sample-renderer-615.txt",
+      "summary.json",
+      "system-log-window.txt",
+    ]);
+  }
+});
+
+test("a pending probe close is not recorded where the host may not be described", async () => {
+  const outputRoot = await scratch("close-inert");
+  const cases = [
+    ["darwin", undefined],
+    ["darwin", "0"],
+    ["linux", "1"],
+    ["linux", kLaunchProbeOnly],
+  ];
+  for (const [platform, value] of cases) {
+    const lines = await recordCloseStall(kCloseStall, {
+      platform,
+      env: {
+        TEST_TMPDIR: outputRoot,
+        ...(value === undefined ? {} : { [kEnableVariable]: value }),
+      },
+      log: () => assert.fail("must not print"),
+      collect: () => assert.fail("must not collect"),
+    });
+    assert.deepEqual([lines, await readdir(outputRoot)], [[], []], `${platform} ${value}`);
+  }
+});
+
+test("a pending probe close that cannot be recorded prints only a fixed code", async () => {
+  const outputRoot = await scratch("close-error");
+  const printed = [];
+  await recordCloseStall({ ...kCloseStall, budgetMs: 20 }, {
+    platform: "darwin",
+    env: { [kEnableVariable]: kLaunchProbeOnly, TEST_TMPDIR: outputRoot },
+    log: (line) => printed.push(line),
+    collect: () => new Promise(() => {}),
+  });
+  assert.deepEqual(printed, [
+    "browser-stall-diagnostics launch probe: chromium close pending for 7500 ms",
+    "browser-stall-diagnostics failed: collection-timeout",
+  ]);
 });
 
 test("a failed collection prints only a fixed code", async () => {

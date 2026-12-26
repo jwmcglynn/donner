@@ -2242,9 +2242,9 @@ bool HasNegativeAbsoluteTextLength(const Declaration& declaration) {
 std::optional<Lengthd> SampleValidTextLengthRecipe(
     const components::ContextualLengthRecipe& recipe, Lengthd underlying,
     const components::AnimationValueContext& context) {
-  return components::SampleContextualAnimationRecipe(
+  std::optional<Lengthd> sampled = components::SampleContextualAnimationRecipe(
       recipe, underlying, [&](const auto& sample, const Lengthd& lower) {
-        const auto sampled = std::visit(
+        const auto value = std::visit(
             [&](const auto& declaration) -> std::optional<std::pair<std::string, std::string>> {
               if (HasNegativeAbsoluteTextLength(declaration)) {
                 return std::nullopt;
@@ -2261,12 +2261,15 @@ std::optional<Lengthd> SampleValidTextLengthRecipe(
               }
             },
             sample.declaration);
-        if (!sampled) {
+        if (!value) {
           return std::optional<Lengthd>{};
         }
-        const auto parsed = components::ParseAnimationLength(sampled->first, sampled->second);
-        return parsed && parsed->value >= 0 ? parsed : std::nullopt;
+        return components::ParseAnimationLength(value->first, value->second);
       });
+  if (sampled && sampled->value < 0) {
+    sampled->value = 0;
+  }
+  return sampled;
 }
 
 bool InitializeGlobalVisualLengthScope(OrdinaryLengthScope& scope, const TextLayoutParams& params,

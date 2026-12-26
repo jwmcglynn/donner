@@ -155,3 +155,5 @@ void TreeComponent::remove(Registry& registry) {
 }
 
 }  // namespace donner::components
+
+DONNER_INSTANTIATE_ECS_STORAGE(::donner::components::TreeComponent)

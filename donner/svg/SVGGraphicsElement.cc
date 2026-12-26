@@ -16,6 +16,7 @@
 #include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/renderer/BoundingBoxQuery.h"
@@ -168,6 +169,7 @@ Transform2d SVGGraphicsElement::transform() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  components::ShapeSystem::ensureTransformReferenceBoxProvider(*handle_.registry());
   return components::LayoutSystem().getRawEntityFromParentTransform(handle_);
 }
 
@@ -188,6 +190,7 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  components::ShapeSystem::ensureTransformReferenceBoxProvider(*handle_.registry());
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
@@ -195,6 +198,7 @@ std::optional<Transform2d> SVGGraphicsElement::getCTM() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  components::ShapeSystem::ensureTransformReferenceBoxProvider(*handle_.registry());
   return components::LayoutSystem().getNearestViewportFromEntityTransform(handle_);
 }
 
@@ -202,6 +206,7 @@ std::optional<Transform2d> SVGGraphicsElement::getScreenCTM() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  components::ShapeSystem::ensureTransformReferenceBoxProvider(*handle_.registry());
   return components::LayoutSystem().getCanvasFromEntityTransform(handle_);
 }
 

@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <optional>
 #include <span>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Utils.h"
@@ -109,3 +112,5 @@ struct ComputedShadowTreeComponent {
 };
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::ComputedShadowTreeComponent)

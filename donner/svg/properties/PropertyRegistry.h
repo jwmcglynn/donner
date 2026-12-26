@@ -47,6 +47,7 @@
 #include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/core/TextOrientation.h"
 #include "donner/svg/core/TextTransform.h"
+#include "donner/svg/core/TransformBox.h"
 #include "donner/svg/core/TransformOrigin.h"
 #include "donner/svg/core/UnicodeBidi.h"
 #include "donner/svg/core/VectorEffect.h"
@@ -145,6 +146,8 @@ public:
  * | `opacity` | \ref opacity | `1.0` |
  * | `visibility` | \ref visibility | `visible` |
  * | `overflow`   | \ref overflow | `visible` |
+ * | `transform-box` | \ref transformBox | `view-box` |
+ * | `transform-origin` | \ref transformOrigin | `50% 50%` |
  * | `fill` | \ref fill | `black` |
  * | `fill-rule` | \ref fillRule | `nonzero` |
  * | `fill-opacity` | \ref fillOpacity | `1.0` |
@@ -233,6 +236,11 @@ public:
   /// Defaults to `visible`.
   Property<Overflow> overflow{"overflow",
                               []() -> std::optional<Overflow> { return Overflow::Visible; }};
+
+  /// `transform-box` property, which defines the reference box for `transform` and
+  /// `transform-origin`.
+  Property<TransformBox> transformBox{
+      "transform-box", []() -> std::optional<TransformBox> { return TransformBox::ViewBox; }};
 
   /// `transform-origin` property, which sets the origin for transformations.
   Property<TransformOrigin> transformOrigin{
@@ -698,18 +706,18 @@ public:
   auto allProperties() const {
     return std::forward_as_tuple(
         color, floodColor, stopColor, lightingColor, backgroundColor, display, opacity, visibility,
-        overflow, transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity, strokeWidth,
-        strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray, strokeDashoffset,
-        pathLength, vectorEffect, clipPath, clipRule, maskImage, maskMode, maskRepeat, maskPosition,
-        maskClip, maskOrigin, maskSize, maskComposite, maskType, colorInterpolation, filter,
-        colorInterpolationFilters, pointerEvents, cursor, markerStart, markerMid, markerEnd,
-        fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch, fontOpticalSizing,
-        fontVariationSettings, fontVariant, fontSynthesisSmallCaps, fontSynthesisStyle, fontKerning,
-        fontSizeAdjust, textTransform, overflowWrap, whiteSpace, direction, unicodeBidi, textAnchor,
-        textDecoration, textDecorationStyle, textDecorationColor, textDecorationThickness,
-        dominantBaseline, writingMode, textOrientation, inlineSize, letterSpacing, wordSpacing,
-        baselineShift, alignmentBaseline, mixBlendMode, isolation, imageRendering, paintOrder,
-        textIndent);
+        overflow, transformBox, transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity,
+        strokeWidth, strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray,
+        strokeDashoffset, pathLength, vectorEffect, clipPath, clipRule, maskImage, maskMode,
+        maskRepeat, maskPosition, maskClip, maskOrigin, maskSize, maskComposite, maskType,
+        colorInterpolation, filter, colorInterpolationFilters, pointerEvents, cursor, markerStart,
+        markerMid, markerEnd, fontFamily, fontSize, lineHeight, fontWeight, fontStyle, fontStretch,
+        fontOpticalSizing, fontVariationSettings, fontVariant, fontSynthesisSmallCaps,
+        fontSynthesisStyle, fontKerning, fontSizeAdjust, textTransform, overflowWrap, whiteSpace,
+        direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
+        textDecorationColor, textDecorationThickness, dominantBaseline, writingMode,
+        textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift, alignmentBaseline,
+        mixBlendMode, isolation, imageRendering, paintOrder, textIndent);
   }
 
   /**

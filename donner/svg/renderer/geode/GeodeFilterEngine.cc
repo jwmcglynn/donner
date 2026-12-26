@@ -1400,6 +1400,10 @@ FilterColorMatrixParams buildColorMatrix(
     }
 
     case Type::Saturate: {
+      if (primitive.values.size() > 1) {
+        setIdentity();
+        break;
+      }
       const float s = primitive.values.empty() ? 1.0f : static_cast<float>(primitive.values[0]);
       // SVG spec saturate matrix:
       //   | 0.213+0.787s  0.715-0.715s  0.072-0.072s  0  0 |
@@ -1423,6 +1427,10 @@ FilterColorMatrixParams buildColorMatrix(
     }
 
     case Type::HueRotate: {
+      if (primitive.values.size() > 1) {
+        setIdentity();
+        break;
+      }
       const double angleDeg = primitive.values.empty() ? 0.0 : primitive.values[0];
       const double rad = angleDeg * std::numbers::pi / 180.0;
       const float c = static_cast<float>(std::cos(rad));
@@ -2328,12 +2336,18 @@ FilterTexture FilterGraphExecution::inputFor(size_t nodeIndex, size_t slot) cons
 
 FilterTexture FilterGraphExecution::clip(FilterTexture input, const Box2d& region, bool transformed,
                                          bool resolve) {
+  if (!(region.width() > 0.0) || !(region.height() > 0.0)) {
+    return engine.applySubregionClip(arena, input, Transform2d(), 0.0, 0.0, 0.0, 0.0, resolve);
+  }
   if (transformed) {
     return engine.applySubregionClip(arena, input, coordinates.filterFromDevice, region.topLeft.x,
                                      region.topLeft.y, region.bottomRight.x, region.bottomRight.y,
                                      resolve);
   }
   const Box2d pixelAABB = coordinates.deviceFromFilter.transformBox(region);
+  if (!(pixelAABB.width() > 0.0) || !(pixelAABB.height() > 0.0)) {
+    return engine.applySubregionClip(arena, input, Transform2d(), 0.0, 0.0, 0.0, 0.0, resolve);
+  }
   return engine.applySubregionClip(arena, input, Transform2d(),
                                    std::floor(pixelAABB.topLeft.x) - tileOrigin.x,
                                    std::floor(pixelAABB.topLeft.y) - tileOrigin.y,
@@ -2342,6 +2356,10 @@ FilterTexture FilterGraphExecution::clip(FilterTexture input, const Box2d& regio
 }
 
 FilterTexture FilterGraphExecution::clipOutputToFilterRegion(FilterTexture output) {
+  if (!(outputRegion.width() > 0.0) || !(outputRegion.height() > 0.0)) {
+    return engine.applySubregionClip(arena, output, Transform2d(), 0.0, 0.0, 0.0, 0.0,
+                                     /*resolve=*/true);
+  }
   if (!axisAligned) {
     return clip(output, outputRegion, /*transformed=*/true, /*resolve=*/true);
   }
@@ -2683,7 +2701,8 @@ bool FilterNodeExecution::convertBinaryInputs(FilterTexture& second) {
 }
 
 std::optional<Box2d> FilterNodeExecution::blurClip(double sx, double sy) const {
-  if (!execution.axisAligned || (sx <= 0.0 && sy <= 0.0)) {
+  if (!execution.axisAligned || (sx <= 0.0 && sy <= 0.0) || !(subregion.width() > 0.0) ||
+      !(subregion.height() > 0.0)) {
     return std::nullopt;
   }
   const Box2d pixels = coordinates.deviceFromFilter.transformBox(subregion);
@@ -2798,7 +2817,17 @@ FilterTexture FilterNodeExecution::apply(const fp::ConvolveMatrix& primitive) {
                      ? coordinates.deviceFromFilter.transformBox(*bounded) - execution.tileOrigin
                      : Box2d::CreateEmpty(Vector2d::Zero());
   }
-  return engine.applyConvolveMatrix(arena, toNodeSpace(input), primitive, wrapRegion);
+  Vector2d kernelStep(1.0, 1.0);
+  if (primitive.kernelUnitLength.has_value() && primitive.kernelUnitLength->x > 0.0 &&
+      primitive.kernelUnitLength->y > 0.0) {
+    const double stepX = coordinates.toPixelX(primitive.kernelUnitLength->x);
+    const double stepY = coordinates.toPixelY(primitive.kernelUnitLength->y);
+    if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
+      const double maxStep = static_cast<double>(svg::components::kMaximumFilterPixelOffset);
+      kernelStep = Vector2d(std::min(stepX, maxStep), std::min(stepY, maxStep));
+    }
+  }
+  return engine.applyConvolveMatrix(arena, toNodeSpace(input), primitive, wrapRegion, kernelStep);
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Turbulence& primitive) {
@@ -3446,9 +3475,33 @@ std::optional<std::vector<float>> ConvolveCoefficients(const std::vector<double>
   return result;
 }
 
+/// Resolves the effective shader divisor, treating a specified 0 as unset per Filter Effects 1.
+std::optional<float> ResolveConvolveDivisor(
+    const svg::components::filter_primitive::ConvolveMatrix& primitive) {
+  const double divisor =
+      (primitive.divisor.has_value() && *primitive.divisor != 0.0)
+          ? *primitive.divisor
+          : svg::components::filter_primitive::ConvolveKernelDefaultDivisor(primitive.kernelMatrix);
+  const float divisorF32 = static_cast<float>(divisor);
+  if (!std::isfinite(divisorF32) || divisorF32 == 0.0f) {
+    return std::nullopt;
+  }
+  return divisorF32;
+}
+
+/// Resolves one positive finite shader kernel step axis, defaulting non-positive inputs to 1.
+std::optional<float> ResolveConvolveStepAxis(double axisStep) {
+  const float value =
+      (std::isfinite(axisStep) && axisStep > 0.0) ? static_cast<float>(axisStep) : 1.0f;
+  if (!std::isfinite(value) || !(value > 0.0f)) {
+    return std::nullopt;
+  }
+  return value;
+}
+
 /// Builds the dispatch of \p primitive, or nullopt when it is not admitted.
 std::optional<ConvolveMatrixDispatch> BuildConvolveMatrixDispatch(
-    const svg::components::filter_primitive::ConvolveMatrix& primitive) {
+    const svg::components::filter_primitive::ConvolveMatrix& primitive, Vector2d kernelStep) {
   const int targetX = primitive.targetX.value_or(primitive.orderX / 2);
   const int targetY = primitive.targetY.value_or(primitive.orderY / 2);
   if (!ConvolveKernelAdmitted(primitive) || !ConvolveTargetInside(targetX, primitive.orderX) ||
@@ -3456,13 +3509,11 @@ std::optional<ConvolveMatrixDispatch> BuildConvolveMatrixDispatch(
     return std::nullopt;
   }
 
-  const double divisor =
-      primitive.divisor.has_value()
-          ? *primitive.divisor
-          : svg::components::filter_primitive::ConvolveKernelDefaultDivisor(primitive.kernelMatrix);
-  const float divisorF32 = static_cast<float>(divisor);
+  const std::optional<float> divisorF32 = ResolveConvolveDivisor(primitive);
   const float biasF32 = static_cast<float>(primitive.bias);
-  if (!std::isfinite(divisorF32) || divisorF32 == 0.0f || !std::isfinite(biasF32)) {
+  const std::optional<float> stepXF32 = ResolveConvolveStepAxis(kernelStep.x);
+  const std::optional<float> stepYF32 = ResolveConvolveStepAxis(kernelStep.y);
+  if (!divisorF32 || !std::isfinite(biasF32) || !stepXF32 || !stepYF32) {
     return std::nullopt;
   }
   std::optional<std::vector<float>> coefficients = ConvolveCoefficients(primitive.kernelMatrix);
@@ -3475,10 +3526,12 @@ std::optional<ConvolveMatrixDispatch> BuildConvolveMatrixDispatch(
   result.params.orderY = primitive.orderY;
   result.params.targetX = targetX;
   result.params.targetY = targetY;
-  result.params.divisor = divisorF32;
+  result.params.divisor = *divisorF32;
   result.params.bias = biasF32;
   result.params.edgeMode = toConvolveEdgeMode(primitive.edgeMode);
   result.params.preserveAlpha = static_cast<uint32_t>(primitive.preserveAlpha);
+  result.params.kernelUnitLengthX = *stepXF32;
+  result.params.kernelUnitLengthY = *stepYF32;
   result.coefficients = std::move(*coefficients);
   return result;
 }
@@ -3506,9 +3559,15 @@ void setConvolveWrapRegion(gpu::shader::programs::ConvolveMatrixParams& params, 
 FilterTexture GeodeFilterEngine::applyConvolveMatrix(
     FilterResourceArena& arena, FilterTexture input,
     const svg::components::filter_primitive::ConvolveMatrix& primitive,
-    const std::optional<Box2d>& wrapRegion) {
+    const std::optional<Box2d>& wrapRegion, Vector2d kernelStep) {
   if (!input) {
     return {};
+  }
+
+  if (primitive.orderX > 0 && primitive.orderY > 0 &&
+      primitive.kernelMatrix.size() !=
+          static_cast<size_t>(primitive.orderX) * static_cast<size_t>(primitive.orderY)) {
+    return input;
   }
 
   const uint32_t width = input.width();
@@ -3516,7 +3575,8 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
 
   const int targetX = primitive.targetX.value_or(primitive.orderX / 2);
   const int targetY = primitive.targetY.value_or(primitive.orderY / 2);
-  std::optional<ConvolveMatrixDispatch> dispatch = BuildConvolveMatrixDispatch(primitive);
+  std::optional<ConvolveMatrixDispatch> dispatch =
+      BuildConvolveMatrixDispatch(primitive, kernelStep);
   if (!dispatch.has_value()) {
     if (verbose_) {
       std::cerr << "GeodeFilterEngine: feConvolveMatrix invalid params (" << primitive.orderX << "×"

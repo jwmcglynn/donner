@@ -614,11 +614,12 @@ private:
   /// @param input The input texture.
   /// @param primitive The feConvolveMatrix parameters.
   /// @param wrapRegion Logical input region in the input texture's pixel coordinates.
+  /// @param kernelStep Kernel cell spacing in raster pixels (default 1x1).
   /// @return The convolved texture.
   FilterTexture applyConvolveMatrix(
       FilterResourceArena& arena, FilterTexture input,
       const svg::components::filter_primitive::ConvolveMatrix& primitive,
-      const std::optional<Box2d>& wrapRegion);
+      const std::optional<Box2d>& wrapRegion, Vector2d kernelStep = Vector2d(1.0, 1.0));
 
   /// Perlin noise / fractal noise generator (feTurbulence).
   /// @param width Output texture width.

@@ -10,6 +10,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
@@ -278,7 +279,7 @@ INSTANTIATE_TEST_SUITE_P(
                      Get(document, "#b").remove();
                      Get(document, "#t").cast<SVGTextElement>().setTextContent("x");
                    },
-                   Text(R"(x<tspan fill="red">d</tspan>)"), false},
+                   Text("x"), false},
         ChangeCase{"append_text", kTwoSpans,
                    [](SVGDocument& document) {
                      Get(document, "#t").cast<SVGTextElement>().appendText("f");
@@ -296,13 +297,25 @@ INSTANTIATE_TEST_SUITE_P(
                      }
                    },
                    kTwoSpans, false},
+        ChangeCase{"set_text_content_replaces_children",
+                   Text(R"(One<tspan fill="red">two</tspan>three)"),
+                   [](SVGDocument& document) {
+                     Get(document, "#t").cast<SVGTextElement>().setTextContent("new");
+                   },
+                   Text("new")},
+        ChangeCase{"refused_text_content", kNestedSpans,
+                   [](SVGDocument& document) {
+                     EXPECT_THAT(Get(document, "#t").setTextContent("\x01"),
+                                 IsDomError(DomErrorType::OperationError));
+                   },
+                   kNestedSpans},
         ChangeCase{"set_text_content_then_append", kTwoSpans,
                    [](SVGDocument& document) {
                      SVGTextElement text = Get(document, "#t").cast<SVGTextElement>();
                      text.setTextContent("x");
                      text.appendText("y");
                    },
-                   Text(R"(x<tspan fill="red">b</tspan><tspan fill="red">d</tspan>y)"), false}),
+                   Text("xy"), false}),
     [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
 
 /// Replaces the first occurrence of \p from in the source.
@@ -370,7 +383,7 @@ INSTANTIATE_TEST_SUITE_P(
                      text.setTextContent("x");
                      text.setAttribute(xml::XMLQualifiedNameRef("xmlns", "x"), "urn:x");
                    },
-                   Text(R"(x<tspan fill="red">b</tspan><tspan fill="red">d</tspan>)"), false},
+                   Text("x"), false},
         ChangeCase{"delete_child_after_edit", std::string(kMixedText),
                    [](SVGDocument& document) {
                      EditSource(document, "you", "yes");
@@ -428,9 +441,8 @@ TEST(MixedContentText, RepeatedAppendAndRemoveKeepsChunksBounded) {
 
   text.setTextContent("b");
   text.appendText("c");
-  EXPECT_THAT(TextBetweenChildren(document),
-              testing::ElementsAre(testing::ElementsAre("b", "c"), testing::ElementsAre("")));
-  EXPECT_THAT(ChunkCount(text), testing::Eq(2u));
+  EXPECT_THAT(TextBetweenChildren(document), testing::ElementsAre(testing::ElementsAre("bc")));
+  EXPECT_THAT(ChunkCount(text), testing::Eq(1u));
 }
 
 TEST(MixedContentText, RepeatedRejectedEditsKeepChunksBounded) {
@@ -471,7 +483,18 @@ TEST(MixedContentText, KeepsOrderAfterMoveWithNonRenderedChildren) {
       Svg(Text("He<title>name</title>l<!-- c --><tspan fill=\"red\">lo</tspan> you"));
   SVGDocument document = Parse(source);
   document.svgElement().appendChild(Get(document, "#t"));
-  ExpectDrawsLike(document, Svg(kMixedText), "mixed_text_title_comment_move");
+
+  // Unlike the drawing, `textContent` includes the title.
+  EXPECT_THAT(Get(document, "#t").textContent(), testing::Eq("Henamello you"));
+
+  SVGDocument reference = Parse(Svg(kMixedText));
+  EXPECT_THAT(CharacterStarts(document), ElementsAreArray(CharacterStarts(reference)));
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    return;  // This build stores and measures text, but does not draw it.
+  }
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(reference),
+      "mixed_text_title_comment_move", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

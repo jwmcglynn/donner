@@ -82,7 +82,7 @@ TEST(ConvolveMatrixProgramTests, GeneratedDescriptorsPreserveTheTypedInterface) 
     EXPECT_EQ(binding.binding, 2u);
     EXPECT_EQ(binding.stage, ShaderStage::Compute);
     EXPECT_EQ(binding.type, BindingType::ReadOnlyStorageBuffer);
-    EXPECT_EQ(binding.minSizeBytes, 48u);
+    EXPECT_EQ(binding.minSizeBytes, 64u);
     EXPECT_EQ(binding.runtimeArrayStrideBytes, 0u);
     const auto& coefficients = descriptor.bufferBindings->back();
     EXPECT_EQ(coefficients.group, 0u);
@@ -124,8 +124,9 @@ TEST(ConvolveMatrixProgramTests, StorageLayoutMatchesTheUploadedParameterBlock) 
   ASSERT_NE(params, nullptr);
   EXPECT_EQ(params->type, BindingType::ReadOnlyStorageBuffer);
   EXPECT_EQ(params->minSizeBytes, sizeof(programs::ConvolveMatrixParams));
-  EXPECT_EQ(params->memberCount, 12u);
-  const std::array<uint32_t, 12> offsets{0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44};
+  EXPECT_EQ(params->memberCount, 16u);
+  const std::array<uint32_t, 16> offsets{0,  4,  8,  12, 16, 20, 24, 28,
+                                         32, 36, 40, 44, 48, 52, 56, 60};
   for (size_t index = 0; index < offsets.size(); ++index) {
     EXPECT_EQ(shader.members[params->firstMember + index].offsetBytes, offsets[index]);
   }

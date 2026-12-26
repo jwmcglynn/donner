@@ -275,6 +275,9 @@ uint32_t GradientBinding(std::string_view name) {
 
 template <typename UniformT>
 void writeBoundingPolygonUniforms(UniformT& uniforms, const EncodedPath& encoded) {
+  if (encoded.isAxisAlignedRect) {
+    uniforms.fillRule |= 2u;
+  }
   uniforms.boundingVertexCount = encoded.boundingVertexCount;
   for (uint32_t i = 0; i < encoded.boundingVertexCount; ++i) {
     uniforms.boundingVertices[i * 2u] = encoded.boundingVertices[i].x;
@@ -4133,6 +4136,11 @@ void GeoEncoder::blitFullTargetMasked(const gpu::Texture& content, const gpu::Te
                                                                            : 1u;
   qp.clipMaskView = impl_->activeClipMaskView;
   qp.fractionalClip = impl_->fractionalClip;
+  qp.hasClipPolygon = impl_->clipPolygonActive;
+  if (impl_->clipPolygonActive) {
+    std::copy(impl_->clipPolygonPlanes, impl_->clipPolygonPlanes + 16,
+              qp.clipPolygonPlanes.begin());
+  }
   if (maskBounds.has_value()) {
     qp.applyMaskBounds = true;
     qp.maskBounds = *maskBounds;
@@ -4218,13 +4226,102 @@ GeodeTextureEncoder::Filter ImageFilter(svg::ImageSamplingKernel kernel) {
   return GeodeTextureEncoder::Filter::Linear;
 }
 
+/// Computes four inward-facing normalized half-planes `(nx, ny, c, 0)` for a 4-vertex convex
+/// polygon in viewport-pixel space.
+void ComputeClipPolygonPlanes(const Vector2d corners[4], float outPlanes[16]) {
+  double signedArea = 0.0;
+  for (size_t i = 0; i < 4; ++i) {
+    const Vector2d& p0 = corners[i];
+    const Vector2d& p1 = corners[(i + 1) % 4];
+    signedArea += (p0.x * p1.y) - (p1.x * p0.y);
+  }
+  const double windingSign = signedArea >= 0.0 ? 1.0 : -1.0;
+
+  for (size_t i = 0; i < 4; ++i) {
+    const Vector2d& p0 = corners[i];
+    const Vector2d& p1 = corners[(i + 1) % 4];
+    const double dx = p1.x - p0.x;
+    const double dy = p1.y - p0.y;
+    double nx = -dy * windingSign;
+    double ny = dx * windingSign;
+    const double len = std::sqrt(nx * nx + ny * ny);
+    if (len > 1e-12) {
+      nx /= len;
+      ny /= len;
+    }
+    const double c = -(nx * p0.x + ny * p0.y);
+    outPlanes[i * 4 + 0] = static_cast<float>(nx);
+    outPlanes[i * 4 + 1] = static_cast<float>(ny);
+    outPlanes[i * 4 + 2] = static_cast<float>(c);
+    outPlanes[i * 4 + 3] = 0.0f;
+  }
+}
+
+/// Returns true when \p transform maps axis-aligned rectangles to axis-aligned rectangles.
+bool IsAxisAlignedTransform(const Transform2d& transform) {
+  constexpr double kAxisAlignedEps = 1e-9;
+  const double a = transform.data[0];
+  const double b = transform.data[1];
+  const double c = transform.data[2];
+  const double d = transform.data[3];
+  return (std::abs(b) < kAxisAlignedEps && std::abs(c) < kAxisAlignedEps) ||
+         (std::abs(a) < kAxisAlignedEps && std::abs(d) < kAxisAlignedEps);
+}
+
+/// Returns true when all four edges of \p rect lie on whole device pixels.
+bool HasWholePixelEdges(const Box2d& rect) {
+  return std::trunc(rect.topLeft.x) == rect.topLeft.x &&
+         std::trunc(rect.topLeft.y) == rect.topLeft.y &&
+         std::trunc(rect.bottomRight.x) == rect.bottomRight.x &&
+         std::trunc(rect.bottomRight.y) == rect.bottomRight.y;
+}
+
+/// Configures quad dilation and edge-coverage clip bounds for an image draw so fractional or
+/// turned edges cover boundary pixels once without altering whole-pixel draws.
+void ApplyImageEdgeCoverage(GeodeTextureEncoder::QuadParams& params, const Box2d& destRect,
+                            const Transform2d& deviceFromLocalTransform,
+                            const std::optional<Box2d>& fractionalClip, bool clipPolygonActive) {
+  if (!IsAxisAlignedTransform(deviceFromLocalTransform)) {
+    params.dilateQuad = true;
+    if (!clipPolygonActive) {
+      const Vector2d corners[4] = {
+          deviceFromLocalTransform.transformPosition(
+              Vector2d(destRect.topLeft.x, destRect.topLeft.y)),
+          deviceFromLocalTransform.transformPosition(
+              Vector2d(destRect.bottomRight.x, destRect.topLeft.y)),
+          deviceFromLocalTransform.transformPosition(
+              Vector2d(destRect.bottomRight.x, destRect.bottomRight.y)),
+          deviceFromLocalTransform.transformPosition(
+              Vector2d(destRect.topLeft.x, destRect.bottomRight.y)),
+      };
+      ComputeClipPolygonPlanes(corners, params.clipPolygonPlanes.data());
+      params.hasClipPolygon = true;
+    }
+    return;
+  }
+
+  Box2d effectiveClip = deviceFromLocalTransform.transformBox(destRect);
+  if (fractionalClip.has_value()) {
+    const double x0 = std::max(effectiveClip.topLeft.x, fractionalClip->topLeft.x);
+    const double y0 = std::max(effectiveClip.topLeft.y, fractionalClip->topLeft.y);
+    const double x1 = std::min(effectiveClip.bottomRight.x, fractionalClip->bottomRight.x);
+    const double y1 = std::min(effectiveClip.bottomRight.y, fractionalClip->bottomRight.y);
+    effectiveClip = Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
+  }
+  if (!HasWholePixelEdges(effectiveClip)) {
+    params.fractionalClip = effectiveClip;
+    params.dilateQuad = true;
+  } else if (clipPolygonActive) {
+    params.dilateQuad = true;
+  }
+}
+
 /// Builds textured-quad parameters for an uploaded image draw.
-GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
-                                                    const Box2d& destRect, double opacity,
-                                                    svg::ImageRendering imageRendering,
-                                                    const Transform2d& deviceFromLocalTransform,
-                                                    const gpu::TextureView* clipMaskView,
-                                                    const std::optional<Box2d>& fractionalClip) {
+GeodeTextureEncoder::QuadParams MakeImageQuadParams(
+    const Vector2i& imageSize, const Box2d& destRect, double opacity,
+    svg::ImageRendering imageRendering, const Transform2d& deviceFromLocalTransform,
+    const gpu::TextureView* clipMaskView, const std::optional<Box2d>& fractionalClip,
+    bool clipPolygonActive, const float clipPolygonPlanes[16]) {
   GeodeTextureEncoder::QuadParams params;
   params.destRect = destRect;
   params.srcRect = Box2d({0.0, 0.0}, {1.0, 1.0});
@@ -4241,6 +4338,12 @@ GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
   params.pixelatedScaleY = deviceFromImage.transformVector(Vector2d(0.0, 1.0)).length();
   params.clipMaskView = clipMaskView;
   params.fractionalClip = fractionalClip;
+  params.hasClipPolygon = clipPolygonActive;
+  if (clipPolygonActive) {
+    std::copy(clipPolygonPlanes, clipPolygonPlanes + 16, params.clipPolygonPlanes.begin());
+  }
+  ApplyImageEdgeCoverage(params, destRect, deviceFromLocalTransform, fractionalClip,
+                         clipPolygonActive);
   return params;
 }
 
@@ -4308,9 +4411,9 @@ void GeoEncoder::drawImageTexture(const gpu::Texture& texture, const Vector2i& i
   float mvp[16];
   impl_->buildMvp(mvp);
 
-  const GeodeTextureEncoder::QuadParams qp =
-      MakeImageQuadParams(imageSize, destRect, opacity, imageRendering, impl_->transform,
-                          impl_->activeClipMaskView, impl_->fractionalClip);
+  const GeodeTextureEncoder::QuadParams qp = MakeImageQuadParams(
+      imageSize, destRect, opacity, imageRendering, impl_->transform, impl_->activeClipMaskView,
+      impl_->fractionalClip, impl_->clipPolygonActive, impl_->clipPolygonPlanes);
 
   impl_->drawRetainableQuad(texture, mvp, qp, retained);
 }
@@ -4363,6 +4466,11 @@ void GeoEncoder::drawTextureWithFilter(const gpu::Texture& texture, const Box2d&
   qp.sourceIsPremultiplied = sourceIsPremultiplied;
   qp.clipMaskView = impl_->activeClipMaskView;
   qp.fractionalClip = impl_->fractionalClip;
+  qp.hasClipPolygon = impl_->clipPolygonActive;
+  if (impl_->clipPolygonActive) {
+    std::copy(impl_->clipPolygonPlanes, impl_->clipPolygonPlanes + 16,
+              qp.clipPolygonPlanes.begin());
+  }
 
   impl_->drawRetainableQuad(texture, mvp, qp, retained);
 }

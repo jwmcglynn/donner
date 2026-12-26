@@ -7,94 +7,86 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 def _sanitize_filename(filename):
     """Returns a sanitized version of the given filename.
 
-    This is used to generate C++ symbols from filenames, so that they can be used as identifiers.
+    This is used to generate C++ output filenames from resource labels.
     """
     return "".join(
         [ch if ch.isalnum() else "_" for ch in filename.elems()],
     )
 
-def _asset_to_cpp_impl(ctx):
-    """Run `xxd -i` to convert the input file to a C array, used to embed files in the binary.
-
-    For the given filename, an array will be defined using the provided variable_name parameter,
-    with all non-alphanumeric characters replaced with underscore.
-
-    For example, if variable_name is "my_resource", the following constants will be defined in the output
-    file:
-    - `my_resource`
-    - `my_resource_len`
-
-    To use them, add the following `extern` declarations to your code:
-
-    ```cpp
-    extern uint8_t      my_resource[];
-    extern unsigned int my_resource_len;
-    ```
-    """
-
-    variable_name = ctx.attr.variable_name
-
-    ctx.actions.run(
-        inputs = [ctx.file.src],
-        outputs = [ctx.outputs.out],
-        executable = ctx.executable._xxd,
-        arguments = [
-            "-i",
-            "-n",
-            variable_name,
-            ctx.file.src.path,
-            ctx.outputs.out.path,
-        ],
-    )
-
-asset_to_cpp = rule(
-    implementation = _asset_to_cpp_impl,
-    attrs = {
-        "src": attr.label(mandatory = True, allow_single_file = True, doc = "The asset to embed."),
-        "out": attr.output(mandatory = True, doc = "The output file."),
-        "variable_name": attr.string(mandatory = True, doc = "The name of the variable to define in the output file."),
-        "_xxd": attr.label(
-            executable = True,
-            default = "//third_party/xxd",
-            cfg = "exec",
-        ),
-    },
-)
-
 def _embed_resources_generate_header_impl(ctx):
-    """Implementation for generating the C++ header that exposes embedded resources.
+    """Run `//tools:embed_resources` to generate the C++ header and byte-array source files.
 
-    This implementation generates a C++ header file that declares extern symbols for embedded
-    resources and provides convenient std::span accessors in the donner::embedded namespace.
-
-    For each variable name provided in variable_names, it generates a
-    `const std::span<const unsigned char>` in the `donner::embedded` namespace that wraps the array.
+    Generates a C++ header file that declares extern symbols for embedded resources and provides
+    `const std::span<const unsigned char>` accessors in the `donner::embedded` namespace, together
+    with one `.cpp` byte-array source file per input resource.
     """
     variable_names = ctx.attr.variable_names
+    srcs = ctx.attr.srcs
+    cpp_outs = ctx.outputs.cpp_outs
 
-    header_content = (
-        "#pragma once\n\n" +
-        "#include <span>\n\n"
-    )
-    for variable_name in variable_names:
-        header_content += (
-            "extern unsigned char __donner_embedded_{var}[];\n" +
-            "extern unsigned int __donner_embedded_{var}_len;\n\n" +
-            "namespace donner::embedded {{\n" +
-            "inline const std::span<const unsigned char> {var}(__donner_embedded_{var}, __donner_embedded_{var}_len);\n" +
-            "}}  // namespace donner::embedded\n\n"
-        ).format(var = variable_name)
+    if len(variable_names) != len(srcs) or len(variable_names) != len(cpp_outs):
+        fail("Mismatched variable_names ({}), srcs ({}), and cpp_outs ({})".format(
+            len(variable_names),
+            len(srcs),
+            len(cpp_outs),
+        ))
 
-    ctx.actions.write(
-        output = ctx.outputs.out,
-        content = header_content,
+    input_files = []
+    resource_specs = []
+    args = ctx.actions.args()
+    args.add("--header", ctx.outputs.out.path)
+
+    for variable_name, src_target, cpp_out in zip(variable_names, srcs, cpp_outs):
+        target_files = src_target.files.to_list()
+        if len(target_files) != 1:
+            fail("Expected a single file for resource '{}', got {} files from {}".format(
+                variable_name,
+                len(target_files),
+                src_target.label,
+            ))
+        src_file = target_files[0]
+        input_files.append(src_file)
+        args.add("--cpp-out", cpp_out.path)
+        resource_specs.append("{}={}".format(variable_name, src_file.path))
+
+    args.add_all(resource_specs)
+
+    ctx.actions.run(
+        inputs = input_files,
+        outputs = [ctx.outputs.out] + cpp_outs,
+        executable = ctx.executable._embed_resources,
+        arguments = [args],
+        mnemonic = "EmbedResources",
     )
+
+    return [DefaultInfo(files = depset(cpp_outs))]
 
 embed_resources_generate_header = rule(
     implementation = _embed_resources_generate_header_impl,
     attrs = {
-        "variable_names": attr.string_list(mandatory = True, doc = "Names of variables to expose."),
-        "out": attr.output(mandatory = True, doc = "Header file to generate."),
+        "srcs": attr.label_list(
+            mandatory = True,
+            allow_files = True,
+            doc = "Resource files to embed, in variable_names order.",
+        ),
+        "variable_names": attr.string_list(
+            mandatory = True,
+            doc = "Names of variables to expose.",
+        ),
+        "out": attr.output(
+            mandatory = True,
+            doc = "Header file to generate.",
+        ),
+        "cpp_outs": attr.output_list(
+            allow_empty = False,
+            mandatory = True,
+            doc = "Generated C++ byte-array source files, in variable_names order.",
+        ),
+        "_embed_resources": attr.label(
+            executable = True,
+            default = "//tools:embed_resources",
+            cfg = "exec",
+        ),
     },
 )
 
@@ -140,23 +132,10 @@ def embed_resources(name, resources, header_output, **kwargs):
             `const std::span<const unsigned char>` named `donner::embedded::<variable_name>`.
         **kwargs: Additional keyword arguments passed to cc_library.
     """
-    assets = []
-
-    for variable_name, src in sorted(resources.items()):
-        filename = _sanitize_filename(src)
-        asset_to_cpp(
-            name = name + "_embedded_" + filename,
-            src = src,
-            out = _sanitize_filename(src) + ".cpp",
-            variable_name = "__donner_embedded_" + variable_name,
-            testonly = kwargs.get("testonly", False),
-            visibility = kwargs.get("visibility"),
-            # Propagate incompatibility so wildcard builds skip the per-asset
-            # targets when the sources come from repos that are not fetched
-            # (e.g. dev-only http_file repos hidden from BCR consumers).
-            target_compatible_with = kwargs.get("target_compatible_with"),
-        )
-        assets.append(":" + name + "_embedded_" + filename)
+    sorted_items = sorted(resources.items())
+    variable_names = [vn for vn, _ in sorted_items]
+    srcs = [src for _, src in sorted_items]
+    cpp_outs = [_sanitize_filename(src) + ".cpp" for _, src in sorted_items]
 
     _save_repro_dict(
         name = name + "_repro_json",
@@ -166,19 +145,26 @@ def embed_resources(name, resources, header_output, **kwargs):
         tags = ["embed_resources_repro"],
     )
 
-    variable_names = [vn for vn, _ in sorted(resources.items())]
     header_output_name = header_output.split("/")[-1]
     header_output_dir = "/".join(header_output.split("/")[:-1])
 
     embed_resources_generate_header(
         name = name + "_header_gen",
+        srcs = srcs,
         variable_names = variable_names,
         out = header_output_name,
+        cpp_outs = cpp_outs,
+        testonly = kwargs.get("testonly", False),
+        visibility = kwargs.get("visibility"),
+        # Propagate incompatibility so wildcard builds skip resource generation
+        # when the sources come from repos that are not fetched (e.g. dev-only
+        # http_file repos hidden from BCR consumers).
+        target_compatible_with = kwargs.get("target_compatible_with"),
     )
 
     cc_library(
         name = name,
-        srcs = assets,
+        srcs = [":" + name + "_header_gen"],
         hdrs = [header_output_name],
         include_prefix = header_output_dir,
         **kwargs

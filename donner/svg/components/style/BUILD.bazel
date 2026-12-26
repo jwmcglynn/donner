@@ -14,8 +14,11 @@ cc_library(
     deps = ["//donner/base"],
 )
 
-cc_library(
+donner_cc_library(
     name = "components",
+    srcs = [
+        "StyleComponentStorage.cc",
+    ],
     hdrs = [
         "ComputedStyleComponent.h",
         "DoNotInheritFillOrStrokeTag.h",
@@ -28,6 +31,7 @@ cc_library(
         "//donner/svg/components:__subpackages__",
     ],
     deps = [
+        "//donner/base",
         "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/properties:property_parsing",
     ],

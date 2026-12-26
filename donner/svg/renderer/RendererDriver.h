@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/shape/BoundsGeometry.h"
@@ -24,6 +23,8 @@
 #include "donner/svg/renderer/common/RenderingInstanceView.h"
 
 namespace donner::svg {
+
+class SVGDocument;
 namespace components {
 class StyleResourceBudget;
 struct ComputedStyleComponent;

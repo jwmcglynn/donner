@@ -82,6 +82,7 @@ UNTRACKED_CI_SCRIPTS = {
 }
 _RUN = re.compile(r"^(?P<indent> *)(?P<item>- )?run: *(?P<value>.*)$")
 _SCRIPT_PATH = re.compile(r"(?<![\w/.-])((?:tools|build_defs)/[\w./-]+\.(?:sh|py))\b")
+_COMMAND_PATH = re.compile(r"(?:[\w.-]+/)+[\w.-]+\.(?:sh|py)")
 # Each Editor WASM build step that runs Bazel or stages an artifact, in workflow order, with the one
 # command it runs. The commands themselves are pinned by //tools/ci:editor_wasm_lane_tests and
 # //tools/ci:editor_wasm_stage_tests.
@@ -210,6 +211,13 @@ def _python_imports(path):
             for node in ast.walk(ast.parse(_repository_text(path)))
             for names in _import_choices(node)
             if names[-1].split(".")[0] not in sys.stdlib_module_names}
+
+
+def _python_commands(path):
+    """The repository scripts a Python script names in a literal command list."""
+    return {value.value for node in ast.walk(ast.parse(_repository_text(path)))
+            if isinstance(node, ast.List) for value in node.elts
+            if isinstance(value, ast.Constant) and _COMMAND_PATH.fullmatch(str(value.value))}
 
 
 def _import_choices(node):
@@ -497,7 +505,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         main_test = self._step_body(hosted, "Build and test")
         self.assertEqual(
             "-manual,-perf,-requires_metal_toolchain,-requires_shader_validation,"
-            "-ci-remote-gpu,-launches-browser,-fuzz_soak",
+            "-ci-remote-gpu,-launches-browser,-editor-wasm-package,-fuzz_soak",
             self._tag_filters(main_test, hosted),
         )
         browser = self._step_body(hosted, "Test (browser targets)")
@@ -513,7 +521,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         )
         self.assertIn("--local_test_jobs=1", self._test_options(browser, hosted))
         self.assertEqual(
-            "launches-browser,-manual,-perf,-requires_metal_toolchain,-ci-remote-gpu,-editor-wasm-browser,-fuzz_soak",
+            "launches-browser,-manual,-perf,-requires_metal_toolchain,-ci-remote-gpu,-editor-wasm-package,-fuzz_soak",
             self._tag_filters(browser, hosted),
         )
         [command] = self._phase_commands("macos", "browser_test")
@@ -560,7 +568,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             label.replace(":", ":ci_darwin_" if label.endswith("_geode") else ":ci_darwin_geode_")
             for label in re.findall(r'"(//[^"]+)"', original)}
         self.assertEqual(set(re.findall(r'"(//[^"]+)"', mixed)), expected)
-        self.assertEqual(len(expected), 6)
+        self.assertEqual(len(expected), 1)
         profiles = re.findall(r'"geode": \[(.*?)\]', _repository_text("build_defs/ci_darwin.bzl"), re.DOTALL)
         self.assertEqual(re.findall(r'"([^"]+)"', "".join(profiles)), ["compositor_geode_splash_tests"])
 
@@ -666,7 +674,8 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
 
     def test_browser_stall_recorder_is_enabled_only_in_the_hosted_job(self):
         # The recorder publishes host load, memory and call graphs, so only the ephemeral
-        # hosted job may enable it; every other lane and local runs leave it inert.
+        # hosted job may enable it; every other lane and local runs leave it inert. The hosted
+        # Editor WASM job enables only the launch probe's record, which has its own test below.
         switch = '--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=1'
         hosted = self._job_body("macos")
         self.assertEqual(lanes.BROWSER_STALL, (switch,))
@@ -697,6 +706,23 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         for rule_file in ("build_defs/rules.bzl", "build_defs/ci_darwin.bzl"):
             self.assertNotIn("DONNER_BROWSER_STALL_DIAGNOSTICS", _repository_text(rule_file))
 
+    def test_editor_wasm_records_only_an_unclosed_probe_browser_on_an_ephemeral_runner(self):
+        # The record describes the host, so the lane that the hosted job of the Editor WASM workflow
+        # runs asks for it only on a GitHub-hosted runner, and only for the launch probe.
+        lane = self.editor_wasm_lane
+        self.assertIn(
+            '\nif [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then\n'
+            "  stall_args=(--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=launch-probe)\nfi\n", lane)
+        self.assertEqual(1, lane.count("DONNER_BROWSER_STALL_DIAGNOSTICS"))
+        self.assertEqual(1, len(re.findall(r"stall_args=\([^)]", lane)))
+        recorder = _repository_text("donner/editor/wasm/tests/browser-stall-diagnostics.mjs")
+        self.assertIn('kLaunchProbeOnly = "launch-probe"', recorder)
+        # No other workflow runs this lane.
+        workflows = Path(runfiles.Create().Rlocation("donner/.github/workflows/main.yml")).parent
+        users = [path.name for path in sorted(workflows.glob("*.y*ml"))
+                 if "editor_wasm_lane.sh build" in path.read_text(encoding="utf-8")]
+        self.assertEqual(users, ["editor_wasm.yml"])
+
     def test_no_quarantine_report_lane_remains_in_editor_wasm_workflow(self):
         resolver = runfiles.Create()
         workflows = Path(resolver.Rlocation("donner/.github/workflows/main.yml")).parent
@@ -722,20 +748,15 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertNotIn("DONNER_BROWSER_QUARANTINE_REPORT", self.bazelrc)
 
     def test_editor_wasm_runs_on_every_input_of_its_chromium_lane(self):
-        # The chromium-default lane is the only Chromium run of the editor's browser specs. A
-        # change to anything its served package, comparator or browser specs are built from must
-        # start it: the editor sources, the module extension that configures them, the notice
-        # renderer embedded in the package and the package that defines it, the native pixel
-        # comparator, the build setup, and the scripts the job itself runs (the Xcode selection
-        # and its pin file, the runner disk check).
+        # For a pull request that is not trusted, this workflow has the only Chromium run of the
+        # editor's browser specs. A change to anything its served package, comparator or browser
+        # specs are built from must start it: the editor sources, the module extension that
+        # configures them, the notice renderer embedded in the package and the package that
+        # defines it, the native pixel comparator, the build setup, and the scripts the job itself
+        # runs (the Xcode selection and its pin file, the runner disk check).
         header = self.editor_wasm.split("\njobs:", 1)[0]
-        triggers = {}
-        for event in ("push", "pull_request"):
-            body = header.split("\n  %s:\n" % event, 1)[1].split("\n  schedule:", 1)[0]
-            if event == "push":
-                body = body.split("\n  pull_request:", 1)[0]
-            triggers[event] = re.findall(r'^      - "([^"]+)"$', body, re.MULTILINE)
-        self.assertEqual(triggers["push"], triggers["pull_request"])
+        body = header.split("\n  pull_request:\n", 1)[1].split("\n  schedule:", 1)[0]
+        paths = re.findall(r'^      - "([^"]+)"$', body, re.MULTILINE)
         for path in (".bazelrc", ".bazelversion", "BUILD.bazel", "MODULE.bazel",
                      "MODULE.bazel.lock", "build_defs/**", "config/**", "donner/**",
                      "third_party/**", "tools/BUILD.bazel", "tools/ci/**",
@@ -743,7 +764,20 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                      "tools/ci_macos_xcode.txt", "tools/ci_select_macos_xcode.sh",
                      "tools/http/**", "tools/render_notice.py", "tools/run-browser-ci.sh",
                      "tools/svg_suite/**"):
-            self.assertIn(path, triggers["pull_request"])
+            self.assertIn(path, paths)
+
+    def test_editor_wasm_runs_on_schedule_and_dispatch_with_main_advanced_gate(self):
+        header = self.editor_wasm.split("\njobs:", 1)[0]
+        self.assertNotIn("\n  push:", header)
+        self.assertIn('  schedule:\n    - cron: "18 7 * * *"', header)
+        self.assertIn("  workflow_dispatch:", header)
+        gatekeeper = self._job_body("gatekeeper", self.editor_wasm)
+        self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
+                      gatekeeper)
+        self.assertIn("if: github.event_name != 'pull_request'", gatekeeper)
+        build = self._job_body("build", self.editor_wasm)
+        self.assertIn("needs: [gatekeeper, trust]", build)
+        self.assertIn("needs.gatekeeper.outputs.should_run == 'true' ||", build)
 
     def test_headed_browser_tests_have_a_single_native_owner(self):
         hosted = self._job_body("macos")
@@ -893,12 +927,12 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertEqual(_action_input_defaults("inputs:\n  script:\n    default: tools/a.sh\n"),
                          ["tools/a.sh"])
 
-    def _hosted_editor_runtime_scripts(self):
-        """Every repository script the Editor WASM workflow runs, sources or imports."""
+    def _hosted_editor_runtime_scripts(self, workflow=None):
+        """Every repository script the Editor WASM workflow, or a part of it, runs or imports."""
+        workflow = workflow or self.editor_wasm
         actions = [_repository_text(".github/actions/%s/action.yml" % name) for name in sorted(
-            set(re.findall(r"uses: \./\.github/actions/([\w-]+)$", self.editor_wasm,
-                           re.MULTILINE)))]
-        commands = [body for text in [self.editor_wasm, *actions] for body in _run_bodies(text)]
+            set(re.findall(r"uses: \./\.github/actions/([\w-]+)$", workflow, re.MULTILINE)))]
+        commands = [body for text in [workflow, *actions] for body in _run_bodies(text)]
         commands += [value for text in actions for value in _action_input_defaults(text)]
         pending, found = _script_references("\n".join(commands)), set()
         while pending:
@@ -915,7 +949,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
 
     def test_every_script_the_hosted_editor_build_runs_selects_full_hosted_coverage(self):
         """bazel-diff cannot attribute these scripts, so the hosted planner keeps the graph."""
-        scripts = self._hosted_editor_runtime_scripts()
+        scripts = self._hosted_editor_runtime_scripts(self._job_body("build", self.editor_wasm))
         # Sourced by the lane script and imported by the evidence collector.
         self.assertTrue({"tools/ci/lane.sh", "tools/ci/verify_unified_tests.py"} <= scripts,
                         sorted(scripts))
@@ -1026,7 +1060,8 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertNotIn("\n  test:\n", self.editor_wasm)
         self.assertNotIn("actions/download-artifact@", self.editor_wasm)
         self.assertIn("PACKAGE_TARGET: ${{ steps.stage-package.outputs.package_target }}", self.editor_wasm)
-        self.assertIn('push:\n    branches: ["main"]', self.editor_wasm)
+        self.assertIn('  schedule:\n    - cron: "18 7 * * *"', self.editor_wasm)
+        self.assertIn("  workflow_dispatch:", self.editor_wasm)
         self.assertIn("uses: ./.github/actions/cache-bazel-actions", self.editor_wasm)
         self.assertNotIn("npm ci", self.editor_wasm)
         self.assertNotIn("actions/setup-node@", self.editor_wasm)
@@ -2135,10 +2170,12 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         size_check = self._step_body(workflow, SIZE_CHECK_STEP.removeprefix("- name: "))
         self.assertNotIn("continue-on-error", size_check)
         build = self._size_check_phase()
-        self.assertIn("graph_test ", build)
-        self.assertEqual(1, self._lane_function("graph_test").count("bazelisk test"))
+        self.assertEqual(1, self._lane_function("graph_phase").count('bazelisk "$command"'))
         self.assertNotIn("bazelisk fetch", build)
-        self.assertRegex(build, r' "\$\{graph_roots\[@\]\}"$')
+        # Everything is built before the first browser test starts, from the same roots.
+        self.assertRegex(build, r'(?m)^  \(graph_phase "[^"]+" build "\$\{graph_roots\[@\]\}"\) ')
+        self.assertRegex(build, r'(?m)^  graph_phase "[^"]+" test .*"\$\{graph_roots\[@\]\}"$')
+        self.assertLess(build.index('" build '), build.index('" test '))
         # The complete graph includes the budget suite; only a proved browser subset replaces it,
         # as //tools/ci:editor_wasm_lane_tests pins.
         self.assertIn('\ngraph_roots+=("$budget_suite")\n', self.editor_wasm_lane)
@@ -2152,7 +2189,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             self.assertIn("//tools/ci:" + target, check)
         for target in ("browser_bridge_link_probe", "browser_bridge_pthreads_link_probe"):
             self.assertIn("//donner/gpu/browser/link_probe:" + target, _rule_text(self.ci_target_definitions, "browser_bridge_link_probes"))
-        self.assertIn("--noskip_incompatible_explicit_targets", self._lane_function("graph_test"))
+        self.assertIn("--noskip_incompatible_explicit_targets", self._lane_function("graph_phase"))
 
     def _size_check_phase(self):
         """The lane commands the size-check step runs: its one call's `build` function."""
@@ -2196,12 +2233,11 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         self.assertEqual(1, self.renderer_wasm_build.count(marker))
         return self.renderer_wasm_build.split(marker, 1)[1].split("\n)", 1)[0]
 
-    def test_numeric_size_enforcement_is_retained_for_pr_nightly_and_manual_runs(self):
+    def test_numeric_size_enforcement_is_retained_for_every_run(self):
         step = self._step_body(self.editor_wasm, "Build and size-check Geode editor Wasm package")
-        self.assertIn(
-            "PAYLOAD_BUDGET_MODE: ${{ github.event_name == 'push' && "
-            "github.ref == 'refs/heads/main' && 'report' || 'enforce' }}", step)
+        self.assertIn("PAYLOAD_BUDGET_MODE: enforce", step)
         self.assertIn("  pull_request:", self.editor_wasm)
+        self.assertNotIn("  push:", self.editor_wasm)
         self.assertIn("  schedule:\n    - cron: \"18 7 * * *\"", self.editor_wasm)
         self.assertIn("  workflow_dispatch:", self.editor_wasm)
 
