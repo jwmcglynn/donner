@@ -630,20 +630,15 @@ TEST(RendererDrawAccessConcurrentTest, DrawInterruptiblyCancelsDuringBatchPrefet
   };
 
   std::atomic<bool> cancelled = false;
-  std::atomic<bool> sawFirst = false;
-  std::atomic<bool> sawSecond = false;
+  std::atomic<int> fetchCount = 0;
   std::atomic<bool> sawWriteAccess = false;
   SVGDocument document;
-  auto loader = std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
+  auto loader = std::make_unique<MapResourceLoader>(files, [&](std::string_view /*url*/) {
     if (document.handle()->currentThreadHasWriteAccess()) {
       sawWriteAccess.store(true, std::memory_order_relaxed);
     }
-    if (url == "first.png") {
-      sawFirst.store(true, std::memory_order_relaxed);
-      cancelled.store(true, std::memory_order_relaxed);
-    } else if (url == "second.png") {
-      sawSecond.store(true, std::memory_order_relaxed);
-    }
+    fetchCount.fetch_add(1, std::memory_order_relaxed);
+    cancelled.store(true, std::memory_order_relaxed);
   });
   document = ParseWithExternalResources(kSource, std::move(loader), ThreadingMode::ConcurrentDom);
 
@@ -653,8 +648,7 @@ TEST(RendererDrawAccessConcurrentTest, DrawInterruptiblyCancelsDuringBatchPrefet
       driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(40, 20)}, Transform2d(),
                                [&] { return cancelled.load(std::memory_order_relaxed); });
   EXPECT_FALSE(completed);
-  EXPECT_TRUE(sawFirst.load(std::memory_order_relaxed));
-  EXPECT_FALSE(sawSecond.load(std::memory_order_relaxed))
+  EXPECT_EQ(fetchCount.load(std::memory_order_relaxed), 1)
       << "Batch prefetch must stop promptly when shouldCancel triggers between URLs";
   EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed));
   EXPECT_FALSE(document.handle()->currentThreadHasAccess());

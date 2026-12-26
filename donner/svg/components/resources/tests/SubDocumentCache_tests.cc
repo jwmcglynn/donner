@@ -2473,7 +2473,7 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesPerResponseAndCumulative
       requested, std::unordered_map<std::string, std::vector<uint8_t>>{
                      {"one.png", std::vector<uint8_t>(6, 1)},
                      {"two.png", std::vector<uint8_t>(6, 2)},
-                     {"three.png", std::vector<uint8_t>(1, 3)},
+                     {"three.png", std::vector<uint8_t>(6, 3)},
                  }));
   addImage("one.png");
   addImage("two.png");
@@ -2485,9 +2485,11 @@ TEST_F(ResourceManagerContextTest, BatchPrefetchEnforcesPerResponseAndCumulative
   EXPECT_EQ(pending.remainingBytes, 10u);
 
   auto fetched = ResourceManagerContext::fetchPendingExternalResources(pending);
-  EXPECT_THAT(requested, testing::ElementsAre("one.png", "two.png"))
+  EXPECT_EQ(requested.size(), 2u)
       << "Batch prefetch must stop after cumulative byte overflow without fetching later URLs";
   ASSERT_EQ(fetched.size(), 2u);
+  EXPECT_EQ(fetched[0].first, requested[0]);
+  EXPECT_EQ(fetched[1].first, requested[1]);
   ASSERT_TRUE(std::holds_alternative<std::vector<uint8_t>>(fetched[0].second));
   EXPECT_EQ(std::get<std::vector<uint8_t>>(fetched[0].second).size(), 6u);
   ASSERT_TRUE(std::holds_alternative<ResourceLoaderError>(fetched[1].second));

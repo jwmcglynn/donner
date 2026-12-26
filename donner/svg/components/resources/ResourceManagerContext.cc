@@ -527,17 +527,11 @@ bool HasFailed(const Registry& registry, const ImageTarget& target,
 
 void ApplyPrechargedBudgetOutcome(size_t& remainingResourceBytes, size_t remainingBytesCandidate,
                                   size_t prechargedCredit, const UrlLoaderError* error) {
-  if (error == nullptr) {
+  if (error == nullptr || prechargedCredit == 0) {
     remainingResourceBytes = remainingBytesCandidate;
     return;
   }
-  if (*error == UrlLoaderError::ResourceTooLarge) {
-    remainingResourceBytes = 0;
-  } else if (prechargedCredit == 0) {
-    remainingResourceBytes = remainingBytesCandidate;
-  } else {
-    remainingResourceBytes = std::min(remainingResourceBytes, remainingBytesCandidate);
-  }
+  remainingResourceBytes = std::min(remainingResourceBytes, remainingBytesCandidate);
 }
 
 void FinalizePrechargedBudget(VectorMap<std::string, size_t>* prechargedBytes, std::string_view url,
