@@ -459,6 +459,22 @@ tiny_skia::filter::ConvolveEdgeMode ToConvolveEdgeMode(fp::ConvolveMatrix::EdgeM
   UTILS_UNREACHABLE();
 }
 
+void ApplyConvolveKernelUnitLength(gp::ConvolveMatrix& convolveMatrix,
+                                   const fp::ConvolveMatrix& primitive,
+                                   const PrimitiveConversionState& state) {
+  if (!primitive.kernelUnitLength.has_value() || !(primitive.kernelUnitLength->x > 0.0) ||
+      !(primitive.kernelUnitLength->y > 0.0)) {
+    return;
+  }
+  const double stepX = state.context.primitiveToPixelX(primitive.kernelUnitLength->x);
+  const double stepY = state.context.primitiveToPixelY(primitive.kernelUnitLength->y);
+  if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
+    const double maxStep = static_cast<double>(components::kMaximumFilterPixelOffset);
+    convolveMatrix.kernelUnitLengthX = std::min(stepX, maxStep);
+    convolveMatrix.kernelUnitLengthY = std::min(stepY, maxStep);
+  }
+}
+
 tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& primitive,
                                                    const PrimitiveConversionState& state) {
   if (primitive.orderX > 0 && primitive.orderY > 0 &&
@@ -477,17 +493,7 @@ tiny_skia::filter::GraphPrimitive ConvertPrimitive(const fp::ConvolveMatrix& pri
   convolveMatrix.preserveAlpha = primitive.preserveAlpha;
   convolveMatrix.targetX = primitive.targetX.value_or(primitive.orderX / 2);
   convolveMatrix.targetY = primitive.targetY.value_or(primitive.orderY / 2);
-
-  if (primitive.kernelUnitLength.has_value() && primitive.kernelUnitLength->x > 0.0 &&
-      primitive.kernelUnitLength->y > 0.0) {
-    const double stepX = state.context.primitiveToPixelX(primitive.kernelUnitLength->x);
-    const double stepY = state.context.primitiveToPixelY(primitive.kernelUnitLength->y);
-    if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
-      const double maxStep = static_cast<double>(components::kMaximumFilterPixelOffset);
-      convolveMatrix.kernelUnitLengthX = std::min(stepX, maxStep);
-      convolveMatrix.kernelUnitLengthY = std::min(stepY, maxStep);
-    }
-  }
+  ApplyConvolveKernelUnitLength(convolveMatrix, primitive, state);
 
   // Filter Effects 1 section 9.9: a specified divisor of 0 uses the default value.
   if (primitive.divisor.has_value() && *primitive.divisor != 0.0) {
