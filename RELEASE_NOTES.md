@@ -1,5 +1,117 @@
 # Donner
 
+## v0.8.1
+
+_Date: 2026-12-26_
+
+v0.8.1 fixes seven memory-safety problems, several crashes and a document lock bug in v0.8.0.
+Please update if you render SVG files you do not trust, use the Donner SVG Editor, change
+documents through the API, or use `ThreadingMode::ConcurrentDom`.
+
+### The Bazel module is now called `donner-svg`
+
+Change the name in your `MODULE.bazel`. With `repo_name`, your `@donner` labels keep working:
+
+```py
+bazel_dep(name = "donner-svg", version = "0.8.1", repo_name = "donner")
+```
+
+Use the new name in overrides too, such as `module_name = "donner-svg"`. Files below
+`bazel-bin/external/donner+/` move to `bazel-bin/external/donner-svg+/`. Bazel 7 or 8 is required;
+the license notice targets need Bazel 8. C++ and CMake users need no change.
+
+### Fixed
+
+Memory safety, reached by opening or drawing a file:
+
+- Out-of-bounds read when a stylesheet uses `:defined`.
+- Broken PNG and JPEG images could show leftover program memory in their pixels.
+
+Memory safety, reached only when a document is edited:
+
+- Out-of-bounds read when moving an element that contains text or whitespace.
+- Crash when an `:empty` rule matches a copy of a removed element.
+- Crash or wrong transform when measuring a shape whose `<use>` shows a removed group.
+- Out-of-bounds read when editing through `SVGDocument::xmlDocument()`.
+- Out-of-bounds write in the editor's dash pattern field.
+
+Other fixes:
+
+- The editor no longer crashes on an SVG embedded in another SVG. The library was affected only in
+  `ThreadingMode::ConcurrentDom`.
+- `DocumentAccessLock` could let a reader and a writer in together, or keep a writer waiting
+  forever.
+- Small files with extreme strokes, dashes or nested clip paths could use very much time and memory.
+  Donner now limits this work and does not draw what goes past a limit. The CPU renderer reports its
+  stroke and dash limits in `RendererResourceStats`.
+- A draw refused inside a filter, mask, blend or opacity group no longer stops the program.
+- Very large rectangles in the CPU renderer, and bounds that are not finite in
+  `Renderer::renderElement()`, are now rejected.
+- Shapes no longer vanish after a geometry setter such as `SVGRectElement::setX`.
+
+Every earlier release has the `:defined` problem and the same image decoder code. Fixes are made
+only for v0.8.
+
+### Changed
+
+- The repository moved to `jwmcglynn/donner-svg`, and links on github.com redirect. The
+  documentation is now at <https://jwmcglynn.github.io/donner-svg/>; its old address does not
+  redirect.
+- If your build downloads GitHub's own archive of a tag, use the attached `donner-0.8.1.tar.gz`
+  instead. The checksum of GitHub's archive changes with the repository name.
+- There are no breaking API changes.
+
+### What's Included
+
+- `donner-0.8.1.tar.gz`, the source archive for Bazel and CMake builds.
+- `donner-svg_linux_x86_64` and `donner-svg_darwin_arm64`, the command-line tool.
+- `donner-editor_darwin_arm64.zip`, the Donner SVG Editor for Apple silicon Macs. The application is
+  Developer ID signed and notarized, like the current v0.8.0 download.
+
+Each download has a `.sha256` checksum file.
+
+Code that renders with v0.8.0 needs no change. As before, this parses an SVG, finds an element by
+its `data-*` attribute, restyles it and renders it to a PNG:
+
+<!-- example: examples/svg_quickstart.cc [quickstart] -->
+
+```cpp
+constexpr std::string_view kSvg = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+    <rect data-role="status" width="64" height="64" fill="gray" />
+  </svg>)";
+
+donner::ParseWarningSink warnings;
+donner::ParseResult<donner::svg::SVGDocument> maybeDocument =
+    donner::svg::parser::SVGParser::ParseSVG(kSvg, warnings);
+if (maybeDocument.hasError()) {
+  std::cerr << "Parse Error: " << maybeDocument.error() << "\n";
+  return 1;
+}
+
+donner::svg::SVGDocument document = std::move(maybeDocument.result());
+
+// Custom data-* attributes are kept by default, so attribute selectors match them.
+std::optional<donner::svg::SVGElement> status = document.querySelector("[data-role=status]");
+if (!status) {
+  std::cerr << "No element has data-role=status\n";
+  return 1;
+}
+status->setStyle("fill: green");
+
+donner::svg::Renderer renderer;
+renderer.draw(document);
+if (!renderer.save("output.png")) {
+  std::cerr << "Could not save output.png\n";
+  return 1;
+}
+```
+
+The complete program is `examples/svg_quickstart.cc`; run it with
+`bazel run //examples:svg_quickstart`.
+
+**Full Changelog:** [v0.8.0...v0.8.1](https://github.com/jwmcglynn/donner-svg/compare/v0.8.0...v0.8.1)
+
 ## v0.8: Donner SVG Editor & Engine
 
 _Date: 2026-10-23_
