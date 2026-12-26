@@ -108,18 +108,16 @@ StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width);
 Path PathPartNearPoint(const Path& path, const Vector2d& point, double distance);
 
 /**
- * Returns the tolerance to flatten \p centerline with before testing a point against the outline of
- * its stroke.
+ * Returns the tolerance to flatten a path with before testing a point against the outline of its
+ * stroke.
  *
- * The tolerance is relative to the smaller of the stroke width and the smallest curve, because a
- * chord that is close to a tight curve can still turn far enough to misplace the edge of a wide
- * stroke. One millionth of the path's extent bounds it from below.
+ * The tolerance is relative to the stroke width, and \ref Path::strokeToFill reduces it for curves
+ * smaller than the stroke. One millionth of the path's extent bounds it from below.
  *
- * @param centerline Path to stroke.
- * @param bounds Bounds of \p centerline.
- * @param width Stroke width, in the space of \p centerline.
+ * @param bounds Bounds of the path to stroke.
+ * @param width Stroke width, in the space of the path.
  */
-double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width);
+double StrokeHitFlattenTolerance(const Box2d& bounds, double width);
 
 /**
  * Returns true if \p point is in or on the outline of the stroke of \p path, built from

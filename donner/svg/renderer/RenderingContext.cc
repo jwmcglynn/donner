@@ -35,6 +35,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/animation/AnimationValueMath.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterSystem.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -2816,7 +2817,7 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
     return part;
   }
   Path outline = part.centerline.strokeToFill(
-      stroke, StrokeHitFlattenTolerance(part.centerline, part.centerline.bounds(), stroke.width));
+      stroke, StrokeHitFlattenTolerance(part.centerline.bounds(), stroke.width));
   if (!outline.empty()) {
     budget.spend(outline.points().size());
     part.outline = std::move(outline);
@@ -3907,9 +3908,18 @@ void AdvanceNewlyLoadedAnimatedImages(Registry& registry) {
 namespace {
 
 void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarningSink& warningSink,
-                                                 StylePassScheduler scheduler) {
+                                                 StylePassScheduler scheduler,
+                                                 bool installedNewProvider) {
+  auto* fallback = registry.ctx().find<AnimationFallbackFontMetricsState>();
   if (StyleSystem::invalidateFontMetricStyles(registry)) {
+    if (fallback) {
+      fallback->used = false;
+    }
     std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
+  } else if (installedNewProvider && fallback && fallback->used) {
+    fallback->used = false;
+    RestoreAnimationPresentation(registry);
+    ApplyAnimationPresentation(registry);
   }
 }
 
@@ -3974,9 +3984,11 @@ bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
       }
     }
     auto& textEngine = registry_.ctx().emplace<TextEngine>(fontManager, registry_);
+    const bool installedNewProvider = !registry_.ctx().contains<FontMetricsProvider>();
     TextEngine::installFontMetricsProvider(registry_, textEngine);
     ReportMissingFallbackFontOnce(registry_, fontManager, warningSink);
-    RecomputeStylesIfFontMetricFontSizesPresent(registry_, warningSink, scheduler);
+    RecomputeStylesIfFontMetricFontSizesPresent(registry_, warningSink, scheduler,
+                                                installedNewProvider);
   }
   if (IsPreparationCancelled(shouldCancel)) {
     return false;

@@ -20,6 +20,7 @@
 #include "donner/base/Length.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/Utils.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"

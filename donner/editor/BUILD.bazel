@@ -1415,7 +1415,11 @@ donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
+        "EditorShellCanvasAndTools.cc",
+        "EditorShellDocumentAndExport.cc",
+        "EditorShellMenuAndCommands.cc",
         "EditorShellPaintPopup.cc",
+        "EditorShellPanelsAndInspectors.cc",
         "FillStrokeWidget.cc",
         "MotionRigging.cc",
         "MotionStage.cc",

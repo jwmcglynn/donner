@@ -5,41 +5,11 @@ env:
   DO_NOT_TRACK: "1"
   ASPECT_TOOLS_TELEMETRY: "-all"
 
+# Runs the hosted Editor WASM build and candidate staging nightly, first checking whether
+# main has advanced since the last successful run so idle days do not consume CI. Pull requests
+# that are not trusted run it too, because no other job runs the editor's browser and package size
+# tests for them. Trusted ones run those tests in the mixed-platform graph of main.yml, if enabled.
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "tools/ci/**"
-      - ".bazelignore"
-      - ".bazelrc"
-      - ".bazelversion"
-      - ".github/workflows/editor_wasm.yml"
-      - ".github/actions/cache-bazel-actions/**"
-      - "tools/ci_disk_cache.py"
-      - ".github/actions/buildbuddy-cache/**"
-      - ".github/actions/upload-artifact-with-retry/**"
-      - "BUILD.bazel"
-      - "MODULE.bazel"
-      - "MODULE.bazel.lock"
-      - "build_defs/**"
-      - "config/**"
-      - "donner/**"
-      - "donner_icon.svg"
-      - "third_party/**"
-      - "tools/BUILD.bazel"
-      - "tools/ci_check_runner_disk.sh"
-      - "tools/ci_macos_xcode.txt"
-      - "tools/ci_select_macos_xcode.sh"
-      - "tools/format/BUILD.bazel"
-      - "tools/format/clang_format_check.bzl"
-      - "tools/http/**"
-      - "tools/native_delivery.py"
-      - "tools/release_cli.py"
-      - "tools/render_notice.py"
-      - "tools/run-browser-ci.sh"
-      - "tools/rust_boundary/BUILD.bazel"
-      - "tools/rust_boundary/dependency_audit.bzl"
-      - "tools/svg_suite/**"
   pull_request:
     paths:
       - "tools/ci/**"
@@ -89,14 +59,14 @@ permissions:
   contents: read
 
 jobs:
-  # Only the base revision may admit a PR to the BuildBuddy write environment.
+  # Only the base revision decides which pull requests are trusted.
   trust:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       trusted_pr: ${{ steps.pr_trust.outputs.trusted_pr }}
       renovate_pr: ${{ steps.pr_trust.outputs.renovate_pr }}
-      unified_macos: ${{ steps.pr_trust.outputs.unified_macos }}
     steps:
       - name: Checkout trust action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,100 +78,39 @@ jobs:
       - id: pr_trust
         name: Classify pull request trust
         uses: ./.github/actions/pr-trust
-        with:
-          selfhosted_linux_runner: ${{ vars.SELFHOSTED_LINUX_RUNNER }}
-          unified_re_canary: ${{ vars.UNIFIED_RE_CANARY }}
 
-  hosted-selection:
-    # This preflight reads the PR's changed paths and, unless the mixed-platform CI graph runs the
-    # job's tests, its loading graph. It receives no cache-write or deployment credentials, and no
-    # verdict can affect runner trust.
-    if: github.event_name == 'pull_request'
-    needs: trust
+  gatekeeper:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
     outputs:
-      mode: ${{ steps.lane-paths.outputs.mode || steps.determine.outcome == 'success' && steps.determine.outputs.hosted_editor_mode || 'full' }}
-      browser-targets: ${{ steps.determine.outputs.hosted_editor_browser_targets }}
+      should_run: ${{ steps.decide.outputs.should_run }}
     steps:
-      - name: Checkout the tested PR merge
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The changed paths need only the tested merge and its parents; the planner needs history.
-          fetch-depth: ${{ needs.trust.outputs.unified_macos == 'true' && 2 || 0 }}
           persist-credentials: false
 
-      - name: Bind the planner to the tested merge parent
-        id: planner-ref
-        shell: bash
+      - name: Decide whether nightly Editor WASM build should run
+        id: decide
         env:
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          ancestry="$(git rev-list --parents -1 HEAD)"
-          read -r checkout first second extra <<< "$ancestry"
-          [[ "$checkout" == "$GITHUB_SHA" && "$first" =~ ^[0-9a-f]{40}$ && "$second" == "$PR_HEAD" && -z "$extra" ]]
-          echo "revision=$first" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout the trusted planner
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.trust.outputs.trusted_pr == 'true' && steps.planner-ref.outputs.revision || 'refs/heads/main' }}
-          path: hosted-planner
-          persist-credentials: false
-          submodules: false
-          lfs: false
-          sparse-checkout: |
-            tools/ci
-            .github/actions/prepare-bazel-diff
-
-      # A change to something only the hosted build runs needs the complete build on every pull
-      # request. The planner decides about the rest, except where the mixed graph runs the tests.
-      # Without a verdict here the planner is skipped, which selects the complete build.
-      - name: Find changes that only the hosted build runs
-        id: lane-paths
-        continue-on-error: true
-        shell: bash
-        env:
-          BASE: ${{ steps.planner-ref.outputs.revision }}
-          UNIFIED: ${{ needs.trust.outputs.unified_macos }}
-        run: python3 hosted-planner/tools/ci/editor_wasm_lane_paths.py "$BASE" "$UNIFIED" >> "$GITHUB_OUTPUT"
-
-      - name: Identify the tested base for the hash cache
-        if: steps.lane-paths.outcome == 'success' && steps.lane-paths.outputs.mode == ''
-        id: pr-meta
-        shell: bash
-        run: bash hosted-planner/tools/ci/determine_targets.sh pr-meta
-
-      - name: Prepare bazel-diff and restore base hashes
-        if: steps.pr-meta.outcome == 'success' && steps.pr-meta.outputs.identical_tree != 'true'
-        uses: ./hosted-planner/.github/actions/prepare-bazel-diff
-        with:
-          base-sha: ${{ steps.pr-meta.outputs.base_sha }}
-          fetch-script: hosted-planner/tools/ci/fetch_bazel_diff.sh
-
-      - name: Determine affected hosted Editor Wasm targets
-        if: steps.pr-meta.outcome == 'success'
-        id: determine
-        shell: bash
-        run: bash hosted-planner/tools/ci/determine_targets.sh determine-hosted-editor
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml
 
   build:
-    # A pull request skips this job only when the selection proves that it changes no input of the
-    # job, or, where the mixed-platform CI graph runs the job's tests, nothing only this job runs.
-    # Main, schedule and dispatch retain the complete release-candidate graph.
-    if: ${{ !cancelled() && needs.trust.result == 'success' && (github.event_name != 'pull_request' || needs.hosted-selection.result != 'success' || needs.hosted-selection.outputs.mode != 'unaffected') }}
+    needs: [gatekeeper, trust]
+    # Exactly one of the two jobs runs, and the build runs only on its explicit verdict.
+    if: ${{ !cancelled() && (needs.gatekeeper.outputs.should_run == 'true' || needs.trust.outputs.trusted_pr == 'false') }}
     runs-on: xcode-27
-    needs: [trust, hosted-selection]
     env:
-      HOSTED_EDITOR_BROWSER_TARGETS: ${{ github.event_name == 'pull_request' && needs.hosted-selection.result == 'success' && needs.hosted-selection.outputs.mode == 'browser_subset' && needs.hosted-selection.outputs.browser-targets || '' }}
       # Free space, in GiB, required after the caches are restored.
       MIN_FREE_DISK_GIB: "45"
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:
-      name: ${{ ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || needs.trust.outputs.trusted_pr == 'true') && 'buildbuddy-write' || '' }}
+      name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && 'buildbuddy-write' || '' }}
       deployment: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -231,18 +140,13 @@ jobs:
         with:
           namespace: editor-wasm
 
-      # BuildBuddy remote cache (docs/building.md). Main push, schedule and dispatch
-      # runs and trusted maintainer pull requests read and write; Renovate pull
-      # requests only read; every other run configures no remote cache. The
-      # read-only repository secret still reaches every same-repository run of
-      # this job, so it is treated as public: it can only read the cache.
+      # BuildBuddy remote cache (docs/building.md). Schedule and dispatch runs on main
+      # read and write; Renovate pull requests only read; other runs configure no remote cache.
       - name: Configure BuildBuddy remote cache
-        if: (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || needs.trust.outputs.trusted_pr == 'true'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/buildbuddy-cache
         with:
           api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
-          trusted-pr: ${{ needs.trust.outputs.trusted_pr }}
-          renovate-pr: ${{ needs.trust.outputs.renovate_pr }}
           cache-partition: ${{ steps.xcode.outputs.cache_partition }}
           download-outputs: toplevel
 
@@ -276,7 +180,7 @@ jobs:
       - name: Build and size-check Geode editor Wasm package
         id: wasm_graph
         env:
-          PAYLOAD_BUDGET_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'report' || 'enforce' }}
+          PAYLOAD_BUDGET_MODE: enforce
         run: tools/ci/editor_wasm_lane.sh build
 
       - name: Collect Bazel browser evidence
@@ -289,22 +193,18 @@ jobs:
           python3 tools/ci/editor_wasm_evidence.py "$RUNNER_TEMP/editor-wasm-graph.bep.json" "$RUNNER_TEMP/editor-wasm-browser-evidence" "${args[@]}"
 
       - name: Snapshot the browser-tested release files
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         run: python3 tools/ci/editor_wasm_stage.py snapshot
 
       # Proves the generated MODULE.bazel.lock in error mode and snapshots it before later steps
       # can resolve more modules; the deployment candidate retains that snapshot and its digest.
       - name: Prove the package's resolved module graph
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         run: tools/ci/editor_wasm_lane.sh prove-lockfile "$RUNNER_TEMP/editor-wasm-module.lock"
 
       - name: Stage package for handoff
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         id: stage-package
         run: python3 tools/ci/editor_wasm_stage.py package
 
       - name: Upload Geode package artifact
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         uses: ./.github/actions/upload-artifact-with-retry
         with:
           name: editor-wasm-package-geode-${{ github.sha }}
@@ -325,14 +225,12 @@ jobs:
           distinct-retry-names: "true"
 
       - name: Stage immutable Geode deployment candidate
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         id: stage-candidate
         env:
           PACKAGE_TARGET: ${{ steps.stage-package.outputs.package_target }}
         run: python3 tools/ci/editor_wasm_stage.py candidate
 
       - name: Upload Geode deployment candidate
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         id: upload-candidate
         uses: ./.github/actions/upload-artifact-with-retry
         with:
@@ -342,13 +240,12 @@ jobs:
           retention-days: 90
 
       - name: Record deployment candidate digest
-        if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         env:
           ARTIFACT_DIGEST: ${{ steps.upload-candidate.outputs.artifact-digest }}
         run: python3 tools/ci/editor_wasm_stage.py record-digest
 
       # Last step, after every Bazel command: evicts the action cache to its budget and saves
-      # it on a main push.
+      # it on a main run.
       - name: Save Bazel action cache
         uses: ./.github/actions/cache-bazel-actions
         with:

@@ -6,7 +6,7 @@
 #include <string_view>
 
 #include "donner/svg/SVGDocument.h"
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererImage.h"
 #include "donner/svg/text/TextBackend.h"
 
 namespace donner::svg::tests {

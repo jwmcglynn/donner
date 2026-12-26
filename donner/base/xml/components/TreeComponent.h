@@ -202,3 +202,5 @@ void ForAllChildren(EntityHandle handle, const Func& func) {
 }
 
 }  // namespace donner::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::components::TreeComponent)

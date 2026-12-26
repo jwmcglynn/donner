@@ -8,10 +8,11 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/TerminalEscape.h"
-#include "donner/svg/SVGElement.h"
-#include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/renderer/RendererImage.h"
 
 namespace donner::svg {
+
+class SVGElement;
 
 /**
  * Build a CSS-like selector path for an element.
