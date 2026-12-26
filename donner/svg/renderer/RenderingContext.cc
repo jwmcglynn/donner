@@ -2816,7 +2816,7 @@ StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& 
     return part;
   }
   Path outline = part.centerline.strokeToFill(
-      stroke, StrokeHitFlattenTolerance(part.centerline, part.centerline.bounds(), stroke.width));
+      stroke, StrokeHitFlattenTolerance(part.centerline.bounds(), stroke.width));
   if (!outline.empty()) {
     budget.spend(outline.points().size());
     part.outline = std::move(outline);
@@ -4002,11 +4002,12 @@ void DropCachedTextLayouts(Registry& registry) {
 bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
                                                      const std::function<bool()>& shouldCancel) {
   using PhaseFn = void (*)(Registry&, ParseWarningSink&);
-  constexpr std::array<PhaseFn, 8> kPhases = {
+  constexpr std::array<PhaseFn, 9> kPhases = {
       &InstantiateStyledPaintTrees,
       &PopulateOffscreenPaintTrees,
       &InstantiateNestedMarkerTrees,
       [](Registry& reg, ParseWarningSink& sink) {
+        ShapeSystem::ensureTransformReferenceBoxProvider(reg);
         LayoutSystem().instantiateAllComputedComponents(reg, sink);
         DropCachedTextLayouts(reg);
       },
@@ -4017,6 +4018,9 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       },
       [](Registry& reg, ParseWarningSink& sink) {
         TextSystem().instantiateAllComputedComponents(reg, sink);
+      },
+      [](Registry& reg, ParseWarningSink& sink) {
+        LayoutSystem().recomputeBoxDependentTransforms(reg, sink);
       },
       [](Registry& reg, ParseWarningSink& sink) {
         PaintSystem().instantiateAllComputedComponents(reg, sink);

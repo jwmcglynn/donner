@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
 #include <optional>
+#include <variant>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -411,3 +412,5 @@ struct RenderingInstanceComponent {
 };
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::RenderingInstanceComponent)

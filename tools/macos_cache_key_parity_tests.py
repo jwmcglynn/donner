@@ -57,7 +57,8 @@ TEST_ONLY_FLAG = re.compile(r"^--(?:no)?(?:test_|cache_test_results|local_test_j
                             r"run_under|//build_defs:metal_shader_validation=)")
 # Flags that only limit how many actions Bazel runs at once, or which requested targets it
 # builds. They never change a build action's key.
-SCHEDULING_ONLY_FLAG = re.compile(r"^--(?:jobs|local_resources|build_tests_only)(?:=|$)")
+SCHEDULING_ONLY_FLAG = re.compile(
+    r"^--(?:jobs|local_resources|build_tests_only|build_tag_filters)(?:=|$)")
 # Job environment values a lane may set for itself; each may hold only test-only flags.
 TEST_ONLY_VARIABLES = ("BAZEL_MACOS_TEST_FLAGS", "BROWSER_STALL_TEST_FLAGS")
 _RC_LINE = re.compile(r"^(?:build|test|common):([A-Za-z0-9_-]+)\s+(.*)$")
@@ -635,10 +636,9 @@ class MacosCacheKeyParityTest(unittest.TestCase):
         job = _jobs(_read(".github/workflows/editor_wasm.yml"))["build"]
         steps = dict(_steps(job))
         self.assertIn("id: xcode", steps["Select pinned Xcode"])
-        for name in ("Configure BuildBuddy remote cache", "Configure BuildBuddy read-only cache"):
-            with self.subTest(step=name):
-                self.assertIn("cache-partition: ${{ steps.xcode.outputs.cache_partition }}",
-                              steps[name])
+        self.assertIn("cache-partition: ${{ steps.xcode.outputs.cache_partition }}",
+                      steps["Configure BuildBuddy remote cache"])
+        self.assertNotIn("Configure BuildBuddy read-only cache", steps)
 
     def test_macos_lanes_pass_identical_key_affecting_flags(self):
         self.assertEqual([], key_parity_problems(self.workflow, self.bazelrc))

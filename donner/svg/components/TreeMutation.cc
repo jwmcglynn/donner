@@ -251,6 +251,10 @@ void CheckReferenceChild(EntityHandle parent, EntityHandle referenceNode) {
 
 void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(node);
+  if (const auto* current = node.try_get<donner::xml::components::XMLValueComponent>();
+      current && std::string_view(current->value) == std::string_view(value)) {
+    return;
+  }
   const auto parent = TextValueParent(node);
   const bool hadText = HasNonWhitespaceValue(node);
   donner::components::TreeMutationContext::DefaultSetValue(node, value);

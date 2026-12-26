@@ -283,6 +283,7 @@ private:
     textEditor_.setText(source);
     textEditor_.resetTextChanged();
     previousSourceText_ = std::string(source);
+    sourceTextRefused_ = false;
     lastWritebackSourceText_.reset();
     selectionBoundsCache_ = SelectionBoundsCache();
     PumpEditor();
@@ -492,13 +493,14 @@ private:
     std::vector<SourceEditIntent> intents = textEditor_.takePendingSourceEditIntents();
     app_.syncDirtyFromSource(newSource);
     textEditor_.resetTextChanged();
-    if (intents.empty()) {
-      (void)DispatchSourceTextChange(app_, newSource, &previousSourceText_,
-                                     &lastWritebackSourceText_);
-    } else {
-      (void)DispatchSourceEditIntents(app_, intents, newSource, &previousSourceText_,
-                                      &lastWritebackSourceText_);
-    }
+    // After a refused change the intents no longer fit the source of the document.
+    const DispatchSourceTextChangeResult result =
+        intents.empty() || sourceTextRefused_
+            ? DispatchSourceTextChange(app_, newSource, &previousSourceText_,
+                                       &lastWritebackSourceText_)
+            : DispatchSourceEditIntents(app_, intents, newSource, &previousSourceText_,
+                                        &lastWritebackSourceText_);
+    sourceTextRefused_ = result.refusedAtLimit;
   }
 
   void MirrorPreservingReparseIntoTextEditor() {
@@ -516,6 +518,7 @@ private:
     textEditor_.setText(source, /*preserveScroll=*/true);
     textEditor_.resetTextChanged();
     previousSourceText_ = source;
+    sourceTextRefused_ = false;
     lastWritebackSourceText_ = source;
   }
 
@@ -594,6 +597,7 @@ private:
   EditorApp app_;
   TextEditorCore textEditor_;
   std::string previousSourceText_;
+  bool sourceTextRefused_ = false;
   std::optional<std::string> lastWritebackSourceText_;
   SelectionBoundsCache selectionBoundsCache_;
 };

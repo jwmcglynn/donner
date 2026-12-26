@@ -20,6 +20,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/editor/TracyWrapper.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"

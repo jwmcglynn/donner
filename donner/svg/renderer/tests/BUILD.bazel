@@ -2380,6 +2380,7 @@ donner_cc_library(
     testonly = 1,
     srcs = ["ComputedStyleSnapshot.cc"],
     hdrs = ["ComputedStyleSnapshot.h"],
+    visibility = ["//donner/svg/tests:__pkg__"],
     deps = [
         "//donner/base",
         "//donner/svg",

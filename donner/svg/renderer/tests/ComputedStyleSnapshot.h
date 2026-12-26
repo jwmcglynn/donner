@@ -9,10 +9,13 @@
 #include <tuple>
 #include <vector>
 
-#include "donner/base/EcsRegistry.h"
-#include "donner/svg/SVGDocument.h"
+#include "donner/base/EcsRegistry_fwd.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+
+namespace donner::svg {
+class SVGDocument;
+}  // namespace donner::svg
 
 namespace donner::svg::components {
 

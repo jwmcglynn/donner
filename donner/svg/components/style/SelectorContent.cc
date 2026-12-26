@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -89,16 +90,15 @@ bool ChildrenAreEmpty(const Registry& registry, Entity treeEntity, bool inspectT
   return true;
 }
 
-bool HasRawTextChildren(EntityHandle parent) {
-  const auto node = xml::XMLNode::TryCast(parent);
-  if (node) {
-    for (auto child = node->firstChild(); child; child = child->nextSibling()) {
-      if (IsTextNode(*child)) {
-        return true;
-      }
+/// The text nodes among the children of \p parent, which does not need to be an XML node itself.
+std::vector<xml::XMLNode> RawTextChildren(EntityHandle parent) {
+  std::vector<xml::XMLNode> result;
+  donner::components::ForAllChildren(parent, [&result](EntityHandle child) {
+    if (const auto node = xml::XMLNode::TryCast(child); node && IsTextNode(*node)) {
+      result.push_back(*node);
     }
-  }
-  return false;
+  });
+  return result;
 }
 
 }  // namespace
@@ -111,7 +111,7 @@ void RejectSelectorContentProjection(EntityHandle parent) {
 
 void AcceptSelectorTextValueProjection(EntityHandle parent) {
   parent.remove<SelectorRejectedTextTag, ProjectedNonWhitespaceTextTag>();
-  if (!HasRawTextChildren(parent)) {
+  if (RawTextChildren(parent).empty()) {
     parent.remove<TextInTreeTag>();
   }
 }
@@ -120,7 +120,7 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
   if (contentsReparsed) {
     parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
                   SelectorRejectedTextTag>();
-    if (RetainedText(parent) && HasRawTextChildren(parent)) {
+    if (RetainedText(parent) && !RawTextChildren(parent).empty()) {
       parent.get_or_emplace<SelectorRawTextAuthorityTag>();
     }
   }
@@ -129,16 +129,8 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
 void ResetSelectorTextContent(EntityHandle parent) {
   parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag, SelectorRejectedTextTag,
                 TextInTreeTag>();
-  const auto node = xml::XMLNode::TryCast(parent);
-  if (!node) {
-    return;
-  }
-  for (auto child = node->firstChild(); child;) {
-    const auto next = child->nextSibling();
-    if (IsTextNode(*child)) {
-      child->remove();
-    }
-    child = next;
+  for (xml::XMLNode& text : RawTextChildren(parent)) {
+    text.remove();
   }
 }
 
@@ -162,7 +154,13 @@ void RecordDiscardedSelectorText(EntityHandle parent, const xml::XMLNode& node) 
 }
 
 bool TreeHoldsText(EntityHandle element) {
-  return element.all_of<TextInTreeTag>() || HasRawTextChildren(element);
+  return element.all_of<TextInTreeTag>() || !RawTextChildren(element).empty();
+}
+
+bool HasOnlyStoredText(EntityHandle element) {
+  return element.get<donner::components::TreeComponent>().firstChild() == entt::null &&
+         !element.any_of<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
+                         SelectorRejectedTextTag, TextInTreeTag>();
 }
 
 bool IsSelectorEmpty(const Registry& registry, Entity dataEntity,

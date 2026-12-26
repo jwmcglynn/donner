@@ -97,6 +97,10 @@ struct ApplySourceEditResult {
   /// `sourceDeltas` for the exact record of committed changes rather than assuming applied false
   /// means untouched bytes.
   bool applied = false;
+  /// True if \ref XMLDocument::applySourceEdit changed nothing because the result would exceed a
+  /// limit of the document, so that parsing the whole edited source fails too. False if the result
+  /// fits and the edit was only refused because removed nodes are still in use.
+  bool limitExceeded = false;
   ReparseScope scope = ReparseScope::Document;  ///< Reparse scope selected for the edit.
   /// Source edits committed by this operation, in order. Non-empty whenever source bytes
   /// changed, even if the operation did not fully apply.
@@ -377,6 +381,17 @@ public:
    * @param text New raw (unescaped) text content; empty clears the content.
    */
   ApplySourceEditResult setElementText(XMLNode element, std::string_view text);
+
+  /**
+   * Replace everything between the tags of an element with text, and update owned source text.
+   *
+   * Like \ref setElementText, but also removes child elements. An \ref XMLNode does not keep its
+   * node alive, so do not use one of a removed node after this call.
+   *
+   * @param element Element whose content to replace.
+   * @param text New raw (unescaped) text; empty removes all content.
+   */
+  ApplySourceEditResult replaceElementContent(XMLNode element, std::string_view text);
 
   /**
    * Replace targeted byte spans within an element's text or CDATA content while preserving

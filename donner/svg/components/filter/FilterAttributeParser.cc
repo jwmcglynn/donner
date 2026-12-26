@@ -169,7 +169,8 @@ std::optional<Vector2d> ParseKernelUnitLength(std::string_view value) {
   const NumberList list = ParseNumberList(value, /*maximumCount=*/3);
   const std::vector<double>& values = list.values;
   if (!list.valid || values.empty() || values.size() > 2 ||
-      !std::ranges::all_of(values, [](double number) { return number > 0.0; })) {
+      !std::ranges::all_of(values,
+                           [](double number) { return std::isfinite(number) && number > 0.0; })) {
     return std::nullopt;
   }
   return Vector2d(values.front(), values.back());
@@ -244,15 +245,17 @@ bool ParseFilterAttribute(FEConvolveMatrixComponent& component, std::string_view
   } else if (name == "kernelMatrix") {
     component.kernelMatrix = ParseNumberList(value).values;
   } else if (name == "divisor") {
-    component.divisor = ParseNumberPrefix(value);
+    component.divisor = ParseFilterNumber(value);
   } else if (name == "bias") {
-    component.bias = ParseNumberPrefix(value).value_or(initial.bias);
+    component.bias = ParseFilterNumber(value).value_or(initial.bias);
   } else if (name == "targetX") {
     component.targetX = ParseIntegerPrefix(value);
   } else if (name == "targetY") {
     component.targetY = ParseIntegerPrefix(value);
   } else if (name == "edgeMode") {
     component.edgeMode = ParseKeyword(kFilterEdgeModeKeywords, value, initial.edgeMode);
+  } else if (name == "kernelUnitLength") {
+    component.kernelUnitLength = ParseKernelUnitLength(value);
   } else if (name == "preserveAlpha") {
     component.preserveAlpha = parser::IsKeyword(value, "true");
   } else {

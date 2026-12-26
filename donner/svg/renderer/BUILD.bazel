@@ -152,9 +152,16 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "renderer_interface_fwd",
+    hdrs = ["RendererInterfaceFwd.h"],
+    visibility = ["//visibility:public"],
+)
+
+donner_cc_library(
     name = "renderer_interface",
     hdrs = [
         "RendererInterface.h",
+        "RendererInterfaceFwd.h",
         "StrokeParams.h",
     ],
     visibility = ["//visibility:public"],
