@@ -4183,6 +4183,79 @@ ApplySourceEditResult XMLDocument::removeAttribute(XMLNode node, const XMLQualif
   return result;
 }
 
+namespace {
+
+SourceEditRange ComputeEffectiveRemovalRange(std::string_view source,
+                                             const SourceEditRange& removalRange) {
+  SourceEditRange effectiveRemoval = removalRange;
+  if (std::optional<std::string_view> nodeIndent = LineIndentBefore(source, removalRange.start);
+      nodeIndent.has_value()) {
+    const std::size_t lineStart = removalRange.start - nodeIndent->size();
+    if (lineStart > 0 && source[lineStart - 1] == '\n') {
+      effectiveRemoval.start = lineStart - 1;
+    }
+  }
+  return effectiveRemoval;
+}
+
+bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XMLNode parent,
+                                const SourceEditRange& removalRange,
+                                const SourceEditRange& effectiveRemoval,
+                                const std::string& replacement,
+                                NodeInsertionPlan& appliedInsertionPlan,
+                                const SourceRange& diagnosticRange, ApplySourceEditResult& result) {
+  const std::size_t effectiveRemovalLength = effectiveRemoval.end - effectiveRemoval.start;
+  if (appliedInsertionPlan.replacementOffset < removalRange.start) {
+    std::optional<XMLSourceDelta> insertDelta =
+        store->replace(appliedInsertionPlan.replacementOffset,
+                       appliedInsertionPlan.replacementLength, replacement);
+    if (!insertDelta.has_value()) {
+      result.diagnostic =
+          MakeEditDiagnostic("Invalid source replacement for node move", diagnosticRange);
+      return false;
+    }
+    result.sourceDeltas.push_back(*insertDelta);
+    const std::size_t replacementNetLength =
+        replacement.size() - appliedInsertionPlan.replacementLength;
+    std::optional<XMLSourceDelta> removeDelta = store->replace(
+        effectiveRemoval.start + replacementNetLength, effectiveRemovalLength, std::string_view());
+    if (!removeDelta.has_value()) {
+      result.diagnostic =
+          MakeEditDiagnostic("Invalid source removal for node move", diagnosticRange);
+      NotePartialSourceChange(document, result, parent);
+      return false;
+    }
+    result.sourceDeltas.push_back(*removeDelta);
+    return true;
+  }
+
+  std::optional<XMLSourceDelta> removeDelta =
+      store->replace(effectiveRemoval.start, effectiveRemovalLength, std::string_view());
+  if (!removeDelta.has_value()) {
+    result.diagnostic = MakeEditDiagnostic("Invalid source removal for node move", diagnosticRange);
+    return false;
+  }
+  result.sourceDeltas.push_back(*removeDelta);
+  if (!ShiftPlanLeft(appliedInsertionPlan, effectiveRemovalLength)) {
+    result.diagnostic =
+        MakeEditDiagnostic("Invalid source insertion plan for node move", diagnosticRange);
+    NotePartialSourceChange(document, result, parent);
+    return false;
+  }
+  std::optional<XMLSourceDelta> insertDelta = store->replace(
+      appliedInsertionPlan.replacementOffset, appliedInsertionPlan.replacementLength, replacement);
+  if (!insertDelta.has_value()) {
+    result.diagnostic =
+        MakeEditDiagnostic("Invalid source replacement for node move", diagnosticRange);
+    NotePartialSourceChange(document, result, parent);
+    return false;
+  }
+  result.sourceDeltas.push_back(*insertDelta);
+  return true;
+}
+
+}  // namespace
+
 ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
                                               std::optional<XMLNode> referenceNode) {
   ApplySourceEditResult result;
@@ -4265,16 +4338,7 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     // Absorb the newline and indentation that put the node on its own line so moving it out
     // does not leave an orphaned, over-indented blank line behind. The serialized bytes above
     // are the node itself; the expanded range is only what gets deleted from the old spot.
-    SourceEditRange effectiveRemoval = *removalRange;
-    if (std::optional<std::string_view> nodeIndent =
-            LineIndentBefore(source(), removalRange->start);
-        nodeIndent.has_value()) {
-      const std::size_t lineStart = removalRange->start - nodeIndent->size();
-      if (lineStart > 0 && source()[lineStart - 1] == '\n') {
-        effectiveRemoval.start = lineStart - 1;
-      }
-    }
-    const std::size_t effectiveRemovalLength = effectiveRemoval.end - effectiveRemoval.start;
+    const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(source(), *removalRange);
 
     std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
         *this, parent, referenceNode, serialized, InsertionFormatting::kStructural);
@@ -4305,56 +4369,9 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     NodeInsertionPlan appliedInsertionPlan = *insertionPlan;
     const std::string replacement =
         appliedInsertionPlan.prefix + serialized + appliedInsertionPlan.suffix;
-    if (insertionPlan->replacementOffset < removalRange->start) {
-      std::optional<XMLSourceDelta> insertDelta =
-          store->replace(appliedInsertionPlan.replacementOffset,
-                         appliedInsertionPlan.replacementLength, replacement);
-      if (!insertDelta.has_value()) {
-        result.diagnostic =
-            MakeEditDiagnostic("Invalid source replacement for node move", diagnosticRange);
-        return result;
-      }
-      result.sourceDeltas.push_back(*insertDelta);
-
-      const std::size_t replacementNetLength =
-          replacement.size() - appliedInsertionPlan.replacementLength;
-      std::optional<XMLSourceDelta> removeDelta =
-          store->replace(effectiveRemoval.start + replacementNetLength, effectiveRemovalLength,
-                         std::string_view());
-      if (!removeDelta.has_value()) {
-        result.diagnostic =
-            MakeEditDiagnostic("Invalid source removal for node move", diagnosticRange);
-        NotePartialSourceChange(*this, result, parent);
-        return result;
-      }
-      result.sourceDeltas.push_back(*removeDelta);
-    } else {
-      std::optional<XMLSourceDelta> removeDelta =
-          store->replace(effectiveRemoval.start, effectiveRemovalLength, std::string_view());
-      if (!removeDelta.has_value()) {
-        result.diagnostic =
-            MakeEditDiagnostic("Invalid source removal for node move", diagnosticRange);
-        return result;
-      }
-      result.sourceDeltas.push_back(*removeDelta);
-
-      if (!ShiftPlanLeft(appliedInsertionPlan, effectiveRemovalLength)) {
-        result.diagnostic =
-            MakeEditDiagnostic("Invalid source insertion plan for node move", diagnosticRange);
-        NotePartialSourceChange(*this, result, parent);
-        return result;
-      }
-
-      std::optional<XMLSourceDelta> insertDelta =
-          store->replace(appliedInsertionPlan.replacementOffset,
-                         appliedInsertionPlan.replacementLength, replacement);
-      if (!insertDelta.has_value()) {
-        result.diagnostic =
-            MakeEditDiagnostic("Invalid source replacement for node move", diagnosticRange);
-        NotePartialSourceChange(*this, result, parent);
-        return result;
-      }
-      result.sourceDeltas.push_back(*insertDelta);
+    if (!ApplyMovedNodeSourceDeltas(*this, store, parent, *removalRange, effectiveRemoval,
+                                    replacement, appliedInsertionPlan, diagnosticRange, result)) {
+      return result;
     }
 
     result.applied = true;

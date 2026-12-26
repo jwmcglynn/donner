@@ -116,6 +116,9 @@ public:
     /// updates inline `style` instead of writing a `transform` presentation attribute.
     bool writesToInlineStyle = false;
 
+    /// True when the winning CSS `transform` declaration is marked `!important`.
+    bool writesImportantInlineStyle = false;
+
     /// Original `style` attribute bytes captured at drag start when `writesToInlineStyle` is true.
     std::optional<RcString> sourceStyleAttributeValue;
 
@@ -317,6 +320,7 @@ private:
     /// resizing a dense-map bucket array.
     std::optional<RcString> sourceTransformAttributeValue;
     bool writesToInlineStyle = false;
+    bool writesImportantInlineStyle = false;
     std::optional<RcString> sourceStyleAttributeValue;
   };
 

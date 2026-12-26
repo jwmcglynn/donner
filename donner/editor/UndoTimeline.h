@@ -58,6 +58,9 @@ struct UndoSnapshot {
   /// updates inline `style` instead of writing a `transform` presentation attribute.
   bool writesToInlineStyle = false;
 
+  /// True when the winning CSS `transform` declaration is marked `!important`.
+  bool writesImportantInlineStyle = false;
+
   /// Exact `style=` attribute bytes captured before the edit when `writesToInlineStyle` is true.
   /// `std::nullopt` means the attribute was absent in the captured source.
   std::optional<RcString> sourceStyleAttributeValue;

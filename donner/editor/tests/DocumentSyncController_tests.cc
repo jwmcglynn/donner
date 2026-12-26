@@ -2278,5 +2278,48 @@ TEST_F(DocumentSyncControllerTest, DraggingCssStyledTransformWithoutInlineStyleR
   EXPECT_EQ(textEditor_.getText(), kSvg);
 }
 
+TEST_F(DocumentSyncControllerTest,
+       DraggingImportantCssStyledTransformPreservesImportanceAndUndoes) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+         <style>#r { transform: translate(10px, 20px) !important; fill: red; }</style>
+         <rect id="r" x="0" y="0" width="20" height="20" style="opacity: 0.8"/>
+       </svg>)svg";
+  ASSERT_TRUE(app_.loadFromString(kSvg));
+  app_.setCleanSourceText(kSvg);
+  textEditor_.setText(kSvg);
+  controller_.resetForLoadedDocument(std::string(kSvg));
+  SelectTool tool;
+
+  tool.onMouseDown(app_, Vector2d(20.0, 30.0), MouseModifiers{});
+  tool.onMouseMove(app_, Vector2d(35.0, 40.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app_, Vector2d(35.0, 40.0));
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  auto rect = app_.document().document().querySelector("#r");
+  ASSERT_TRUE(rect.has_value());
+  EXPECT_THAT(rect->getAttribute("transform"), testing::Eq(std::nullopt));
+  EXPECT_THAT(
+      rect->getAttribute("style"),
+      testing::Optional(RcString("opacity: 0.8; transform: translate(25px, 30px) !important")));
+  const Transform2d moved = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(moved.data[4], 25.0, 1e-6);
+  EXPECT_NEAR(moved.data[5], 30.0, 1e-6);
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().document().source()));
+
+  app_.undo();
+  ASSERT_TRUE(app_.flushFrame());
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  rect = app_.document().document().querySelector("#r");
+  ASSERT_TRUE(rect.has_value());
+  EXPECT_THAT(rect->getAttribute("style"), testing::Optional(RcString("opacity: 0.8")));
+  const Transform2d undone = rect->cast<svg::SVGGraphicsElement>().transform();
+  EXPECT_NEAR(undone.data[4], 10.0, 1e-6);
+  EXPECT_NEAR(undone.data[5], 20.0, 1e-6);
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(kSvg));
+}
+
 }  // namespace
 }  // namespace donner::editor

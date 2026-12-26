@@ -41,7 +41,7 @@ void ClearTransientElementTransform(const SVGElement& element) {
   });
 }
 
-bool HasCssCascadedTransform(const SVGElement& element) {
+CssTransformCascade ClassifyCssCascadedTransform(const SVGElement& element) {
   return element.withWriteAccess([](DocumentWriteAccess&, EntityHandle handle) {
     components::ExternalUseStyleRetention::RestoreStandaloneForRead(*handle.registry());
     components::StyleSystem::preparePendingStylesForPublicQuery(*handle.registry());
@@ -49,12 +49,23 @@ bool HasCssCascadedTransform(const SVGElement& element) {
     const components::ComputedStyleComponent& style =
         components::StyleSystem().computeStyle(handle, disabledSink);
     if (!style.properties()) {
-      return false;
+      return CssTransformCascade::None;
     }
     const auto& properties = style.properties()->unparsedProperties;
     const auto it = properties.find("transform");
-    return it != properties.end() && !it->second.variableFromPresentation;
+    if (it == properties.end() || it->second.variableFromPresentation) {
+      return CssTransformCascade::None;
+    }
+    const css::Specificity::SpecialType special = it->second.specificity.specialValue();
+    const bool important = it->second.declaration.important ||
+                           special == css::Specificity::SpecialType::Important ||
+                           special == css::Specificity::SpecialType::ImportantStyleAttribute;
+    return important ? CssTransformCascade::Important : CssTransformCascade::Normal;
   });
+}
+
+bool HasCssCascadedTransform(const SVGElement& element) {
+  return ClassifyCssCascadedTransform(element) != CssTransformCascade::None;
 }
 
 }  // namespace donner::svg::internal

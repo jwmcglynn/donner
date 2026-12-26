@@ -171,6 +171,25 @@ bool SelectedElementContainsHit(const svg::SVGElement& selected, const svg::SVGE
   return false;
 }
 
+struct InlineStyleTransformBaseline {
+  bool writesToInlineStyle = false;
+  bool writesImportantInlineStyle = false;
+  std::optional<RcString> sourceStyleAttributeValue;
+};
+
+InlineStyleTransformBaseline CaptureInlineStyleTransformBaseline(const svg::SVGElement& element) {
+  const svg::internal::CssTransformCascade transformCascade =
+      svg::internal::ClassifyCssCascadedTransform(element);
+  const std::optional<RcString> sourceStyleAttributeValue = element.withReadAccess(
+      [&element](svg::DocumentReadAccess&, EntityHandle) { return element.getAttribute("style"); });
+  return InlineStyleTransformBaseline{
+      .writesToInlineStyle = transformCascade != svg::internal::CssTransformCascade::None,
+      .writesImportantInlineStyle =
+          transformCascade == svg::internal::CssTransformCascade::Important,
+      .sourceStyleAttributeValue = sourceStyleAttributeValue,
+  };
+}
+
 }  // namespace
 
 bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& documentPoint,
@@ -221,9 +240,7 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
       element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
         return element.getAttribute("transform");
       });
-  const bool writesToInlineStyle = svg::internal::HasCssCascadedTransform(element);
-  const std::optional<RcString> sourceStyleAttributeValue = element.withReadAccess(
-      [&element](svg::DocumentReadAccess&, EntityHandle) { return element.getAttribute("style"); });
+  const InlineStyleTransformBaseline inlineStyle = CaptureInlineStyleTransformBaseline(element);
 
   // Reset any in-progress drag/marquee state before starting the new one
   // - mirrors `onMouseDown`'s prologue. A previous mouse-down without
@@ -243,8 +260,9 @@ bool SelectTool::tryStartRedragOnSelected(EditorApp& editor, const Vector2d& doc
               .startDocumentFromElement = graphicsElement.elementFromWorld(),
               .writebackTarget = primaryWritebackTarget,
               .sourceTransformAttributeValue = sourceTransformAttributeValue,
-              .writesToInlineStyle = writesToInlineStyle,
-              .sourceStyleAttributeValue = sourceStyleAttributeValue,
+              .writesToInlineStyle = inlineStyle.writesToInlineStyle,
+              .writesImportantInlineStyle = inlineStyle.writesImportantInlineStyle,
+              .sourceStyleAttributeValue = inlineStyle.sourceStyleAttributeValue,
           },
       .extras = {},
       .startDocumentPoint = documentPoint,
@@ -368,11 +386,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
         element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
           return element.getAttribute("transform");
         });
-    const bool writesToInlineStyle = svg::internal::HasCssCascadedTransform(element);
-    const std::optional<RcString> sourceStyleAttributeValue =
-        element.withReadAccess([&element](svg::DocumentReadAccess&, EntityHandle) {
-          return element.getAttribute("style");
-        });
+    const InlineStyleTransformBaseline inlineStyle = CaptureInlineStyleTransformBaseline(element);
     return PerElementDrag{
         .element = element,
         .entity = EntityOf(element),
@@ -382,8 +396,9 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
         .startDocumentFromElement = graphicsElement.elementFromWorld() * instanceFromSource,
         .writebackTarget = captureAttributeWritebackTarget(element),
         .sourceTransformAttributeValue = sourceTransformAttributeValue,
-        .writesToInlineStyle = writesToInlineStyle,
-        .sourceStyleAttributeValue = sourceStyleAttributeValue,
+        .writesToInlineStyle = inlineStyle.writesToInlineStyle,
+        .writesImportantInlineStyle = inlineStyle.writesImportantInlineStyle,
+        .sourceStyleAttributeValue = inlineStyle.sourceStyleAttributeValue,
     };
   };
 
@@ -797,6 +812,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
         .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
         .restoreSourceTransformAttributeValue = true,
         .writesToInlineStyle = dragState_->primary.writesToInlineStyle,
+        .writesImportantInlineStyle = dragState_->primary.writesImportantInlineStyle,
         .sourceStyleAttributeValue = dragState_->primary.sourceStyleAttributeValue,
         .restoreSourceStyleAttributeValue = true};
     // The forward ("after") snapshot carries the author's original bytes too so
@@ -808,6 +824,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
         .writebackTarget = dragState_->primary.writebackTarget,
         .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
         .writesToInlineStyle = dragState_->primary.writesToInlineStyle,
+        .writesImportantInlineStyle = dragState_->primary.writesImportantInlineStyle,
         .sourceStyleAttributeValue = dragState_->primary.sourceStyleAttributeValue};
     before.extras.reserve(dragState_->extras.size());
     after.extras.reserve(dragState_->extras.size());
@@ -819,6 +836,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
                        .sourceTransformAttributeValue = extra.sourceTransformAttributeValue,
                        .restoreSourceTransformAttributeValue = true,
                        .writesToInlineStyle = extra.writesToInlineStyle,
+                       .writesImportantInlineStyle = extra.writesImportantInlineStyle,
                        .sourceStyleAttributeValue = extra.sourceStyleAttributeValue,
                        .restoreSourceStyleAttributeValue = true});
       after.extras.push_back(
@@ -827,6 +845,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
                        .writebackTarget = extra.writebackTarget,
                        .sourceTransformAttributeValue = extra.sourceTransformAttributeValue,
                        .writesToInlineStyle = extra.writesToInlineStyle,
+                       .writesImportantInlineStyle = extra.writesImportantInlineStyle,
                        .sourceStyleAttributeValue = extra.sourceStyleAttributeValue});
     }
     editor.undoTimeline().record(undoLabel, std::move(before), std::move(after));
@@ -841,6 +860,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
               .transform = extra.currentTransform,
               .sourceTransformAttributeValue = extra.sourceTransformAttributeValue,
               .writesToInlineStyle = extra.writesToInlineStyle,
+              .writesImportantInlineStyle = extra.writesImportantInlineStyle,
               .sourceStyleAttributeValue = extra.sourceStyleAttributeValue,
           });
         }
@@ -850,6 +870,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
           .transform = dragState_->primary.currentTransform,
           .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,
           .writesToInlineStyle = dragState_->primary.writesToInlineStyle,
+          .writesImportantInlineStyle = dragState_->primary.writesImportantInlineStyle,
           .sourceStyleAttributeValue = dragState_->primary.sourceStyleAttributeValue,
           .extras = std::move(extraWritebacks),
       };

@@ -512,8 +512,11 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
 }
 
 std::string MergeCssTransformIntoStyle(const std::optional<RcString>& baseStyle,
-                                       const Transform2d& transform) {
-  const std::string update = "transform: " + std::string(serializeTransformForCssStyle(transform));
+                                       const Transform2d& transform, bool important = false) {
+  std::string update = "transform: " + std::string(serializeTransformForCssStyle(transform));
+  if (important) {
+    update += " !important";
+  }
   const std::vector<css::Declaration> updateDeclarations = css::CSS::ParseStyleAttribute(update);
   const std::vector<css::Declaration> existingDeclarations = css::CSS::ParseStyleAttribute(
       baseStyle.has_value() ? std::string_view(*baseStyle) : std::string_view());
@@ -533,8 +536,10 @@ xml::ApplySourceEditResult ApplyInlineStyleTransformWriteback(
   if (!baseStyle.has_value()) {
     baseStyle = writeback.sourceStyleAttributeValue;
   }
-  return document.setElementAttribute(element, "style",
-                                      MergeCssTransformIntoStyle(baseStyle, writeback.transform));
+  return document.setElementAttribute(
+      element, "style",
+      MergeCssTransformIntoStyle(baseStyle, writeback.transform,
+                                 writeback.writesImportantInlineStyle));
 }
 
 xml::ApplySourceEditResult ApplySingleTransformWriteback(
@@ -567,7 +572,8 @@ std::optional<TextPatch> BuildTransformWritebackPatch(
                  : buildAttributeRemoveWriteback(source, writeback.target, "style");
     }
     const std::string merged =
-        MergeCssTransformIntoStyle(writeback.sourceStyleAttributeValue, writeback.transform);
+        MergeCssTransformIntoStyle(writeback.sourceStyleAttributeValue, writeback.transform,
+                                   writeback.writesImportantInlineStyle);
     return buildAttributeWriteback(source, writeback.target, "style", merged);
   }
   if (writeback.restoreSourceTransformAttributeValue) {
@@ -603,6 +609,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
         .transform = completed->transform,
         .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
         .writesToInlineStyle = completed->writesToInlineStyle,
+        .writesImportantInlineStyle = completed->writesImportantInlineStyle,
         .sourceStyleAttributeValue = std::move(completed->sourceStyleAttributeValue),
     });
     for (auto& extra : completed->extras) {
@@ -611,6 +618,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
           .transform = extra.transform,
           .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
           .writesToInlineStyle = extra.writesToInlineStyle,
+          .writesImportantInlineStyle = extra.writesImportantInlineStyle,
           .sourceStyleAttributeValue = std::move(extra.sourceStyleAttributeValue),
       });
     }

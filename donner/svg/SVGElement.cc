@@ -1633,17 +1633,37 @@ void SVGElement::setInvalidPresentationAttributeImpl(std::string_view name,
   StorePresentationAttribute(handle_, access, name, value, nullptr);
 }
 
+namespace {
+
+bool RecordPresentationConsumed(bool* out, bool consumed) {
+  if (out != nullptr) {
+    *out = consumed;
+  }
+  return consumed;
+}
+
+bool TrySetSpecialNonPresentationAttribute(ElementAnchor& handle, DocumentWriteAccess& access,
+                                           const xml::XMLQualifiedNameRef& name,
+                                           std::string_view value) {
+  if (!components::IsConditionalProcessingAttribute(name)) {
+    return false;
+  }
+  auto& conditional = handle.get_or_emplace<components::ConditionalProcessingComponent>(access);
+  (void)components::SetConditionalProcessingAttribute(conditional, name, value);
+  handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
+      *handle.registry(), name, RcString(value));
+  return true;
+}
+
+}  // namespace
+
 template <bool kLiveStyle>
 std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualifiedNameRef& name,
                                                             std::string_view value,
                                                             bool* consumedAsPresentationAttribute) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  if (consumedAsPresentationAttribute != nullptr) {
-    *consumedAsPresentationAttribute = false;
-  }
-  // TODO: Namespace support for these attributes
-  // First check some special cases which will never be presentation attributes.
+  RecordPresentationConsumed(consumedAsPresentationAttribute, false);
   if (name == xml::XMLQualifiedNameRef("id")) {
     setIdImpl<kLiveStyle>(value);
     return std::nullopt;
@@ -1659,12 +1679,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
   if (SetCoreXMLAttribute(*this, name, value)) {
     return std::nullopt;
   }
-
-  if (components::IsConditionalProcessingAttribute(name)) {
-    auto& conditional = handle_.get_or_emplace<components::ConditionalProcessingComponent>(access);
-    (void)components::SetConditionalProcessingAttribute(conditional, name, value);
-    handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
-        *handle_.registry(), name, RcString(value));
+  if (TrySetSpecialNonPresentationAttribute(handle_, access, name, value)) {
     markConditionalProcessingChanged(handle_);
     return std::nullopt;
   }
@@ -1678,11 +1693,8 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(const xml::XMLQualif
   // Only parse empty namespaces for now.
   if (name.namespacePrefix.empty()) {
     auto trySetResult = trySetPresentationAttributeImpl<kLiveStyle>(name.name, value);
-    const bool attributeWasSet = WasPresentationAttributeSet(trySetResult);
-    if (consumedAsPresentationAttribute != nullptr) {
-      *consumedAsPresentationAttribute = attributeWasSet;
-    }
-    if (attributeWasSet) {
+    if (RecordPresentationConsumed(consumedAsPresentationAttribute,
+                                   WasPresentationAttributeSet(trySetResult))) {
       MarkSettledTransform(handle_, name.name);
       // Early-return since if this succeeds, the attribute has already been stored.
       return std::nullopt;

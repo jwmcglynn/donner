@@ -517,41 +517,46 @@ void WarnRetainedAttribute(SVGParserContext& context, const SVGElement& element,
   context.addWarning(ParseDiagnostic::Warning(RcString(reason), range));
 }
 
+bool ShouldSkipForeignNamespaceAttribute(SVGParserContext& context, SVGElement element,
+                                         const XMLNode& node,
+                                         const XMLQualifiedNameRef& attributeName) {
+  if (attributeName.namespacePrefix.empty() || attributeName.namespacePrefix == "xmlns" ||
+      attributeName.namespacePrefix == "xlink") {
+    return false;
+  }
+  const std::optional<RcString> namespaceUri = node.getNamespaceUri(attributeName.namespacePrefix);
+  if (namespaceUri == "http://www.w3.org/2000/svg") {
+    return false;
+  }
+  if (!context.warningsEnabled()) {
+    return true;
+  }
+  if (namespaceUri == "http://www.w3.org/1999/xlink") {
+    // XLink attributes are interpreted by their literal `xlink` prefix.
+    WarnRetainedAttribute(context, element, attributeName,
+                          "Retaining XLink attribute '" + attributeName.toString() +
+                              "' without interpretation; only the 'xlink' prefix is interpreted");
+  } else if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
+    // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
+    WarnRetainedAttribute(context, element, attributeName,
+                          "Retaining attribute '" + attributeName.toString() +
+                              "' with undeclared namespace prefix '" +
+                              std::string(attributeName.namespacePrefix) +
+                              "' without SVG interpretation");
+  }
+  return true;
+}
+
 /// Parse each of \p node's attributes onto \p element. Attributes in a namespace other than SVG
 /// or XLink stay in the XML tree, readable through \ref SVGElement::getAttribute, without an SVG
 /// interpretation.
 std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVGElement element,
                                                   const XMLNode& node) {
   for (const XMLQualifiedNameRef& attributeName : node.attributes()) {
-    const RcString value = node.getAttribute(attributeName).value();
-
-    if (!attributeName.namespacePrefix.empty() && attributeName.namespacePrefix != "xmlns" &&
-        attributeName.namespacePrefix != "xlink") {
-      const std::optional<RcString> namespaceUri =
-          node.getNamespaceUri(attributeName.namespacePrefix);
-      if (namespaceUri != "http://www.w3.org/2000/svg") {
-        if (!context.warningsEnabled()) {
-          continue;
-        }
-
-        if (namespaceUri == "http://www.w3.org/1999/xlink") {
-          // XLink attributes are interpreted by their literal `xlink` prefix.
-          WarnRetainedAttribute(
-              context, element, attributeName,
-              "Retaining XLink attribute '" + attributeName.toString() +
-                  "' without interpretation; only the 'xlink' prefix is interpreted");
-        } else if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
-          // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
-          std::string message = "Retaining attribute '";
-          message += attributeName.toString();
-          message += "' with undeclared namespace prefix '";
-          message += attributeName.namespacePrefix;
-          message += "' without SVG interpretation";
-          WarnRetainedAttribute(context, element, attributeName, std::move(message));
-        }
-        continue;
-      }
+    if (ShouldSkipForeignNamespaceAttribute(context, element, node, attributeName)) {
+      continue;
     }
+    const RcString value = node.getAttribute(attributeName).value();
 
     AttributeParseContext attrContext;
     attrContext.warningSink = &context.warningSink();

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -793,6 +794,37 @@ bool LayerRangeHasResolvedFilter(Registry& registry, const CompositorLayer& laye
     view.advance();
   }
   return false;
+}
+
+bool HasSettledPaintFlag(const components::DirtyFlagsComponent* dirty) {
+  return dirty != nullptr && (dirty->flags & components::DirtyFlagsComponent::Paint) != 0;
+}
+
+bool HasOnlyAllowedFastPathFlags(const components::DirtyFlagsComponent* dirty, uint16_t mask) {
+  return (dirty->flags & ~mask) == 0;
+}
+
+bool IsFastPathCandidateEntity(const Registry& registry, Entity entity,
+                               const components::DirtyFlagsComponent* dirty, uint16_t mask) {
+  return HasOnlyAllowedFastPathFlags(dirty, mask) &&
+         registry.all_of<components::RenderingInstanceComponent>(entity);
+}
+
+bool CanReuseSettledPaintLayer(
+    Registry& registry, const CompositorLayer& layer, const RenderViewport& viewport,
+    const Transform2d& surfaceFromCanvas, const Transform2d& bitmapEntityFromEntity,
+    bool settledPaintDirty,
+    const std::function<bool(Registry&, const CompositorLayer&, const RenderViewport&,
+                             const Transform2d&, const Vector2d&)>& checkClipped) {
+  if (!settledPaintDirty) {
+    return true;
+  }
+  if (!bitmapEntityFromEntity.isTranslation() || LayerRangeHasResolvedFilter(registry, layer)) {
+    return false;
+  }
+  return LayerClippedCanvasEdges(layer) == CompositorLayer::kClipEdgeNone ||
+         checkClipped(registry, layer, viewport, surfaceFromCanvas,
+                      bitmapEntityFromEntity.translation());
 }
 
 }  // namespace
@@ -2265,17 +2297,14 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       const Transform2d bitmapEntityFromEntity =
           matchedLayer->bitmapEntityFromWorldTransform()->inverse() *
           (newWorldFromEntity * surfaceFromCanvas);
-      if (settledPaintDirty) {
-        if (!bitmapEntityFromEntity.isTranslation() ||
-            LayerRangeHasResolvedFilter(registry, *matchedLayer)) {
-          return false;
-        }
-        if (LayerClippedCanvasEdges(*matchedLayer) != CompositorLayer::kClipEdgeNone &&
-            !canReuseTranslatedNonInteractionLayer(registry, *matchedLayer, viewport,
-                                                   surfaceFromCanvas,
-                                                   bitmapEntityFromEntity.translation())) {
-          return false;
-        }
+      if (!CanReuseSettledPaintLayer(
+              registry, *matchedLayer, viewport, surfaceFromCanvas, bitmapEntityFromEntity,
+              settledPaintDirty,
+              [this](Registry& reg, const CompositorLayer& layer, const RenderViewport& vp,
+                     const Transform2d& sfc, const Vector2d& trans) {
+                return canReuseTranslatedNonInteractionLayer(reg, layer, vp, sfc, trans);
+              })) {
+        return false;
       }
       const auto& instance = registry.get<components::RenderingInstanceComponent>(entity);
       if (!canReuseTranslatedLayerForFastPath(registry, entity, *matchedLayer, instance, viewport,
@@ -2315,15 +2344,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       if (dirty == nullptr) {
         continue;
       }
-      if ((dirty->flags & ~kSettledTransformMask) != 0) {
+      if (!IsFastPathCandidateEntity(registry, e, dirty, kSettledTransformMask)) {
         eligible = false;
         break;
       }
-      const bool settledPaintDirty = (dirty->flags & components::DirtyFlagsComponent::Paint) != 0;
-      if (!registry.all_of<components::RenderingInstanceComponent>(e)) {
-        eligible = false;
-        break;
-      }
+      const bool settledPaintDirty = HasSettledPaintFlag(dirty);
       if (hasResolutionForEntity(e)) {
         continue;
       }

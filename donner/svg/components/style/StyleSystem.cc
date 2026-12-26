@@ -2175,11 +2175,14 @@ private:
            !registry.any_of<StopComponent, FEFloodComponent, FEDropShadowComponent>(entity);
   }
 
-  static bool sameParentStyle(const ComputedStyleComponent* parent, const RuleTrace& witness) {
+  static bool sameParentStyle(const Registry& registry, Entity parentEntity,
+                              const ComputedStyleComponent* parent, const RuleTrace& witness) {
     const auto* previous = witness.parentSlot;
     return parent && parent->style && previous && parent->style.get() == previous->style.get() &&
            parent->externalFill == previous->externalFill &&
-           parent->externalStroke == previous->externalStroke;
+           parent->externalStroke == previous->externalStroke &&
+           registry.all_of<DoNotInheritFillOrStrokeTag>(parentEntity) ==
+               registry.all_of<DoNotInheritFillOrStrokeTag>(witness.parentEntity);
   }
 
   bool reuseTagStyle(const Registry& registry, Entity entity, const StyleComponent* local,
@@ -2189,19 +2192,14 @@ private:
         !defaultStyleInputs(registry, entity, local)) {
       return false;
     }
-    const Entity parentEntity = registry.get<donner::components::TreeComponent>(entity).parent();
-    if (parentEntity == entt::null || !IsStyleableEntity(registry, parentEntity)) {
+    const Entity parentEntity = StyleParentElement(registry, entity);
+    if (parentEntity == entt::null) {
       return false;
     }
     const auto* parent = registry.try_get<ComputedStyleComponent>(parentEntity);
-    if (!sameParentStyle(parent, *witness) ||
-        registry.all_of<DoNotInheritFillOrStrokeTag>(parentEntity) !=
-            registry.all_of<DoNotInheritFillOrStrokeTag>(witness->parentEntity)) {
-      return false;
-    }
     const auto* document = registry.ctx().find<SVGDocumentContext>();
-    return document && document->rootEntity != entity &&
-           installWitness(*witness, parentEntity, *parent, trace);
+    return sameParentStyle(registry, parentEntity, parent, *witness) && document &&
+           document->rootEntity != entity && installWitness(*witness, parentEntity, *parent, trace);
   }
 
   void setupTagWitness(const Registry& registry, Entity entity, RuleTrace& trace) {

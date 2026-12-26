@@ -2938,7 +2938,11 @@ SidebarPresenter::TransformEditState SidebarPresenter::captureTransformBaseline(
     state.parentFromDocument = state.documentFromParent.inverse();
   }
   state.sourceTransformAttributeValue = element.getAttribute("transform");
-  state.writesToInlineStyle = svg::internal::HasCssCascadedTransform(element);
+  const svg::internal::CssTransformCascade transformCascade =
+      svg::internal::ClassifyCssCascadedTransform(element);
+  state.writesToInlineStyle = transformCascade != svg::internal::CssTransformCascade::None;
+  state.writesImportantInlineStyle =
+      transformCascade == svg::internal::CssTransformCascade::Important;
   state.sourceStyleAttributeValue = element.getAttribute("style");
   state.unitViewBox = PercentReference(app.document().document());
   state.unitFontMetrics = TypedUnitFontMetrics(app.document().document().svgElement(), element);
@@ -2951,8 +2955,12 @@ void SidebarPresenter::carryCommittedTransformBaseline(const svg::SVGElement& el
                                                        TransformEditState& next) {
   if (completed.writesToInlineStyle) {
     next.writesToInlineStyle = true;
-    const std::string update =
+    next.writesImportantInlineStyle = completed.writesImportantInlineStyle;
+    std::string update =
         "transform: " + std::string(serializeTransformForCssStyle(completed.currentTransform));
+    if (completed.writesImportantInlineStyle) {
+      update += " !important";
+    }
     const std::vector<css::Declaration> updateDecls = css::CSS::ParseStyleAttribute(update);
     const std::vector<css::Declaration> existingDecls =
         css::CSS::ParseStyleAttribute(completed.sourceStyleAttributeValue.has_value()
@@ -3202,6 +3210,7 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
           .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
           .restoreSourceTransformAttributeValue = true,
           .writesToInlineStyle = state.writesToInlineStyle,
+          .writesImportantInlineStyle = state.writesImportantInlineStyle,
           .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
           .restoreSourceStyleAttributeValue = true,
       });
@@ -3220,6 +3229,7 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
                       .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
                       .restoreSourceTransformAttributeValue = true,
                       .writesToInlineStyle = state.writesToInlineStyle,
+                      .writesImportantInlineStyle = state.writesImportantInlineStyle,
                       .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
                       .restoreSourceStyleAttributeValue = true};
   // Carry the author's original transform bytes on the forward ("after")
@@ -3230,6 +3240,7 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
                      .writebackTarget = state.writebackTarget,
                      .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
                      .writesToInlineStyle = state.writesToInlineStyle,
+                     .writesImportantInlineStyle = state.writesImportantInlineStyle,
                      .sourceStyleAttributeValue = state.sourceStyleAttributeValue};
   liveApp.undoTimeline().record(state.undoLabel, std::move(before), std::move(after));
 
@@ -3243,6 +3254,7 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
         .transform = state.currentTransform,
         .sourceTransformAttributeValue = state.sourceTransformAttributeValue,
         .writesToInlineStyle = state.writesToInlineStyle,
+        .writesImportantInlineStyle = state.writesImportantInlineStyle,
         .sourceStyleAttributeValue = state.sourceStyleAttributeValue,
     });
   }

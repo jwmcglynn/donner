@@ -842,6 +842,7 @@ public:
     std::optional<RcString> sourceTransformAttributeValue;
     bool restoreSourceTransformAttributeValue = false;
     bool writesToInlineStyle = false;
+    bool writesImportantInlineStyle = false;
     std::optional<RcString> sourceStyleAttributeValue;
     bool restoreSourceStyleAttributeValue = false;
   };

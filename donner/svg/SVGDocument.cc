@@ -299,6 +299,21 @@ bool EnsureStylesheet(EntityHandle handle) {
   return handle.all_of<components::StylesheetComponent>();
 }
 
+bool IsIgnoredValueNodeType(xml::XMLNode::Type type) {
+  return type == xml::XMLNode::Type::Comment || type == xml::XMLNode::Type::ProcessingInstruction ||
+         type == xml::XMLNode::Type::DocType;
+}
+
+std::optional<xml::XMLNode> ResolveStyleNodeForValueMutation(const xml::XMLNode& node) {
+  if (node.type() == xml::XMLNode::Type::Element) {
+    return node;
+  }
+  if (node.type() == xml::XMLNode::Type::Data || node.type() == xml::XMLNode::Type::CData) {
+    return node.parentElement();
+  }
+  return std::nullopt;
+}
+
 std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
                                                      const xml::XMLMutation& mutation,
                                                      std::span<const xml::XMLSourceDelta> deltas) {
@@ -306,19 +321,8 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
     return ParseDiagnostic::Error("XML NodeValueChanged mutation is missing a value",
                                   MutationRange(source, mutation));
   }
-
-  if (mutation.node.type() == xml::XMLNode::Type::Comment ||
-      mutation.node.type() == xml::XMLNode::Type::ProcessingInstruction ||
-      mutation.node.type() == xml::XMLNode::Type::DocType) {
+  if (IsIgnoredValueNodeType(mutation.node.type())) {
     return std::nullopt;
-  }
-
-  std::optional<xml::XMLNode> targetNode;
-  if (mutation.node.type() == xml::XMLNode::Type::Element) {
-    targetNode = mutation.node;
-  } else if (mutation.node.type() == xml::XMLNode::Type::Data ||
-             mutation.node.type() == xml::XMLNode::Type::CData) {
-    targetNode = mutation.node.parentElement();
   }
 
   std::optional<EntityHandle> targetHandle = TextElementHandleForNodeValueMutation(mutation);
@@ -327,15 +331,13 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
         "XML NodeValueChanged mutation target is not SVG text or style content",
         MutationRange(source, mutation));
   }
-
   if (targetHandle->all_of<components::TextComponent>()) {
     return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
-
+  std::optional<xml::XMLNode> targetNode = ResolveStyleNodeForValueMutation(mutation.node);
   if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
     return ApplyStylesheetValueChanged(*targetHandle, *targetNode, deltas);
   }
-
   return ParseDiagnostic::Error(
       "XML NodeValueChanged mutation target is not SVG text or style content",
       MutationRange(source, mutation));
@@ -765,6 +767,19 @@ struct ProjectedStyleSize {
   std::size_t chunks;
 };
 
+ParseResult<ProjectedStyleSize> FallbackDirectStyleSize(const xml::XMLNode& node,
+                                                        std::size_t maximumChunks) {
+  ProjectedStyleSize size{0, 0};
+  if (const std::optional<RcString> value = node.value(); value.has_value()) {
+    size = ProjectedStyleSize{value->size(), value->empty() ? std::size_t{0} : std::size_t{1}};
+  }
+  if (size.chunks > maximumChunks) {
+    return ParseDiagnostic::Error("Stylesheet has too many content chunks",
+                                  node.getNodeLocation().value_or(FallbackRange()));
+  }
+  return size;
+}
+
 ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
                                                      std::size_t maximumChunks) {
   std::size_t contentBytes = 0;
@@ -772,33 +787,23 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
   bool foundContentChild = false;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      foundContentChild = true;
-      ++chunkCount;
-      if (const auto value = child->value();
-          value && !CheckedAddProjectionSize(contentBytes, value->size())) {
-        return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
-      }
-      if (chunkCount > maximumChunks) {
-        return ParseDiagnostic::Error("Stylesheet has too many content chunks",
-                                      FileOffset::Offset(0));
-      }
-    } else if (child->type() == xml::XMLNode::Type::Comment) {
+    if (child->type() != xml::XMLNode::Type::Data && child->type() != xml::XMLNode::Type::CData) {
       continue;
     }
-  }
-  if (!foundContentChild) {
-    if (const std::optional<RcString> value = node.value(); value.has_value()) {
-      contentBytes = value->size();
-      chunkCount = value->empty() ? 0 : 1;
+    foundContentChild = true;
+    ++chunkCount;
+    if (const auto value = child->value();
+        value && !CheckedAddProjectionSize(contentBytes, value->size())) {
+      return ParseDiagnostic::Error("Stylesheet content size overflow", FileOffset::Offset(0));
+    }
+    if (chunkCount > maximumChunks) {
+      return ParseDiagnostic::Error("Stylesheet has too many content chunks",
+                                    FileOffset::Offset(0));
     }
   }
-  if (chunkCount > maximumChunks) {
-    return ParseDiagnostic::Error("Stylesheet has too many content chunks",
-                                  node.getNodeLocation().value_or(FallbackRange()));
-  }
-
-  return ProjectedStyleSize{contentBytes, chunkCount};
+  return foundContentChild
+             ? ParseResult<ProjectedStyleSize>(ProjectedStyleSize{contentBytes, chunkCount})
+             : FallbackDirectStyleSize(node, maximumChunks);
 }
 
 struct ProjectedStyleContents {
@@ -1039,6 +1044,17 @@ void SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
       handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
 }
 
+void MaybeSyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node) {
+  const auto* elementType = handle.try_get<components::ElementTypeComponent>();
+  if (elementType == nullptr || elementType->type() != ElementType::Style) {
+    return;
+  }
+  if (auto* nonCss = handle.try_get<components::StylesheetComponent>();
+      nonCss != nullptr && !nonCss->isCssType()) {
+    SyncNonCssStylesheet(handle, node, *nonCss);
+  }
+}
+
 /// Apply a source edit to the stylesheet of \p handle. Only the edited rules are parsed again if
 /// \p deltas allow it.
 std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const xml::XMLNode& node,
@@ -1046,13 +1062,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
                                                     bool* narrowed) {
   components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
   if (stylesheet == nullptr) {
-    if (handle.all_of<components::ElementTypeComponent>() &&
-        handle.get<components::ElementTypeComponent>().type() == ElementType::Style) {
-      if (auto* nonCss = handle.try_get<components::StylesheetComponent>();
-          nonCss != nullptr && !nonCss->isCssType()) {
-        SyncNonCssStylesheet(handle, node, *nonCss);
-      }
-    }
+    MaybeSyncNonCssStylesheet(handle, node);
     return std::nullopt;
   }
   auto contents = ReadStyleWithinLimits(handle, node);
@@ -2156,6 +2166,40 @@ std::uint64_t SVGDocument::sourceVersion() const {
   return store != nullptr ? store->sourceVersion() : 0;
 }
 
+namespace {
+
+std::optional<xml::XMLNode> FindEmptiedElementAtOffset(xml::XMLDocument& document,
+                                                       std::size_t offset) {
+  std::optional<xml::XMLNode> node = document.nodeAtSourceOffset(offset);
+  if (node &&
+      (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData)) {
+    node = node->parentElement();
+  }
+  if (!node || node->type() != xml::XMLNode::Type::Element) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> valueLoc = node->getValueLocation();
+  if (!valueLoc || valueLoc->start.offset != offset ||
+      valueLoc->start.offset != valueLoc->end.offset) {
+    return std::nullopt;
+  }
+  return node;
+}
+
+void ClearEmptiedElementValueOnPartialDelete(xml::XMLDocument& document,
+                                             const xml::XMLEditIntent& intent,
+                                             const xml::ApplySourceEditResult& result) {
+  const std::optional<std::size_t> offset = intent.range.start.offset;
+  if (!result.applied || !result.diagnostic || !offset || !intent.replacement.empty()) {
+    return;
+  }
+  if (std::optional<xml::XMLNode> node = FindEmptiedElementAtOffset(document, *offset)) {
+    details::ReplaceContentWithText(node->entityHandle(), RcString());
+  }
+}
+
+}  // namespace
+
 xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent& intent) {
   if (!documentState_->registry().ctx().contains<xml::components::XMLDocumentContext>()) {
     xml::ApplySourceEditResult result;
@@ -2186,19 +2230,7 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     }
     xml::XMLDocument document = xmlDocument();
     result = document.applySourceEdit(intent);
-    if (const std::optional<std::size_t> offset = intent.range.start.offset;
-        result.applied && result.diagnostic && offset && intent.replacement.empty()) {
-      std::optional<xml::XMLNode> node = document.nodeAtSourceOffset(*offset);
-      if (node &&
-          (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData)) {
-        node = node->parentElement();
-      }
-      if (node && node->type() == xml::XMLNode::Type::Element && node->getValueLocation() &&
-          node->getValueLocation()->start.offset == offset &&
-          node->getValueLocation()->start.offset == node->getValueLocation()->end.offset) {
-        details::ReplaceContentWithText(node->entityHandle(), RcString());
-      }
-    }
+    ClearEmptiedElementValueOnPartialDelete(document, intent, result);
     applyXMLMutations(result, true);
     if (HasChangedContents(source(), svgElement(), result, before)) {
       mutation.access().bumpMutationRevision();

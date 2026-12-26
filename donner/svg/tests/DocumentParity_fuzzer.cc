@@ -172,46 +172,56 @@ StepOutcome FuzzArbitrarySourceEdit(FuzzedDataProvider& fdp, SVGDocument& doc,
   return StepOutcome{.appliedWithoutDiagnostic = ok, .expectRevisionBump = ok};
 }
 
+bool ApplyFuzzTypedGeometrySetter(FuzzedDataProvider& fdp, SVGElement target, uint8_t choice) {
+  switch (choice) {
+    case 0:
+      if (!target.isa<SVGRectElement>()) {
+        return false;
+      }
+      target.cast<SVGRectElement>().setX(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(0, 20), Lengthd::Unit::None));
+      return true;
+    case 1:
+      if (!target.isa<SVGRectElement>()) {
+        return false;
+      }
+      target.cast<SVGRectElement>().setWidth(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(1, 20), Lengthd::Unit::None));
+      return true;
+    case 2:
+      if (!target.isa<SVGCircleElement>()) {
+        return false;
+      }
+      target.cast<SVGCircleElement>().setCx(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(0, 20), Lengthd::Unit::None));
+      return true;
+    default:
+      if (!target.isa<SVGCircleElement>()) {
+        return false;
+      }
+      target.cast<SVGCircleElement>().setR(
+          Lengthd(fdp.ConsumeIntegralInRange<int>(1, 10), Lengthd::Unit::None));
+      return true;
+  }
+}
+
 StepOutcome FuzzTypedSetter(FuzzedDataProvider& fdp, SVGElement target) {
   const std::string sourceBefore(target.ownerDocument().source());
-  switch (fdp.ConsumeIntegralInRange<uint8_t>(0, 6)) {
-    case 0:
-      if (target.isa<SVGRectElement>()) {
-        target.cast<SVGRectElement>().setX(
-            Lengthd(fdp.ConsumeIntegralInRange<int>(0, 20), Lengthd::Unit::None));
-        break;
-      }
+  const uint8_t choice = fdp.ConsumeIntegralInRange<uint8_t>(0, 6);
+  if (choice <= 3) {
+    if (!ApplyFuzzTypedGeometrySetter(fdp, target, choice)) {
       return {};
-    case 1:
-      if (target.isa<SVGRectElement>()) {
-        target.cast<SVGRectElement>().setWidth(
-            Lengthd(fdp.ConsumeIntegralInRange<int>(1, 20), Lengthd::Unit::None));
-        break;
-      }
+    }
+  } else if (choice == 4) {
+    if (!target.isa<SVGGraphicsElement>()) {
       return {};
-    case 2:
-      if (target.isa<SVGCircleElement>()) {
-        target.cast<SVGCircleElement>().setCx(
-            Lengthd(fdp.ConsumeIntegralInRange<int>(0, 20), Lengthd::Unit::None));
-        break;
-      }
-      return {};
-    case 3:
-      if (target.isa<SVGCircleElement>()) {
-        target.cast<SVGCircleElement>().setR(
-            Lengthd(fdp.ConsumeIntegralInRange<int>(1, 10), Lengthd::Unit::None));
-        break;
-      }
-      return {};
-    case 4:
-      if (target.isa<SVGGraphicsElement>()) {
-        target.cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(
-            fdp.ConsumeIntegralInRange<int>(-5, 5), fdp.ConsumeIntegralInRange<int>(-5, 5)));
-        break;
-      }
-      return {};
-    case 5: target.setClassName(fdp.ConsumeBool() ? "cls" : "alt"); break;
-    default: target.setStyle(fdp.ConsumeBool() ? "opacity: 0.5" : "fill: blue"); break;
+    }
+    target.cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(
+        fdp.ConsumeIntegralInRange<int>(-5, 5), fdp.ConsumeIntegralInRange<int>(-5, 5)));
+  } else if (choice == 5) {
+    target.setClassName(fdp.ConsumeBool() ? "cls" : "alt");
+  } else {
+    target.setStyle(fdp.ConsumeBool() ? "opacity: 0.5" : "fill: blue");
   }
   const bool changed = target.ownerDocument().source() != sourceBefore;
   return StepOutcome{.appliedWithoutDiagnostic = true, .expectRevisionBump = changed};
