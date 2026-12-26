@@ -279,6 +279,87 @@ class UnifiedTest(unittest.TestCase):
                 records[-1]["testResult"].update(change)
                 verify(records, [SUITE, METAL])
 
+    def test_paired_target_skipped_in_both_lanes_fails(self):
+        linux_label = "//donner/editor/tests:editor_native_basic_dependency_test"
+        darwin_label = "//donner/editor/tests:ci_darwin_editor_native_basic_dependency_test"
+        linux_configured = {"id": {"targetConfigured": {"label": linux_label}}, "configured": {"testSize": "SMALL"}}
+        darwin_configured = {"id": {"targetConfigured": {"label": darwin_label}}, "configured": {"testSize": "SMALL"}}
+        linux_skip = {"id": {"targetCompleted": {"label": linux_label}}, "aborted": {"reason": "SKIPPED"}}
+        darwin_skip = {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}}
+        with self.assertRaisesRegex(ValueError, "incompatible in both Linux and Darwin"):
+            verify(list(events()) + [linux_configured, darwin_configured, linux_skip, darwin_skip],
+                   [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+    def test_paired_non_test_targets_skipped_in_both_lanes_pass(self):
+        non_tests = (
+            ("//donner/editor:editor_app", "//donner/editor:ci_darwin_editor_app"),
+            ("//donner/svg/renderer/benchmarks:renderer_bench_no_text_resource_audit_checker",
+             "//donner/svg/renderer/benchmarks:ci_darwin_renderer_bench_no_text_resource_audit_checker"),
+            ("//donner/editor:requires_text_true_and_text_full_true",
+             "//donner/editor:ci_darwin_requires_text_true_and_text_full_true"),
+            ("//donner/editor/wasm:_asyncify_wasm", "//donner/editor/wasm:ci_darwin__asyncify_wasm"),
+        )
+        records = list(events())
+        ordinary, linux = [], []
+        for linux_label, darwin_label in non_tests:
+            linux.append(linux_label)
+            ordinary.append(darwin_label)
+            records += [
+                {"id": {"targetConfigured": {"label": linux_label}}, "configured": {"targetKind": "cc_library rule"}},
+                {"id": {"targetConfigured": {"label": darwin_label}}, "configured": {"targetKind": "cc_library rule"}},
+                {"id": {"targetCompleted": {"label": linux_label}}, "aborted": {"reason": "SKIPPED"}},
+                {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}},
+            ]
+        verify(records, [SUITE, METAL], ordinary=ordinary, linux=linux)
+
+    def test_paired_target_built_on_one_platform_passes(self):
+        linux_label = "//donner/gpu/vulkan/tests:vulkan_smoke_test"
+        darwin_label = "//donner/gpu/vulkan/tests:ci_darwin_vulkan_smoke_test"
+        shard = {"label": linux_label, "configuration": {"id": "linux"}, "shard": 1, "run": 1}
+        records = list(events()) + [
+            {"id": {"targetConfigured": {"label": linux_label}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": linux_label}}, "completed": {"success": True}},
+            {"id": {"testSummary": {"label": linux_label, "configuration": {"id": "linux"}}},
+             "testSummary": {"overallStatus": "PASSED", "runCount": 1}},
+            {"id": {"testResult": shard}, "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"}}},
+            {"id": {"targetCompleted": {"label": darwin_label}}, "aborted": {"reason": "SKIPPED"}},
+        ]
+        verify(records, [SUITE, METAL], ordinary=[darwin_label], linux=[linux_label])
+
+    def test_paired_base_target_skipped_when_variant_built_passes(self):
+        base = "//donner/svg/renderer/tests:text_engine_tests"
+        variant = base + "_text_full"
+        darwin_base = "//donner/svg/renderer/tests:ci_darwin_text_engine_tests"
+        darwin_variant = "//donner/svg/renderer/tests:ci_darwin_text_engine_tests_text_full"
+        shard = {"label": variant, "configuration": {"id": "linux"}, "shard": 1, "run": 1}
+        records = list(events()) + [
+            {"id": {"targetConfigured": {"label": base}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetConfigured": {"label": darwin_base}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": base}}, "aborted": {"reason": "SKIPPED"}},
+            {"id": {"targetCompleted": {"label": darwin_base}}, "aborted": {"reason": "SKIPPED"}},
+            {"id": {"targetConfigured": {"label": variant}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": variant}}, "completed": {"success": True}},
+            {"id": {"testSummary": {"label": variant, "configuration": {"id": "linux"}}},
+             "testSummary": {"overallStatus": "PASSED", "runCount": 1}},
+            {"id": {"testResult": shard}, "testResult": {"status": "PASSED", "executionInfo": {"strategy": "remote"}}},
+            {"id": {"targetConfigured": {"label": darwin_variant}}, "configured": {"testSize": "SMALL"}},
+            {"id": {"targetCompleted": {"label": darwin_variant}}, "aborted": {"reason": "SKIPPED"}},
+        ]
+        verify(records, [SUITE, METAL], ordinary=[darwin_base, darwin_variant], linux=[base, variant])
+        # If the variant itself is also skipped in both lanes, fail.
+        variant_skip = {"id": {"targetCompleted": {"label": variant}}, "aborted": {"reason": "SKIPPED"}}
+        with self.assertRaisesRegex(ValueError, "incompatible in both Linux and Darwin"):
+            verify(list(events()) + [
+                {"id": {"targetConfigured": {"label": base}}, "configured": {"testSize": "SMALL"}},
+                {"id": {"targetConfigured": {"label": darwin_base}}, "configured": {"testSize": "SMALL"}},
+                {"id": {"targetCompleted": {"label": base}}, "aborted": {"reason": "SKIPPED"}},
+                {"id": {"targetCompleted": {"label": darwin_base}}, "aborted": {"reason": "SKIPPED"}},
+                {"id": {"targetConfigured": {"label": variant}}, "configured": {"testSize": "SMALL"}},
+                {"id": {"targetConfigured": {"label": darwin_variant}}, "configured": {"testSize": "SMALL"}},
+                variant_skip,
+                {"id": {"targetCompleted": {"label": darwin_variant}}, "aborted": {"reason": "SKIPPED"}},
+            ], [SUITE, METAL], ordinary=[darwin_base, darwin_variant], linux=[base, variant])
+
 
 if __name__ == "__main__":
     unittest.main()

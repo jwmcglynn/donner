@@ -215,6 +215,14 @@ WASM_CHECKS = {
 )}
 
 
+_VARIANT_SUFFIXES = ("_tiny", "_text_full", "_geode", "_basic", "_full", "_none")
+
+
+def _base_label(label):
+    package, name = label.split(":", 1)
+    return f"{package}:{name.removeprefix('ci_darwin_')}"
+
+
 def _ordinary_built(evidence, selected):
     missing = {label for label in selected if evidence.targets.get(label) not in ("built", "incompatible")}
     compatible = {label for label in selected if evidence.targets.get(label) == "built"}
@@ -222,6 +230,33 @@ def _ordinary_built(evidence, selected):
     if missing:
         raise ValueError(f"Selected target did not finish: {sorted(missing)}")
     return compatible
+
+
+def _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built):
+    darwin = by_base_ordinary.get(label)
+    if not darwin or evidence.targets.get(label) != "incompatible":
+        return False
+    if evidence.targets.get(darwin) != "incompatible":
+        return False
+    if label not in evidence.test_rules and darwin not in evidence.test_rules:
+        return False
+    return not any(f"{label}{suffix}" in by_base_built for suffix in _VARIANT_SUFFIXES)
+
+
+def _check_no_paired_skips(evidence, ordinary, linux, built):
+    """Fail when a test selected on both Linux and Darwin is skipped as incompatible on both."""
+    by_base_ordinary = {_base_label(label): label for label in ordinary}
+    by_base_built = {_base_label(label) for label in built}
+    skipped_both = [
+        label
+        for label in sorted(linux)
+        if _is_paired_skipped_test(evidence, label, by_base_ordinary, by_base_built)
+    ]
+    if skipped_both:
+        raise ValueError(
+            "Targets incompatible in both Linux and Darwin lanes "
+            f"(no runnable variant executed): {skipped_both}"
+        )
 
 
 def _qualification_runs(evidence):
@@ -261,6 +296,7 @@ def verify(events, suites, ordinary=(), output_root=None, linux=(), full_graph=F
     fresh.update(selected & {ARCHIVE})
     _qualification_runs(evidence)
     linux_built = _ordinary_built(evidence, set(linux))
+    _check_no_paired_skips(evidence, selected, set(linux), compatible | linux_built)
     hardware = {label for label in linux if ":ci_linux_gpu_" in label}
     mandatory.update(hardware)
     fresh.update(hardware)
