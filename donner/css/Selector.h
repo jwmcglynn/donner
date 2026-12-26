@@ -391,15 +391,14 @@ template <ElementLike T>
 std::optional<PseudoClassSelector::PseudoMatchResult> PseudoClassSelector::matchesTypeState(
     const T& element, const SelectorMatchOptions<T>& options) const {
   if (ident.equalsLowercase("first-of-type")) {
-    return isFirstOfType(element, makeElementTypeFilter(element), options.traversalBudget);
+    return isFirstOfType(element, options.traversalBudget);
   }
   if (ident.equalsLowercase("last-of-type")) {
-    return isLastOfType(element, makeElementTypeFilter(element), options.traversalBudget);
+    return isLastOfType(element, options.traversalBudget);
   }
   if (ident.equalsLowercase("only-of-type")) {
-    const TypeSelector matchingType = makeElementTypeFilter(element);
-    return isFirstOfType(element, matchingType, options.traversalBudget) &&
-           isLastOfType(element, matchingType, options.traversalBudget);
+    return isFirstOfType(element, options.traversalBudget) &&
+           isLastOfType(element, options.traversalBudget);
   }
   return std::nullopt;
 }
@@ -459,7 +458,7 @@ PseudoClassSelector::PseudoMatchResult PseudoClassSelector::matchesNthFunction(
     return anbValueIfAnb->evaluate(
         getIndexAmongSiblings(element, /*fromEnd*/ true, selector, options));
   }
-  const auto matchingType = std::make_optional<TypeSelector>(makeElementTypeFilter(element));
+  const std::optional<SameTypeSiblingMatcher<T>> matchingType(std::in_place, element);
   if (ident.equalsLowercase("nth-of-type")) {
     return anbValueIfAnb->evaluate(
         getIndexAmongSiblings(element, /*fromEnd*/ false, matchingType, options));

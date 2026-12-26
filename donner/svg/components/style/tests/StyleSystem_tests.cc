@@ -5487,4 +5487,56 @@ TEST_F(StyleSystemTest, OfTypePseudoClassesMatchByNamespaceUri) {
               testing::Optional(testing::DoubleEq(1.0)));
 }
 
+TEST_F(StyleSystemTest, TagWitnessCacheDistinguishesLocalPrefixNamespaceBindings) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        @namespace f "urn:example:a";
+        f|rect { fill: red; }
+      </style>
+      <f:rect id="a" xmlns:f="urn:example:a" width="10" height="10"/>
+      <f:rect id="b" xmlns:f="urn:example:b" width="10" height="10"/>
+    </svg>
+  )");
+
+  const auto a = document.querySelector("#a");
+  const auto b = document.querySelector("#b");
+  ASSERT_THAT(a, testing::Optional(testing::_));
+  ASSERT_THAT(b, testing::Optional(testing::_));
+  EXPECT_EQ(a->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)))));
+  EXPECT_EQ(b->getComputedStyle().fill.get(),
+            PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)))));
+}
+
+TEST_F(StyleSystemTest, OfTypePseudoClassesCompareLocalNamesCaseSensitively) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:f="urn:example:foreign">
+      <style>
+        @namespace f "urn:example:foreign";
+        f|*:first-of-type { fill: green; }
+        f|*:last-of-type { stroke: blue; }
+        f|*:only-of-type { opacity: 0.5; }
+        f|*:nth-of-type(1) { stroke-width: 2px; }
+        f|*:nth-last-of-type(1) { stroke-width: 3px; }
+      </style>
+      <f:Widget id="upper"/>
+      <f:widget id="lower"/>
+    </svg>
+  )");
+
+  for (const std::string_view selector : {"#upper", "#lower"}) {
+    SCOPED_TRACE(selector);
+    const auto element = document.querySelector(selector);
+    ASSERT_THAT(element, testing::Optional(testing::_));
+    EXPECT_EQ(element->getComputedStyle().fill.get(),
+              PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255)))));
+    EXPECT_EQ(element->getComputedStyle().stroke.get(),
+              PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)))));
+    EXPECT_THAT(element->getComputedStyle().opacity.get(),
+                testing::Optional(testing::DoubleEq(0.5)));
+    EXPECT_EQ(element->getComputedStyle().strokeWidth.get(), Lengthd(3, Lengthd::Unit::Px));
+  }
+}
+
 }  // namespace donner::svg::components

@@ -1560,6 +1560,19 @@ TEST_F(SelectorTests, OfTypePseudoClassesRespectPrefixWithoutNamespaceUri) {
   EXPECT_TRUE(matches(":only-of-type", plainRect));
   EXPECT_TRUE(matches(":nth-of-type(1)", foreignRect));
   EXPECT_TRUE(matches(":only-of-type", foreignRect));
+
+  FakeElement caseRoot("root");
+  FakeElement upper(XMLQualifiedNameRef("f", "Widget"));
+  FakeElement lower(XMLQualifiedNameRef("f", "widget"));
+  caseRoot.appendChild(upper);
+  caseRoot.appendChild(lower);
+  for (const FakeElement& element : {upper, lower}) {
+    EXPECT_TRUE(matches(":nth-of-type(1)", element));
+    EXPECT_TRUE(matches(":nth-last-of-type(1)", element));
+    EXPECT_TRUE(matches(":first-of-type", element));
+    EXPECT_TRUE(matches(":last-of-type", element));
+    EXPECT_TRUE(matches(":only-of-type", element));
+  }
 }
 
 }  // namespace donner::css::parser

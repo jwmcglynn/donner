@@ -14,7 +14,6 @@
 #include "donner/css/Specificity.h"
 #include "donner/css/details/AnbValue.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
-#include "donner/css/selectors/TypeSelector.h"
 
 namespace donner::css {
 
@@ -271,27 +270,35 @@ private:
   }
 
   template <ElementLike T>
-  static TypeSelector makeElementTypeFilter(const T& element) {
-    const xml::XMLQualifiedNameRef tag = element.tagName();
-    TypeSelector filter(
-        xml::XMLQualifiedName(RcString(tag.namespacePrefix), RcString(tag.name)),
-        tag.namespacePrefix.empty() ? TypeNamespaceMatch::None : TypeNamespaceMatch::Prefixed);
-    if constexpr (HasElementNamespaceUri<T>) {
-      filter.namespaceUri = element.namespaceUri().value_or(RcString(""));
+  static bool matchesSameTypeSibling(const T& element, const T& sibling) {
+    const xml::XMLQualifiedNameRef elementTag = element.tagName();
+    const xml::XMLQualifiedNameRef siblingTag = sibling.tagName();
+    if (elementTag.name != siblingTag.name) {
+      return false;
     }
-    return filter;
+    if constexpr (HasElementNamespaceUri<T>) {
+      return element.namespaceUri().value_or(RcString("")) ==
+             sibling.namespaceUri().value_or(RcString(""));
+    } else {
+      return elementTag.namespacePrefix == siblingTag.namespacePrefix;
+    }
   }
 
   template <ElementLike T>
-  static bool isFirstOfType(const T& element, const TypeSelector& matchingType,
-                            SelectorTraversalBudget* traversalBudget) {
+  struct SameTypeSiblingMatcher {
+    const T& element;
+    bool matches(const T& candidate) const { return matchesSameTypeSibling(element, candidate); }
+  };
+
+  template <ElementLike T>
+  static bool isFirstOfType(const T& element, SelectorTraversalBudget* traversalBudget) {
     const SelectorTraversalNavigation<T> navigation(traversalBudget);
     for (std::optional<T> child = navigation.previousSibling(element); child;
          child = navigation.previousSibling(*child)) {
       if (traversalBudget != nullptr && !traversalBudget->consume()) {
         return false;
       }
-      if (matchingType.matches(*child)) {
+      if (matchesSameTypeSibling(element, *child)) {
         return false;
       }
     }
@@ -300,15 +307,14 @@ private:
   }
 
   template <ElementLike T>
-  static bool isLastOfType(const T& element, const TypeSelector& matchingType,
-                           SelectorTraversalBudget* traversalBudget) {
+  static bool isLastOfType(const T& element, SelectorTraversalBudget* traversalBudget) {
     const SelectorTraversalNavigation<T> navigation(traversalBudget);
     for (std::optional<T> child = navigation.nextSibling(element); child;
          child = navigation.nextSibling(*child)) {
       if (traversalBudget != nullptr && !traversalBudget->consume()) {
         return false;
       }
-      if (matchingType.matches(*child)) {
+      if (matchesSameTypeSibling(element, *child)) {
         return false;
       }
     }

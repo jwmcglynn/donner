@@ -138,6 +138,22 @@ bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent&
   return type && type->inSvgNamespace();
 }
 
+std::optional<RcString> ResolveElementNamespaceUri(const Registry& registry, Entity entity,
+                                                   const xml::XMLQualifiedName& tagName) {
+  if (const auto* nsCtx = registry.ctx().find<xml::components::XMLNamespaceContext>()) {
+    if (auto uri = nsCtx->getNamespaceUri(registry, entity, tagName.namespacePrefix)) {
+      return uri;
+    }
+  }
+  if (tagName.namespacePrefix.empty()) {
+    if (const auto* type = registry.try_get<ElementTypeComponent>(entity);
+        type != nullptr && type->inSvgNamespace()) {
+      return RcString(xml::components::kSvgNamespaceUri);
+    }
+  }
+  return std::nullopt;
+}
+
 template <typename Visitor>
 void VisitCascadeStylesheets(const Registry& registry, const DocumentLayerOrder* layers,
                              Visitor visit) {
@@ -840,22 +856,11 @@ struct ShadowedElementAdapter {
   }
 
   std::optional<RcString> namespaceUri() const {
-    const xml::XMLQualifiedName name = tagName();
-    if (const auto* nsCtx = registry_.get().ctx().find<xml::components::XMLNamespaceContext>()) {
-      if (auto uri = nsCtx->getNamespaceUri(registry_.get(), dataEntity_, name.namespacePrefix)) {
-        return uri;
-      }
-    }
-    if (name.namespacePrefix.empty()) {
-      if (const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
-          type != nullptr && type->inSvgNamespace()) {
-        return RcString(xml::components::kSvgNamespaceUri);
-      }
-    }
-    return std::nullopt;
+    return ResolveElementNamespaceUri(registry_.get(), dataEntity_, tagName());
   }
 
   std::optional<RcString> attributeNamespaceUri(const xml::XMLQualifiedNameRef& name) const {
+    observeOtherKey();
     if (name.namespacePrefix.empty()) {
       return std::nullopt;
     }
@@ -1966,6 +1971,7 @@ struct StyleSystem::RuleTrace {
   bool tagOnly = false;
   const RuleTrace* tagWitness = nullptr;
   const xml::XMLQualifiedName* tag = nullptr;
+  std::optional<RcString> tagNamespaceUri;
   ElementType tagElementType = ElementType::Unknown;
   bool svgNamespace = false;
   bool defaultTagStyle = false;
@@ -2238,13 +2244,17 @@ private:
     if (!type) {
       return;
     }
-    trace.tag = &registry.get<donner::components::TreeComponent>(entity).tagName();
+    const xml::XMLQualifiedName& tag =
+        registry.get<donner::components::TreeComponent>(entity).tagName();
+    trace.tag = &tag;
+    trace.tagNamespaceUri = ResolveElementNamespaceUri(registry, entity, tag);
     trace.tagElementType = type->type();
     trace.svgNamespace = type->inSvgNamespace();
     trace.tagOnly = true;
     const auto* candidate = tagWitnesses_[tagBucket(*trace.tag)];
     if (candidate && candidate->tagElementType == trace.tagElementType &&
-        candidate->svgNamespace == trace.svgNamespace && *candidate->tag == *trace.tag) {
+        candidate->svgNamespace == trace.svgNamespace && *candidate->tag == *trace.tag &&
+        candidate->tagNamespaceUri == trace.tagNamespaceUri) {
       trace.tagWitness = candidate;
     }
   }
