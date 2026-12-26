@@ -519,7 +519,7 @@ void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponen
 }
 
 /// True if the file of \p target, or that view of it, is known not to load.
-bool HasFailed(Registry& registry, const ImageTarget& target,
+bool HasFailed(const Registry& registry, const ImageTarget& target,
                const VectorSet<RcString>& failedUrls) {
   return failedUrls.contains(target.url) || failedUrls.contains(target.viewKey()) ||
          IsRefusedView(registry, target);
