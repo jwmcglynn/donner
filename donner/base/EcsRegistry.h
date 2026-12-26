@@ -67,14 +67,6 @@ inline std::ostream& operator<<(std::ostream& os, const entity& e) {
   return os << "#" << static_cast<std::uint32_t>(e);
 }
 
-// Explicit template instantiations live in EcsRegistry.cc so every translation unit that uses
-// Registry or EntityHandle does not re-instantiate EnTT's core sparse-set and registry machinery.
-extern template class basic_sparse_set<entity>;
-extern template class basic_storage<entity, entity>;
-extern template class basic_sigh_mixin<basic_storage<entity, entity>, basic_registry<entity>>;
-extern template class basic_registry<entity>;
-extern template class basic_handle<basic_registry<entity>>;
-
 }  // namespace entt
 
 /**
