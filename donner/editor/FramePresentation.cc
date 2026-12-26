@@ -367,9 +367,10 @@ bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
          !input.desired;
 }
 
-/// Whether a pose that the frame may show differs from the one in the raster. An object that the
-/// raster does not know counts as different. The active tiles hold no pixels from outside their
-/// raster, so only the whole overview can move an object without a gap.
+/// Whether a pose that the frame may show differs from the one in the raster. When the raster has
+/// no pose for a desired object, compare against its gesture-start pose if the raster shows the
+/// same scene as the start of the gesture; otherwise count it as moved. The active tiles hold no
+/// pixels from outside their raster, so only the whole overview can move an object without a gap.
 bool MayMoveObjects(const CapturedPresentation& capture, const FramePresentationInput& input,
                     const FramePresentation* previous) {
   if (input.livePathReplacement != nullptr) {
@@ -380,8 +381,24 @@ bool MayMoveObjects(const CapturedPresentation& capture, const FramePresentation
     return !source.has_value() ||
            !SamePresentationTransform(source->documentFromElement, shown.documentFromElement);
   };
-  if (input.desired.has_value() && std::ranges::any_of(input.desired->poses, differs)) {
-    return true;
+  if (input.desired.has_value()) {
+    const bool sameSceneAsGestureStart =
+        capture.identity().sameScene(input.desired->contentIdentity);
+    const auto desiredDiffers = [&](const PresentationPose& shown) {
+      const auto source = capture.pose(shown.entity);
+      if (source.has_value()) {
+        return !SamePresentationTransform(source->documentFromElement, shown.documentFromElement);
+      }
+      if (!sameSceneAsGestureStart) {
+        return true;
+      }
+      const auto start = FindPose(input.desired->startPoses, shown.entity);
+      return !start.has_value() ||
+             !SamePresentationTransform(start->documentFromElement, shown.documentFromElement);
+    };
+    if (std::ranges::any_of(input.desired->poses, desiredDiffers)) {
+      return true;
+    }
   }
   // The poses that Build would keep from the previous frame.
   return previous != nullptr && !IsCurrentCommittedFrame(capture, input) &&
