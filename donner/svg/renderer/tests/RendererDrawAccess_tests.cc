@@ -10,8 +10,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <latch>
 #include <memory>
 #include <optional>
@@ -19,15 +21,23 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
@@ -405,6 +415,435 @@ TEST(RendererDrawAccessConcurrentTest, AtlasRenderDuplicateAndOppositeOrderSeque
   Renderer r4;
   EXPECT_FALSE(RenderDocumentsToAtlasBitmap(r4, orderAliased, Vector2i(32, 16)).empty());
   EXPECT_EQ(docA.handle()->accessDiagnostics().writeLocksAcquired - locksBefore, 1u);
+}
+
+namespace {
+
+constexpr std::string_view kTinyPngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR42mP4z8DwH4QZYAwAR8oH+"
+    "Rq28akAAAAASUVORK5CYII=";
+
+std::vector<uint8_t> LoadAhemBytes() {
+  std::ifstream file(
+      Runfiles::instance().Rlocation("third_party/web-platform-tests/fonts/Ahem.ttf"),
+      std::ios::binary);
+  EXPECT_TRUE(file.good());
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+std::vector<uint8_t> LoadTinyPngBytes() {
+  auto decoded = DecodeBase64Data(kTinyPngBase64);
+  EXPECT_THAT(decoded, NoParseError());
+  return decoded.hasResult() ? std::move(decoded.result()) : std::vector<uint8_t>{};
+}
+
+void TrustStylesheetFontSources(SVGDocument& document) {
+  document.registry().view<components::StylesheetComponent>().each([](auto& sheet) {
+    sheet.stylesheet.editFontFaces([](css::FontFace& face) {
+      for (css::FontFaceSource& source : face.sources) {
+        source.trusted = true;
+      }
+    });
+  });
+}
+
+class MapResourceLoader : public ResourceLoaderInterface {
+public:
+  MapResourceLoader(std::vector<std::pair<std::string, std::vector<uint8_t>>> files,
+                    std::function<void(std::string_view)> onFetch)
+      : files_(std::move(files)), onFetch_(std::move(onFetch)) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    onFetch_(url);
+    for (const auto& [name, bytes] : files_) {
+      if (name == url) {
+        return bytes;
+      }
+    }
+    return ResourceLoaderError::NotFound;
+  }
+
+private:
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> files_;
+  std::function<void(std::string_view)> onFetch_;
+};
+
+SVGDocument ParseWithExternalResources(std::string_view source,
+                                       std::unique_ptr<ResourceLoaderInterface> loader,
+                                       ThreadingMode mode) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::move(loader);
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument doc = std::move(parsed.result());
+  TrustStylesheetFontSources(doc);
+  doc.setThreadingMode(mode);
+  return doc;
+}
+
+}  // namespace
+
+TEST(RendererDrawAccessConcurrentTest, DrawPathsLoadExternalFontAndImageOutsideWriteAccess) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+      <style>@font-face { font-family: ExternalAhem; src: url(external.ttf); }</style>
+      <image x="0" y="0" width="20" height="20" href="external.png"/>
+      <text x="24" y="20" font-family="ExternalAhem" font-size="16">AA</text>
+    </svg>
+  )svg";
+
+  const std::vector<uint8_t> ahem = LoadAhemBytes();
+  const std::vector<uint8_t> png = LoadTinyPngBytes();
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"external.ttf", ahem},
+      {"external.png", png},
+  };
+
+  SVGDocument reference = ParseWithExternalResources(
+      kSource, std::make_unique<MapResourceLoader>(files, [](std::string_view) {}),
+      ThreadingMode::SingleThreaded);
+  Renderer refRenderer;
+  refRenderer.draw(reference);
+  const RendererBitmap expected = refRenderer.takeSnapshot();
+
+  enum class DrawEntry {
+    RendererDraw,
+    DriverDraw,
+    DriverDrawViewport,
+  };
+  for (const DrawEntry entry :
+       {DrawEntry::RendererDraw, DrawEntry::DriverDraw, DrawEntry::DriverDrawViewport}) {
+    SCOPED_TRACE(static_cast<int>(entry));
+    std::atomic<bool> sawFont = false;
+    std::atomic<bool> sawImage = false;
+    std::atomic<bool> sawWriteAccess = false;
+    SVGDocument document;
+    auto loader = std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
+      if (document.handle()->currentThreadHasWriteAccess()) {
+        sawWriteAccess.store(true, std::memory_order_relaxed);
+      }
+      if (url == "external.ttf") {
+        sawFont.store(true, std::memory_order_relaxed);
+      } else if (url == "external.png") {
+        sawImage.store(true, std::memory_order_relaxed);
+      }
+    });
+    document = ParseWithExternalResources(kSource, std::move(loader), ThreadingMode::ConcurrentDom);
+
+    RendererBitmap actual;
+    if (entry == DrawEntry::RendererDraw) {
+      Renderer renderer;
+      renderer.draw(document);
+      actual = renderer.takeSnapshot();
+    } else if (entry == DrawEntry::DriverDraw) {
+      RendererTinySkia backend;
+      RendererDriver driver(backend);
+      driver.draw(document);
+      actual = backend.takeSnapshot();
+    } else {
+      RendererTinySkia backend;
+      RendererDriver driver(backend);
+      driver.draw(document, RenderViewport{.size = Vector2d(80, 40)}, Transform2d());
+      actual = backend.takeSnapshot();
+    }
+
+    EXPECT_TRUE(sawFont.load(std::memory_order_relaxed))
+        << "Expected external.ttf fetch outside document write access";
+    EXPECT_TRUE(sawImage.load(std::memory_order_relaxed))
+        << "Expected external.png fetch outside document write access";
+    EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed))
+        << "ResourceLoader must never run while document write access is held";
+    EXPECT_FALSE(document.handle()->currentThreadHasAccess())
+        << "draw() must release document access before returning";
+    editor::tests::CompareBitmapToBitmap(actual, expected, "concurrent_external_resources",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(RendererDrawAccessConcurrentTest, DrawLoadsImportedStylesheetAndItsFontOutsideWriteAccess) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+      <style>@import url(imported.css);</style>
+      <rect width="20" height="20"/>
+      <text x="24" y="20" font-family="ImportedAhem" font-size="16">AA</text>
+    </svg>
+  )svg";
+  const std::string css =
+      "@font-face { font-family: ImportedAhem; src: url(imported.ttf); } "
+      "rect { fill: rgb(0, 128, 0); }";
+  const std::vector<uint8_t> cssBytes(css.begin(), css.end());
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"imported.css", cssBytes},
+      {"imported.ttf", LoadAhemBytes()},
+  };
+
+  SVGDocument reference = ParseWithExternalResources(
+      kSource, std::make_unique<MapResourceLoader>(files, [](std::string_view) {}),
+      ThreadingMode::SingleThreaded);
+  Renderer refRenderer;
+  refRenderer.draw(reference);
+  const RendererBitmap expected = refRenderer.takeSnapshot();
+
+  std::atomic<bool> sawCss = false;
+  std::atomic<bool> sawFont = false;
+  std::atomic<bool> sawWriteAccess = false;
+  SVGDocument document;
+  auto loader = std::make_unique<MapResourceLoader>(files, [&](std::string_view url) {
+    if (document.handle()->currentThreadHasWriteAccess()) {
+      sawWriteAccess.store(true, std::memory_order_relaxed);
+    }
+    if (url == "imported.css") {
+      sawCss.store(true, std::memory_order_relaxed);
+    } else if (url == "imported.ttf") {
+      sawFont.store(true, std::memory_order_relaxed);
+    }
+  });
+  document = ParseWithExternalResources(kSource, std::move(loader), ThreadingMode::ConcurrentDom);
+
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_TRUE(sawCss.load(std::memory_order_relaxed))
+      << "Expected imported.css fetch outside document write access";
+  EXPECT_TRUE(sawFont.load(std::memory_order_relaxed))
+      << "Expected imported.ttf fetch discovered after installing imported.css";
+  EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed))
+      << "ResourceLoader must never run while document write access is held";
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                       "concurrent_external_css_import",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererDrawAccessConcurrentTest, DrawInterruptiblyCancelsDuringBatchPrefetch) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+      <image x="0" y="0" width="20" height="20" href="first.png"/>
+      <image x="20" y="0" width="20" height="20" href="second.png"/>
+    </svg>
+  )svg";
+  const std::vector<uint8_t> png = LoadTinyPngBytes();
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"first.png", png},
+      {"second.png", png},
+  };
+
+  std::atomic<bool> cancelled = false;
+  std::atomic<int> fetchCount = 0;
+  std::atomic<bool> sawWriteAccess = false;
+  SVGDocument document;
+  auto loader = std::make_unique<MapResourceLoader>(files, [&](std::string_view /*url*/) {
+    if (document.handle()->currentThreadHasWriteAccess()) {
+      sawWriteAccess.store(true, std::memory_order_relaxed);
+    }
+    fetchCount.fetch_add(1, std::memory_order_relaxed);
+    cancelled.store(true, std::memory_order_relaxed);
+  });
+  document = ParseWithExternalResources(kSource, std::move(loader), ThreadingMode::ConcurrentDom);
+
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  const bool completed =
+      driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(40, 20)}, Transform2d(),
+                               [&] { return cancelled.load(std::memory_order_relaxed); });
+  EXPECT_FALSE(completed);
+  EXPECT_EQ(fetchCount.load(std::memory_order_relaxed), 1)
+      << "Batch prefetch must stop promptly when shouldCancel triggers between URLs";
+  EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed));
+  EXPECT_FALSE(document.handle()->currentThreadHasAccess());
+}
+
+TEST(RendererDrawAccessConcurrentTest, RepeatedCancelledDrawsExhaustAttemptLimit) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+      <image x="0" y="0" width="20" height="20" href="first.png"/>
+      <image x="20" y="0" width="20" height="20" href="second.png"/>
+    </svg>
+  )svg";
+  const std::vector<uint8_t> png = LoadTinyPngBytes();
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"first.png", png},
+      {"second.png", png},
+  };
+
+  std::atomic<bool> cancelled = false;
+  std::atomic<size_t> fetchCount = 0;
+  SVGDocument document = ParseWithExternalResources(
+      kSource,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view /*url*/) {
+                                            fetchCount.fetch_add(1, std::memory_order_relaxed);
+                                            cancelled.store(true, std::memory_order_relaxed);
+                                          }),
+      ThreadingMode::ConcurrentDom);
+
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  constexpr size_t kLimit = components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+  for (size_t i = 0; i < kLimit + 5; ++i) {
+    cancelled.store(false, std::memory_order_relaxed);
+    const bool completed =
+        driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(40, 20)}, Transform2d(),
+                                 [&] { return cancelled.load(std::memory_order_relaxed); });
+    EXPECT_EQ(completed, i >= kLimit);
+  }
+  EXPECT_EQ(fetchCount.load(std::memory_order_relaxed), kLimit)
+      << "Repeated cancelled draws must not refund executed attempts";
+}
+
+TEST(RendererDrawAccessConcurrentTest,
+     AtlasAndRenderElementLoadExternalResourcesOutsideWriteAccess) {
+  constexpr std::string_view kSourceA = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+      <style>@font-face { font-family: ExternalAhem; src: url(a.ttf); }</style>
+      <image x="0" y="0" width="16" height="16" href="a.png"/>
+      <text x="18" y="16" font-family="ExternalAhem" font-size="14">A</text>
+    </svg>
+  )svg";
+  constexpr std::string_view kSourceB = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+      <image x="0" y="0" width="16" height="16" href="b.png"/>
+    </svg>
+  )svg";
+  const std::vector<uint8_t> ahem = LoadAhemBytes();
+  const std::vector<uint8_t> png = LoadTinyPngBytes();
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"a.ttf", ahem},
+      {"a.png", png},
+      {"b.png", png},
+  };
+
+  SVGDocument refA = ParseWithExternalResources(
+      kSourceA, std::make_unique<MapResourceLoader>(files, [](std::string_view) {}),
+      ThreadingMode::SingleThreaded);
+  SVGDocument refB = ParseWithExternalResources(
+      kSourceB, std::make_unique<MapResourceLoader>(files, [](std::string_view) {}),
+      ThreadingMode::SingleThreaded);
+  Renderer refRenderer;
+  const AtlasDocumentPlacement refPlacements[] = {{&refA, Vector2i(0, 0)},
+                                                  {&refB, Vector2i(40, 0)}};
+  const RendererBitmap expectedAtlas =
+      RenderDocumentsToAtlasBitmap(refRenderer, refPlacements, Vector2i(80, 20));
+
+  std::atomic<bool> sawAFont = false;
+  std::atomic<bool> sawAImage = false;
+  std::atomic<bool> sawBImage = false;
+  std::atomic<bool> sawWriteAccess = false;
+  SVGDocument docA;
+  SVGDocument docB;
+  docA = ParseWithExternalResources(
+      kSourceA,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view url) {
+                                            if (docA.handle()->currentThreadHasWriteAccess() ||
+                                                docB.handle()->currentThreadHasWriteAccess()) {
+                                              sawWriteAccess.store(true, std::memory_order_relaxed);
+                                            }
+                                            if (url == "a.ttf") {
+                                              sawAFont.store(true, std::memory_order_relaxed);
+                                            } else if (url == "a.png") {
+                                              sawAImage.store(true, std::memory_order_relaxed);
+                                            }
+                                          }),
+      ThreadingMode::ConcurrentDom);
+  docB = ParseWithExternalResources(
+      kSourceB,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view url) {
+                                            if (docA.handle()->currentThreadHasWriteAccess() ||
+                                                docB.handle()->currentThreadHasWriteAccess()) {
+                                              sawWriteAccess.store(true, std::memory_order_relaxed);
+                                            }
+                                            if (url == "b.png") {
+                                              sawBImage.store(true, std::memory_order_relaxed);
+                                            }
+                                          }),
+      ThreadingMode::ConcurrentDom);
+
+  Renderer atlasRenderer;
+  const AtlasDocumentPlacement placements[] = {{&docA, Vector2i(0, 0)}, {&docB, Vector2i(40, 0)}};
+  const RendererBitmap actualAtlas =
+      RenderDocumentsToAtlasBitmap(atlasRenderer, placements, Vector2i(80, 20));
+  EXPECT_TRUE(sawAFont.load(std::memory_order_relaxed));
+  EXPECT_TRUE(sawAImage.load(std::memory_order_relaxed));
+  EXPECT_TRUE(sawBImage.load(std::memory_order_relaxed));
+  EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed));
+  editor::tests::CompareBitmapToBitmap(actualAtlas, expectedAtlas, "concurrent_atlas_external",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  std::atomic<bool> sawElemFont = false;
+  std::atomic<bool> sawElemWriteAccess = false;
+  SVGDocument elemDoc;
+  elemDoc = ParseWithExternalResources(
+      kSourceA,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view url) {
+                                            if (elemDoc.handle()->currentThreadHasWriteAccess()) {
+                                              sawElemWriteAccess.store(true,
+                                                                       std::memory_order_relaxed);
+                                            }
+                                            if (url == "a.ttf") {
+                                              sawElemFont.store(true, std::memory_order_relaxed);
+                                            }
+                                          }),
+      ThreadingMode::ConcurrentDom);
+  Renderer elemRenderer;
+  const RendererImage image =
+      elemRenderer.renderElement(elemDoc.querySelector("text").value(), Vector2i(40, 20));
+  EXPECT_FALSE(image.empty());
+  EXPECT_TRUE(sawElemFont.load(std::memory_order_relaxed));
+  EXPECT_FALSE(sawElemWriteAccess.load(std::memory_order_relaxed));
+}
+
+TEST(RendererDrawAccessConcurrentTest, DrawLoadsFallbackExternalFontSourcesOutsideWriteAccess) {
+  const std::vector<uint8_t> ahem = LoadAhemBytes();
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"working.ttf", ahem},
+  };
+  const std::string sources[] = {
+      "url(broken.ttf), url(working.ttf)",
+      R"(url("data:font/ttf;base64,dGVzdA=="), url(working.ttf))",
+  };
+  for (const std::string& srcList : sources) {
+    SCOPED_TRACE(srcList);
+    const std::string svg =
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><style>@font-face { font-family: Fallback; src: )" +
+        srcList +
+        R"(; }</style><text x="10" y="24" font-family="Fallback" font-size="16">AA</text></svg>)";
+    SVGDocument reference = ParseWithExternalResources(
+        svg, std::make_unique<MapResourceLoader>(files, [](std::string_view) {}),
+        ThreadingMode::SingleThreaded);
+    Renderer refRenderer;
+    refRenderer.draw(reference);
+    const RendererBitmap expected = refRenderer.takeSnapshot();
+
+    std::atomic<bool> sawWorking = false;
+    std::atomic<bool> sawWriteAccess = false;
+    SVGDocument document;
+    document =
+        ParseWithExternalResources(svg,
+                                   std::make_unique<MapResourceLoader>(
+                                       files,
+                                       [&](std::string_view url) {
+                                         if (document.handle()->currentThreadHasWriteAccess()) {
+                                           sawWriteAccess.store(true, std::memory_order_relaxed);
+                                         }
+                                         if (url == "working.ttf") {
+                                           sawWorking.store(true, std::memory_order_relaxed);
+                                         }
+                                       }),
+                                   ThreadingMode::ConcurrentDom);
+
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_TRUE(sawWorking.load(std::memory_order_relaxed))
+        << "Expected fallback external font source working.ttf to load";
+    EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed));
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                         "concurrent_fallback_font_source",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST(RendererDrawAccessConcurrentTest, AtlasRenderReleasesMultipleDocumentWriteLocks) {

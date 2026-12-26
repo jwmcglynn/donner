@@ -125,6 +125,7 @@ donner_cc_test(
         "//:donner_splash.svg",
     ],
     opens_gpu_device = True,
+    shard_count = 4,
     target_compatible_with = EDITOR_CONTROL_COMPATIBLE_WITH,
     # Depends on Geode-only editor libraries through :editor_control_session.
     variant_neutral = False,

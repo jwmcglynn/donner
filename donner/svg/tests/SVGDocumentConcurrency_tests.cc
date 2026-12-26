@@ -1666,5 +1666,106 @@ TEST(SVGDocumentConcurrencyTests, ReaderNeverSeesAnInsertedXmlElementBeforeItIsB
   EXPECT_TRUE(isBuiltFuture.get());
 }
 
+TEST(SVGDocumentConcurrencyTests, TextGettersLoadExternalFontOutsideWriteAccess) {
+  class RecordingLoader : public ResourceLoaderInterface {
+  public:
+    RecordingLoader(std::vector<uint8_t> fontBytes, std::function<void(std::string_view)> onFetch)
+        : fontBytes_(std::move(fontBytes)), onFetch_(std::move(onFetch)) {}
+
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      onFetch_(url);
+      if (url == "external.ttf") {
+        return fontBytes_;
+      }
+      return ResourceLoaderError::NotFound;
+    }
+
+  private:
+    std::vector<uint8_t> fontBytes_;
+    std::function<void(std::string_view)> onFetch_;
+  };
+
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="80">
+      <style>@font-face { font-family: ExternalAhem; src: url(external.ttf); }</style>
+      <image width="2" height="2" href="pending.png"/>
+      <text x="10" y="40" font-family="ExternalAhem" font-size="20">iiii</text>
+    </svg>
+  )svg";
+
+  const std::vector<uint8_t> ahem = AhemBytes();
+  auto parseWith = [&](std::unique_ptr<ResourceLoaderInterface> loader, ThreadingMode mode) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::move(loader);
+    auto parsed = parser::SVGParser::ParseSVG(kSource, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument doc = std::move(parsed.result());
+    TrustFontSources(doc);
+    doc.setThreadingMode(mode);
+    return doc;
+  };
+
+  // Single-threaded reference length with the external Ahem font loaded.
+  SVGDocument reference =
+      parseWith(std::make_unique<RecordingLoader>(ahem, [](std::string_view) {}),
+                ThreadingMode::SingleThreaded);
+  const double expectedLength =
+      reference.querySelector("text")->cast<SVGTextElement>().getComputedTextLength();
+  ASSERT_GT(expectedLength, 0.0);
+
+  // ConcurrentDom with no outer access held: text getters must load external.ttf outside write
+  // access, match the single-threaded length, and not trigger a fetch for unrelated pending.png.
+  std::atomic<bool> sawFontFetch = false;
+  std::atomic<bool> sawWriteAccess = false;
+  std::atomic<bool> sawImageFetch = false;
+  SVGDocument document;
+  auto loader = std::make_unique<RecordingLoader>(ahem, [&](std::string_view url) {
+    if (document.handle()->currentThreadHasWriteAccess()) {
+      sawWriteAccess.store(true, std::memory_order_relaxed);
+    }
+    if (url == "external.ttf") {
+      sawFontFetch.store(true, std::memory_order_relaxed);
+    } else if (url == "pending.png") {
+      sawImageFetch.store(true, std::memory_order_relaxed);
+    }
+  });
+  document = parseWith(std::move(loader), ThreadingMode::ConcurrentDom);
+
+  SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+  EXPECT_DOUBLE_EQ(text.getComputedTextLength(), expectedLength)
+      << "ConcurrentDom text getter must load and apply external.ttf";
+  EXPECT_EQ(text.getNumberOfChars(), 4);
+  EXPECT_THAT(text.getSubStringLength(0, 2), HoldsValue(testing::_));
+  EXPECT_FALSE(text.inkBoundingBox().isEmpty());
+  EXPECT_TRUE(sawFontFetch.load(std::memory_order_relaxed))
+      << "Expected external.ttf fetch during ConcurrentDom text getter";
+  EXPECT_FALSE(sawWriteAccess.load(std::memory_order_relaxed))
+      << "ResourceLoader must never run while document write access is held";
+  EXPECT_FALSE(sawImageFetch.load(std::memory_order_relaxed))
+      << "Text getters must not fetch unrelated external images";
+
+  // Verify convertToPath() also works cleanly on a fresh ConcurrentDom document.
+  std::atomic<bool> pathSawFontFetch = false;
+  std::atomic<bool> pathSawWriteAccess = false;
+  SVGDocument pathDoc;
+  auto pathLoader = std::make_unique<RecordingLoader>(ahem, [&](std::string_view url) {
+    if (pathDoc.handle()->currentThreadHasWriteAccess()) {
+      pathSawWriteAccess.store(true, std::memory_order_relaxed);
+    }
+    if (url == "external.ttf") {
+      pathSawFontFetch.store(true, std::memory_order_relaxed);
+    }
+  });
+  pathDoc = parseWith(std::move(pathLoader), ThreadingMode::ConcurrentDom);
+  SVGTextElement pathText = pathDoc.querySelector("text")->cast<SVGTextElement>();
+  EXPECT_FALSE(pathText.convertToPath().empty())
+      << "convertToPath() must return outlines after loading external.ttf";
+  EXPECT_TRUE(pathSawFontFetch.load(std::memory_order_relaxed));
+  EXPECT_FALSE(pathSawWriteAccess.load(std::memory_order_relaxed));
+}
+
 }  // namespace
 }  // namespace donner::svg
