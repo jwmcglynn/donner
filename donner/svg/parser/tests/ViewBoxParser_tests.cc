@@ -76,4 +76,20 @@ TEST(ViewBoxParser, RangeExtraData) {
   EXPECT_THAT(ViewBoxParser::Parse(" 0 0 1 1 more "), ParseErrorRange(8, 9));
 }
 
+TEST(ViewBoxParser, MathFunctions) {
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 calc(4 + 4) 8"), ParseResultIs(Box2d({0, 0}, {8, 8})));
+  EXPECT_THAT(ViewBoxParser::Parse("calc(1 - 3),/**/calc(1)calc(2 /* , */ * 4) max(1, 7)/**/"),
+              ParseResultIs(Box2d({-2, 1}, {6, 8})));
+  // The end of the attribute closes the comment and the function.
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 8 calc(4 + 4 /* x"), ParseResultIs(Box2d({0, 0}, {8, 8})));
+  // The width and height cannot be negative, so a math function is clamped there.
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 calc(4 - 8) 8"), ParseResultIs(Box2d({0, 0}, {0, 8})));
+
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 calc(4px) 8"),
+              ParseErrorIs("CSS math expression does not resolve to a number"));
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 calc(50%) 8").hasError(), testing::IsTrue());
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 8calc(4) 8").hasError(), testing::IsTrue());
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 calc(4/**/+ 4) 8").hasError(), testing::IsTrue());
+}
+
 }  // namespace donner::svg::parser

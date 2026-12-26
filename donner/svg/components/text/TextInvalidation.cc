@@ -51,4 +51,10 @@ void InvalidateAnimatedText(Registry& registry, Entity entity) {
   }
 }
 
+void InvalidateAllTextPaths(Registry& registry) {
+  for (const Entity textPath : registry.view<TextPathComponent>()) {
+    InvalidateAnimatedText(registry, textPath);
+  }
+}
+
 }  // namespace donner::svg::components

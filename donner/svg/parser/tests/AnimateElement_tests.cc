@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/ScopedCommaDecimalGlobalLocale.h"
@@ -17,13 +20,16 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationPathValue.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationStateComponent.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
+#include "donner/svg/components/animation/AnimationValueMath.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/parser/TextPositionListParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RendererUtils.h"
 
@@ -2056,6 +2062,167 @@ TEST(SVGAnimateElement, SerializedNumberListIgnoresGlobalLocale) {
   const ScopedCommaDecimalGlobalLocale commaDecimalLocale;
   auto document = parseSVGWithExperimental(kSource);
   EXPECT_THAT(getAnimatedValue(document, "#r", "stroke-dasharray", 1), testing::Eq(classicValue));
+}
+
+// The list parser is the one of the attributes, so an escape in a unit does not change how a list
+// is split.
+TEST(AnimationValueMath, LengthListsWithAndWithoutEscapes) {
+  using Values = std::optional<std::vector<Lengthd>>;
+  const auto px = [](std::initializer_list<double> numbers) {
+    std::vector<Lengthd> result;
+    for (const double number : numbers) {
+      result.emplace_back(number, Lengthd::Unit::Px);
+    }
+    return Values(std::move(result));
+  };
+  const struct {
+    std::string_view list;
+    Values expected;
+    std::string_view note = "";
+  } cases[] = {
+      {"1px,2px", px({1, 2})},
+      {"1px 2px", px({1, 2})},
+      {" 1px , 2px ", px({1, 2})},
+      {"1px+2px", px({1, 2})},
+      {"1px-2px", std::nullopt, "CSS reads one dimension with an unknown unit"},
+      {"1px, ,2px", std::nullopt},
+      {",1px", std::nullopt},
+      {"1px,", std::nullopt},
+      {"1px foo", std::nullopt},
+      {"1px calc(2px)", std::nullopt},
+      {"1e400px", px({std::numeric_limits<double>::max()})},
+      {"-1e400px", px({std::numeric_limits<double>::lowest()})},
+  };
+  for (const auto& [list, expected, note] : cases) {
+    std::string escaped(list);
+    escaped.insert(escaped.find("px"), "\\");
+    EXPECT_THAT(components::ParseAnimationLengths(list), testing::Eq(expected))
+        << list << " " << note;
+    EXPECT_THAT(components::ParseAnimationLengths(escaped), testing::Eq(expected))
+        << escaped << " " << note;
+  }
+}
+
+TEST(AnimationValueMath, LengthListsMatchTheTextPositionAttributes) {
+  for (const std::string_view list :
+       {"1-2",     "1,-2",    ".5.5",     "1e3-2",    "1+2",     "1 , 2",   "10%5",
+        "1px,2px", "1px 2px", "1px-2px",  "1px+2px",  "1px 2",   "1, ,2",   ",1",
+        "1,",      "1 foo",   "1foo",     "1e400",    "-1e400",  "1/**/2",  "1 /* note",
+        "1.",      "1. 2",    "+.5e1 -0", " 1\t2\n",  "1\v2",    "1PX 2Q",  "50% 2em",
+        "1e 2",    "1 , , 2", "1\\px-2",  "1\\px,-2", "\\31 px", "1 2\\em", "1\\px foo"}) {
+    SCOPED_TRACE(list);
+    const auto attribute = parser::ParseTextLengthList(list);
+    const auto animated = components::ParseAnimationLengths(list);
+    // A comment keeps the list out of the shortcut for plain lists.
+    EXPECT_THAT(components::ParseAnimationLengths("/**/" + std::string(list) + "/**/"),
+                testing::Eq(animated));
+    ASSERT_EQ(animated.has_value(), attribute.hasResult());
+    if (animated) {
+      EXPECT_THAT(*animated,
+                  testing::ElementsAreArray(attribute.result().begin(), attribute.result().end()));
+    }
+  }
+  const auto numbers = [](double first, double second) {
+    return testing::Optional(testing::ElementsAre(Lengthd(first, Lengthd::Unit::None),
+                                                  Lengthd(second, Lengthd::Unit::None)));
+  };
+  EXPECT_THAT(components::ParseAnimationLengths("1-2"), numbers(1, -2));
+  EXPECT_THAT(components::ParseAnimationLengths("1,-2"), numbers(1, -2));
+  EXPECT_THAT(components::ParseAnimationLengths(".5.5"), numbers(0.5, 0.5));
+  EXPECT_THAT(components::ParseAnimationLengths("1e3-2"), numbers(1000, -2));
+}
+
+// Values that cannot start a length list are refused before the list parser. A comment in front
+// keeps a value out of that check, so both ways have to agree.
+TEST(AnimationValueMath, LengthListAfterWhitespace) {
+  const auto one = testing::Optional(testing::ElementsAre(Lengthd(1, Lengthd::Unit::Px)));
+  for (const std::string_view space : {" ", "\t", "\n", "\r", "\f", "\r\n \t\f"}) {
+    const std::string list = std::string(space) + "1px";
+    EXPECT_THAT(components::ParseAnimationLengths(list), one) << testing::PrintToString(list);
+    EXPECT_THAT(components::ParseAnimationLengths("/**/" + list), one)
+        << testing::PrintToString(list);
+  }
+}
+
+// If animated lists accept math functions one day, the early check has to let them through.
+TEST(AnimationValueMath, LengthListsRefuseFunctionsOnBothPaths) {
+  for (const std::string list :
+       {"calc(1px)", "CALC(1px)", "\\63 alc(1px)", "min(1px, 2px)", "max(1px, 2px)",
+        "clamp(1px, 2px, 3px)", " calc(1px) 2px", "2px calc(1px)"}) {
+    EXPECT_THAT(components::ParseAnimationLengths(list), testing::Eq(std::nullopt)) << list;
+    EXPECT_THAT(components::ParseAnimationLengths("/**/" + list), testing::Eq(std::nullopt))
+        << list;
+  }
+}
+
+TEST(AnimationValueMath, KeywordsAreNoLengthLists) {
+  for (const std::string value : {"auto", "inherit", "center", "red", "#fff", "\\61 uto"}) {
+    EXPECT_THAT(components::ParseAnimationLengths(value), testing::Eq(std::nullopt)) << value;
+    EXPECT_THAT(components::ParseAnimationLengths("/**/" + value), testing::Eq(std::nullopt))
+        << value;
+  }
+
+  const auto percent = [](double value) {
+    return testing::Optional(Lengthd(value, Lengthd::Unit::Percent));
+  };
+  for (const std::string before : {"", " ", "/**/"}) {
+    SCOPED_TRACE(testing::PrintToString(before));
+    EXPECT_THAT(components::ParseAnimationLength("refX", before + "left"), percent(0));
+    EXPECT_THAT(components::ParseAnimationLength("refX", before + "center"), percent(50));
+    EXPECT_THAT(components::ParseAnimationLength("refY", before + "bottom"), percent(100));
+    EXPECT_THAT(components::ParseAnimationLength("refX", before + "auto"),
+                testing::Eq(std::nullopt));
+    EXPECT_THAT(components::ParseAnimationLength("x", before + "center"),
+                testing::Eq(std::nullopt));
+  }
+}
+
+TEST(AnimationValueMath, LongLengthListsWithAndWithoutEscapes) {
+  constexpr std::size_t kMaximum = components::AnimationResourceBudget::kMaximumNumbersPerValue;
+  components::AnimationValueContext leading;
+  leading.maximumNumbers = 2;
+  leading.keepLeadingNumbers = true;
+  for (const std::string_view first : {"1px", "1\\px"}) {
+    SCOPED_TRACE(first);
+    std::string list(first);
+    for (std::size_t i = 1; i < kMaximum; ++i) {
+      list += " 2px";
+    }
+    EXPECT_THAT(components::ParseAnimationLengths(list),
+                testing::Optional(testing::SizeIs(kMaximum)));
+    EXPECT_THAT(components::ParseAnimationLengths(list + " 2px"), testing::Eq(std::nullopt));
+
+    const auto two = testing::Optional(
+        testing::ElementsAre(Lengthd(1, Lengthd::Unit::Px), Lengthd(2, Lengthd::Unit::Px)));
+    for (const std::string_view rest : {" 2px", " 2px 3px", " 2px foo", " 2px, ,3px"}) {
+      SCOPED_TRACE(rest);
+      EXPECT_THAT(
+          components::ParseAnimationOperandLengths(std::string(first) + std::string(rest), leading),
+          two);
+    }
+    EXPECT_THAT(components::ParseAnimationOperandLengths(std::string(first) + ", ,2px", leading),
+                testing::Eq(std::nullopt));
+  }
+}
+
+TEST(AnimationValueMath, NumberAttributesRefuseNumbersOutOfRange) {
+  components::AnimationValueContext numbers;
+  numbers.maximumNumbers = 2;
+  components::AnimationValueContext list = numbers;
+  list.keepLeadingNumbers = true;
+  components::AnimationValueContext percentages = numbers;
+  percentages.percentageNumbers = true;
+  for (const auto& context : {numbers, list, percentages}) {
+    for (const std::string_view input : {"1e308", "0.5 -1e308", "/**/1e308", "/**/ 1e308 0.5"}) {
+      EXPECT_TRUE(components::ValidAnimationNumericOperand(input, context)) << input;
+    }
+    for (const std::string_view input :
+         {"1e400", "-1e400", "0.5 1e400", "1e400,0.5", "/**/1e400"}) {
+      EXPECT_FALSE(components::ValidAnimationNumericOperand(input, context)) << input;
+    }
+  }
+  EXPECT_FALSE(components::ValidAnimationNumericOperand("1e400%", percentages));
+  EXPECT_TRUE(components::ValidAnimationNumericOperand("1e400 1e400px", {}));
 }
 
 TEST(SVGAnimateElement, SyncbaseAlreadyBegunIntervalIsNotMovedWhenSourceCutShort) {

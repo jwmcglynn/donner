@@ -64,6 +64,17 @@ public:
    * @return Parsed Points list and/or an error.
    */
   static ParseResult<std::vector<Vector2d>> Parse(std::string_view str);
+
+  /**
+   * Parse the value of a "points" attribute like \ref Parse, with the comments and math functions
+   * of the CSS grammar. `calc(4 + 4)` is one coordinate.
+   *
+   * See https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
+   *
+   * @param value Attribute value.
+   * @return The points, an error, or both, with offsets relative to \p value.
+   */
+  static ParseResult<std::vector<Vector2d>> ParseAttribute(std::string_view value);
 };
 
 }  // namespace donner::svg::parser

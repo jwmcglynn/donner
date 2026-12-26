@@ -8,7 +8,6 @@
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
-#include "donner/css/Specificity.h"
 #include "donner/svg/properties/Property.h"
 
 namespace donner::svg::components {
@@ -85,30 +84,24 @@ struct ComputedShadowSizedElementComponent {
  * animations at `css::Specificity::Animation()`.
  */
 struct AnimatedSizedElementComponent {
-  std::optional<Lengthd> x;       ///< Animated `x` override, if active.
-  std::optional<Lengthd> y;       ///< Animated `y` override, if active.
-  std::optional<Lengthd> width;   ///< Animated `width` override, if active.
-  std::optional<Lengthd> height;  ///< Animated `height` override, if active.
+  /// Animated values. A property that is not specified has no active animation.
+  SizedElementProperties properties;
 
-  /// Overlay any active animated fields onto \p properties at animation specificity.
-  SizedElementProperties applyTo(SizedElementProperties properties) const {
-    if (x) {
-      properties.x.substitute(*x);
-      properties.x.specificity = css::Specificity::Animation();
+  /// Overlay the animated properties onto \p base.
+  SizedElementProperties applyTo(SizedElementProperties base) const {
+    if (properties.x.isSpecified()) {
+      base.x = properties.x;
     }
-    if (y) {
-      properties.y.substitute(*y);
-      properties.y.specificity = css::Specificity::Animation();
+    if (properties.y.isSpecified()) {
+      base.y = properties.y;
     }
-    if (width) {
-      properties.width.substitute(*width);
-      properties.width.specificity = css::Specificity::Animation();
+    if (properties.width.isSpecified()) {
+      base.width = properties.width;
     }
-    if (height) {
-      properties.height.substitute(*height);
-      properties.height.specificity = css::Specificity::Animation();
+    if (properties.height.isSpecified()) {
+      base.height = properties.height;
     }
-    return properties;
+    return base;
   }
 };
 

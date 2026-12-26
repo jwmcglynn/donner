@@ -298,9 +298,9 @@ public:
       "stroke-linejoin", []() -> std::optional<StrokeLinejoin> { return StrokeLinejoin::Miter; }};
 
   /// `path-length` property, which calibrates non-percentage distances along a geometry element's
-  /// path (`none` when unset, or a non-negative number).
-  Property<double, PropertyCascade::None> pathLength{
-      "path-length", []() -> std::optional<double> { return std::nullopt; }};
+  /// path (`none` when unset, or a non-negative length).
+  Property<Lengthd, PropertyCascade::None> pathLength{
+      "path-length", []() -> std::optional<Lengthd> { return std::nullopt; }};
 
   /// `stroke-miterlimit` property, which determines the limit of the ratio of the miter length to
   /// the stroke width. Defaults to 4.0.
@@ -760,11 +760,19 @@ public:
                        std::optional<double> parentLineHeightPx = std::nullopt,
                        std::optional<double> rootLineHeightPx = std::nullopt,
                        bool rootVerticalWritingMode = false,
-                       const FontMetrics* resolvedParentMetrics = nullptr);
+                       const FontMetrics* resolvedParentMetrics = nullptr,
+                       bool resolveInheritedFontLengths = true);
 
   /// Compute font-relative decoration lengths before a descendant explicitly inherits them.
   /// @param rootFontSizePx Root computed font size for rem units.
   void resolveTextDecorationThickness(double rootFontSizePx = 16.0);
+
+  /// Compute the `em` and `rem` parts of animated stroke and spacing lengths with the font size of
+  /// this element, so that a child with another font size inherits the length and not its unit.
+  /// Units that need the font itself, such as `ch`, are kept.
+  /// Call after resolving this element's computed font size, before descendants inherit styles.
+  /// @param rootFontSizePx Root element's computed font size in pixels.
+  void resolveAnimatedFontSizeUnits(double rootFontSizePx);
 
   /// Resolve supported inset offsets to computed pixels while retaining percentages.
   /// Unrepresentable offsets keep an empty clipping region.

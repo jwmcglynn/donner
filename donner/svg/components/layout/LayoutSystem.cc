@@ -54,13 +54,6 @@ static constexpr int kDefaultHeight = 512;
 // The maximum size supported for a rendered image.
 static constexpr int kMaxDimension = 8192;
 
-/// Parses a `width` or `height`. A negative `calc()` is clamped to zero (CSS Values 4 section
-/// 10.12). A negative literal is kept, for the caller to handle as invalid.
-ParseResult<Lengthd> ParseNonNegativeLength(const parser::PropertyParseFnParams& params) {
-  return parser::ParseLengthPercentage(params.components(), params.allowUserUnits(),
-                                       /*allowPercentage=*/true, /*minClamp=*/0.0);
-}
-
 using SizedElementPresentationAttributeParseFn = std::optional<ParseDiagnostic> (*)(
     SizedElementProperties& properties, const parser::PropertyParseFnParams& params);
 
@@ -86,11 +79,11 @@ constexpr std::array<std::pair<std::string_view, SizedElementPresentationAttribu
          }},  //
         {"width",
          [](SizedElementProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(params, ParseNonNegativeLength, &properties.width);
+           return Parse(params, parser::ParseNonNegativeLengthOrAuto, &properties.width);
          }},  //
         {"height",
          [](SizedElementProperties& properties, const parser::PropertyParseFnParams& params) {
-           return Parse(params, ParseNonNegativeLength, &properties.height);
+           return Parse(params, parser::ParseNonNegativeLengthOrAuto, &properties.height);
          }},
     }};
 
@@ -177,20 +170,8 @@ std::optional<ParseDiagnostic> ParseSizedCssProperty(SizedElementProperties& pro
                                                      std::string_view propertyName,
                                                      const parser::UnparsedProperty& property,
                                                      parser::PropertyParseBehavior behavior) {
-  const auto params = parser::PropertyParseFnParams::Create(property, behavior);
-  if (!property.variableFromPresentation && (propertyName == "width" || propertyName == "height")) {
-    Property<Lengthd>& destination = propertyName == "width" ? properties.width : properties.height;
-    return Parse(
-        params,
-        [](const parser::PropertyParseFnParams& input) {
-          return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits());
-        },
-        &destination);
-  }
-  if (const SizedElementPresentationAttributeParseFn* parseFn = kProperties.find(propertyName)) {
-    return (*parseFn)(properties, params);
-  }
-  return std::nullopt;
+  return ParseSizedElementProperty(properties, propertyName,
+                                   parser::PropertyParseFnParams::Create(property, behavior));
 }
 
 void ApplyUnparsedProperties(std::optional<EntityHandle> entity, SizedElementProperties& properties,
@@ -722,6 +703,13 @@ void DropCachedSizedElementLayout(EntityHandle handle) {
 }
 
 }  // namespace
+
+std::optional<ParseDiagnostic> ParseSizedElementProperty(
+    SizedElementProperties& properties, std::string_view name,
+    const parser::PropertyParseFnParams& params) {
+  const SizedElementPresentationAttributeParseFn* parseFn = kProperties.find(name);
+  return parseFn ? (*parseFn)(properties, params) : std::nullopt;
+}
 
 ParseResult<bool> ParseSizedElementPresentationAttribute(
     EntityHandle handle, std::string_view name, const parser::PropertyParseFnParams& params) {

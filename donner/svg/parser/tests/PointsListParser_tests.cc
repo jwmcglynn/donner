@@ -82,4 +82,39 @@ TEST(PointsListParser, ParseErrors) {
               ParseErrorIs("Failed to parse number: Unexpected character"));
 }
 
+TEST(PointsListParser, AttributeWithMathFunctions) {
+  const auto arePoints = ParseResultIs(ElementsAre(Vector2d(0, 0), Vector2d(8, 0), Vector2d(8, 8)));
+  EXPECT_THAT(PointsListParser::ParseAttribute("0 0 8 0 8 8"), arePoints);
+  EXPECT_THAT(PointsListParser::ParseAttribute("0 0 calc(4 + 4) 0 8 8"), arePoints);
+  EXPECT_THAT(PointsListParser::ParseAttribute("0 0,CALC(4 + 4),0 8 max(8, 2)"), arePoints);
+  EXPECT_THAT(PointsListParser::ParseAttribute("/* ( */0/**/0 calc(4 /* ) */ + 4)/**/0 8 8"),
+              arePoints);
+  // The end of the attribute closes the comment and the function.
+  EXPECT_THAT(PointsListParser::ParseAttribute("0 0 8 0 8 calc(4 + 4 /* x"), arePoints);
+  // A function needs no separator before the next coordinate.
+  EXPECT_THAT(PointsListParser::ParseAttribute("0 0calc(8)0calc(8)calc(8)").hasError(),
+              testing::IsTrue())
+      << "`0calc` is a number with a unit";
+  EXPECT_THAT(PointsListParser::ParseAttribute("0 0 calc(8)0 calc(8)calc(8)"), arePoints);
+}
+
+TEST(PointsListParser, AttributeWithInvalidMathFunctions) {
+  const auto isFirstPoint = ElementsAre(Vector2d(1, 2));
+  EXPECT_THAT(PointsListParser::ParseAttribute("1 2 calc(3px) 4"),
+              ParseResultAndError(
+                  isFirstPoint, ParseErrorIs("CSS math expression does not resolve to a number")));
+  EXPECT_THAT(PointsListParser::ParseAttribute("1 2 3calc(4) 5"),
+              ParseResultAndError(isFirstPoint,
+                                  ParseErrorIs("Failed to parse number: Unexpected character")));
+  EXPECT_THAT(PointsListParser::ParseAttribute("1 2 3.calc(4) 5"),
+              ParseResultAndError(isFirstPoint, testing::_));
+  EXPECT_THAT(PointsListParser::ParseAttribute("1 2 calc(3)"),
+              ParseResultAndError(isFirstPoint, testing::_));
+  EXPECT_THAT(PointsListParser::ParseAttribute("1 2 calc(3/**/+ 4) 5"),
+              ParseResultAndError(isFirstPoint, testing::_));
+  // `Parse` reads plain numbers only.
+  EXPECT_THAT(PointsListParser::Parse("1 2 calc(3) 4"),
+              ParseResultAndError(isFirstPoint, testing::_));
+}
+
 }  // namespace donner::svg::parser

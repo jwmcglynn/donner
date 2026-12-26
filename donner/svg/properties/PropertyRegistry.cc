@@ -117,41 +117,27 @@ ParseResult<Lengthd> ParseStrokeWidth(std::span<const css::ComponentValue> compo
   return result;
 }
 
-ParseResult<std::optional<double>> ParsePathLengthNumber(const css::ComponentValue& component) {
-  if (css::parser::IsMathFunction(component)) {
-    auto parsed = css::parser::ParseMathNumber(component, /*minClamp=*/0.0);
-    if (parsed.hasError()) {
-      return std::move(parsed.error());
-    }
-    if (parsed.result().isConstant() && std::isfinite(parsed.result().constantValue)) {
-      return std::optional<double>(parsed.result().constantValue);
-    }
-  } else if (const auto* number = component.tryGetToken<css::Token::Number>()) {
-    if (std::isfinite(number->value) && number->value >= 0.0) {
-      return std::optional<double>(number->value);
-    }
-  }
-
-  ParseDiagnostic err;
-  err.reason = "Invalid path-length";
-  err.range.start = component.sourceOffset();
-  return err;
-}
-
-ParseResult<std::optional<double>> ParsePathLength(
+/// Parses `path-length`: `none`, returned as `std::nullopt`, or a non-negative `<length>`.
+ParseResult<std::optional<Lengthd>> ParsePathLength(
     std::span<const css::ComponentValue> components) {
   if (const auto ident = parser::TryGetSingleIdent(components);
       ident && ident->equalsLowercase("none")) {
-    return std::optional<double>(std::nullopt);
-  }
-  if (components.size() == 1) {
-    return ParsePathLengthNumber(components.front());
+    return std::optional<Lengthd>(std::nullopt);
   }
 
-  ParseDiagnostic err;
-  err.reason = "Invalid path-length";
-  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
-  return err;
+  // Only the `pathLength` attribute takes a number without a unit, and it does not get here.
+  const ParseResult<Lengthd> length = parser::ParseLengthPercentage(
+      components, /*allowUserUnits=*/false, /*allowPercentage=*/false, /*minClamp=*/0.0);
+  if (length.hasError() ||
+      (!length.result().hasMathExpr() &&
+       (!std::isfinite(length.result().value) || length.result().value < 0.0))) {
+    ParseDiagnostic err;
+    err.reason = "Invalid path-length";
+    err.range.start =
+        !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+    return err;
+  }
+  return std::optional<Lengthd>(length.result());
 }
 
 ParseResult<double> ParseStrokeMiterlimit(std::span<const css::ComponentValue> components) {
@@ -5081,11 +5067,10 @@ void ResolveStoredLineHeightForFontSize(Property<LineHeight, PropertyCascade::In
   }
 }
 
-Lengthd ResolveTextIndentForFontSize(const Lengthd& indent, double resolvedPx,
-                                     double rootFontSizePx) {
-  if (indent.hasMathExpr()) {
+Lengthd ResolveLengthForFontSize(const Lengthd& length, double resolvedPx, double rootFontSizePx) {
+  if (length.hasMathExpr()) {
     const CssMathExprPtr bound =
-        indent.mathExpr->bindDeclaringLengths(resolvedPx, rootFontSizePx, std::nullopt);
+        length.mathExpr->bindDeclaringLengths(resolvedPx, rootFontSizePx, std::nullopt);
     if (!bound->usesPercentage() && !bound->usesViewportUnit() && !bound->usesFontMetricUnit()) {
       FontMetrics metrics = FontMetrics::DefaultsWithFontSize(resolvedPx);
       metrics.rootFontSize = rootFontSizePx;
@@ -5093,17 +5078,17 @@ Lengthd ResolveTextIndentForFontSize(const Lengthd& indent, double resolvedPx,
     }
     return Lengthd::FromMathExpr(bound);
   }
-  if (indent.unit == Lengthd::Unit::Em) {
-    return Lengthd(indent.value * resolvedPx, Lengthd::Unit::Px);
+  if (length.unit == Lengthd::Unit::Em) {
+    return Lengthd(length.value * resolvedPx, Lengthd::Unit::Px);
   }
-  if (indent.unit == Lengthd::Unit::Rem) {
-    return Lengthd(indent.value * rootFontSizePx, Lengthd::Unit::Px);
+  if (length.unit == Lengthd::Unit::Rem) {
+    return Lengthd(length.value * rootFontSizePx, Lengthd::Unit::Px);
   }
-  if (!NeedsDeferredLayoutResolution(indent) && indent.unit != Lengthd::Unit::Px) {
-    return Lengthd(indent.toPixels(Box2d(), FontMetrics(), Lengthd::Extent::Mixed),
+  if (!NeedsDeferredLayoutResolution(length) && length.unit != Lengthd::Unit::Px) {
+    return Lengthd(length.toPixels(Box2d(), FontMetrics(), Lengthd::Extent::Mixed),
                    Lengthd::Unit::Px);
   }
-  return indent;
+  return length;
 }
 
 Lengthd ResolveFontSizeRelativeLength(const Lengthd& length, double resolvedPx,
@@ -5146,12 +5131,34 @@ void ResolveStoredFontSizeRelativeDasharray(
 
 }  // namespace
 
+void PropertyRegistry::resolveAnimatedFontSizeUnits(double rootFontSizePx) {
+  const double fontSizePx = fontSize.get().value().value;
+  const auto isAnimated = [](const auto& property) {
+    return property.getStoredValue() && property.specificity == css::Specificity::Animation();
+  };
+  for (Property<Lengthd, PropertyCascade::Inherit>* property :
+       {&strokeWidth, &strokeDashoffset, &letterSpacing, &wordSpacing}) {
+    if (isAnimated(*property)) {
+      property->substitute(
+          ResolveLengthForFontSize(*property->getStoredValue(), fontSizePx, rootFontSizePx));
+    }
+  }
+  if (isAnimated(strokeDasharray)) {
+    StrokeDasharray lengths = *strokeDasharray.getStoredValue();
+    for (Lengthd& length : lengths) {
+      length = ResolveLengthForFontSize(length, fontSizePx, rootFontSizePx);
+    }
+    strokeDasharray.substitute(std::move(lengths));
+  }
+}
+
 void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontSizePx,
                                        const Box2d& viewportBox, bool isRootElement,
                                        std::optional<double> parentLineHeightPx,
                                        std::optional<double> rootLineHeightPx,
                                        bool rootVerticalWritingMode,
-                                       const FontMetrics* resolvedParentMetrics) {
+                                       const FontMetrics* resolvedParentMetrics,
+                                       bool resolveInheritedFontLengths) {
   const double resolvedPx = ComputeResolvedFontSizePx(
       fontSize.get().value(), parentFontSizePx, rootFontSizePx, viewportBox, parentLineHeightPx,
       rootLineHeightPx, rootVerticalWritingMode, resolvedParentMetrics);
@@ -5175,16 +5182,18 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
     textIndent.set(indent, textIndent.specificity);
   }
   if (textIndentAncestorHops == 0) {
-    textIndent.value = ResolveTextIndentForFontSize(indent, resolvedPx, effectiveRootFontSizePx);
+    textIndent.value = ResolveLengthForFontSize(indent, resolvedPx, effectiveRootFontSizePx);
   }
 
   // Inherited stroke and spacing lengths compute `em`/`rem` on the declaring element so
   // descendants with a different `font-size` inherit the computed length.
-  ResolveStoredFontSizeRelativeLength(strokeWidth, resolvedPx, effectiveRootFontSizePx);
-  ResolveStoredFontSizeRelativeLength(strokeDashoffset, resolvedPx, effectiveRootFontSizePx);
-  ResolveStoredFontSizeRelativeDasharray(strokeDasharray, resolvedPx, effectiveRootFontSizePx);
-  ResolveStoredFontSizeRelativeLength(letterSpacing, resolvedPx, effectiveRootFontSizePx);
-  ResolveStoredFontSizeRelativeLength(wordSpacing, resolvedPx, effectiveRootFontSizePx);
+  if (resolveInheritedFontLengths) {
+    ResolveStoredFontSizeRelativeLength(strokeWidth, resolvedPx, effectiveRootFontSizePx);
+    ResolveStoredFontSizeRelativeLength(strokeDashoffset, resolvedPx, effectiveRootFontSizePx);
+    ResolveStoredFontSizeRelativeDasharray(strokeDasharray, resolvedPx, effectiveRootFontSizePx);
+    ResolveStoredFontSizeRelativeLength(letterSpacing, resolvedPx, effectiveRootFontSizePx);
+    ResolveStoredFontSizeRelativeLength(wordSpacing, resolvedPx, effectiveRootFontSizePx);
+  }
 }
 
 void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {

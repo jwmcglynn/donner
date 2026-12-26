@@ -8,14 +8,18 @@
 #include <vector>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/LengthParser.h"
+#include "donner/base/parser/NumberParser.h"
 #include "donner/css/parser/ColorParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/CssAttributeValue.h"
+#include "donner/svg/parser/LengthPercentageParser.h"
+#include "donner/svg/parser/ListParser.h"
 
 namespace donner::svg::components {
 
@@ -57,61 +61,104 @@ std::optional<std::string> SerializeAnimationUrl(std::string_view href) {
 
 namespace {
 
-/// Consume the separator after a list item: whitespace, a comma, or nothing before a signed number.
-/// @return False when \p input continues without a valid separator or ends after a comma.
-bool ConsumeLengthSeparator(std::string_view& input) {
-  const auto trimmed = StringUtils::TrimWhitespace(input);
-  const bool separated = trimmed.size() != input.size();
-  input = trimmed;
-  if (input.empty()) {
-    return true;
+/// Remove white space, and one comma if \p comma is set, from the start of \p input.
+/// @return Whether anything was removed.
+bool SkipListSpace(std::string_view& input, bool comma) {
+  const std::size_t size = input.size();
+  input.remove_prefix(std::min(input.find_first_not_of(" \t\n\r\f"), size));
+  if (comma && input.starts_with(',')) {
+    input.remove_prefix(1);
+    SkipListSpace(input, false);
   }
-  if (input.front() == ',') {
-    input = StringUtils::TrimWhitespace(input.substr(1));
-    return !input.empty();
-  }
-  return separated || input.front() == '-' || input.front() == '+';
+  return input.size() != size;
 }
 
-/// Parse at most \p maximumCount lengths; a longer list is cut there when \p keepLeading is set,
-/// without reading the rest, and rejected otherwise.
-std::optional<std::vector<Lengthd>> ParseLengthList(std::string_view input,
-                                                    std::size_t maximumCount, bool keepLeading) {
+/// Whether \p input starts with a number or a comment. A color, for example, does not.
+bool StartsLengthList(std::string_view input) {
+  return !input.empty() &&
+         std::string_view("+-.0123456789/").find(input.front()) != std::string_view::npos;
+}
+
+/// Shortcut for \ref ParseLengthList: reads a list of plain lengths with white space or a comma
+/// between them. Any other list, valid or not, returns nullopt and is left to the list parser.
+std::optional<std::vector<Lengthd>> ParsePlainLengthList(std::string_view input,
+                                                         std::size_t maximumCount,
+                                                         bool keepLeading) {
   donner::parser::LengthParser::Options options;
   options.unitOptional = true;
   std::vector<Lengthd> values;
-  const parser::CssAttributeText attribute(input);
-  input = StringUtils::TrimWhitespace(attribute.text());
-  while (!input.empty()) {
-    if (values.size() >= maximumCount) {
-      if (keepLeading) {
-        break;
-      }
-      return std::nullopt;
-    }
-    auto parsed = donner::parser::LengthParser::Parse(input, options);
-    if (parsed.hasError() || !std::isfinite(parsed.result().length.value)) {
+  while (values.size() < maximumCount) {
+    const auto parsed = donner::parser::LengthParser::Parse(input, options);
+    if (parsed.hasError()) {
       return std::nullopt;
     }
     values.push_back(parsed.result().length);
     input.remove_prefix(parsed.result().consumedChars);
-    if (!ConsumeLengthSeparator(input)) {
+    if (input.empty()) {
+      return values;
+    }
+    if (!SkipListSpace(input, true)) {
       return std::nullopt;
     }
+    if (keepLeading && values.size() == maximumCount) {
+      return values;
+    }
   }
-  return values.empty() ? std::nullopt : std::optional(std::move(values));
+  return std::nullopt;
+}
+
+/// Parse one length of a list. A number out of range is clamped when \p clampNumbers is set, and
+/// invalid otherwise.
+std::optional<Lengthd> ParseListItem(const css::ComponentValue& item, std::string_view text,
+                                     bool clampNumbers) {
+  if (!item.is<css::Token>() ||
+      (!clampNumbers && donner::parser::NumberParser::Parse(text).hasError())) {
+    return std::nullopt;
+  }
+  const auto length = parser::ParseLengthPercentage(item, /*allowUserUnits=*/true);
+  return length.hasResult() ? std::optional(length.result()) : std::nullopt;
+}
+
+/// Parse at most \p maximumCount lengths; a longer list is cut there when \p keepLeading is set,
+/// without reading the rest, and rejected otherwise. See \ref ParseListItem for \p clampNumbers.
+std::optional<std::vector<Lengthd>> ParseLengthList(std::string_view input,
+                                                    std::size_t maximumCount, bool keepLeading,
+                                                    bool clampNumbers) {
+  SkipListSpace(input, false);
+  if (!StartsLengthList(input)) {
+    return std::nullopt;
+  }
+  if (auto plain = ParsePlainLengthList(input, maximumCount, keepLeading)) {
+    return plain;
+  }
+  std::vector<Lengthd> values;
+  bool valid = true;
+  const auto error =
+      parser::ListParser::Parse(input, [&](const css::ComponentValue& item, std::string_view text) {
+        const auto length = ParseListItem(item, text, clampNumbers);
+        valid = values.size() < maximumCount && length;
+        if (valid) {
+          values.push_back(*length);
+        }
+        return valid && !(keepLeading && values.size() == maximumCount);
+      });
+  return !error && valid && !values.empty() ? std::optional(std::move(values)) : std::nullopt;
 }
 
 }  // namespace
 
 std::optional<std::vector<Lengthd>> ParseAnimationLengths(std::string_view input) {
-  return ParseLengthList(input, AnimationResourceBudget::kMaximumNumbersPerValue, false);
+  return ParseLengthList(input, AnimationResourceBudget::kMaximumNumbersPerValue,
+                         /*keepLeading=*/false, /*clampNumbers=*/true);
 }
 
 std::optional<std::vector<Lengthd>> ParseAnimationOperandLengths(
     std::string_view input, const AnimationValueContext& context) {
-  return context.keepLeadingNumbers ? ParseLengthList(input, context.maximumNumbers, true)
-                                    : ParseAnimationLengths(input);
+  const std::size_t maximumCount = context.keepLeadingNumbers
+                                       ? context.maximumNumbers
+                                       : AnimationResourceBudget::kMaximumNumbersPerValue;
+  return ParseLengthList(input, maximumCount, context.keepLeadingNumbers,
+                         /*clampNumbers=*/context.maximumNumbers == 0);
 }
 
 namespace {
@@ -171,13 +218,14 @@ std::optional<Lengthd> ParseAnimationLength(std::string_view attribute, std::str
     return std::nullopt;
   }
   const bool x = attribute == "refX";
-  if (value == (x ? "left" : "top")) {
+  const RcString keyword = parser::KeywordText(value);
+  if (keyword == (x ? "left" : "top")) {
     return Lengthd(0, Lengthd::Unit::Percent);
   }
-  if (value == "center") {
+  if (keyword == "center") {
     return Lengthd(50, Lengthd::Unit::Percent);
   }
-  if (value == (x ? "right" : "bottom")) {
+  if (keyword == (x ? "right" : "bottom")) {
     return Lengthd(100, Lengthd::Unit::Percent);
   }
   return std::nullopt;
@@ -298,6 +346,22 @@ struct ParsedLengthItem {
   Lengthd length;
   std::optional<SplitCalcLength> calcPair;
 };
+
+/// Consume the separator after a list item: whitespace, a comma, or nothing before a signed number.
+/// @return False when \p input continues without a valid separator or ends after a comma.
+bool ConsumeLengthSeparator(std::string_view& input) {
+  const auto trimmed = StringUtils::TrimWhitespace(input);
+  const bool separated = trimmed.size() != input.size();
+  input = trimmed;
+  if (input.empty()) {
+    return true;
+  }
+  if (input.front() == ',') {
+    input = StringUtils::TrimWhitespace(input.substr(1));
+    return !input.empty();
+  }
+  return separated || input.front() == '-' || input.front() == '+';
+}
 
 std::optional<std::vector<ParsedLengthItem>> ParseCalcAwareLengthList(std::string_view input,
                                                                       std::size_t maximumCount) {
@@ -480,6 +544,199 @@ std::optional<std::string> CombineLengths(const std::vector<Lengthd>& first,
   return output;
 }
 
+/// A sum of lengths with at most one term for each unit. Absolute lengths share one unitless term.
+using LengthSum = std::vector<Lengthd>;
+
+bool IsFontRelative(const Lengthd& length) {
+  return length.unit == Lengthd::Unit::Em || length.unit == Lengthd::Unit::Rem ||
+         length.usesFontMetricUnit();
+}
+
+/// Whether a font-relative length has to be combined with a length in another unit.
+bool MixesFontUnits(const std::vector<Lengthd>& first, const std::vector<Lengthd>& second) {
+  if (first.size() != second.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < first.size(); ++i) {
+    if (first[i].unit != second[i].unit &&
+        (IsFontRelative(first[i]) || IsFontRelative(second[i]))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AddTerm(LengthSum& sum, const Lengthd& length, double weight) {
+  Lengthd term =
+      length.isAbsoluteSize() ? Lengthd(length.toPixels(Box2d(), FontMetrics())) : length;
+  term.value *= weight;
+  if (!std::isfinite(term.value)) {
+    return false;
+  }
+  const auto same = std::find_if(sum.begin(), sum.end(),
+                                 [&](const Lengthd& other) { return other.unit == term.unit; });
+  if (same == sum.end()) {
+    sum.push_back(term);
+  } else {
+    same->value += term.value;
+    if (!std::isfinite(same->value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Read the terms between the parentheses of a `calc()` sum. A number is refused, also 0, because
+/// `calc()` cannot add it to a length.
+std::optional<LengthSum> ReadSumTerms(std::string_view input) {
+  constexpr std::string_view kPlus = " + ";
+  LengthSum sum;
+  while (true) {
+    const std::size_t end = std::min(input.find(kPlus), input.size());
+    const auto parsed = donner::parser::LengthParser::Parse(input.substr(0, end));
+    if (parsed.hasError() || parsed.result().consumedChars != end ||
+        !std::isfinite(parsed.result().length.value) ||
+        parsed.result().length.unit == Lengthd::Unit::None ||
+        !AddTerm(sum, parsed.result().length, 1)) {
+      return std::nullopt;
+    }
+    if (end == input.size()) {
+      return sum;
+    }
+    input.remove_prefix(end + kPlus.size());
+  }
+}
+
+/// Remove one item of a list from the start of \p input: a `calc()` sum as written by \ref SumText,
+/// or a plain length. Any other function is refused.
+std::optional<LengthSum> TakeListItem(std::string_view& input) {
+  constexpr std::string_view kCalc = "calc(";
+  std::optional<LengthSum> sum;
+  if (StringUtils::StartsWith<StringComparison::IgnoreCase>(input, kCalc)) {
+    const std::size_t end = input.find(')');
+    if (end == std::string_view::npos) {
+      return std::nullopt;
+    }
+    sum = ReadSumTerms(input.substr(kCalc.size(), end - kCalc.size()));
+    input.remove_prefix(end + 1);
+    return sum;
+  }
+  const std::size_t end = std::min(input.find_first_of(" ,"), input.size());
+  if (const auto length = ParseAnimationLengths(input.substr(0, end));
+      length && length->size() == 1 && AddTerm(sum.emplace(), length->front(), 1)) {
+    input.remove_prefix(end);
+    return sum;
+  }
+  input.remove_prefix(end);
+  return std::nullopt;
+}
+
+/// Read a list of lengths and `calc()` sums.
+std::optional<std::vector<LengthSum>> ReadSumList(std::string_view input) {
+  std::vector<LengthSum> sums;
+  input = StringUtils::TrimWhitespace(input);
+  while (!input.empty()) {
+    auto sum = TakeListItem(input);
+    if (!sum || sums.size() == AnimationResourceBudget::kMaximumNumbersPerValue) {
+      return std::nullopt;
+    }
+    sums.push_back(std::move(*sum));
+    input = StringUtils::TrimWhitespace(input);
+    if (input.starts_with(',')) {
+      input = StringUtils::TrimWhitespace(input.substr(1));
+    }
+  }
+  return sums.empty() ? std::nullopt : std::optional(std::move(sums));
+}
+
+std::optional<std::vector<LengthSum>> SumsOf(const std::vector<Lengthd>& lengths) {
+  std::vector<LengthSum> sums(lengths.size());
+  for (std::size_t i = 0; i < lengths.size(); ++i) {
+    if (!AddTerm(sums[i], lengths[i], 1)) {
+      return std::nullopt;
+    }
+  }
+  return sums;
+}
+
+/// Write one sum: a plain length if one term is left without the zeros, otherwise `calc()`.
+std::string SumText(LengthSum sum) {
+  std::erase_if(sum, [](const Lengthd& term) { return term.value == 0; });
+  if (sum.empty()) {
+    return "0";
+  }
+  if (sum.size() == 1) {
+    return std::string(std::string_view(sum.front().toRcString()));
+  }
+  std::string output = "calc(";
+  for (Lengthd& term : sum) {
+    if (&term != &sum.front()) {
+      output += " + ";
+    }
+    if (term.unit == Lengthd::Unit::None) {
+      term.unit = Lengthd::Unit::Px;
+    }
+    output += std::string_view(term.toRcString());
+  }
+  return output + ")";
+}
+
+std::optional<std::string> CombineLengthSums(const std::vector<LengthSum>& first,
+                                             const std::vector<LengthSum>& second,
+                                             double firstWeight, double secondWeight) {
+  if (first.size() != second.size()) {
+    return std::nullopt;
+  }
+  std::string output;
+  for (std::size_t i = 0; i < first.size(); ++i) {
+    LengthSum sum;
+    for (const Lengthd& term : first[i]) {
+      if (!AddTerm(sum, term, firstWeight)) {
+        return std::nullopt;
+      }
+    }
+    for (const Lengthd& term : second[i]) {
+      if (!AddTerm(sum, term, secondWeight)) {
+        return std::nullopt;
+      }
+    }
+    if (i != 0) {
+      output.push_back(' ');
+    }
+    output += SumText(std::move(sum));
+  }
+  return output;
+}
+
+void ExpandNumberPair(std::optional<std::vector<Lengthd>>& values, bool numberPair) {
+  if (numberPair && values && values->size() == 1) {
+    values->push_back(values->front());
+  }
+}
+
+/// Whether two lists have to be combined as \ref LengthSum values. A list that is not made of plain
+/// lengths can hold sums of a lower layer.
+bool NeedsLengthSums(const std::optional<std::vector<Lengthd>>& a,
+                     const std::optional<std::vector<Lengthd>>& b,
+                     const AnimationValueContext& context) {
+  return context.keepFontUnits && (!a || !b || MixesFontUnits(*a, *b));
+}
+
+/// Combine two lists in which font-relative units meet other units.
+/// @param a The lengths of \p first, or nullopt if it is not a list of plain lengths.
+/// @param b The lengths of \p second, likewise.
+/// @return The combined list, or nullopt if one of them is no list of lengths and sums.
+std::optional<std::string> CombineFontUnits(std::string_view first, std::string_view second,
+                                            const std::optional<std::vector<Lengthd>>& a,
+                                            const std::optional<std::vector<Lengthd>>& b,
+                                            double firstWeight, double secondWeight) {
+  const auto firstSums = a ? SumsOf(*a) : ReadSumList(first);
+  const auto secondSums = b ? SumsOf(*b) : ReadSumList(second);
+  return firstSums && secondSums
+             ? CombineLengthSums(*firstSums, *secondSums, firstWeight, secondWeight)
+             : std::nullopt;
+}
+
 std::optional<double> AngleValueDistance(std::string_view first, std::string_view second) {
   const auto a = ParseAnimationAngle(first);
   const auto b = ParseAnimationAngle(second);
@@ -503,12 +760,70 @@ std::optional<double> ColorValueDistance(std::string_view first, std::string_vie
                     channel(ca->b) - channel(cb->b));
 }
 
+std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
+                                                        std::string_view second, double firstWeight,
+                                                        double secondWeight,
+                                                        const AnimationValueContext& context,
+                                                        bool secondIsOffset) {
+  auto a = ParseAnimationOperandLengths(first, context);
+  auto b = ParseAnimationOperandLengths(second, context);
+  ExpandNumberPair(a, context.numberPair);
+  ExpandNumberPair(b, context.numberPair);
+  if (NeedsLengthSums(a, b, context)) {
+    if (auto combined = CombineFontUnits(first, second, a, b, firstWeight, secondWeight)) {
+      return combined;
+    }
+  }
+  if (context.preserveCalcPercentage) {
+    if (auto combined = TryCombineCalcAwareValues(first, second, firstWeight, secondWeight, context,
+                                                  secondIsOffset)) {
+      return combined;
+    }
+  }
+  if (a && b) {
+    return CombineLengths(*a, *b, firstWeight, secondWeight, context, secondIsOffset);
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
-void ExpandNumberPair(std::optional<std::vector<Lengthd>>& values, bool numberPair) {
-  if (numberPair && values && values->size() == 1) {
-    values->push_back(values->front());
+bool AnimationValueIsNonNegative(std::string_view attribute) {
+  static constexpr std::array<std::string_view, 12> kNonNegative = {"width",
+                                                                    "height",
+                                                                    "r",
+                                                                    "rx",
+                                                                    "ry",
+                                                                    "fr",
+                                                                    "stroke-width",
+                                                                    "stroke-dasharray",
+                                                                    "font-size",
+                                                                    "markerWidth",
+                                                                    "markerHeight",
+                                                                    "stroke-miterlimit"};
+  return std::find(kNonNegative.begin(), kNonNegative.end(), attribute) != kNonNegative.end();
+}
+
+std::string ClampCombinedAnimationValue(std::string_view attribute, std::string value) {
+  if (!AnimationValueIsNonNegative(attribute)) {
+    return value;
   }
+  // The reader of the value clamps a `calc()` sum with the font of the element.
+  auto sums = ReadSumList(value);
+  const auto negative = [](const LengthSum& sum) {
+    return sum.size() == 1 && sum.front().value < 0;
+  };
+  if (!sums || std::none_of(sums->begin(), sums->end(), negative)) {
+    return value;
+  }
+  std::string output;
+  for (LengthSum& sum : *sums) {
+    if (!output.empty()) {
+      output.push_back(' ');
+    }
+    output += negative(sum) ? "0" : SumText(std::move(sum));
+  }
+  return output;
 }
 
 std::optional<std::string> CombineAnimationValues(std::string_view first, std::string_view second,
@@ -521,18 +836,9 @@ std::optional<std::string> CombineAnimationValues(std::string_view first, std::s
   if (context.angleValue) {
     return CombineAngles(first, second, firstWeight, secondWeight);
   }
-  if (context.preserveCalcPercentage) {
-    if (auto combined = TryCombineCalcAwareValues(first, second, firstWeight, secondWeight, context,
-                                                  secondIsOffset)) {
-      return combined;
-    }
-  }
-  auto a = ParseAnimationOperandLengths(first, context);
-  auto b = ParseAnimationOperandLengths(second, context);
-  ExpandNumberPair(a, context.numberPair);
-  ExpandNumberPair(b, context.numberPair);
-  if (a && b) {
-    return CombineLengths(*a, *b, firstWeight, secondWeight, context, secondIsOffset);
+  if (auto combined = TryCombineLengthOrCalcValues(first, second, firstWeight, secondWeight,
+                                                   context, secondIsOffset)) {
+    return combined;
   }
   const auto firstColor = ParseColor(first, context);
   const auto secondColor = ParseColor(second, context);

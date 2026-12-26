@@ -6,8 +6,8 @@
 #include <utility>
 
 #include "donner/base/RcString.h"
+#include "donner/base/StringUtils.h"
 #include "donner/base/VectorMap.h"
-#include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -23,9 +23,9 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/CssTransform.h"
-#include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/PointsListParser.h"
 #include "donner/svg/parser/TransformParser.h"
+#include "donner/svg/properties/PropertyParsing.h"
 #include "donner/svg/renderer/AnimationAttributes.h"
 #include "donner/svg/renderer/AnimationReferences.h"
 
@@ -196,7 +196,9 @@ void RestoreAnimationPresentation(Registry& registry) {
 namespace {
 
 void RecomputeAnimationStyles(Registry& registry, bool enabled) {
-  registry.ctx().get<AnimationStyleContext>().enabled = enabled;
+  auto& animationStyle = registry.ctx().get<AnimationStyleContext>();
+  animationStyle.enabled = enabled;
+  animationStyle.deferredInherited.store(false, std::memory_order_relaxed);
   StyleSystem::discardComputedStyles(registry);
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   StyleSystem().computeAllStyles(registry, warnings);
@@ -211,7 +213,8 @@ void RestoreRejectedAnimationPresentation(Registry& registry, AnimationPass pass
   }
   registry.clear<AnimationBaseBackup>();
   registry.clear<AnimatedValuesComponent>();
-  RecomputeAnimationStyles(registry, false);
+  // Resolve any inherited lengths deferred during pass 1 even though overrides were rejected.
+  RecomputeAnimationStyles(registry, true);
   FinalizeAnimationReferences(registry, pass);
 }
 
@@ -243,7 +246,7 @@ bool ApplyAnimatedPoints(Registry& registry, Entity entity, std::string_view val
   if (!registry.all_of<PolyComponent>(entity)) {
     return false;
   }
-  auto parsed = parser::PointsListParser::Parse(parser::CssAttributeText(value).text());
+  auto parsed = parser::PointsListParser::ParseAttribute(value);
   if (parsed.hasError()) {
     return false;
   }
@@ -259,36 +262,26 @@ void ApplyAnimatedPath(Registry& registry, Entity entity, std::string_view value
   registry.remove<ComputedPathComponent>(entity);
 }
 
-void ApplyAnimatedSizedLength(Registry& registry, Entity entity, std::string_view name,
-                              std::string_view value,
-                              const donner::parser::LengthParser::Options& options) {
+void ApplyAnimatedSize(Registry& registry, Entity entity, std::string_view name,
+                       std::string_view value) {
   if (!registry.all_of<SizedElementComponent>(entity)) {
     return;
   }
-  const auto parsed = donner::parser::LengthParser::Parse(value, options);
-  if (!parsed.hasResult()) {
-    return;
+  auto params =
+      parser::PropertyParseFnParams::CreateForAttribute(StringUtils::TrimWhitespace(value));
+  if (params.explicitState != PropertyState::NotSet) {
+    return;  // A CSS-wide keyword needs the cascade, which these animated values do not go through.
   }
-  const Lengthd length = parsed.result().length;
+  params.specificity = css::Specificity::Animation();
   auto& animated = registry.get_or_emplace<AnimatedSizedElementComponent>(entity);
-  if (name == "x") {
-    animated.x = length;
-  } else if (name == "y") {
-    animated.y = length;
-  } else if (name == "width") {
-    animated.width = length;
-  } else if (name == "height") {
-    animated.height = length;
-  } else {
+  if (ParseSizedElementProperty(animated.properties, name, params)) {
     return;
   }
   LayoutSystem().invalidate(EntityHandle(registry, entity));
 }
 
 void ApplyAnimatedOverride(Registry& registry, Entity entity, std::string_view name,
-                           std::string_view value,
-                           const donner::parser::LengthParser::Options& lengthOptions,
-                           bool& geometryChanged) {
+                           std::string_view value, bool& geometryChanged) {
   if (IsTransformAnimationAttribute(name)) {
     ApplyAnimatedTransform(registry, entity, name, value);
   } else if (name == "points") {
@@ -296,18 +289,16 @@ void ApplyAnimatedOverride(Registry& registry, Entity entity, std::string_view n
   } else if (name == "d") {
     ApplyAnimatedPath(registry, entity, value);
   } else if (IsSizedGeometryLengthAttribute(name)) {
-    ApplyAnimatedSizedLength(registry, entity, name, value, lengthOptions);
+    ApplyAnimatedSize(registry, entity, name, value);
   }
 }
 
 void ApplyAnimatedOverrides(Registry& registry) {
   ClearAnimatedGeometryPresentation(registry);
-  donner::parser::LengthParser::Options lengthOptions;
-  lengthOptions.unitOptional = true;
   for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
     bool geometryChanged = false;
     for (const auto& [name, value] : values.overrides) {
-      ApplyAnimatedOverride(registry, entity, name, value, lengthOptions, geometryChanged);
+      ApplyAnimatedOverride(registry, entity, name, value, geometryChanged);
     }
     if (geometryChanged) {
       registry.remove<ComputedPathComponent>(entity);
@@ -320,7 +311,10 @@ void ApplyAnimatedOverrides(Registry& registry) {
 void ApplyAnimationPresentation(Registry& registry, AnimationPass pass) {
   const double documentTime = registry.ctx().get<SVGDocumentContext>().documentTime;
   AnimationSystem().advance(registry, documentTime, nullptr);
-  if (!registry.view<AnimatedValuesComponent>().empty()) {
+  const auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
+  const bool hasDeferred =
+      animationStyle && animationStyle->deferredInherited.load(std::memory_order_relaxed);
+  if (!registry.view<AnimatedValuesComponent>().empty() || hasDeferred) {
     RecomputeAnimationStyles(registry, true);
   }
 

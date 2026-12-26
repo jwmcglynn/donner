@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 
 #include "donner/base/EcsRegistry_fwd.h"
@@ -184,11 +185,25 @@ bool IsRollbackKeyword(std::string_view value);
  * @param components Component values, which should already be trimmed.
  * @param allowUserUnits Whether to allow unitless values, if this is a parse in the context of XML
  *   attributes.
+ * @param minClamp Minimum of a CSS math function result. A negative literal is not clamped.
  * @return Return an optional, which is set to `std::nullopt` if the value is "auto", or a Length,
  * or a parse error.
  */
 ParseResult<std::optional<Lengthd>> ParseLengthPercentageOrAuto(
-    std::span<const css::ComponentValue> components, bool allowUserUnits);
+    std::span<const css::ComponentValue> components, bool allowUserUnits,
+    double minClamp = -std::numeric_limits<double>::infinity());
+
+/**
+ * Parse a property that takes a non-negative `<length-percentage>` or `auto`, such as `width` or
+ * `rx`. A negative math function result is clamped to zero, see
+ * https://www.w3.org/TR/css-values-4/#calc-range. A negative literal is kept, for the caller to
+ * handle as invalid.
+ *
+ * @param params Property parameters.
+ * @return The length, `std::nullopt` for `auto`, or a parse error.
+ */
+ParseResult<std::optional<Lengthd>> ParseNonNegativeLengthOrAuto(
+    const PropertyParseFnParams& params);
 
 /**
  * Parse an `<alpha-value>`, defined by CSS Color:

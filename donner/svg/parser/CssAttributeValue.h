@@ -42,7 +42,7 @@ bool IsKeyword(std::string_view value, std::string_view keyword);
 
 /**
  * Parse an attribute that holds one `<length-percentage>` or `<number>`, with the white space,
- * comments, escapes and math functions of the CSS grammar.
+ * comments, escapes and math functions of the CSS grammar. A number out of range is clamped.
  *
  * @param value Attribute value.
  * @param minClamp Minimum for the result of a math function such as `calc()`. A literal is not

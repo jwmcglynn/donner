@@ -10,8 +10,10 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
@@ -151,21 +153,52 @@ INSTANTIATE_TEST_SUITE_P(
                      &ImageWidth}),
     [](const testing::TestParamInfo<GeometryCase>& info) { return std::string(info.param.name); });
 
-/// A negative radius is ignored, and the other one is used. At font size 20 this radius is -5; it
-/// would be positive at the default size of 16.
+/// At font size 20 these radii are 5 and -5. At the default size of 16 they would be -3 and 3. A
+/// negative result counts as zero.
 TEST(SVGComputedGeometryTests, RadiiInEmUseTheFontSizeOfTheElement) {
   SVGDocument document = ParseDocument(R"svg(
-    <rect id="rect-rx" width="50" height="50" rx="calc(35px - 2em)" ry="7"/>
-    <rect id="rect-ry" width="50" height="50" rx="7" ry="calc(35px - 2em)"/>
-    <ellipse id="ellipse-rx" rx="calc(35px - 2em)" ry="7"/>
-    <ellipse id="ellipse-ry" rx="7" ry="calc(35px - 2em)"/>
+    <rect id="rect-rx" width="50" height="50" rx="calc(2em - 35px)" ry="7"/>
+    <rect id="rect-rx-px" width="50" height="50" rx="5" ry="7"/>
+    <rect id="rect-ry" width="50" height="50" rx="7" ry="calc(2em - 35px)"/>
+    <rect id="rect-ry-px" width="50" height="50" rx="7" ry="5"/>
+    <rect id="rect-negative-rx" width="50" height="50" rx="calc(35px - 2em)" ry="7"/>
+    <rect id="rect-negative-ry" width="50" height="50" rx="7" ry="calc(35px - 2em)"/>
+    <ellipse id="ellipse-rx" rx="calc(2em - 35px)" ry="7"/>
+    <ellipse id="ellipse-ry" rx="7" ry="calc(2em - 35px)"/>
+    <ellipse id="ellipse-negative-rx" rx="calc(35px - 2em)" ry="7"/>
+    <ellipse id="ellipse-negative-ry" rx="7" ry="calc(35px - 2em)"/>
   )svg");
-  EXPECT_THAT(Query<SVGRectElement>(document, "#rect-rx").computedRx(), LengthIs(7, Unit::None));
-  EXPECT_THAT(Query<SVGRectElement>(document, "#rect-ry").computedRy(), LengthIs(7, Unit::None));
-  EXPECT_THAT(Query<SVGEllipseElement>(document, "#ellipse-rx").computedRx(),
-              LengthIs(7, Unit::None));
-  EXPECT_THAT(Query<SVGEllipseElement>(document, "#ellipse-ry").computedRy(),
-              LengthIs(7, Unit::None));
+  const auto points = [&](std::string_view id) {
+    const std::optional<Path> spline = Query<SVGRectElement>(document, id).computedSpline();
+    return spline ? std::vector<Vector2d>(spline->points().begin(), spline->points().end())
+                  : std::vector<Vector2d>();
+  };
+  EXPECT_THAT(points("#rect-rx"),
+              testing::AllOf(Ne(points("#rect-ry")), Eq(points("#rect-rx-px"))));
+  EXPECT_THAT(points("#rect-ry"), Eq(points("#rect-ry-px")));
+
+  const auto bounds = [&](std::string_view id) {
+    return Query<SVGEllipseElement>(document, id).worldBounds();
+  };
+  EXPECT_THAT(bounds("#ellipse-rx"), Optional(Eq(Box2d(Vector2d(-5, -7), Vector2d(5, 7)))));
+  EXPECT_THAT(bounds("#ellipse-ry"), Optional(Eq(Box2d(Vector2d(-7, -5), Vector2d(7, 5)))));
+  EXPECT_THAT(bounds("#ellipse-negative-rx"), Eq(std::nullopt));
+  EXPECT_THAT(bounds("#ellipse-negative-ry"), Eq(std::nullopt));
+
+  // The getters return the expression itself, and not the other radius of 7.
+  FontMetrics metrics;
+  metrics.fontSize = 20;
+  const auto pixels = [&](const Lengthd& length) { return length.toPixels(Box2d(), metrics); };
+  EXPECT_THAT(pixels(Query<SVGRectElement>(document, "#rect-rx").computedRx()), Eq(5));
+  EXPECT_THAT(pixels(Query<SVGRectElement>(document, "#rect-ry").computedRy()), Eq(5));
+  EXPECT_THAT(pixels(Query<SVGRectElement>(document, "#rect-negative-rx").computedRx()), Eq(0));
+  EXPECT_THAT(pixels(Query<SVGRectElement>(document, "#rect-negative-ry").computedRy()), Eq(0));
+  EXPECT_THAT(pixels(Query<SVGEllipseElement>(document, "#ellipse-rx").computedRx()), Eq(5));
+  EXPECT_THAT(pixels(Query<SVGEllipseElement>(document, "#ellipse-ry").computedRy()), Eq(5));
+  EXPECT_THAT(pixels(Query<SVGEllipseElement>(document, "#ellipse-negative-rx").computedRx()),
+              Eq(0));
+  EXPECT_THAT(pixels(Query<SVGEllipseElement>(document, "#ellipse-negative-ry").computedRy()),
+              Eq(0));
 }
 
 TEST(SVGComputedGeometryTests, ImageWorldBoundsFollowTheFontSizeAfterADraw) {
@@ -228,6 +261,41 @@ TEST(SVGComputedGeometryTests, NestedViewportFollowsAFontSizeEditInTheNextDraw) 
   document.svgElement().setAttribute("font-size", "10");
   Renderer().draw(document);
   EXPECT_THAT(RectWidth(document, "#a"), testing::DoubleNear(20, 1e-3));
+}
+
+/// Each getter runs on a new document, because the first one stores the new path.
+TEST(SVGComputedGeometryTests, GeometryQueriesFollowAStyleEditAfterADraw) {
+  for (const std::string_view style : {"font-size: 10px", "r: 10px"}) {
+    SCOPED_TRACE(style);
+    const auto editedDocument = [&] {
+      SVGDocument document = ParseDocument(R"svg(<circle id="a" cx="50" cy="50" r="1em"/>)svg");
+      Renderer().draw(document);
+      EXPECT_THAT(SplineWidth(Query<SVGGeometryElement>(document, "#a")),
+                  testing::DoubleNear(40, 1e-3));
+      document.querySelector("#a")->setStyle(style);
+      return document;
+    };
+    SVGDocument splineDocument = editedDocument();
+    EXPECT_THAT(SplineWidth(Query<SVGGeometryElement>(splineDocument, "#a")),
+                testing::DoubleNear(20, 1e-3));
+    SVGDocument lengthDocument = editedDocument();
+    EXPECT_THAT(Query<SVGGeometryElement>(lengthDocument, "#a").computedPathLength(),
+                testing::DoubleNear(62.8, 0.1));
+    SVGDocument boundsDocument = editedDocument();
+    EXPECT_THAT(Query<SVGGeometryElement>(boundsDocument, "#a").worldBounds(),
+                Optional(testing::Property(&Box2d::width, testing::DoubleNear(20, 1e-3))));
+    SVGDocument fillDocument = editedDocument();
+    EXPECT_FALSE(Query<SVGGeometryElement>(fillDocument, "#a").isPointInFill(Vector2d(65, 50)));
+  }
+}
+
+TEST(SVGComputedGeometryTests, GeometryQueriesFollowAnInheritedStyleEditAfterADraw) {
+  SVGDocument document =
+      ParseDocument(R"svg(<g id="g"><rect id="a" width="2em" height="1"/></g>)svg");
+  Renderer().draw(document);
+  document.querySelector("#g")->setStyle("font-size: 10px");
+  EXPECT_THAT(SplineWidth(Query<SVGGeometryElement>(document, "#a")),
+              testing::DoubleNear(20, 1e-3));
 }
 
 TEST(SVGComputedGeometryTests, RectSizedOnlyByCssHasASpline) {

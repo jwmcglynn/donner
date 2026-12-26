@@ -17,7 +17,6 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/components/ElementTypeComponent.h"
-#include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationNumericAttributes.h"
@@ -593,10 +592,6 @@ std::optional<std::string> TextPositionBaseValue(Registry& registry, Entity targ
 std::optional<std::string> TypedPresentationBaseValue(Registry& registry, Entity target,
                                                       std::string_view name,
                                                       const AnimationValueContext& context) {
-  if (const auto* length = registry.try_get<PathLengthComponent>(target);
-      length && name == "pathLength") {
-    return SerializeValue(length->value, context);
-  }
   if (const auto* box = registry.try_get<ViewBoxComponent>(target);
       box && box->viewBox && name == "viewBox") {
     return donner::detail::FormatNumberForSVG(box->viewBox->topLeft.x) + " " +
@@ -808,12 +803,11 @@ enum class AttributeTrait : uint16_t {
   Reference = 1 << 0,
   NumberPair = 1 << 1,
   Integer = 1 << 2,
-  Scalar = 1 << 3,
-  MarkerAngle = 1 << 4,
-  StopPercentage = 1 << 5,
-  ColorMatrixList = 1 << 6,
-  ConvolveList = 1 << 7,
-  FunctionList = 1 << 8,
+  MarkerAngle = 1 << 3,
+  StopPercentage = 1 << 4,
+  ColorMatrixList = 1 << 5,
+  ConvolveList = 1 << 6,
+  FunctionList = 1 << 7,
 };
 
 constexpr AttributeTrait operator|(AttributeTrait lhs, AttributeTrait rhs) {
@@ -865,7 +859,6 @@ const AnimationAttributeTraits& LookupAnimationAttributeTraits(std::string_view 
       AnimationAttributeTraits{"numOctaves", Lengthd::Extent::Mixed, AttributeTrait::Integer},
       AnimationAttributeTraits{"targetX", Lengthd::Extent::Mixed, AttributeTrait::Integer},
       AnimationAttributeTraits{"targetY", Lengthd::Extent::Mixed, AttributeTrait::Integer},
-      AnimationAttributeTraits{"pathLength", Lengthd::Extent::Mixed, AttributeTrait::Scalar},
       AnimationAttributeTraits{"orient", Lengthd::Extent::Mixed, AttributeTrait::MarkerAngle},
       AnimationAttributeTraits{"offset", Lengthd::Extent::Mixed, AttributeTrait::StopPercentage},
       AnimationAttributeTraits{"values", Lengthd::Extent::Mixed, AttributeTrait::ColorMatrixList},
@@ -885,8 +878,7 @@ void ConfigureNumericContext(Registry& registry, Entity target, std::string_view
   context.percentageNumbers =
       HasTrait(traits, AttributeTrait::StopPercentage) && registry.all_of<StopComponent>(target);
   const bool scalar =
-      context.percentageNumbers || HasTrait(traits, AttributeTrait::Scalar) ||
-      context.integerValue ||
+      context.percentageNumbers || context.integerValue ||
       VisitAnimationNumberAttribute(registry, target, name, [](const auto&, auto, auto) {});
   if (scalar || context.numberPair) {
     context.maximumNumbers = context.numberPair ? 2 : 1;
@@ -1019,6 +1011,17 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   }
 }
 
+/// Whether the animated value of \p attribute is read by a parser that takes `calc()`, so that its
+/// font-relative units can be converted there.
+bool ReadsAnimatedMath(Registry& registry, Entity target, std::string_view attribute) {
+  static constexpr std::array<std::string_view, 5> kStyle = {
+      "stroke-width", "stroke-dasharray", "stroke-dashoffset", "letter-spacing", "word-spacing"};
+  static constexpr std::array<std::string_view, 4> kSize = {"x", "y", "width", "height"};
+  return std::find(kStyle.begin(), kStyle.end(), attribute) != kStyle.end() ||
+         (std::find(kSize.begin(), kSize.end(), attribute) != kSize.end() &&
+          registry.all_of<SizedElementComponent>(target));
+}
+
 AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
                                           std::string_view attribute,
                                           AnimationResourceBudget& budget) {
@@ -1037,6 +1040,7 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
     result.viewBox = Box2d{{0, 0}, {1, 1}};
   }
   result.extent = traits.extent;
+  result.keepFontUnits = ReadsAnimatedMath(registry, target, attribute);
   const auto& document = registry.ctx().get<SVGDocumentContext>();
   if (document.canvasSize) {
     result.fontMetrics.viewportSize = Vector2d(*document.canvasSize);

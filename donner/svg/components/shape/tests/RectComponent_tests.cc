@@ -147,7 +147,7 @@ TEST(RectComponent, ParseRectPresentationAttributeReturnsFalseForUnknownAttribut
   EXPECT_FALSE(HasSpecifiedProperty(rect.entityHandle().get<RectComponent>().properties));
 }
 
-TEST(RectComponent, ComputedRectComponentAcceptsCssAutoWidthAndHeightAsZero) {
+TEST(RectComponent, ComputedRectComponentAcceptsAutoWidthAndHeightAsZero) {
   RectProperties input;
   input.width.set(Lengthd(25, Lengthd::Unit::None), css::Specificity::FromABC(0, 0, 0));
   input.height.set(Lengthd(30, Lengthd::Unit::None), css::Specificity::FromABC(0, 0, 0));
@@ -164,17 +164,16 @@ TEST(RectComponent, ComputedRectComponentAcceptsCssAutoWidthAndHeightAsZero) {
   ParseWarningSink presentationWarnings;
   const ComputedRectComponent computedPresentationAuto(input, presentationAuto,
                                                        presentationWarnings);
-  EXPECT_THAT(presentationWarnings.warnings(),
-              testing::Contains(ParseErrorIs("Invalid length or percentage")));
+  EXPECT_THAT(presentationWarnings.warnings(), testing::IsEmpty());
   EXPECT_THAT(computedPresentationAuto.properties.width.get(),
-              Optional(LengthIs(25.0, Lengthd::Unit::None)));
+              Optional(LengthIs(0.0, Lengthd::Unit::None)));
 
   SVGDocument document;
   SVGRectElement rect = SVGRectElement::Create(document);
   EXPECT_THAT(
       ParseRectPresentationAttribute(rect.entityHandle(), "width",
                                      parser::PropertyParseFnParams::CreateForAttribute("auto")),
-      ParseErrorIs("Invalid length or percentage"));
+      ParseResultIs(true));
 }
 
 }  // namespace donner::svg::components

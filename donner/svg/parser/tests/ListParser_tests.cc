@@ -149,6 +149,17 @@ TEST(ListParser, ItemWithTooManyParts) {
   ExpectParseFailure("5 " + item + ")", "List item is too complex", 2);
 }
 
+TEST(ListParser, CallbackStopsTheParse) {
+  std::vector<std::string> items;
+  const auto error =
+      ListParser::Parse("1 2 3, , 4", [&](const css::ComponentValue&, std::string_view source) {
+        items.emplace_back(source);
+        return items.size() < 2;
+      });
+  EXPECT_THAT(error, testing::Eq(std::nullopt)) << "The error after the second item is not read";
+  EXPECT_THAT(items, ElementsAre("1", "2"));
+}
+
 TEST(ListParser, InvalidSyntax) {
   // Specific error checks can be added here if desired, e.g.:
   // ExpectParseFailure(",", "Unexpected comma, expected list item", 0);

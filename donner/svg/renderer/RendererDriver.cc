@@ -2771,6 +2771,7 @@ std::optional<components::FilterGraph> resolveFilterGraph(
 }
 
 /// Compute the filter region bounds in entity-local coordinates from a resolved filter reference.
+/// A negative width or height gives an empty region, which draws nothing.
 /// @param objectBounds The element's object bounding box when the caller already has it.
 std::optional<Box2d> computeFilterRegion(Registry& registry,
                                          const components::ResolvedFilterEffect& filter,
@@ -2812,14 +2813,14 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
     const double yPx = resolveOBB(computed->y, shapeBounds.height()) + shapeBounds.topLeft.y;
     const double wPx = resolveOBB(computed->width, shapeBounds.width());
     const double hPx = resolveOBB(computed->height, shapeBounds.height());
-    return Box2d::FromXYWH(xPx, yPx, wPx, hPx);
+    return Box2d::FromXYWH(xPx, yPx, std::max(0.0, wPx), std::max(0.0, hPx));
   }
 
   const double xPx = computed->x.toPixels(viewBox, filterMetrics, Lengthd::Extent::X);
   const double yPx = computed->y.toPixels(viewBox, filterMetrics, Lengthd::Extent::Y);
   const double wPx = computed->width.toPixels(viewBox, filterMetrics, Lengthd::Extent::X);
   const double hPx = computed->height.toPixels(viewBox, filterMetrics, Lengthd::Extent::Y);
-  return Box2d::FromXYWH(xPx, yPx, wPx, hPx);
+  return Box2d::FromXYWH(xPx, yPx, std::max(0.0, wPx), std::max(0.0, hPx));
 }
 
 /// Resolve SVG filters, including valid filters whose preparation failed closed.

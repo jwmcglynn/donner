@@ -286,6 +286,69 @@ TEST(SVGRectElementTests, EndOfInputClosesCommentsInSelectorsAndMedia) {
   EXPECT_THAT(rect->cast<SVGRectElement>().computedWidth(), LengthIs(10, Lengthd::Unit::Px));
 }
 
+TEST(SVGRectElementTests, XmlWidthAndHeightAcceptAuto) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <rect id="parsed" width=" auto " height="10" fill="black" />
+      <rect id="edited" width="10" height="10" fill="black" />
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  SVGDocument document = std::move(parsed).result();
+  auto edited = document.querySelector("#edited")->cast<SVGRectElement>();
+  const auto draw = [&] { return RendererTestUtils::renderToAsciiImage(document).generated; };
+  const std::string square =
+      RendererTestUtils::renderToAsciiImage(R"(<rect width="10" height="10" fill="black"/>)")
+          .generated;
+  const std::string empty = RendererTestUtils::renderToAsciiImage("").generated;
+  EXPECT_THAT(draw(), Eq(square));
+
+  EXPECT_THAT(document.setElementAttribute(edited, "height", "AUTO").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(document.querySelector("#parsed")->cast<SVGRectElement>().computedWidth(),
+              LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(edited.computedHeight(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(draw(), Eq(empty));
+
+  edited.removeAttribute("height");
+  EXPECT_THAT(edited.computedHeight(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(draw(), Eq(empty));
+  edited.setAttribute("height", "10");
+  EXPECT_THAT(draw(), Eq(square));
+}
+
+/// @test A negative math function result is zero, while a negative literal radius is `auto`.
+TEST(SVGRectElementTests, NegativeCalcSizesAreZero) {
+  for (
+      const char* rect :
+      {R"svg(<rect width="calc(-5px)" height="calc(1px - 2px)" rx="calc(-5px)" ry="calc(-6px)"/>)svg",
+       R"svg(<rect width="9" height="9" rx="3" ry="3"
+                    style="width: calc(-5px); height: calc(1px - 2px);
+                           rx: calc(-5px); ry: calc(-6px)"/>)svg"}) {
+    SCOPED_TRACE(rect);
+    auto fragment = instantiateSubtreeElementAs<SVGRectElement>(rect);
+    EXPECT_THAT(fragment->computedWidth(), LengthIs(0.0, Lengthd::Unit::Px));
+    EXPECT_THAT(fragment->computedHeight(), LengthIs(0.0, Lengthd::Unit::Px));
+    EXPECT_THAT(fragment->computedRx(), LengthIs(0.0, Lengthd::Unit::Px));
+    EXPECT_THAT(fragment->computedRy(), LengthIs(0.0, Lengthd::Unit::Px));
+  }
+
+  const auto draw = [](std::string_view attributes) {
+    return RendererTestUtils::renderToAsciiImage(R"(<rect width="12" height="12" )" +
+                                                 std::string(attributes) + "/>")
+        .generated;
+  };
+  const std::string square = draw("");
+  const std::string round = draw(R"(rx="5" ry="5")");
+  ASSERT_THAT(round, testing::Ne(square));
+  EXPECT_THAT(draw(R"svg(rx="calc(-5px)" ry="5")svg"), Eq(square));
+  EXPECT_THAT(draw(R"svg(rx="calc(1px - 1em)" ry="5")svg"), Eq(square));
+  EXPECT_THAT(draw(R"svg(rx="5" style="ry: calc(-5px)")svg"), Eq(square));
+  EXPECT_THAT(draw(R"(rx="-5" ry="5")"), Eq(round));
+}
+
 TEST(SVGRectElementTests, CssAutoWidthAndHeightResolveToZeroAndDoNotRender) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(R"svg(

@@ -360,21 +360,25 @@ bool ReserveShapeRecipeWork(EntityHandle handle, const ComputedStyleComponent& s
   return work.has_value() && budget->reserveContextualWork(*work);
 }
 
+/// The length that `auto` stands for in \p attribute: the other radius, or zero for a size.
 template <typename Properties>
-Lengthd ShapeUnderlyingLength(const Properties& properties, const Property<Lengthd>& property,
-                              const AnimationValueContext& context) {
-  if (const auto value = property.get()) {
-    return *value;
-  }
+Lengthd ShapeAutoLength(Properties properties, std::string_view attribute,
+                        const AnimationValueContext& context) {
   if constexpr (requires { properties.calculateRx(context.viewBox, context.fontMetrics); }) {
-    if (property.name == "rx") {
+    if (attribute == "rx") {
+      properties.rx.clear();
       return std::get<0>(properties.calculateRx(context.viewBox, context.fontMetrics));
     }
-    if (property.name == "ry") {
+    if (attribute == "ry") {
+      properties.ry.clear();
       return std::get<0>(properties.calculateRy(context.viewBox, context.fontMetrics));
     }
   }
   return Lengthd();
+}
+
+bool ShapePropertyTakesAuto(std::string_view name) {
+  return name == "width" || name == "height" || name == "rx" || name == "ry";
 }
 
 template <typename Properties>
@@ -386,12 +390,23 @@ bool SampleShapeProperty(EntityHandle handle, const Properties& bases,
     return false;
   }
   context.extent = ShapeLengthExtent(destination.name);
-  const auto value =
-      SampleContextualLengthRecipe(*recipe, ShapeUnderlyingLength(bases, base, context), context);
-  if (!value) {
-    return false;
+  std::optional<Lengthd> value;
+  if (ShapePropertyTakesAuto(destination.name)) {
+    const Lengthd autoLength = ShapeAutoLength(bases, destination.name, context);
+    const auto sampled =
+        SampleContextualLengthOrAutoRecipe(*recipe, base.getOr(autoLength), autoLength, context);
+    if (!sampled) {
+      return false;
+    }
+    // `auto` is the initial value of these properties.
+    value = sampled->isAuto ? destination.getInitialFn() : sampled->length;
+  } else {
+    value = SampleContextualLengthRecipe(*recipe, base.getOr(Lengthd()), context);
+    if (!value) {
+      return false;
+    }
   }
-  destination.substitute(*value);
+  destination.substitute(value);
   destination.specificity = css::Specificity::Animation();
   return true;
 }
@@ -1399,6 +1414,29 @@ void ShapeSystem::preparePendingGeometryForPublicQuery(Registry& registry) {
   }
 }
 
+void ShapeSystem::preparePendingGeometryForPublicQuery(EntityHandle handle) {
+  Registry& registry = *handle.registry();
+  preparePendingGeometryForPublicQuery(registry);
+  // During a pending full restyle, createComputedPathIfShape() computes the path again anyway.
+  const auto* renderState = registry.ctx().find<RenderTreeState>();
+  const auto* dirty = handle.try_get<DirtyFlagsComponent>();
+  if ((renderState && renderState->needsFullStyleRecompute) || !dirty ||
+      !dirty->test(DirtyFlagsComponent::Style)) {
+    return;
+  }
+
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const ComputedStyleComponent& style = StyleSystem().computeStyle(handle, disabledSink);
+  ForEachShape<AllShapes>([&]<typename ShapeType>() {
+    const auto* shape = handle.try_get<ShapeType>();
+    if (shape) {
+      ShapeSystem().createComputedShapeWithStyle(
+          handle, *shape, style, fontMetricsForElement(registry, handle.entity()), disabledSink);
+    }
+    return shape != nullptr;
+  });
+}
+
 void ShapeSystem::ensureTransformReferenceBoxProvider(Registry& registry) {
   if (!registry.ctx().contains<TransformReferenceBoxProvider>()) {
     registry.ctx().emplace<TransformReferenceBoxProvider>(TransformReferenceBoxProvider{
@@ -1882,12 +1920,14 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PolyComponent
                                         ParseWarningSink& warningSink, Output& output) {
   const auto* animated = handle.try_get<AnimatedPolyComponent>();
   const std::vector<Vector2d>& points = animated ? animated->points : poly.points;
-  PathBuilder builder;
-
-  if (!points.empty()) {
-    builder.moveTo(points[0]);
+  if (points.empty()) {
+    // Without a path, the element has no bounding box either.
+    output.erase(handle);
+    return nullptr;
   }
 
+  PathBuilder builder;
+  builder.moveTo(points[0]);
   for (size_t i = 1; i < points.size(); ++i) {
     builder.lineTo(points[i]);
   }

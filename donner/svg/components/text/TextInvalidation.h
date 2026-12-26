@@ -28,4 +28,9 @@ Entity InvalidateTextLayout(EntityHandle handle);
  */
 void InvalidateAnimatedText(Registry& registry, Entity entity);
 
+/** Invalidate the text on every `<textPath>`, when the author path length of a path changes.
+ * @param registry Document storage.
+ */
+void InvalidateAllTextPaths(Registry& registry);
+
 }  // namespace donner::svg::components

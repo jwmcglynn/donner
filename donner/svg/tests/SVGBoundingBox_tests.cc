@@ -488,6 +488,26 @@ TEST(SVGBoundingBoxTests, MissingOrInvalidGeometry) {
   EXPECT_THAT(Graphics(document, "#negative").getBBox(), IsBox(0, 0, 0, 0));
 }
 
+/// @test A shape without points has no box, but a line without coordinates is a point at the
+/// origin.
+TEST(SVGBoundingBoxTests, ShapesWithoutGeometryAttributesInAGroup) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="polygon"><polygon/><rect x="4" y="5" width="6" height="7"/></g>
+      <g id="emptyPolygon"><polygon points=""/><rect x="4" y="5" width="6" height="7"/></g>
+      <g id="polyline"><polyline/><rect x="4" y="5" width="6" height="7"/></g>
+      <g id="path"><path/><rect x="4" y="5" width="6" height="7"/></g>
+      <g id="line"><line/><rect x="4" y="5" width="6" height="7"/></g>
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#polygon").getBBox(), IsBox(4, 5, 6, 7));
+  EXPECT_THAT(Graphics(document, "#emptyPolygon").getBBox(), IsBox(4, 5, 6, 7));
+  EXPECT_THAT(Graphics(document, "#polyline").getBBox(), IsBox(4, 5, 6, 7));
+  EXPECT_THAT(Graphics(document, "#path").getBBox(), IsBox(4, 5, 6, 7));
+  EXPECT_THAT(Graphics(document, "#line").getBBox(), IsBox(0, 0, 10, 12));
+}
+
 TEST(SVGBoundingBoxTests, ReflectsCurrentAttributes) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">

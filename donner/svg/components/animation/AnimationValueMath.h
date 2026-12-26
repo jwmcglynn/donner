@@ -59,13 +59,18 @@ struct AnimationValueContext {
   double unitlessOrigin = 0;            ///< Origin added only to unitless positions.
   double percentageOrigin = 0;          ///< Origin added only to percentage positions.
   FontMetrics fontMetrics;              ///< Font and viewport unit metrics.
+  /// Combine a font-relative length with one in another unit to a `calc()` sum, which the reader of
+  /// the value converts with the font of each element. Otherwise it is converted while sampling,
+  /// with the font size only.
+  bool keepFontUnits = false;
   /// Set when a font-metric unit is resolved while `FontMetricsProvider` is absent.
   bool* usedFallbackFontMetrics = nullptr;
   Lengthd::Extent extent = Lengthd::Extent::Mixed;   ///< Percentage reference axis.
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);  ///< Resolved currentColor.
 };
 
-/// Parse a finite length list within the animation numeric-value limit.
+/// Parse a finite length list within the animation numeric-value limit. It is split like the CSS
+/// lists of attributes, and a number that is too large becomes the largest one.
 /// @param input SVG comma/space-separated lengths, with optional units.
 /// @return Parsed values, or nullopt for an empty, malformed, or excessive list.
 std::optional<std::vector<Lengthd>> ParseAnimationLengths(std::string_view input);
@@ -73,7 +78,8 @@ std::optional<std::vector<Lengthd>> ParseAnimationLengths(std::string_view input
 /// Parse an operand's length list within \p context's numeric limit.
 /// @param input SVG comma/space-separated lengths, with optional units.
 /// @param context When it keeps leading numbers, at most its maximum count of a longer list is
-///   read and returned; otherwise this is \ref ParseAnimationLengths.
+///   read and returned. For attributes that take plain numbers, a number that is too large
+///   rejects the list, as in the attribute.
 /// @return Parsed values, or nullopt for an empty, malformed, or rejected list.
 std::optional<std::vector<Lengthd>> ParseAnimationOperandLengths(
     std::string_view input, const AnimationValueContext& context);
@@ -87,6 +93,15 @@ bool ValidAnimationNumericOperand(std::string_view input, const AnimationValueCo
 /// @param attribute Animated field name. @param value Sampled value.
 /// @return One finite length, or nullopt for an invalid field value.
 std::optional<Lengthd> ParseAnimationLength(std::string_view attribute, std::string_view value);
+
+/// Whether \p attribute allows no negative length or number.
+bool AnimationValueIsNonNegative(std::string_view attribute);
+
+/// Raise the negative entries of a combined value to zero, if \p attribute allows no negative
+/// value. See https://www.w3.org/TR/css-values-4/#combining-range.
+/// @param attribute Animated field name. @param value Result of all animation layers.
+/// @return The value within its range. Other values, such as keywords, are returned as they are.
+std::string ClampCombinedAnimationValue(std::string_view attribute, std::string value);
 
 /** Combine compatible numeric, length-list, or color values with linear weights.
  * @param first First value.

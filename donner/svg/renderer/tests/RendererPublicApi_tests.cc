@@ -1143,6 +1143,28 @@ TEST(RendererPublicApiTest, RenderElementWithTextKeepsImagesAndTheNextDraw) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, GeometryQueryAfterAStyleEditKeepsTheNextDraw) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24" font-size="20">
+        <rect id="rect" width="2em" height="1em" fill="blue"/></svg>)svg");
+  Renderer renderer;
+  renderer.draw(document);
+  document.querySelector("#rect")->setStyle("font-size: 10px");
+  EXPECT_THAT(document.querySelector("#rect")->cast<SVGGeometryElement>().computedSpline(),
+              testing::Ne(std::nullopt));
+  renderer.draw(document);
+
+  SVGDocument expected = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24">
+        <rect width="20" height="10" fill="blue"/></svg>)svg");
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expected);
+  editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
+                                       NormalizeSnapshot(expectedRenderer.takeSnapshot()),
+                                       "geometry-query-after-style-edit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, SecureDataSvgDoesNotExecuteExperimentalAnimation) {
   constexpr std::string_view kChild =
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"

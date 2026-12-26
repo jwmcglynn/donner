@@ -236,4 +236,14 @@ TEST(SVGCircleElementTests, CssUnitlessLengthsRejectedForInlineAndStylesheet) {
   }
 }
 
+TEST(SVGCircleElementTests, NegativeCalcRadiusIsZero) {
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGCircleElement>(R"svg(<circle r="calc(-5px)"/>)svg")
+                  ->computedR(),
+              LengthIs(0.0, Lengthd::Unit::Px));
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGCircleElement>(
+                  R"svg(<circle r="9" style="r: calc(1px - 2px)"/>)svg")
+                  ->computedR(),
+              LengthIs(0.0, Lengthd::Unit::Px));
+}
+
 }  // namespace donner::svg

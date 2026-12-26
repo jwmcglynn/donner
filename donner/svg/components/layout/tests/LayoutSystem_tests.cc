@@ -211,19 +211,18 @@ TEST_F(LayoutSystemTest, ParseSizedElementPresentationAttributeDirect) {
               ParseErrorIs("Invalid length or percentage"));
   EXPECT_THAT(ParseSizedElementPresentationAttribute(
                   handle, "width", parser::PropertyParseFnParams::CreateForAttribute("auto")),
-              ParseErrorIs("Invalid length or percentage"));
+              ParseResultIs(true));
   EXPECT_THAT(ParseSizedElementPresentationAttribute(
                   handle, "height", parser::PropertyParseFnParams::CreateForAttribute("AUTO")),
-              ParseErrorIs("Invalid length or percentage"));
+              ParseResultIs(true));
   EXPECT_THAT(ParseSizedElementPresentationAttribute(
                   handle, "unknown", parser::PropertyParseFnParams::CreateForAttribute("10")),
               ParseResultIs(false));
 
   const auto& sized = handle.get<SizedElementComponent>();
   EXPECT_THAT(sized.properties.x.get(), testing::Optional(LengthIs(25.0, Lengthd::Unit::None)));
-  EXPECT_THAT(sized.properties.width.get(), testing::Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(sized.properties.height.get(),
-              testing::Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(sized.properties.width.get(), testing::Eq(std::nullopt));
+  EXPECT_THAT(sized.properties.height.get(), testing::Eq(std::nullopt));
 }
 
 TEST_F(LayoutSystemTest, GetSetEntityFromParentTransform) {
@@ -1709,6 +1708,26 @@ TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
   EXPECT_THAT(second.get(), testing::Optional(Vector2Eq(240, 120)));
 }
 
+/// CSS Values 4 section 10.12: a negative `calc()` size of the root is zero, for the document size
+/// and for the viewport that `vw` font sizes refer to.
+TEST_F(LayoutSystemTest, NegativeCalcRootWidthIsZero) {
+  for (const std::string_view attributes : {
+           R"svg(width="calc(-5px)")svg",
+           R"svg(style="width: calc(-5px)")svg",
+           R"svg(style="--w: calc(5px - 10px); width: var(--w)")svg",
+       }) {
+    SCOPED_TRACE(attributes);
+    auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" height="100" )" +
+                             std::string(attributes) + "/>");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    StyleSystem().computeAllStyles(document.registry(), warnings);
+    EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
+                testing::Optional(Vector2Eq(0, 100)));
+    EXPECT_THAT(layoutSystem.calculateDocumentSize(document.registry()),
+                testing::Eq(Vector2i(0, 100)));
+  }
+}
+
 TEST_F(LayoutSystemTest, InheritedContextualLineHeightNumberUsesDeclaringFont) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -2008,23 +2027,22 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   EXPECT_THAT(cascadeImage.get<ComputedSizedElementComponent>().bounds,
               BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
 
-  // CSS `var()` substitution into `width: auto` resets `width`. XML `width="auto"` emits a parse
-  // warning and applies the initial value, in markup and through `setAttribute`.
+  // CSS `var()` substitution into `width: auto` resets `width`. XML `width="auto"` does too, in
+  // markup and through `setAttribute`.
   ParseWarningSink xmlAutoWarnings;
   auto parsedXmlAuto = parser::SVGParser::ParseSVG(
       std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
         <image id="cssVar" href=")svg") +
           std::string(kTinyPngDataUrl) +
           R"svg(" width="10" height="12" style="--w: auto; width: var(--w)"/>
-        <image id="badXml" href=")svg" +
+        <image id="xmlAuto" href=")svg" +
           std::string(kTinyPngDataUrl) + R"svg(" width="auto" height="12"/>
         <image id="edited" href=")svg" +
           std::string(kTinyPngDataUrl) + R"svg(" width="50" height="12"/>
       </svg>)svg",
       xmlAutoWarnings);
   ASSERT_THAT(parsedXmlAuto, NoParseError());
-  EXPECT_THAT(xmlAutoWarnings.warnings(),
-              testing::ElementsAre(ParseErrorIs("Invalid length or percentage")));
+  EXPECT_THAT(xmlAutoWarnings.warnings(), testing::IsEmpty());
   SVGDocument xmlAutoDoc = std::move(parsedXmlAuto).result();
   xmlAutoDoc.querySelector("#edited")->setAttribute("width", "auto");
   Registry& xmlAutoRegistry = xmlAutoDoc.registry();

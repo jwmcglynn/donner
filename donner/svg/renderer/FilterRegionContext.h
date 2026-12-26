@@ -1203,7 +1203,8 @@ struct FilterRegionContext {
         sampled = true;
       }
     }
-    const Box2d region = Box2d::FromXYWH(values[0], values[1], values[2], values[3]);
+    const Box2d region =
+        Box2d::FromXYWH(values[0], values[1], std::max(0.0, values[2]), std::max(0.0, values[3]));
     return {intersect(region, filterRegion), sampled ? std::optional(region) : std::nullopt};
   }
 

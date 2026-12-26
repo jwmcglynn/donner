@@ -2434,6 +2434,10 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
     }
     if (auto targetEntity = shadowTreeComponent.mainTargetEntity(registry)) {
       auto& shadow = registry.get_or_emplace<ComputedShadowTreeComponent>(entity);
+      // A font-metric restyle re-enters ComputeFrameStyles after Pass 1 already built the branch.
+      if (shadow.mainBranch) {
+        continue;
+      }
       createShadowTreeSystem().populateInstance(
           EntityHandle(registry, entity), shadow, ShadowBranchType::Main, targetEntity.value(),
           shadowTreeComponent.mainHref().value(), warningSink);
@@ -4035,12 +4039,22 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
     // pass stay. Layout sizes the instances after this. Animations start from the values without
     // them, as in the first pass.
     RestoreAnimationPresentation(registry);
-    registry.ctx().get<AnimationStyleContext>().enabled = false;
+    auto& animationStyle = registry.ctx().get<AnimationStyleContext>();
+    animationStyle.enabled = false;
+    animationStyle.deferredInherited.store(false, std::memory_order_relaxed);
     StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
                                    scheduler);
     ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   } else if (installedNewProvider && fallback && fallback->used) {
     fallback->used = false;
+    if (auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
+        animationStyle && animationStyle->enabled) {
+      animationStyle->enabled = false;
+      animationStyle->deferredInherited.store(false, std::memory_order_relaxed);
+      StyleSystem::discardComputedStyles(registry);
+      StyleSystem().computeAllStyles(registry, warningSink,
+                                     StyleSystem::FullRestyle::ComputeMissing, scheduler);
+    }
     RestoreAnimationPresentation(registry);
     ApplyAnimationPresentation(registry, AnimationPass::AfterResources);
   }
@@ -4204,7 +4218,9 @@ RenderingContext::ComputedComponentsResult RenderingContext::createComputedCompo
   if (!registry_.ctx().contains<AnimationStyleContext>()) {
     registry_.ctx().emplace<AnimationStyleContext>();
   }
-  registry_.ctx().get<AnimationStyleContext>().enabled = false;
+  auto& animationStyle = registry_.ctx().get<AnimationStyleContext>();
+  animationStyle.enabled = false;
+  animationStyle.deferredInherited.store(false, std::memory_order_relaxed);
 
   const ComputedComponentsResult styleResult =
       computeFrameStylesForRebuild(renderState, warningSink, scheduler, shouldCancel);

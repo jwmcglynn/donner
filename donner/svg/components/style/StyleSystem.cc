@@ -21,6 +21,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/VectorMap.h"
+#include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -632,6 +633,14 @@ void ApplyAnimatedStyle(const Registry& registry, Entity dataEntity, PropertyReg
   }
 }
 
+/// Resolve the font size units of animated lengths. Elements without animated values are skipped.
+void ResolveAnimatedFontSizeUnits(const Registry& registry, Entity dataEntity,
+                                  double rootFontSizePx, PropertyRegistry& properties) {
+  if (registry.all_of<AnimatedValuesComponent>(dataEntity)) {
+    properties.resolveAnimatedFontSizeUnits(rootFontSizePx);
+  }
+}
+
 std::optional<Lengthd> ResolveFontOperand(std::string_view value, double parentSize) {
   PropertyRegistry parsed;
   const auto result = parsed.parsePresentationAttribute("font-size", value, EntityHandle(),
@@ -737,7 +746,13 @@ std::optional<Lengthd> SampleFontLength(const ContextualLengthSample& sample, Le
                            std::get_if<SetAnimationComponent>(&normalized.declaration),
                            std::get_if<AnimateValueComponent>(&normalized.declaration), nullptr,
                            underlying.toRcString().str(), AnimationValueContext());
-  return sampled ? ResolveFontOperand(sampled->second, parentSize) : std::nullopt;
+  if (!sampled) {
+    return std::nullopt;
+  }
+  const auto* value = std::get_if<AnimateValueComponent>(&sample.declaration);
+  return IsCombinedAnimationValue(value, sample.iteration, /*underlyingCombined=*/true)
+             ? ResolveFontDelta(sampled->second, parentSize)
+             : ResolveFontOperand(sampled->second, parentSize);
 }
 
 Lengthd BaseFontLength(const PropertyRegistry& properties, double parentSize) {
@@ -774,9 +789,11 @@ void ApplyContextualFontSize(const Registry& registry, AnimationResourceBudget* 
   }
   Lengthd underlying = BaseFontLength(properties, parentSize);
   const auto result = SampleContextualAnimationRecipe(
-      *recipe->second, underlying, [&](const ContextualLengthSample& sample, Lengthd lower) {
+      *recipe->second, underlying,
+      [&](const ContextualLengthSample& sample, Lengthd lower) {
         return SampleFontLength(sample, lower, parentSize);
-      });
+      },
+      [](Lengthd& size) { size.value = std::max(0.0, size.value); });
   if (result) {
     std::ignore = properties.parsePresentationAttribute(
         "font-size", result->toRcString().str(), EntityHandle(), css::Specificity::Animation());
@@ -2525,7 +2542,7 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
       FEDiffuseLightingComponent, FESpecularLightingComponent, DoNotInheritFillOrStrokeTag,
       DescriptiveTextComponent, TextComponent, ProjectedNonWhitespaceTextTag,
       SelectorRawTextAuthorityTag, SelectorRejectedTextTag, ComputedStyleComponent,
-      AnimatedValuesComponent, SVGDocumentContext, AnimationStyleContext,
+      AnimatedValuesComponent, AnimateValueComponent, SVGDocumentContext, AnimationStyleContext,
       DisableMatchedPropertiesCacheForTesting, UnindexedCascadeForTesting, ExternalUseStyleContext,
       StyleResourceBudget, StyleCascadeMetrics, MatchedPropertiesCache, CascadeAncestorFilters,
       UnfilteredCascadeForTesting>();
@@ -3228,21 +3245,13 @@ void ApplyRootSizeDeclarations(const PropertyRegistry& properties, SizedElementP
     }
     const auto params =
         parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default);
-    if (property.variableFromPresentation) {
-      std::ignore = Parse(
-          params,
-          [](const parser::PropertyParseFnParams& input) {
-            return parser::ParseLengthPercentage(input.components(), input.allowUserUnits());
-          },
-          destination);
-    } else {
-      std::ignore = Parse(
-          params,
-          [](const parser::PropertyParseFnParams& input) {
-            return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits());
-          },
-          destination);
-    }
+    std::ignore = Parse(
+        params,
+        [](const parser::PropertyParseFnParams& input) {
+          return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits(),
+                                                     /*minClamp=*/0.0);
+        },
+        destination);
   }
 }
 
@@ -3428,10 +3437,92 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
   }
 }
 
+bool IsFontRelativeStrokeOrSpacing(std::string_view name) {
+  return name == "stroke-width" || name == "stroke-dasharray" || name == "stroke-dashoffset" ||
+         name == "letter-spacing" || name == "word-spacing";
+}
+
+bool MatchesSameDocumentFragmentId(std::string_view href, std::string_view id) {
+  return href.starts_with('#') && href.substr(1) == id;
+}
+
+bool HasHrefStrokeOrSpacingAnimation(const Registry& registry, std::string_view targetId) {
+  for (const auto [animEntity, anim] :
+       std::as_const(registry).view<const AnimateValueComponent>().each()) {
+    (void)animEntity;
+    if (anim.href.has_value() && IsFontRelativeStrokeOrSpacing(anim.attributeName) &&
+        MatchesSameDocumentFragmentId(*anim.href, targetId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HasChildStrokeOrSpacingAnimation(const Registry& registry, Entity dataEntity) {
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(dataEntity);
+  if (!tree) {
+    return false;
+  }
+  for (Entity child = tree->firstChild(); child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (const auto* anim = registry.try_get<const AnimateValueComponent>(child);
+        anim && !anim->href.has_value() && IsFontRelativeStrokeOrSpacing(anim->attributeName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether \p entity has an animation targeting an inherited stroke or spacing length whose base
+/// value still needs its relative units during animation sampling.
+bool HasPendingStrokeOrSpacingAnimation(const Registry& registry, Entity entity) {
+  const auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
+  if (!animationStyle || animationStyle->enabled ||
+      std::as_const(registry).view<const AnimateValueComponent>().empty()) {
+    return false;
+  }
+  const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
+  const Entity dataEntity = shadow ? shadow->lightEntity : entity;
+  if (HasChildStrokeOrSpacingAnimation(registry, dataEntity)) {
+    return true;
+  }
+  if (const auto* id = registry.try_get<const IdComponent>(dataEntity); id && !id->id().empty()) {
+    return HasHrefStrokeOrSpacingAnimation(registry, id->id());
+  }
+  return false;
+}
+
+bool HasStoredStrokeOrSpacingLength(const PropertyRegistry& properties) {
+  return properties.strokeWidth.getStoredValue() || properties.strokeDashoffset.getStoredValue() ||
+         properties.strokeDasharray.value.has_value() ||
+         properties.letterSpacing.getStoredValue() || properties.wordSpacing.getStoredValue();
+}
+
+void MarkDeferredInheritedLengths(const Registry& registry) {
+  if (const auto* animationStyle = registry.ctx().find<AnimationStyleContext>()) {
+    animationStyle->deferredInherited.store(true, std::memory_order_relaxed);
+  }
+}
+
+bool ShouldResolveInheritedFontLengths(const Registry& registry, Entity entity,
+                                       const PropertyRegistry& properties) {
+  if (!HasPendingStrokeOrSpacingAnimation(registry, entity)) {
+    return true;
+  }
+  if (HasStoredStrokeOrSpacingLength(properties)) {
+    MarkDeferredInheritedLengths(registry);
+  }
+  return false;
+}
+
 void ResolveFontMetricInheritedLengthsIfPresent(
     const Registry& registry, Entity entity, bool isSerial,
     const std::shared_ptr<ComputedStyle>& mutableRecord) {
   if (!isSerial || !mutableRecord || !HasFontMetricInheritedLengths(mutableRecord->properties)) {
+    return;
+  }
+  if (HasPendingStrokeOrSpacingAnimation(registry, entity)) {
+    MarkDeferredInheritedLengths(registry);
     return;
   }
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
@@ -3494,6 +3585,8 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
   const std::optional<FontMetrics> resolvedParentMetrics =
       TryResolveFontMetricParentContext(registry, document, entity, parent, properties, rootCtx);
   const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
+  const bool resolveInheritedFontLengths =
+      ShouldResolveInheritedFontLengths(registry, entity, properties);
   if (const auto* occurrence = ExternalRootContext(registry, entity)) {
     const PropertyRegistry& host = *occurrence->parent.properties();
     const auto hostLineHeightPx = ComputeLineHeightPxForProperties(
@@ -3501,7 +3594,8 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
         rootCtx.rootVertical);
     properties.resolveFontSize(host.fontSize.get().value().value, rootCtx.rootFontSizePx,
                                rootCtx.viewportBox, /*isRootElement=*/false, hostLineHeightPx,
-                               rootCtx.rootLineHeightPx, rootCtx.rootVertical, resolvedPtr);
+                               rootCtx.rootLineHeightPx, rootCtx.rootVertical, resolvedPtr,
+                               resolveInheritedFontLengths);
     properties.resolveFontWeight(host.fontWeight.get().value());
     properties.resolveFontStretch(host.fontStretch.get().value());
     return;
@@ -3523,7 +3617,7 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
   }
   properties.resolveFontSize(parentFontSizePx, rootCtx.rootFontSizePx, rootCtx.viewportBox,
                              rootCtx.isRootElement, parentLineHeightPx, rootCtx.rootLineHeightPx,
-                             rootCtx.rootVertical, resolvedPtr);
+                             rootCtx.rootVertical, resolvedPtr, resolveInheritedFontLengths);
   properties.resolveFontWeight(parentFontWeight);
   properties.resolveFontStretch(parentFontStretch);
 }
@@ -3810,8 +3904,11 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
   properties.resolveInsetClipLengths(rootFontSizePx);
+  ResolveAnimatedFontSizeUnits(registry, dataEntity, rootFontSizePx, properties);
   const std::shared_ptr<ComputedStyle> serialRecord = record;
   computedStyle.style = pass.staging ? pass.staging->retain(*record) : std::move(record);
+  ApplyAnimatedPathLength(registry, animationBudget, entity, dataEntity, rootFontSizePx,
+                          serialRecord->properties);
   ResolveFontMetricInheritedLengthsIfPresent(registry, entity, pass.staging == nullptr,
                                              serialRecord);
   if (!computedStyle.style) {
@@ -5095,6 +5192,9 @@ void StyleSystem::discardComputedStyles(Registry& registry) {
   if (const auto* viewportState = registry.ctx().find<ViewportFontSizeState>()) {
     viewportState->present.store(false, std::memory_order_relaxed);
     viewportState->needsOwnerReplay.store(false, std::memory_order_relaxed);
+  }
+  if (const auto* animationStyle = registry.ctx().find<AnimationStyleContext>()) {
+    animationStyle->deferredInherited.store(false, std::memory_order_relaxed);
   }
   MatchedPropertiesCache::discardComputedStyles(registry);
 }

@@ -34,6 +34,7 @@ cc_library(
     hdrs = ["StrokeGeometry.h"],
     visibility = [
         "//donner/svg:__pkg__",
+        "//donner/svg/components:__subpackages__",
         "//donner/svg/renderer:__pkg__",
     ],
     deps = [

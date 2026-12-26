@@ -1,15 +1,20 @@
 #include "donner/svg/components/style/ScalarAnimationStyle.h"
 
+#include <algorithm>
 #include <cmath>
 #include <type_traits>
 
 #include "donner/base/StringUtils.h"
+#include "donner/svg/components/PathLengthComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/parser/CssNumberParser.h"
 
 namespace donner::svg::components {
 namespace {
@@ -100,29 +105,41 @@ std::optional<double> SampleScalarLayer(const ContextualLengthSample& source, do
   return value ? ResolveScalarOperand(value->second, context) : std::nullopt;
 }
 
+/// Returns the animations of \p name on \p source, or null if there are none in this style pass or
+/// the budget does not allow them.
+const ContextualLengthRecipe* AdmitStyleRecipe(const Registry& registry UTILS_LIFETIME_BOUND,
+                                               AnimationResourceBudget* animationBudget,
+                                               Entity source, std::string_view name) {
+  const auto* enabled = registry.ctx().find<AnimationStyleContext>();
+  const auto* values = registry.try_get<AnimatedValuesComponent>(source);
+  if (!enabled || !enabled->enabled || !values) {
+    return nullptr;
+  }
+  const auto recipe = values->contextualLengths.find(std::string(name));
+  if (recipe == values->contextualLengths.end()) {
+    return nullptr;
+  }
+  UTILS_RELEASE_ASSERT(animationBudget);
+  return animationBudget->reserveContextualWork(recipe->second->evaluationWork)
+             ? recipe->second.get()
+             : nullptr;
+}
+
 std::optional<double> SampleScalarStyle(const Registry& registry,
                                         AnimationResourceBudget* animationBudget, Entity source,
                                         std::string_view name, double underlying,
                                         const ScalarContext& context) {
-  const auto* enabled = registry.ctx().find<AnimationStyleContext>();
-  const auto* values = registry.try_get<AnimatedValuesComponent>(source);
-  if (!enabled || !enabled->enabled || !values) {
-    return std::nullopt;
-  }
-  const auto recipe = values->contextualLengths.find(std::string(name));
-  if (recipe == values->contextualLengths.end()) {
-    return std::nullopt;
-  }
-  UTILS_RELEASE_ASSERT(animationBudget);
-  if (!animationBudget->reserveContextualWork(recipe->second->evaluationWork)) {
+  const ContextualLengthRecipe* recipe = AdmitStyleRecipe(registry, animationBudget, source, name);
+  if (!recipe) {
     return std::nullopt;
   }
   return SampleContextualAnimationRecipe(
-      *recipe->second, underlying,
+      *recipe, underlying,
       [&](const ContextualLengthSample& sample, double lower) -> std::optional<double> {
         const auto value = SampleScalarLayer(sample, lower, context);
         return value && std::isfinite(*value) ? value : std::nullopt;
-      });
+      },
+      [](double& value) { value = std::max(0.0, value); });
 }
 
 template <typename PropertyType>
@@ -212,6 +229,57 @@ double ApplyResourceScalar(const Registry& registry, AnimationResourceBudget* an
   return BaseScalar(property, context);
 }
 
+/// Value beneath the animations of `pathLength`: the `path-length` property if it is specified, or
+/// else the attribute. No path length counts as zero.
+double BasePathLength(const Registry& registry, Entity styleEntity, Entity dataEntity,
+                      double rootFontSizePx, const PropertyRegistry& properties) {
+  if (!properties.pathLength.isSpecified()) {
+    return AuthoredPathLength(registry, dataEntity).value_or(0.0);
+  }
+  const std::optional<Lengthd> length = properties.pathLength.get();
+  if (!length) {
+    return 0.0;
+  }
+  FontMetrics metrics = FontMetrics::DefaultsWithFontSize(properties.fontSize.get().value().value);
+  metrics.rootFontSize = rootFontSizePx;
+  if (length->usesFontMetricUnit()) {
+    if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+        provider && provider->resolveReadOnly) {
+      metrics = provider->resolveReadOnly(registry, styleEntity, Box2d());
+      metrics.rootFontSize = rootFontSizePx;
+    } else if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
+      fsState->present.store(true, std::memory_order_relaxed);
+    }
+  }
+  if (const auto* document = registry.ctx().find<SVGDocumentContext>();
+      document && document->canvasSize && !metrics.viewportSize) {
+    metrics.viewportSize = Vector2d(*document->canvasSize);
+  }
+  return std::max(0.0, length->toPixels(Box2d(), metrics));
+}
+
+/// Value of one `pathLength` animation, or `std::nullopt` if it is invalid or a negative literal on
+/// a non-combined layer.
+std::optional<double> SamplePathLengthLayer(const ContextualLengthSample& sample, double underlying,
+                                            bool underlyingCombined) {
+  AnimationValueContext context;
+  context.maximumNumbers = 1;
+  const auto* animate = std::get_if<AnimateValueComponent>(&sample.declaration);
+  const auto value = SampleAnimationValue(
+      sample.progress, sample.iteration, std::get_if<SetAnimationComponent>(&sample.declaration),
+      animate, nullptr, Lengthd(underlying).toRcString().str(), context);
+  if (!value) {
+    return std::nullopt;
+  }
+  const bool combined = IsCombinedAnimationValue(animate, sample.iteration, underlyingCombined);
+  const auto number = parser::ParseNumberAttributeValue(value->second, /*minClamp=*/0.0);
+  if (!number.hasResult() || !std::isfinite(number.result()) ||
+      (!combined && number.result() < 0.0)) {
+    return std::nullopt;
+  }
+  return number.result();
+}
+
 }  // namespace
 
 ComputedResourceOpacities ApplyScalarAnimationStyles(
@@ -241,6 +309,22 @@ ComputedResourceOpacities ApplyScalarAnimationStyles(
           .floodOpacity = floodValue,
           .stopSpecificity = stop.specificity,
           .floodSpecificity = flood.specificity};
+}
+
+void ApplyAnimatedPathLength(const Registry& registry, AnimationResourceBudget* animationBudget,
+                             Entity styleEntity, Entity dataEntity, double rootFontSizePx,
+                             PropertyRegistry& properties) {
+  const ContextualLengthRecipe* recipe =
+      AdmitStyleRecipe(registry, animationBudget, dataEntity, "pathLength");
+  if (!recipe || properties.pathLength.specificity > css::Specificity::Animation()) {
+    return;
+  }
+  const auto value = SampleContextualAnimationRecipe(
+      *recipe, BasePathLength(registry, styleEntity, dataEntity, rootFontSizePx, properties),
+      SamplePathLengthLayer, [](double& result) { result = std::max(0.0, result); });
+  if (value) {
+    properties.pathLength.set(Lengthd(*value, Lengthd::Unit::Px), css::Specificity::Animation());
+  }
 }
 
 }  // namespace donner::svg::components
