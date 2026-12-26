@@ -336,6 +336,8 @@ public:
   size_t stylesheetFontFaceCountForTesting() const { return stylesheetFontFaceCount_; }
 
 private:
+  friend class ResourceManagerContextTestPeer;
+
   static uint64_t NextCacheGeneration();
   uint64_t cacheGeneration_ = NextCacheGeneration();
 
