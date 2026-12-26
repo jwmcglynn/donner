@@ -89,8 +89,9 @@ public:
    * \see https://www.w3.org/TR/SVG2/pservers.html#LinearGradientElementHrefAttribute
    * \see https://www.w3.org/TR/SVG2/pservers.html#RadialGradientElementHrefAttribute
    *
-   * @returns A URL reference to a template gradient element; to be valid, the reference must be to
-   *   a different \ref xml_linearGradient or a \ref xml_radialGradient element.
+   * @returns The authored value of the `href` attribute, which an animation does not change: a URL
+   *   reference to a template gradient element. To be valid, the reference must be to a different
+   *   \ref xml_linearGradient or a \ref xml_radialGradient element.
    */
   std::optional<RcString> href() const;
 

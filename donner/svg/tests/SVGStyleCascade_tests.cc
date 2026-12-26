@@ -130,6 +130,106 @@ TEST(SVGStyleCascadeTests, DefinedPseudoClassInEmbeddedImageRenders) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// A rect with style="\p declarations" and, if given, a presentation attribute.
+SVGDocument StyledRectDocument(std::string_view declarations, std::string_view attributes = "") {
+  return instantiateSubtree("<rect id=\"r\" " + std::string(attributes) + " style=\"" +
+                            std::string(declarations) + "\"/>");
+}
+
+/// The computed style of the rect in \p document, which has the id "r".
+PropertyRegistry RectStyle(SVGDocument& document) {
+  return document.querySelector("#r").value().getComputedStyle();
+}
+
+auto StrokeWidthIs(double width) {
+  return testing::ResultOf(
+      "stroke-width", [](const PropertyRegistry& style) { return style.strokeWidth.get(); },
+      Optional(testing::Field("value", &Lengthd::value, width)));
+}
+
+auto StyleFillIs(RGBA color) {
+  return testing::ResultOf(
+      "fill", [](const PropertyRegistry& style) { return style.fill.get(); },
+      Optional(Eq(PaintServer(PaintServer::Solid(Color(color))))));
+}
+
+const RGBA kLimeColor(0, 255, 0, 255);
+
+TEST(SVGStyleCascadeTests, PropertyNamesIgnoreCaseInStylesheets) {
+  for (const std::string_view stylesheet :
+       {"rect { FILL: lime }", "rect { fIlL: lime }", "rect { fill: red; FILL: lime }",
+        "rect { FILL: red; fill: lime }", "rect { FILL: lime !important; fill: red }",
+        "rect { \\46 ILL: lime }"}) {
+    SCOPED_TRACE(stylesheet);
+    editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(stylesheet)), SolidBitmap(kLimeColor),
+                                         "property_name_case",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST(SVGStyleCascadeTests, PropertyNamesIgnoreCaseInStyleAttributes) {
+  SVGDocument document =
+      StyledRectDocument("FILL: lime; Stroke-Width: 7px; Flood-Color: lime; STROKE-WIDTH: 3px");
+  const PropertyRegistry style = RectStyle(document);
+  EXPECT_THAT(style, testing::AllOf(StyleFillIs(kLimeColor), StrokeWidthIs(3)));
+  EXPECT_THAT(style.floodColor.get(), Optional(Eq(Color(kLimeColor))));
+}
+
+TEST(SVGStyleCascadeTests, ShorthandNamesIgnoreCase) {
+  SVGDocument document = StyledRectDocument("MARKER: url(#m); Font: italic 20px serif");
+  const PropertyRegistry style = RectStyle(document);
+  EXPECT_THAT(style.markerStart.get(), Optional(Eq(Reference("#m"))));
+  EXPECT_THAT(style.markerEnd.get(), Optional(Eq(Reference("#m"))));
+  EXPECT_THAT(style.fontSize.get(), Optional(Eq(Lengthd(20, Lengthd::Unit::Px))));
+  EXPECT_THAT(style.fontStyle.get(), Optional(Eq(FontStyle::Italic)));
+}
+
+TEST(SVGStyleCascadeTests, PropertyNamesIgnoreCaseWithVariables) {
+  SVGDocument document = StyledRectDocument("--w: 7px; STROKE-WIDTH: var(--w)");
+  EXPECT_THAT(RectStyle(document), StrokeWidthIs(7));
+}
+
+TEST(SVGStyleCascadeTests, PropertyNamesIgnoreCaseInStyleApis) {
+  SVGDocument document = instantiateSubtree(R"(<style id="s"/><rect id="r"/>)");
+  SVGElement rect = document.querySelector("#r").value();
+  document.querySelector("#s").value().cast<SVGStyleElement>().setContents(
+      "rect { STROKE-WIDTH: 2px }");
+  EXPECT_THAT(RectStyle(document), StrokeWidthIs(2));
+
+  rect.setStyle("STROKE-WIDTH: 3px");
+  EXPECT_THAT(RectStyle(document), StrokeWidthIs(3));
+
+  rect.updateStyle("Stroke-Width: 4px; FILL: lime");
+  EXPECT_THAT(RectStyle(document), testing::AllOf(StrokeWidthIs(4), StyleFillIs(kLimeColor)));
+  EXPECT_THAT(rect.getAttribute("style"), Optional(Eq("Stroke-Width: 4px; FILL: lime")));
+}
+
+TEST(SVGStyleCascadeTests, CustomPropertyNamesAreCaseSensitive) {
+  SVGDocument document = StyledRectDocument(
+      "--Foo: 7px; --foo: 3px; stroke-width: var(--Foo); fill: var(--FOO, lime)");
+  EXPECT_THAT(RectStyle(document), testing::AllOf(StrokeWidthIs(7), StyleFillIs(kLimeColor)));
+}
+
+TEST(SVGStyleCascadeTests, PresentationAttributeNamesAreCaseSensitive) {
+  SVGDocument document = StyledRectDocument(
+      "", R"svg(fill="lime" FILL="red" STROKE-WIDTH="7" Stroke-Width="var(--w)")svg");
+  EXPECT_THAT(RectStyle(document), testing::AllOf(StyleFillIs(kLimeColor), StrokeWidthIs(1)));
+}
+
+TEST(SVGStyleCascadeTests, AnimatedAttributeNamesAreCaseSensitive) {
+  const auto file = [](std::string_view attributeName) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
+           "<rect width=\"16\" height=\"16\" style=\"FILL: lime\"><set attributeName=\"" +
+           std::string(attributeName) + "\" to=\"red\"/></rect></svg>";
+  };
+  editor::tests::CompareBitmapToBitmap(RenderFile(file("FILL")), SolidBitmap(kLimeColor),
+                                       "animated_name_uppercase",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(file("fill")), SolidBitmap(kRed),
+                                       "animated_name_lowercase",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(SVGStyleCascadeTests, DefinedPseudoClassDoesNotMatchRawXmlElement) {
   auto [document, rect] = instantiateSubtreeElement(R"svg(
     <rect id="r" width="5" height="6"/>

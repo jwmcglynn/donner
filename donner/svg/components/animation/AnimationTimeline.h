@@ -15,10 +15,11 @@ namespace donner::svg::components {
 
 /// One declarative timing source and its offset.
 struct AnimationTimeSpecifier {
-  /// An offset, a begin/end dependency, a repeat dependency, or a host event.
-  enum class Kind { Offset, Begin, End, Repeat, Event };
+  /// An offset, a begin/end dependency, a repeat dependency, a host event, or an access key, which
+  /// is never resolved.
+  enum class Kind { Offset, Begin, End, Repeat, Event, AccessKey };
   Kind kind = Kind::Offset;  ///< Source type.
-  std::string sourceId;      ///< Empty for an event on the animation target.
+  std::string sourceId;      ///< Empty for an event or repeat of the animation target.
   std::string event;         ///< Host event name.
   double offset = 0;         ///< Signed offset in seconds.
   unsigned repeat = 0;       ///< One-based repeat index.
@@ -43,19 +44,23 @@ std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(
  * @param registry Document storage.
  * @param animations Admitted animation declarations, in document order.
  * @param time Document time in seconds.
+ * @param until Resolve dependency cycles up to this time if it is later than \p time.
  * @return False if dependency expansion exceeds the bounded timing budget.
  */
-bool ResolveAnimationTimeline(Registry& registry, std::span<const Entity> animations, double time);
+bool ResolveAnimationTimeline(Registry& registry, std::span<const Entity> animations, double time,
+                              std::optional<double> until = std::nullopt);
 
 /** Resolve intervals using the caller's shared reference allowance.
  * @param registry Document storage.
  * @param animations Admitted declarations in document order.
  * @param time Document time in seconds.
  * @param budget Shared sample or event allowance.
+ * @param until Resolve dependency cycles up to this time if it is later than \p time.
  * @return False on timing or reference-work exhaustion.
  */
 bool ResolveAnimationTimeline(Registry& registry, std::span<const Entity> animations, double time,
-                              AnimationResourceBudget& budget);
+                              AnimationResourceBudget& budget,
+                              std::optional<double> until = std::nullopt);
 
 /** Retain a finite event instance time, without discarding earlier intervals.
  * @param times Sorted runtime instance times.

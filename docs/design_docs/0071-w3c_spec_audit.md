@@ -218,10 +218,9 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:css-masking-1/clip-pointer-events` in
         [clipping_masking](../spec_audit/clipping_masking.md).
   - [ ] Attribute and declaration parsing: accept `calc()` in `offset`, `pathLength`, `viewBox`
-        and `points`; match property names case-insensitively;
-        require units in the CSS declarations that still accept bare numbers (2 to 4 days).
+        and `points`; require units in the CSS declarations that still accept bare numbers (2 to 4
+        days).
         `feat:svg2-types/other-attr-css-grammar-parsing`,
-        `feat:css-syntax-3/declaration-name-case-insensitive`,
         `feat:css-values-4/unitless-nonzero-length-in-css` in
         [css_syntax_values](../spec_audit/css_syntax_values.md).
   - [ ] Structure: downgrade an element child of `style` to a warning; honor `symbol` `refX` and
@@ -250,10 +249,11 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [painting_properties](../spec_audit/painting_properties.md). The other rows in
         [Renderer and Backend Disagreements](#renderer-and-backend-disagreements) land with the
         milestone that owns their area.
-  - [ ] Animation and linking details: recognize XLink attributes by namespace URI (1 to 2 days).
+  - [ ] Linking details: recognize XLink attributes by namespace URI (1 to 2 days).
         `feat:xml-names/xlink-namespace-matching` in
-        [xml_data_formats](../spec_audit/xml_data_formats.md). (`attr:dur@animate, animateMotion,
-        animateTransform, set` in [animation](../spec_audit/animation.md) is done.)
+        [xml_data_formats](../spec_audit/xml_data_formats.md).
+  - [x] Ignore a non-positive `dur`. `attr:dur@animate, animateMotion, animateTransform, set` in
+        [animation](../spec_audit/animation.md).
   - [x] Remove the `arcs` and `miter-clip` values of `stroke-linejoin`. `val:stroke-linejoin/arcs`
         and `val:stroke-linejoin/miter-clip` in
         [painting_properties](../spec_audit/painting_properties.md).
@@ -357,8 +357,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [painting_properties](../spec_audit/painting_properties.md);
         `feat:svg2/gradient-color-interpolation-property` in
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md).
-  - [ ] Color syntax at CSS Color 4: `oklab()`, `oklch()`, `color()`, `none` components, mixed
-        number and percentage channels, system colors, gamut mapping (6 to 12 days).
+  - [ ] Color syntax at CSS Color 4 (6 to 12 days). Done: `oklab()`, `oklch()`, `color()`, `none`
+        components, mixed number and percentage channels, gamut mapping. Open: system colors.
         `val:color/oklab()`, `val:color/oklch()`, `val:color/color()`,
         `val:color/color()-display-p3`, `feat:css-color-4/color-type-grammar`,
         `feat:css-color-4/gamut-mapping` in [color_compositing](../spec_audit/color_compositing.md).
@@ -1023,7 +1023,6 @@ longhands.
 | `feat:svg2/styling-css-pseudo-class-link`                                                                                             | conformant | -      | -      | Fixed: `:link`, `:visited`, `:any-link`, `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, and `:lang()` parse and match. |
 | `feat:svg2/styling-required/transform-box`, `feat:svg2/styling-required/vertical-align`                                               | missing   | medium | M      | Required properties with no registry entry.                                                                |
 | `feat:svg2/styling-ua-opentype-root-context`                                                                                          | partial   | medium | M      | SVG glyph documents receive solid context paints only, without the context opacity and stroke metrics.     |
-| `feat:css-syntax-3/property-name-case-insensitive`                                                                                    | divergent | low    | S      | `FILL: red` is an unknown property.                                                                        |
 | `feat:svg2/styling-presattr/transform`                                                                                                | divergent | low    | S      | A plain `transform` attribute on `pattern` or a gradient changes the paint server.                         |
 | `feat:svg2/styling-presattr-extra/inline-size`, `feat:svg2/styling-presattr-extra/text-orientation`                                   | divergent | low    | S      | Accepted as presentation attributes although the CR table does not list them.                              |
 | `feat:svg2/render-display-none-on-mask-pattern-marker`                                                                                | partial   | low    | S      | `display="none"` on a `mask` empties it.                                                                   |
@@ -1046,7 +1045,6 @@ consumers resolve them against default font metrics. Media queries (34 of 44) an
 | `feat:css-values-4/math-calc`                                                                                                                                        | partial            | low    | S      | Accepted for lengths, percentages, numbers, angles, colors, transforms and filter amounts; not in the `cursor` hotspot, `glyph-orientation-vertical` or `@font-face` descriptors. |
 | `feat:css-syntax-3/consume-block-contents`, `feat:css-syntax-3/parse-block-contents`, `feat:css-nesting-1/nested-style-rules`, `feat:css-nesting-1/nesting-selector` | conformant         | -      | -      | Fixed: `DeclarationListParser::ParseBlockContents` and `StylesheetParser` support CSS Syntax 3 block contents and CSS Nesting 1 (`&`, relative nested selectors, nested `@media`/`@supports`/`@layer`). |
 | `feat:css-values-4/unit-em`, `feat:css-values-4/unit-rem`                                                                                                            | conformant         | -      | -      | Fixed: marker size and reference point, mask and filter regions, primitive subregions, gradient coordinates, and pattern tiles resolve against the owning element and root font size. |
-| `feat:css-syntax-3/declaration-name-case-insensitive`                                                                                                                | divergent          | low    | S      | Property names are matched as written.                                                                                                                                            |
 | `feat:css-values-4/unitless-nonzero-length-in-css`                                                                                                                   | divergent          | low    | S      | `font-size: 12` and `letter-spacing: 2` are accepted from a style sheet, as are unitless sizes on `image`, `use` and nested `svg`; the basic shapes are strict.                   |
 | `feat:css-variables-1/dependency-cycles`                                                                                                                             | divergent          | low    | S      | A reference inside an unused `var()` fallback does not count toward a cycle.                                                                                                      |
 | `feat:svg2-types/other-attr-css-grammar-parsing`                                                                                                                     | partial            | low    | S      | `calc()` in `offset`, `pathLength`, `viewBox` and `points` fails (#3530), and in most animated values.                                                                            |

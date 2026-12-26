@@ -1195,6 +1195,42 @@ TEST_F(PaintServerEditingTest, RemapIsLimitedToGeometryElements) {
 // Paint type.
 // ---------------------------------------------------------------------------
 
+TEST_F(PaintServerEditingTest, NewGradientStartsWithTheHslColorOfTheElement) {
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect id="a" width="40" height="40" fill="hsl(240, 100%, 50%)"/></svg>)svg");
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
+
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#0000ff"/>)svg"));
+}
+
+TEST_F(PaintServerEditingTest, NewGradientStartsWithTheCurrentColorOfTheElement) {
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect id="a" color="#0000ff" width="40" height="40" fill="currentColor"/></svg>)svg");
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient); });
+
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#0000ff"/>)svg"));
+}
+
+TEST_F(PaintServerEditingTest, NewGradientUsesTheInheritedColorAfterItChanged) {
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><g id="g" color="#0000ff"><rect id="a" width="40" height="40" fill="none" stroke="currentColor"/></g></svg>)svg");
+  render();
+  app_.applyMutation(EditorCommand::SetAttributeCommand(element("g"), "color", "#00ff00"));
+  ASSERT_TRUE(app_.flushFrame());
+  select({"a"});
+
+  applyWithUndoRoundTrip(
+      [&] { return SetPaintType(app_, PaintProperty::Stroke, PaintKind::LinearGradient); });
+
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0" stop-color="#00ff00"/>)svg"));
+}
+
 TEST_F(PaintServerEditingTest, LinearGradientSpansLocalBoundsInUserSpace) {
   load(Document(R"svg(<rect id="a" x="10" y="5" width="40" height="20" fill="#2040c0" )svg"
                 R"svg(transform="rotate(10)"/>)svg"));

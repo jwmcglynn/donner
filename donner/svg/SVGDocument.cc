@@ -1798,16 +1798,27 @@ bool UsesSeparatedAnimationGeometry(const SVGElement& element,
          IsSeparatedTextAttribute(handle, name.name);
 }
 
+/// Whether \p name changes how a `<textPath>` \p element places its text along the path.
+bool IsTextPathGeometryAttribute(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
+  return element.type() == ElementType::TextPath && name.namespacePrefix.empty() &&
+         MatchesAttributeName(name.name,
+                              std::array<std::string_view, 4>{"side", "method", "spacing", "path"});
+}
+
 /// Whether an edit of \p name may change typed state the generic attribute projection does not
 /// derive. `id`, `class`, `style` and `<line>` coordinates are handled by that projection. While an
 /// animation overrides an in-place attribute, the animation owns its typed state and applies the
-/// edited value as the new base once the animation no longer overrides it.
+/// edited value as the new base once the animation no longer overrides it. References and text path
+/// attributes are the exception: every edit first restores the authored value, which the edited
+/// value then replaces.
 bool HasTypedStateToReapply(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
   if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
       name == xml::XMLQualifiedNameRef("style") || IsLineCoordinate(element, name)) {
     return false;
   }
-  if (UsesSeparatedAnimationGeometry(element, name)) {
+  if (UsesSeparatedAnimationGeometry(element, name) || name == xml::XMLQualifiedNameRef("href") ||
+      name == xml::XMLQualifiedNameRef("xlink", "href") ||
+      IsTextPathGeometryAttribute(element, name)) {
     return true;
   }
   const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
@@ -1913,9 +1924,16 @@ bool IsAttachedAnimation(EntityHandle handle) {
 }
 
 bool RecordAnimationBoundary(components::AnimationStateComponent* state, bool begin, double time) {
-  return state && (begin || state->phase == components::AnimationPhase::Active) &&
-         components::InsertAnimationInstance(begin ? state->eventBeginTimes : state->eventEndTimes,
-                                             time);
+  if (!state || !components::InsertAnimationInstance(
+                    begin ? state->eventBeginTimes : state->eventEndTimes, time)) {
+    return false;
+  }
+  // An end that ended no interval came before this begin, and must not end the new interval.
+  if (begin && std::ranges::find(state->intervals, time, &components::AnimationInterval::end) ==
+                   state->intervals.end()) {
+    std::erase(state->eventEndTimes, time);
+  }
+  return true;
 }
 
 bool ValidAnimationRepeatStep(double index, double time, double previous, std::size_t steps) {
@@ -2004,7 +2022,7 @@ bool SVGDocument::scheduleAnimationBoundary(const SVGElement& animation, double 
   const auto animations = components::CollectAnimationEntities(
       registry, components::AnimationCollectionMode::DiscardExcludedState);
   if (std::find(animations.begin(), animations.end(), handle.entity()) == animations.end() ||
-      !components::ResolveAnimationTimeline(registry, animations, time)) {
+      !components::ResolveAnimationTimeline(registry, animations, time, time + offset)) {
     mutation.cancel();
     return false;
   }
@@ -2030,8 +2048,8 @@ SVGAnimationEventBatch SVGDocument::animationEvents(double from, double to) {
   const auto animations = components::CollectAnimationEntities(
       registry, components::AnimationCollectionMode::DiscardExcludedState);
   if (!components::ResolveAnimationTimeline(
-          registry, animations,
-          registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
+          registry, animations, registry.ctx().get<components::SVGDocumentContext>().documentTime,
+          to)) {
     return {{}, false};
   }
   AnimationEventCollector collector(from, to);

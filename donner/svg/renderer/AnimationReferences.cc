@@ -30,6 +30,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 
 namespace donner::svg::components {
 namespace {
@@ -317,6 +318,13 @@ bool ApplyReference(Registry& registry, Entity entity, ElementType type, const s
 }
 
 }  // namespace
+
+std::optional<RcString> AuthoredReferenceValue(EntityHandle handle) {
+  if (const auto* backup = handle.try_get<AnimationReferenceBackup>()) {
+    return backup->original;
+  }
+  return AnimationReferenceValue(*handle.registry(), handle.entity());
+}
 
 void FinalizeAnimationReferences(Registry& registry, AnimationPass pass) {
   for (Entity entity : registry.view<PendingReferenceChange>()) {

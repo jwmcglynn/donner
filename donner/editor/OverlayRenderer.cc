@@ -716,17 +716,15 @@ std::optional<Box2d> AppendChromeItems(
 /// Resolve a computed paint into a solid RGBA color for the live-path
 /// preview, or nullopt-in-nullopt when the paint is `none`. Returns an empty
 /// outer optional when the paint cannot be represented as a flat color
-/// (gradient/pattern reference, context paint, currentColor).
-std::optional<std::optional<css::RGBA>> SolidPreviewColor(const svg::PaintServer& paint) {
+/// (gradient/pattern reference, context paint). \p style is the computed style
+/// of the painted element, whose `color` is used for `currentColor`.
+std::optional<std::optional<css::RGBA>> SolidPreviewColor(const svg::PropertyRegistry& style,
+                                                          const svg::PaintServer& paint) {
   if (paint.is<svg::PaintServer::None>()) {
     return std::optional<css::RGBA>(std::nullopt);
   }
   if (paint.is<svg::PaintServer::Solid>()) {
-    const css::Color color = paint.get<svg::PaintServer::Solid>().color;
-    if (!color.hasRGBA()) {
-      return std::nullopt;
-    }
-    return std::optional<css::RGBA>(color.rgba());
+    return std::optional<css::RGBA>(style.resolveColor(paint.get<svg::PaintServer::Solid>().color));
   }
   return std::nullopt;
 }
@@ -743,9 +741,9 @@ bool LivePathStyleRequiresRaster(const svg::PropertyRegistry& style) {
 /// Capture the Pen tool's live-geometry preview for `element`: its post-flush
 /// document-space path plus resolved solid paint. Returns nullopt when the
 /// element is not plain solid-painted attribute geometry (CSS `d`, gradient/pattern paint,
-/// currentColor, non-absolute stroke-width, or a filter/clip-path/mask/marker
+/// a stroke-width in a unit other than px, or a filter/clip-path/mask/marker
 /// that the preview could not reproduce) - the presenter then falls back to
-/// the composited raster.
+/// the composited raster. A `calc()` stroke-width is resolved to px.
 std::optional<SelectionChromeSnapshot::LivePathPreview> CaptureLivePathPreview(
     const svg::SVGElement& element, const Transform2d& representedDocumentFromLiveDocument) {
   return element.withWriteAccess([&element, &representedDocumentFromLiveDocument](
@@ -766,15 +764,16 @@ std::optional<SelectionChromeSnapshot::LivePathPreview> CaptureLivePathPreview(
     }
 
     const std::optional<std::optional<css::RGBA>> fillColor =
-        SolidPreviewColor(style.fill.get().value_or(svg::PaintServer::None{}));
+        SolidPreviewColor(style, style.fill.get().value_or(svg::PaintServer::None{}));
     const std::optional<std::optional<css::RGBA>> strokeColor =
-        SolidPreviewColor(style.stroke.get().value_or(svg::PaintServer::None{}));
+        SolidPreviewColor(style, style.stroke.get().value_or(svg::PaintServer::None{}));
     if (!fillColor.has_value() || !strokeColor.has_value()) {
       return std::nullopt;
     }
 
     const Lengthd strokeWidth = style.strokeWidth.get().value_or(Lengthd(1.0));
-    if (strokeWidth.unit != Lengthd::Unit::None && strokeWidth.unit != Lengthd::Unit::Px) {
+    if (!strokeWidth.hasMathExpr() && strokeWidth.unit != Lengthd::Unit::None &&
+        strokeWidth.unit != Lengthd::Unit::Px) {
       return std::nullopt;
     }
 
@@ -785,10 +784,11 @@ std::optional<SelectionChromeSnapshot::LivePathPreview> CaptureLivePathPreview(
     preview.fillRule = style.fillRule.get().value_or(FillRule::NonZero);
     preview.fillColor = *fillColor;
     preview.strokeColor = *strokeColor;
-    preview.strokeWidthDoc = strokeWidth.value;
     preview.opacity = style.opacity.get().value_or(1.0);
     preview.fillOpacity = style.fillOpacity.get().value_or(1.0);
     preview.strokeOpacity = style.strokeOpacity.get().value_or(1.0);
+    // Resolving a calc() width may recompute styles, so `style` is not used after this.
+    preview.strokeWidthDoc = geometry.computedStrokeWidth();
     return preview;
   });
 }

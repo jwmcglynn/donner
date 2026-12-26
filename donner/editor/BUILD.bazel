@@ -1404,6 +1404,7 @@ donner_cc_library(
         ":xml_autocomplete",
         "//donner/base:memory_attribution",
         "//donner/base/xml",
+        "//donner/css/parser",
         "//donner/svg/internal:presented_root_viewport",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",

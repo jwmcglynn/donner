@@ -16,6 +16,16 @@
 namespace donner::css {
 
 /**
+ * Returns the form of a property name that comparisons use. Property names are ASCII
+ * case-insensitive, so they are lowercased. Custom property names (`--*`) are case-sensitive and
+ * stay unchanged.
+ *
+ * @param name Property name, without CSS escapes. Returned as is if it is already normalized,
+ *   without a copy of its text.
+ */
+RcString NormalizePropertyName(RcString name);
+
+/**
  * A declaration is a CSS name/value pair, such as `color: red;`.
  *
  * The name is a CSS identifier, and the value is a list of component values which can be parsed
@@ -75,7 +85,9 @@ struct Declaration {
    */
   friend std::ostream& operator<<(std::ostream& os, const Declaration& declaration);
 
-  RcString name;                       ///< Name of the declaration.
+  /// Name of the declaration. Parsers store the result of \ref NormalizePropertyName, and
+  /// \ref authoredNameRange has the authored spelling.
+  RcString name;
   std::vector<ComponentValue> values;  ///< List of component values for the declaration.
   FileOffset sourceOffset;             ///< Offset of the declaration name in the source string.
 

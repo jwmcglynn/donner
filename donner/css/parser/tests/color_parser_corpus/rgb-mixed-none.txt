@@ -1,0 +1,1 @@
+rgb(none 50% 128 / none)

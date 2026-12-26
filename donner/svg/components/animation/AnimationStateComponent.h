@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -49,6 +50,10 @@ struct AnimationStateComponent {
 
   /// Resolved intervals for syncbase dependencies and lifecycle observation.
   std::vector<AnimationInterval> intervals;
+
+  /// The next begin that waits for an end from a later lap of a timing cycle. An interval begins
+  /// there only if that end follows.
+  std::optional<double> beginWithoutEnd;
 
   /// Duration of repeating content before min/max/end constraints.
   double repeatDuration = 0;

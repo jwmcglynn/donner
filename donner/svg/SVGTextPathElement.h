@@ -125,7 +125,8 @@ public:
   void setHref(const RcStringOrRef& href);
 
   /**
-   * Get the `href` attribute value.
+   * Get the authored value of the `href` attribute, if specified, which an animation does not
+   * change.
    */
   std::optional<RcString> href() const;
 

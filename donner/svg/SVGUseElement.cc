@@ -6,6 +6,7 @@
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -67,13 +68,7 @@ void SVGUseElement::setHref(const RcString& value) {
 }
 
 RcString SVGUseElement::href() const {
-  if (const auto* component = handle_.try_get<components::ShadowTreeComponent>()) {
-    if (auto maybeMainHref = component->mainHref()) {
-      return maybeMainHref.value();
-    }
-  }
-
-  return "";
+  return components::AuthoredReferenceValue(handle_).value_or("");
 }
 
 void SVGUseElement::setX(Lengthd value) {

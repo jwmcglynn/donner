@@ -668,7 +668,7 @@ TEST(SVGAnimateElement, NegativeBeginAlreadyFinished) {
 }
 
 TEST(SVGAnimateElement, NegativeBeginFrozen) {
-  // Animation finished before t=0 but fill=freeze → frozen at final value.
+  // An interval that ends before t=0 is not an interval of the animation, so nothing is frozen.
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="r" width="100" height="100">
@@ -677,9 +677,7 @@ TEST(SVGAnimateElement, NegativeBeginFrozen) {
     </svg>
   )");
 
-  auto val0 = getAnimatedValue(document, "#r", "width", 0.0);
-  ASSERT_TRUE(val0.has_value());
-  EXPECT_NEAR(std::stod(val0.value()), 100.0, 0.5);
+  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 0.0), testing::Eq(std::nullopt));
 }
 
 TEST(SVGAnimateElement, MultipleBeginValues) {
@@ -1398,13 +1396,23 @@ TEST(SVGAnimateElement, EndBeforeBeginSuppressesInterval) {
   EXPECT_THAT(getAnimatedValue(frozen, "#r", "width", 6.0), testing::Eq(std::nullopt));
   EXPECT_THAT(getAnimatedValue(frozen, "#r", "width", 10.0), testing::Eq(std::nullopt));
 
-  // A rejected later begin must not truncate an earlier valid interval extended by min.
+  // Under default restart="always", a later begin ends the active interval even when no interval
+  // can follow; under restart="whenNotActive", the active interval runs through min.
   auto earlier = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="r"><animate attributeName="width" from="0" to="100" begin="0s;5s" end="2s"
         dur="10s" min="8s"/></rect>
     </svg>)");
-  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 6.0),
+  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 4.0),
+              testing::Optional(testing::StrEq("40")));
+  EXPECT_THAT(getAnimatedValue(earlier, "#r", "width", 6.0), testing::Eq(std::nullopt));
+
+  auto earlierWhenNotActive = parseSVGWithExperimental(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="r"><animate attributeName="width" from="0" to="100" begin="0s;5s" end="2s"
+        dur="10s" min="8s" restart="whenNotActive"/></rect>
+    </svg>)");
+  EXPECT_THAT(getAnimatedValue(earlierWhenNotActive, "#r", "width", 6.0),
               testing::Optional(testing::StrEq("60")));
 
   // A resolved syncbase end before begin suppresses the interval.
@@ -1563,12 +1571,15 @@ TEST(SVGAnimateElement, UnseededTimingCycleRemainsUnresolved) {
   EXPECT_THAT(getAnimatedValue(document, "#r", "width", 10.0), testing::Eq(std::nullopt));
 }
 
-TEST(SVGAnimateElement, ExpandingTimingCycleFailsClosedAtTheInstanceBudget) {
+TEST(SVGAnimateElement, AnimationThatStartsItselfRepeats) {
   auto document = parseSVGWithExperimental(R"(
     <svg xmlns="http://www.w3.org/2000/svg"><rect id="r">
       <animate id="a" attributeName="width" from="0" to="100" begin="0s;a.end" dur="1s"/>
     </rect></svg>)");
-  EXPECT_THAT(getAnimatedValue(document, "#r", "width", 0.5), testing::Eq(std::nullopt));
+  for (const double time : {0.5, 1.5, 1000.5}) {
+    EXPECT_THAT(getAnimatedValue(document, "#r", "width", time),
+                testing::Optional(testing::StrEq("50")));
+  }
 }
 
 TEST(SVGAnimateElement, PacedValuesUseDistanceAndIgnoreKeyTimes) {

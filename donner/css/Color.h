@@ -10,6 +10,17 @@
 namespace donner::css {
 
 /**
+ * Round a color channel to an 8-bit value. Values outside [0, 255] are clamped and NaN is zero.
+ *
+ * Values half way between two channels round towards positive infinity, per
+ * https://www.w3.org/TR/css-color-4/#rgb-functions, including those that floating-point error
+ * leaves slightly below the half.
+ *
+ * @param value Channel value, where 255 is the full intensity.
+ */
+uint8_t RoundToChannel(double value);
+
+/**
  * Represents as 32-bit RGBA color, with each component in the range [0, 255].
  *
  * To construct, with an alpha channel:
@@ -57,6 +68,22 @@ struct RGBA {
    */
   friend std::ostream& operator<<(std::ostream& os, const RGBA& color);
 };
+
+/**
+ * Convert an HSL color to RGBA, per https://www.w3.org/TR/css-color-4/#hsl-to-rgb.
+ *
+ * The conversion runs in double precision and rounds each channel with \ref RoundToChannel. Prefer
+ * it to \ref HSLA::toRGBA when the components are available as `double`, since \ref HSLA stores
+ * them as `float`.
+ *
+ * @param hueDegrees The hue component, in degrees. Angles outside [0, 360) wrap around.
+ * @param saturation The saturation component, where 1 is 100%. Expected in [0, 1].
+ * @param lightness The lightness component, where 1 is 100%. Expected in [0, 1].
+ * @param alpha The alpha component, as a uint8 [0, 255].
+ * @return The color in sRGB. A component that is NaN or infinite gives channels in [0, 255], but
+ *   not a meaningful color.
+ */
+RGBA HslToRGBA(double hueDegrees, double saturation, double lightness, uint8_t alpha = 0xFF);
 
 /// Represents an HSLA color.
 struct HSLA {
@@ -107,8 +134,9 @@ struct HSLA {
  *
  * Colors are parsed using \ref donner::css::parser::ColorParser.
  *
- * Note that non-RGB colors, such as HSL are not yet supported, see bug
- * https://github.com/jwmcglynn/donner/issues/6.
+ * Colors are sRGB. The parser converts every color function to \ref RGBA, including `hsl()` and
+ * functions of other color spaces such as `oklch()`. It never stores an \ref HSLA, which is for
+ * colors that are built in code.
  */
 struct Color {
   /// Represents the `currentColor` keyword.

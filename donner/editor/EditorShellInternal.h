@@ -64,6 +64,8 @@ struct ToolbarPaintSlotState {
   std::optional<ToolbarPaintReferenceState>
       reference;            //!< Referenced paint-server state, when the slot uses a reference.
   std::string customLabel;  //!< Display label for paint not represented by a solid swatch.
+  /// Solid or fallback color as the element declares it, when \ref color is only its sRGB value.
+  std::optional<std::string> authoredColor;
 };
 
 /// Fill and stroke toolbar paint state.

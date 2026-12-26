@@ -265,8 +265,8 @@ public:
   Transform2d patternTransform() const;
 
   /**
-   * Get the value of the `href` attribute, if specified, which is a reference to another pattern
-   * element to use as a template.
+   * Get the authored value of the `href` attribute, if specified, which an animation does not
+   * change. It is a reference to another pattern element to use as a template.
    */
   std::optional<RcString> href() const;
 

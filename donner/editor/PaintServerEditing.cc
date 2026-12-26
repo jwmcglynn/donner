@@ -33,6 +33,7 @@
 #include "donner/svg/SVGStopElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
 namespace {
@@ -824,10 +825,9 @@ private:
   }
 
   static css::RGBA SolidColorOf(const ElementPaint& element) {
-    if (element.color.has_value() && element.color->hasRGBA()) {
-      return element.color->rgba();
-    }
-    return css::RGBA(0, 0, 0, 0xFF);
+    return element.color.has_value()
+               ? element.element.getComputedStyle().resolveColor(*element.color)
+               : css::RGBA(0, 0, 0, 0xFF);
   }
 
   static std::string ElementIdBase(const svg::SVGElement& element) {

@@ -1,5 +1,6 @@
 #include "donner/css/Declaration.h"
 
+#include <algorithm>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -8,6 +9,15 @@
 #include "donner/base/VectorMap.h"
 
 namespace donner::css {
+
+RcString NormalizePropertyName(RcString name) {
+  const std::string_view view(name);
+  if (view.starts_with("--") ||
+      std::ranges::none_of(view, [](char ch) { return StringUtils::ToLowerAscii(ch) != ch; })) {
+    return name;
+  }
+  return RcString(StringUtils::ToLowerAscii(view));
+}
 
 DeclarationOrAtRule::DeclarationOrAtRule(DeclarationOrAtRule::Type&& value)
     : value(std::move(value)) {}
@@ -82,15 +92,6 @@ std::ostream& operator<<(std::ostream& os, const Declaration& declaration) {
 
 namespace {
 
-/// Key that identifies a property for merging. Custom property names (`--*`) are case-sensitive;
-/// other property names match ASCII case-insensitively.
-std::string PropertyKey(const RcString& name) {
-  if (std::string_view(name).starts_with("--")) {
-    return std::string(name);
-  }
-  return StringUtils::ToLowerAscii(name);
-}
-
 bool ReplacesStyleDeclaration(const Declaration& previous, const Declaration& next) {
   const bool respectsImportance = std::string_view(next.name).starts_with("--") ||
                                   next.variableReferences == VariableReferences::Valid ||
@@ -98,7 +99,7 @@ bool ReplacesStyleDeclaration(const Declaration& previous, const Declaration& ne
   return next.important || !previous.important || !respectsImportance;
 }
 
-using StyleUpdateIndex = VectorMap<std::string, size_t>;
+using StyleUpdateIndex = VectorMap<RcString, size_t>;
 
 StyleUpdateIndex SelectStyleUpdates(std::span<const Declaration> updates) {
   StyleUpdateIndex updateIndexByName;
@@ -108,7 +109,8 @@ StyleUpdateIndex SelectStyleUpdates(std::span<const Declaration> updates) {
       continue;
     }
     // Custom properties and ordinary variable values retain importance before source order.
-    const auto [it, inserted] = updateIndexByName.tryEmplace(PropertyKey(updates[i].name), i);
+    const auto [it, inserted] =
+        updateIndexByName.tryEmplace(NormalizePropertyName(updates[i].name), i);
     if (!inserted && ReplacesStyleDeclaration(updates[it->second], updates[i])) {
       it->second = i;
     }
@@ -281,7 +283,7 @@ std::string mergeStyleDeclarations(std::span<const Declaration> existing,
   };
   for (std::size_t i = 0; i < existing.size(); ++i) {
     const auto& decl = existing[i];
-    const auto* update = updateIndexByName.find(PropertyKey(decl.name));
+    const auto* update = updateIndexByName.find(NormalizePropertyName(decl.name));
     if (update == updateIndexByName.end() ||
         !ReplacesStyleDeclaration(decl, updates[update->second])) {
       append(decl, existingSpellings, i);
@@ -290,7 +292,7 @@ std::string mergeStyleDeclarations(std::span<const Declaration> existing,
 
   // Emit the selected occurrences in source order.
   for (size_t i = 0; i < updates.size(); ++i) {
-    const std::string key = PropertyKey(updates[i].name);
+    const RcString key = NormalizePropertyName(updates[i].name);
     const auto* selected = updateIndexByName.find(key);
     if (selected != updateIndexByName.end() && selected->second == i) {
       append(updates[i], updateSpellings, i);

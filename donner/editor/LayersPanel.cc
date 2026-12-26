@@ -298,8 +298,8 @@ void DrawCheckerboard(ImDrawList* drawList, const ImVec2& min, const ImVec2& max
   }
 }
 
-/// Neutral gray used for rows whose computed fill cannot be resolved to a solid
-/// color (e.g. `none`, gradients/patterns, or `currentColor` without context).
+/// Neutral gray used for rows whose computed fill is not a solid color (e.g.
+/// `none` or gradients/patterns).
 constexpr css::RGBA kPlaceholderSwatch = css::RGBA(128, 128, 128, 255);
 
 /// Resolve a deterministic preview swatch color from an element's computed fill.
@@ -318,11 +318,7 @@ css::RGBA SwatchColorForElement(const svg::SVGElement& element) {
   if (!fill->is<svg::PaintServer::Solid>()) {
     return kPlaceholderSwatch;
   }
-  const css::Color& color = fill->get<svg::PaintServer::Solid>().color;
-  if (color.hasRGBA()) {
-    return color.rgba();
-  }
-  return kPlaceholderSwatch;
+  return style.resolveColor(fill->get<svg::PaintServer::Solid>().color);
 }
 
 ImU32 ToImU32(const css::RGBA& rgba) {

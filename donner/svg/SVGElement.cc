@@ -57,12 +57,14 @@
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/CssTransform.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/properties/PresentationAttributeParsing.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
+#include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
 
@@ -2056,6 +2058,27 @@ const PropertyRegistry& SVGElement::getComputedStyle() const {
   const components::ComputedStyleComponent& computedStyle =
       components::StyleSystem().computeStyle(handle_, disabledSink);
   return *computedStyle.properties();
+}
+
+double SVGElement::resolveLength(Lengthd length, Lengthd::Extent extent) const {
+  if (length.isAbsoluteSize()) {
+    return length.toPixels(Box2d(), FontMetrics(), extent);
+  }
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  Registry& registry = *handle_.registry();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  components::StyleSystem().computeStyle(handle_, disabledSink);
+  const bool usesFontTable = length.usesFontMetricUnit();
+  if (usesFontTable && !registry.ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(registry);
+  }
+  const Box2d viewBox = components::LayoutSystem().getViewBox(handle_);
+  return length.toPixels(viewBox,
+                         components::LayoutSystem::resolveFontMetrics(registry, handle_.entity(),
+                                                                      viewBox, usesFontTable),
+                         extent);
 }
 
 const PropertyRegistry* SVGElement::specifiedStyle() const {

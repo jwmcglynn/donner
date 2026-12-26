@@ -43,6 +43,9 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
+#include "donner/css/CSS.h"
+#include "donner/css/parser/ColorParser.h"
+#include "donner/css/parser/ValueParser.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
@@ -416,8 +419,7 @@ std::optional<css::RGBA> ParseColorAttribute(std::string_view value) {
 }
 
 css::RGBA CurrentColorForElement(const svg::SVGElement& element) {
-  const css::Color color = element.getComputedStyle().color.get().value();
-  return color.isCurrentColor() ? css::RGBA::RGB(0, 0, 0) : color.asRGBA();
+  return element.getComputedStyle().resolveColor(css::Color(css::Color::CurrentColor()));
 }
 
 css::RGBA PaintServerFallbackColor() {
@@ -508,6 +510,59 @@ ToolbarPaintSlotState ToolbarPaintSlotStateForPaintServer(const svg::PaintServer
   return state;
 }
 
+/// Solid or fallback color of \p paint, unless it is `currentColor`.
+std::optional<css::Color> LiteralPaintColor(const svg::PaintServer& paint) {
+  std::optional<css::Color> color;
+  if (paint.is<svg::PaintServer::Solid>()) {
+    color = paint.get<svg::PaintServer::Solid>().color;
+  } else if (paint.is<svg::PaintServer::ElementReference>()) {
+    color = paint.get<svg::PaintServer::ElementReference>().fallback;
+  }
+  return color && !color->isCurrentColor() ? color : std::nullopt;
+}
+
+/// Returns the text of the color at the end of \p values if it is \p color. A paint is either a
+/// color or a reference followed by its fallback color.
+std::optional<std::string> TrailingColorText(std::span<const css::ComponentValue> values,
+                                             const css::Color& color) {
+  while (!values.empty() && values.back().isToken<css::Token::Whitespace>()) {
+    values = values.first(values.size() - 1);
+  }
+  if (values.empty()) {
+    return std::nullopt;
+  }
+  // The text is rebuilt from tokens without comments, which can join two numbers into one. Only
+  // text that still parses as the same color is usable.
+  std::string text = values.back().toCssText();
+  const auto parsed = css::parser::ColorParser::ParseString(text);
+  if (!parsed.hasResult() || parsed.result() != color) {
+    return std::nullopt;
+  }
+  return text;
+}
+
+/// Returns \p color as \p element declares it. An authored color such as `oklch()` can lie outside
+/// sRGB, so its text must be kept to move the paint without changing it.
+std::optional<std::string> AuthoredColorText(const svg::SVGElement& element,
+                                             std::string_view attrName, const css::Color& color) {
+  std::optional<std::string> text;
+  if (const std::optional<RcString> style = element.getAttribute("style")) {
+    for (const css::Declaration& declaration :
+         css::CSS::ParseStyleAttribute(std::string_view(*style))) {
+      if (declaration.name.equalsLowercase(attrName)) {
+        text = TrailingColorText(declaration.values, color);
+      }
+    }
+  }
+  if (!text) {
+    if (const std::optional<RcString> attribute =
+            element.getAttribute(xml::XMLQualifiedNameRef(attrName))) {
+      text = TrailingColorText(css::parser::ValueParser::Parse(*attribute), color);
+    }
+  }
+  return text;
+}
+
 ToolbarPaintSlotState ToolbarPaintSlotStateForElement(const svg::SVGElement& element,
                                                       std::string_view attrName,
                                                       svg::SVGDocument* document,
@@ -517,6 +572,13 @@ ToolbarPaintSlotState ToolbarPaintSlotStateForElement(const svg::SVGElement& ele
       attrName == "fill" ? style.fill.get().value() : style.stroke.get().value();
   ToolbarPaintSlotState state =
       ToolbarPaintSlotStateForPaintServer(paint, CurrentColorForElement(element), document, source);
+
+  if (const std::optional<css::Color> color = LiteralPaintColor(paint)) {
+    state.authoredColor = element.withReadAccess(
+        [&element, attrName, &color](svg::DocumentReadAccess&, EntityHandle) {
+          return AuthoredColorText(element, attrName, *color);
+        });
+  }
 
   if (state.isCustom || !state.isNone) {
     return state;

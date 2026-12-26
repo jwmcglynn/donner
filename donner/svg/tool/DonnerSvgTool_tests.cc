@@ -469,6 +469,46 @@ constexpr std::string_view kAnimatedSvg = R"(
 </svg>
 )";
 
+TEST_F(DonnerSvgToolFileTest, GifBackgroundAcceptsHslColor) {
+  const std::filesystem::path inputPath = WriteSvg("animated.svg", kAnimatedSvg);
+  const std::filesystem::path gifPath = tmpDir_ / "animated.gif";
+
+  std::ostringstream out;
+  std::ostringstream err;
+  EXPECT_EQ(RunTool({"--gif", gifPath.string(), "--end", "1", "--fps", "4", "--background",
+                     "hsl(240, 100%, 50%)", inputPath.string()},
+                    &out, &err),
+            0);
+  EXPECT_THAT(err.str(), testing::IsEmpty());
+}
+
+// No element provides a `color` for the option, so `currentColor` is the initial value, black, even
+// when the document sets another `color`.
+TEST_F(DonnerSvgToolFileTest, GifBackgroundCurrentColorIsBlack) {
+  const std::filesystem::path inputPath = WriteSvg("empty.svg", R"(
+<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2" color="blue"/>)");
+  const std::filesystem::path gifPath = tmpDir_ / "empty.gif";
+
+  std::ostringstream out;
+  std::ostringstream err;
+  ASSERT_EQ(RunTool({"--gif", gifPath.string(), "--end", "1", "--fps", "1", "--background",
+                     "currentColor", inputPath.string()},
+                    &out, &err),
+            0)
+      << err.str();
+
+  const std::string bytes = ReadFile(gifPath);
+  std::string error;
+  const std::optional<DecodedGif> gif = DecodeGifForTesting(
+      std::span(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()), &error);
+  ASSERT_THAT(gif, testing::Ne(std::nullopt)) << error;
+  std::vector<uint8_t> black;
+  for (int i = 0; i < gif->width * gif->height; ++i) {
+    black.insert(black.end(), {0, 0, 0, 255});
+  }
+  ExpectFrameIdentical(*gif, 0, black);
+}
+
 TEST_F(DonnerSvgToolFileTest, RendersAnimationToLoopingGif) {
   const std::filesystem::path inputPath = WriteSvg("animated.svg", kAnimatedSvg);
   const std::filesystem::path gifPath = tmpDir_ / "animated.gif";

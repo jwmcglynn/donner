@@ -7,6 +7,7 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -16,13 +17,7 @@ SVGGradientElement::SVGGradientElement(EntityHandle handle) : SVGElement(handle)
 }
 
 std::optional<RcString> SVGGradientElement::href() const {
-  const auto* component = handle_.try_get<components::GradientComponent>();
-  const std::optional<Reference> maybeHref = component ? component->href : std::nullopt;
-  if (maybeHref) {
-    return maybeHref.value().href;
-  } else {
-    return std::nullopt;
-  }
+  return components::AuthoredReferenceValue(handle_);
 }
 
 GradientUnits SVGGradientElement::gradientUnits() const {

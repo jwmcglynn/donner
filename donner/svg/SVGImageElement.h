@@ -121,7 +121,8 @@ public:
   void setHref(RcStringOrRef value);
 
   /**
-   * Get the href attribute.
+   * Get the authored value of the `href` attribute, which an animation does not change. Returns an
+   * empty string if the attribute is missing.
    */
   RcString href() const;
 

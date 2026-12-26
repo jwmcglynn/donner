@@ -1,0 +1,1 @@
+oklch(0.7 1e9 calc(infinity * 1deg) / none)

@@ -12,6 +12,7 @@
 #include "donner/base/DomError.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Expected.h"
+#include "donner/base/Length.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
@@ -1021,6 +1022,20 @@ public:
    * @note Include `donner/svg/properties/PropertyRegistry.h` to inspect the returned properties.
    */
   const PropertyRegistry& getComputedStyle() const;
+
+  /**
+   * Resolve a length from this element's computed style to user units, with the element's font and
+   * viewport. A computed length can still be font-relative, a percentage or a `calc()` expression,
+   * whose \ref donner::Length::value is 0 until it is resolved.
+   *
+   * This may recompute styles, so do not use a reference from \ref getComputedStyle afterwards.
+   *
+   * @param length Length to resolve.
+   * @param extent Extent of the viewport that percentages refer to.
+   * @return The length in user units.
+   */
+  [[nodiscard]] double resolveLength(Lengthd length,
+                                     Lengthd::Extent extent = Lengthd::Extent::Mixed) const;
 
   /**
    * The element's own specified style properties - the parsed `style` attribute plus presentation

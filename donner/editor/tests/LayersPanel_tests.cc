@@ -110,6 +110,33 @@ TEST(LayersPanelTest, SwatchesOnlyRefreshDoesNotRasterizeThumbnails) {
   EXPECT_TRUE(panel.hasThumbnailOrSwatch(panel.rows().front().stableId));
 }
 
+TEST(LayersPanelTest, SwatchResolvesCurrentColor) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <rect id="own" color="#0000ff" width="10" height="10" fill="currentColor"/>
+    <g id="group" color="#ff0000">
+      <rect id="inherited" width="10" height="10" fill="currentColor"/>
+    </g>
+  </svg>)svg"));
+
+  LayersPanel panel;
+  const auto swatch = [&](std::string_view name) {
+    panel.refreshSnapshot(app, nullptr, LayersPanel::ThumbnailRefreshMode::SwatchesOnly);
+    const int index = RowIndex(panel, name);
+    return index < 0 ? std::nullopt : panel.rowFallbackSwatch(panel.rows()[index].stableId);
+  };
+  svg::Renderer renderer;
+  renderer.draw(app.document().document());
+  EXPECT_THAT(swatch("own"), testing::Optional(css::RGBA::RGB(0, 0, 0xFF)));
+  EXPECT_THAT(swatch("inherited"), testing::Optional(css::RGBA::RGB(0xFF, 0, 0)));
+
+  const auto group = app.document().document().querySelector("#group");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  app.applyMutation(EditorCommand::SetAttributeCommand(*group, "color", "#00ff00"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(swatch("inherited"), testing::Optional(css::RGBA::RGB(0, 0xFF, 0)));
+}
+
 TEST(LayersPanelTest, ShiftClickSelectsContiguousRange) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));

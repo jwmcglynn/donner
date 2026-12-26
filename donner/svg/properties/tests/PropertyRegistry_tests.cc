@@ -159,6 +159,19 @@ TEST(PropertyRegistryTest, EveryAdvertisedKeywordParsesForItsProperty) {
   EXPECT_GT(advertised, 100u);
 }
 
+TEST(PropertyRegistry, ResolveColorUsesColorForCurrentColor) {
+  const Color currentColor{Color::CurrentColor()};
+  PropertyRegistry registry;
+  EXPECT_THAT(registry.resolveColor(currentColor), Eq(RGBA(0, 0, 0, 0xFF)));
+
+  registry.color.set(Color(RGBA(0, 0, 0xFF, 0x80)), Specificity::FromABC(0, 0, 1));
+  EXPECT_THAT(registry.resolveColor(currentColor), Eq(RGBA(0, 0, 0xFF, 0x80)));
+  EXPECT_THAT(registry.resolveColor(Color(RGBA(0xFF, 0, 0, 0x40))), Eq(RGBA(0xFF, 0, 0, 0x40)));
+
+  registry.color.set(currentColor, Specificity::FromABC(0, 0, 1));
+  EXPECT_THAT(registry.resolveColor(currentColor), Eq(RGBA(0, 0, 0, 0xFF)));
+}
+
 TEST(PropertyRegistry, Set) {
   PropertyRegistry registry;
   EXPECT_GE(registry.numProperties(), 0);

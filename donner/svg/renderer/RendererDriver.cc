@@ -1411,7 +1411,7 @@ bool UseHostSpaceStroke(const components::RenderingInstanceComponent& instance,
 /**
  * Returns the computed `color` property as RGBA, the value that `currentColor` paints with.
  *
- * The computed value may still hold a non-RGBA form such as `hsl()`, so it is converted here once
+ * The computed value may hold an HSLA color that was built in code, so it is converted here once
  * and renderers only ever see RGBA. `currentcolor` on `color` itself computes to the inherited
  * value during cascade; it falls back to the initial value, black, if it ever reaches this point.
  *

@@ -602,6 +602,11 @@ public:
    */
   void setActiveStrokeWidth(double strokeWidth);
 
+  /// Set the active stroke width for newly-created elements to \p strokeWidth, unit included.
+  void setActiveStrokeWidth(const Lengthd& strokeWidth) {
+    activePaintStyle_.strokeWidth = strokeWidth;
+  }
+
   /**
    * Set the active stroke width from the leading number of a CSS or attribute value such as
    * `"2.5"`, `"3px"` or `" 4"`, parsed independently of the process locale. Leading ASCII

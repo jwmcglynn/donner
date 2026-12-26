@@ -45,11 +45,14 @@ Sampling direction does not change restart eligibility: seeking visits an existi
 than creating a new one. `restart` filters begin instances; the last interval at or before the sample
 time supplies active or frozen output.
 
-Syncbase begin/end and repeat references use a bounded work queue. Unseeded cycles remain unresolved;
-expanding cycles fail the timing budget instead of looping. An evaluation that exceeds that budget
-publishes no partial timeline. `min` and `max` constrain the duration after the end constraint is
-resolved. Extending an interval with `min` does not itself repeat the animation: once repeating content
-ends, `fill` controls whether a value remains visible.
+Syncbase begin/end and repeat references are resolved in time order. Without a dependency cycle, all
+intervals are resolved. A cycle that repeats is resolved up to the time that a query needs, plus one
+more interval for each animation in it. A cycle without a begin time of its own remains unresolved,
+and one that runs backwards ends when it reaches the same animation again. An evaluation that exceeds
+the timing budget publishes no partial timeline. Animations that keep undoing each other's interval
+settle. `min` and `max` constrain the duration after the end constraint is resolved. Extending an
+interval with `min` does not itself repeat the animation: once repeating content ends, `fill`
+controls whether a value remains visible.
 
 Runtime mouse and host events retain their instance times, including signed offsets. The host can
 schedule a begin or end with `SVGDocument::beginAnimation()` and `endAnimation()`. Lifecycle events
@@ -247,8 +250,8 @@ source bytes, generated values, numeric lists, paths, timing instances, dependen
 geometry measurement, lifecycle queries, hit geometry, and queued preview input.
 
 - At most 4096 animation declarations and 1 MiB of admitted animation source per evaluation.
-- At most 1024 instance times per animation list, 16384 expanded intervals, 65536 dependency updates,
-  and 262144 dependency steps.
+- At most 1024 authored or runtime instance times per animation list, 16384 expanded intervals,
+  262144 dependency updates, and 262144 dependency steps.
 - At most 4 MiB of generated values, 64 numeric values per sampled list, and 64 KiB per motion or animated path source value.
 - A shared 262144-unit motion path parsing/measurement budget per evaluation.
 - A shared 4 Mi-unit ID lookup allowance across timing dependencies, animation targets, motion paths

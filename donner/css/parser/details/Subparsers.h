@@ -151,7 +151,7 @@ std::optional<Declaration> consumeDeclarationGeneric(
     }
   }
 
-  Declaration declaration(std::move(ident.value), {}, offset);
+  Declaration declaration(NormalizePropertyName(std::move(ident.value)), {}, offset);
   declaration.nameSourceByteLength = ident.sourceByteLength;
   declaration.authored.colonEnd = colonEnd;
   declaration.authored.end = colonEnd;

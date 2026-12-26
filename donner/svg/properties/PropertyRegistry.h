@@ -682,6 +682,18 @@ public:
   }
 
   /**
+   * Resolve \p colorValue to RGBA for the element with these computed properties: `currentColor` is
+   * the value of \ref color, and every other color is converted.
+   *
+   * Call it on computed style. `currentColor` on `color` itself computes to the inherited value
+   * during the cascade; if it is still present here, it is the initial value, black.
+   *
+   * @param colorValue Color to resolve, such as the color of a solid paint. Opacity properties are
+   *   not applied.
+   */
+  css::RGBA resolveColor(const css::Color& colorValue) const;
+
+  /**
    * Return the number of properties set within the PropertyRegistry.
    */
   size_t numPropertiesSet() const;

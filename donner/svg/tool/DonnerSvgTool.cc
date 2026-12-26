@@ -331,6 +331,30 @@ bool ParseThreads(const char* value, CliOptions* options, std::ostream& err) {
 }
 
 /**
+ * Parse the value of --background, an opaque CSS color.
+ *
+ * @param value The value.
+ * @param options Parsed option output.
+ * @param err Stream for parse errors.
+ * @return True on success.
+ */
+bool ParseBackground(std::string_view value, CliOptions* options, std::ostream& err) {
+  const auto color = css::parser::ColorParser::ParseString(value);
+  // No element provides a `color` here, so `currentColor` is the initial value, black.
+  std::optional<css::RGBA> rgba;
+  if (!color.hasError()) {
+    rgba = color.result().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
+  }
+  if (!rgba || rgba->a != 0xFF) {
+    err << "Invalid --background color (must be an opaque CSS color): " << EscapeTerminalText(value)
+        << "\n";
+    return false;
+  }
+  options->background = GifEncoder::Rgb{rgba->r, rgba->g, rgba->b};
+  return true;
+}
+
+/**
  * Configure the default task scheduler from --threads, before anything uses it.
  *
  * @param options Parsed options.
@@ -416,14 +440,9 @@ bool ParseArgs(int argc, char* argv[], CliOptions* options, std::ostream& out, s
       }
 
       if (arg == "--background") {
-        const auto color = css::parser::ColorParser::ParseString(value);
-        if (color.hasError() || !color.result().hasRGBA() || color.result().rgba().a != 0xFF) {
-          err << "Invalid --background color (must be an opaque CSS color): "
-              << EscapeTerminalText(value) << "\n";
+        if (!ParseBackground(value, options, err)) {
           return false;
         }
-        const css::RGBA rgba = color.result().rgba();
-        options->background = GifEncoder::Rgb{rgba.r, rgba.g, rgba.b};
         continue;
       }
 

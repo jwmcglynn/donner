@@ -14,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <set>
 #include <source_location>
 #include <span>
 #include <sstream>
@@ -10255,6 +10256,118 @@ TEST_F(RendererRegressionTests, CurrentColorFromHslColorResolvesStopColor) {
            <stop offset="1" stop-color="currentColor" stop-opacity="0.5"/></linearGradient>
          <rect x="8" y="8" width="48" height="48" fill="url(#g)"/>)svg",
       "hsl_current_color_stop");
+}
+
+/// Renders a filled rect and a stroke in \p color, as an attribute and as a declaration.
+RendererBitmap RenderAuthoredColorBitmap(std::string_view color) {
+  const std::string value(color);
+  return RenderColorDocument(
+      "", "<rect width=\"32\" height=\"32\" fill=\"" + value + "\"/>" +
+              "<rect x=\"32\" width=\"32\" height=\"32\" style=\"fill: " + value + "\"/>" +
+              "<path d=\"M0 48H32\" stroke-width=\"32\" stroke=\"" + value + "\"/>" +
+              "<path d=\"M32 48H64\" stroke-width=\"32\" style=\"stroke: " + value + "\"/>");
+}
+
+std::set<std::array<uint8_t, 4>> DistinctPixels(const RendererBitmap& bitmap) {
+  std::set<std::array<uint8_t, 4>> pixels;
+  for (int y = 0; y < bitmap.dimensions.y; ++y) {
+    for (int x = 0; x < bitmap.dimensions.x; ++x) {
+      pixels.insert(PixelAt(bitmap, x, y));
+    }
+  }
+  return pixels;
+}
+
+void ExpectAuthoredColorMatchesHex(std::string_view color, std::string_view expectedHex,
+                                   const std::array<uint8_t, 4>& expectedRgba,
+                                   std::string_view label) {
+  const RendererBitmap actual = RenderAuthoredColorBitmap(color);
+  const RendererBitmap expected = RenderAuthoredColorBitmap(expectedHex);
+  editor::tests::CompareBitmapToBitmap(actual, expected, std::string(label),
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(DistinctPixels(actual), testing::ElementsAre(expectedRgba));
+}
+
+TEST_F(RendererRegressionTests, HalfwayRgbPercentagesRoundTowardsPositiveInfinity) {
+  ExpectAuthoredColorMatchesHex("rgb(20% 50% 50%)", "#338080", {0x33, 0x80, 0x80, 255},
+                                "halfway_rgb_percent");
+  ExpectAuthoredColorMatchesHex("hwb(0 5% 50%)", "#800d0d", {0x80, 0x0D, 0x0D, 255},
+                                "halfway_hwb_percent");
+}
+
+TEST_F(RendererRegressionTests, CssColor4FunctionsPaintTheEquivalentSRGBColor) {
+  for (const std::string_view color : {
+           "oklab(0.60000008 -0.09848081 0.01736487)",
+           "oklch(0.6 0.1 170)",
+           "oklch(60% 25% 170deg)",
+           "color(srgb 0.198349 0.577612 0.46663)",
+           "color(srgb-linear 0.0325927 0.293038 0.1844439)",
+           "color(display-p3 0.3110533 0.5697676 0.4727867)",
+           "color(a98-rgb 0.3616266 0.5722774 0.4687185)",
+           "color(prophoto-rgb 0.3353498 0.4775274 0.4028578)",
+           "color(rec2020 0.4203502 0.5829114 0.5022449)",
+           "color(xyz-d50 0.1534665 0.2285077 0.1606136)",
+           "color(xyz-d65 0.1515153 0.2298175 0.2108785)",
+       }) {
+    SCOPED_TRACE(color);
+    ExpectAuthoredColorMatchesHex(color, "#339377", {0x33, 0x93, 0x77, 255}, "css_color_4_srgb");
+  }
+
+  ExpectAuthoredColorMatchesHex("rgb(255 20% none)", "#ff3300", {255, 51, 0, 255},
+                                "css_color_4_rgb_none");
+  ExpectAuthoredColorMatchesHex("hsl(120 100 50)", "#00ff00", {0, 255, 0, 255},
+                                "css_color_4_hsl_modern");
+  ExpectAuthoredColorMatchesHex("hwb(120 none 0)", "#00ff00", {0, 255, 0, 255},
+                                "css_color_4_hwb_none");
+}
+
+TEST_F(RendererRegressionTests, OutOfGamutColorsPaintTheGamutMappedColor) {
+  ExpectAuthoredColorMatchesHex("color(display-p3 0 1 0)", "#00fb29", {0, 251, 41, 255},
+                                "out_of_gamut_display_p3");
+  ExpectAuthoredColorMatchesHex("oklch(0.6 0.4 170)", "#009a73", {0, 154, 115, 255},
+                                "out_of_gamut_oklch");
+  ExpectAuthoredColorMatchesHex("lch(100% 110 60)", "#ffffff", {255, 255, 255, 255},
+                                "out_of_gamut_lch_white");
+}
+
+/// Every property that takes a color draws a color function like the equal hex color.
+TEST_F(RendererRegressionTests, CssColor4FunctionsApplyToEveryColorProperty) {
+  constexpr std::string_view kAuthored = "color(display-p3 0.3110533 0.5697676 0.4727867)";
+  for (const std::string_view body : {
+           R"svg(<g color="COLOR"><rect width="64" height="64" fill="currentColor"/></g>)svg",
+           R"svg(<linearGradient id="g"><stop stop-color="COLOR"/>
+                <stop offset="1" style="stop-color: COLOR"/></linearGradient>
+              <rect width="64" height="64" fill="url(#g)"/>)svg",
+           R"svg(<filter id="f" x="0" y="0" width="1" height="1"><feFlood flood-color="COLOR"/>
+              </filter><rect width="64" height="64" filter="url(#f)"/>)svg",
+           R"svg(<filter id="f" x="0" y="0" width="1" height="1">
+                <feDiffuseLighting lighting-color="COLOR" surfaceScale="0">
+                  <feDistantLight elevation="90"/></feDiffuseLighting></filter>
+              <rect width="64" height="64" filter="url(#f)"/>)svg",
+           R"svg(<rect width="32" height="64" fill="blue"
+                    style="filter: drop-shadow(32px 0 0 COLOR)"/>)svg",
+           R"svg(<rect width="64" height="64" fill="url(#missing) COLOR"/>)svg",
+           R"svg(<text x="2" y="30" font-size="24" text-decoration="underline"
+                    style="text-decoration-color: COLOR; text-decoration-thickness: 10px"
+                    >HHH</text>)svg",
+           R"svg(<text x="2" y="30" font-size="24" style="text-decoration: underline 10px COLOR"
+                    >HHH</text>)svg",
+       }) {
+    SCOPED_TRACE(body);
+    const auto render = [body](std::string_view color) {
+      std::string text(body);
+      for (std::size_t pos = text.find("COLOR"); pos != std::string::npos;
+           pos = text.find("COLOR", pos + color.size())) {
+        text.replace(pos, std::string_view("COLOR").size(), color);
+      }
+      return RenderColorDocument("", text);
+    };
+    const auto actual = render(kAuthored);
+    editor::tests::CompareBitmapToBitmap(actual, render("#339377"), "css_color_4_property",
+                                         editor::tests::PixelmatchIdentityParams());
+    EXPECT_THAT(DistinctPixels(actual),
+                testing::Contains(testing::ElementsAre(0x33, 0x93, 0x77, 255)));
+  }
 }
 
 class ClipContourClosureTest : public testing::TestWithParam<std::string_view> {};

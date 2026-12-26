@@ -177,35 +177,41 @@ struct overloaded : Ts... {
 template <typename... Ts>
 overloaded(Ts...) -> overloaded<Ts...>;
 
-uint8_t numberToChannel(double number) {
-  return static_cast<uint8_t>(Clamp(Round(number), 0.0, 255.0));
-}
-
-/**
- * Convert HSL to RGBA, per https://www.w3.org/TR/css-color-4/#hsl-to-rgb
- *
- * @param hueDegrees Hue as degrees, will be normalized to [0, 360]
- * @param saturation  Saturation in reference range [0,1]
- * @param lightness  Lightness in reference range [0,1]
- */
-RGBA hslToRgb(float hueDegrees, float saturation, float lightness) {
-  hueDegrees = std::fmod(hueDegrees, 360.0f);
-
-  if (hueDegrees < 0.0f) {
-    hueDegrees += 360.0f;
-  }
-
-  auto f = [&](float n) {
-    const float k = std::fmod(n + hueDegrees / 30.0f, 12.0f);
-    const float a = saturation * Min(lightness, 1.0f - lightness);
-    return lightness - a * Max(-1.0f, Min(k - 3.0f, 9.0f - k, 1.0f));
-  };
-
-  return RGBA::RGB(numberToChannel(f(0) * 255.0f), numberToChannel(f(8) * 255.0f),
-                   numberToChannel(f(4) * 255.0f));
+/// Returns the decimal value that a `float` in [0, 1] was written as, to six decimals.
+///
+/// \ref HSLA stores `float`, and the nearest `float` to 0.9 is slightly less than 0.9. A channel
+/// that is exactly half way between two values, such as 0.9 * 255 = 229.5, would then round down
+/// instead of up. Six decimals are within the precision of a `float`.
+double DecimalFromFloat(float value) {
+  constexpr double kScale = 1e6;
+  return Round(static_cast<double>(value) * kScale) / kScale;
 }
 
 }  // namespace
+
+uint8_t RoundToChannel(double value) {
+  if (std::isnan(value)) {
+    return 0;
+  }
+  constexpr double kHalfTolerance = 1e-9;
+  return static_cast<uint8_t>(Clamp(Round(value + kHalfTolerance), 0.0, 255.0));
+}
+
+RGBA HslToRGBA(double hueDegrees, double saturation, double lightness, uint8_t alpha) {
+  hueDegrees = std::fmod(hueDegrees, 360.0);
+
+  if (hueDegrees < 0.0) {
+    hueDegrees += 360.0;
+  }
+
+  const auto channel = [&](double n) {
+    const double k = std::fmod(n + hueDegrees / 30.0, 12.0);
+    const double a = saturation * Min(lightness, 1.0 - lightness);
+    return RoundToChannel((lightness - a * Max(-1.0, Min(k - 3.0, 9.0 - k, 1.0))) * 255.0);
+  };
+
+  return RGBA(channel(0.0), channel(8.0), channel(4.0), alpha);
+}
 
 std::ostream& operator<<(std::ostream& os, const RGBA& color) {
   return os << "rgba(" << static_cast<int>(color.r) << ", " << static_cast<int>(color.g) << ", "
@@ -213,9 +219,7 @@ std::ostream& operator<<(std::ostream& os, const RGBA& color) {
 }
 
 RGBA HSLA::toRGBA() const {
-  RGBA result = hslToRgb(hDeg, s, l);
-  result.a = a;
-  return result;
+  return HslToRGBA(hDeg, DecimalFromFloat(s), DecimalFromFloat(l), a);
 }
 
 std::ostream& operator<<(std::ostream& os, const HSLA& color) {

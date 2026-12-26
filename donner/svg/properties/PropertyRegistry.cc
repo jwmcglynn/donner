@@ -3796,6 +3796,12 @@ bool PropertyRegistry::retainsDeclarationSource(std::string_view name) {
   return kValidPresentationAttributes.contains(name) && !kProperties.find(name);
 }
 
+css::RGBA PropertyRegistry::resolveColor(const css::Color& colorValue) const {
+  const css::RGBA black = css::RGBA::RGB(0, 0, 0);
+  const css::RGBA currentColor = color.getOr(css::Color(black)).resolve(black, /*opacity=*/1.0f);
+  return colorValue.resolve(currentColor, /*opacity=*/1.0f);
+}
+
 size_t PropertyRegistry::numPropertiesSet() const {
   const auto selfProperties = allProperties();
 

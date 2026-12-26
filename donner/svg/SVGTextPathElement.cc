@@ -2,6 +2,7 @@
 
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 
 namespace donner::svg {
 
@@ -22,12 +23,8 @@ void SVGTextPathElement::setHref(const RcStringOrRef& href) {
 }
 
 std::optional<RcString> SVGTextPathElement::href() const {
-  if (const auto* comp = handle_.try_get<components::TextPathComponent>()) {
-    if (!comp->href.empty()) {
-      return comp->href;
-    }
-  }
-  return std::nullopt;
+  std::optional<RcString> href = components::AuthoredReferenceValue(handle_);
+  return href && !href->empty() ? href : std::nullopt;
 }
 
 void SVGTextPathElement::setStartOffset(std::optional<Lengthd> offset) {
