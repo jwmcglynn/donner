@@ -16,11 +16,14 @@ For the current v0.8 source tree, put this in your `MODULE.bazel`:
 ```py
 module(name = "my_svg_app")
 
-bazel_dep(name = "donner", version = "0.8.0")
+bazel_dep(name = "donner-svg", version = "0.8.0", repo_name = "donner")
 # On macOS, register the Apple toolchain before rules_cc selects a host toolchain.
 bazel_dep(name = "apple_support", version = "2.10.1")
 bazel_dep(name = "rules_cc", version = "0.2.26")
 ```
+
+The Bazel module is named `donner-svg`; `repo_name = "donner"` lets your labels start with `@donner`,
+as they do in this documentation. The release 0.8.0 itself still names its module `donner`.
 
 Use standard `rules_cc` targets in `BUILD.bazel`:
 
@@ -45,7 +48,7 @@ Build against an adjacent checkout with a module override (replace the path with
 checkout):
 
 ```sh
-bazel build --override_module=donner=/path/to/donner //:my_app
+bazel build --override_module=donner-svg=/path/to/donner //:my_app
 ```
 
 Once a BCR version is published, set the dependency to the version listed in the registry and
@@ -273,15 +276,15 @@ Pick the variant that matches your build configuration:
 
 To see the exact text your users will receive, build the variant target and print its output.
 When Donner is a dependency of your project the files land under
-`bazel-bin/external/donner+/third_party/licenses/`:
+`bazel-bin/external/donner-svg+/third_party/licenses/`:
 
 ```sh
 # Default (tiny-skia) variant:
 bazel build @donner//third_party/licenses:notice_default
-cat bazel-bin/external/donner+/third_party/licenses/notice_default.txt
+cat bazel-bin/external/donner-svg+/third_party/licenses/notice_default.txt
 ```
 
-Inside the Donner repository itself, drop the `external/donner+` prefix:
+Inside the Donner repository itself, drop the `external/donner-svg+` prefix:
 
 ```sh
 bazel build //third_party/licenses:notice_default

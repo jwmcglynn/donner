@@ -17,7 +17,7 @@ No repo clone needed on the host — Docker pulls everything from GitHub.
 
 ```sh
 mkdir donner-fuzz && cd donner-fuzz
-curl -O https://raw.githubusercontent.com/jwmcglynn/donner/main/tools/fuzzing/docker-compose.yml
+curl -O https://raw.githubusercontent.com/jwmcglynn/donner-svg/main/tools/fuzzing/docker-compose.yml
 mkdir -p fuzz-data/donner
 ```
 
@@ -148,7 +148,7 @@ FUZZ_WORKERS=4 FUZZ_MAX_TOTAL=7200 docker compose up -d
 
 | Variable | Default | Description |
 |---|---|---|
-| `FUZZ_REPO_URL` | `https://github.com/jwmcglynn/donner.git` | Repo to clone and fuzz |
+| `FUZZ_REPO_URL` | `https://github.com/jwmcglynn/donner-svg.git` | Repo to clone and fuzz |
 | `FUZZ_MIN_INTERVAL` | 7200 (2h) | Minimum seconds between runs |
 | `FUZZ_LOOP_INTERVAL` | 1800 (30m) | How often to check for new commits |
 | `FUZZ_WORKERS` | 8 | Parallel fuzzer count |

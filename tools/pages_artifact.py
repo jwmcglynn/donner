@@ -13,9 +13,9 @@ import subprocess
 import tarfile
 
 from tools import release_cli
+from tools import repository_identity
 
 
-REPOSITORY = "jwmcglynn/donner"
 WORKFLOW = ".github/workflows/deploy_docs.yaml"
 BUILD_WORKFLOW = ".github/workflows/build_docs.yaml"
 SOURCE_WORKFLOWS = (WORKFLOW, BUILD_WORKFLOW)
@@ -73,8 +73,7 @@ def selection_from_environment() -> dict[str, object]:
 
 
 def verify_source_run(run: dict, selected: dict[str, object]) -> None:
-    repository = run.get("repository") or {}
-    if repository.get("full_name") != REPOSITORY:
+    if not repository_identity.is_donner(run.get("repository")):
         raise ValueError("source run belongs to another repository")
     if run.get("id") != selected["run_id"] or run.get("run_attempt") != selected["attempt"]:
         raise ValueError("source run ID or attempt does not match")

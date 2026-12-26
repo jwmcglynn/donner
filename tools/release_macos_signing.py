@@ -20,8 +20,9 @@ import zipfile
 
 from tools import release_candidate
 from tools import release_macos_editor as native
+from tools import repository_identity
 
-REPOSITORY = "jwmcglynn/donner"
+REPOSITORY = repository_identity.current_name()
 ARCHIVE = native.ARCHIVE
 PREFLIGHT_WORKFLOW = ".github/workflows/bcr_preflight.yml"
 
@@ -92,7 +93,7 @@ def retain_failure(args: tuple[str, ...], failure: Exception) -> dict:
     return record
 
 
-def run(*args: str, timeout: int = 120) -> str:
+def run(*args: str, timeout: int = 120, with_stderr: bool = True) -> str:
     """Run a platform tool without echoing credential-bearing arguments on failure."""
     try:
         result = subprocess.run(args, check=True, capture_output=True, timeout=timeout)
@@ -101,7 +102,7 @@ def run(*args: str, timeout: int = 120) -> str:
         raise ValueError("signing command failed: " + diagnostic["tool"] + ": " + diagnostic["reason"]) from None
     if len(result.stdout) + len(result.stderr) > native.MAX_CONTROL_BYTES:
         raise ValueError("signing platform command output exceeds its limit")
-    return (result.stdout + result.stderr).decode("utf-8")
+    return (result.stdout + (result.stderr if with_stderr else b"")).decode("utf-8")
 
 
 def api(path: str) -> dict:
@@ -146,7 +147,7 @@ def successful_run(run_id: int, attempt: int, workflow: str, branch: str, label:
     if (run.get("id") != run_id or run.get("run_attempt") != attempt or run.get("path") != workflow
             or run.get("event") != "workflow_dispatch" or run.get("status") != "completed"
             or run.get("conclusion") != "success" or run.get("head_branch") != branch
-            or run.get("repository", {}).get("full_name") != REPOSITORY):
+            or not repository_identity.is_donner(run.get("repository"))):
         raise ValueError(f"the named run is not a successful {label} attempt")
     return run
 
@@ -191,10 +192,9 @@ def fetch(work: Path, selection: Selection) -> tuple[int, str]:
     if files[ARCHIVE] != selection.digest:
         raise ValueError("the retained ZIP does not match the approved digest")
     check_sidecar(original, selection.digest)
-    attestation = run("gh", "attestation", "verify", str(original / ARCHIVE),
-                      "--repo", REPOSITORY, "--signer-workflow", f"{REPOSITORY}/{PREFLIGHT_WORKFLOW}",
-                      "--source-digest", selection.commit, "--source-ref", selection.ref,
-                      "--deny-self-hosted-runners", "--format", "json")
+    attestation = repository_identity.verify_attestation(
+        original / ARCHIVE, workflow=PREFLIGHT_WORKFLOW, commit=selection.commit,
+        ref=selection.ref, execute=lambda command: run(*command, with_stderr=False))
     return artifact_id, attestation
 
 

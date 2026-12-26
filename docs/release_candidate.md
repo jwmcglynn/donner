@@ -78,11 +78,11 @@ the binary's embedded identity.
 The `bcr-entry` role is `donner-bcr-entry-<attempt>` from the qualifying BCR Preflight attempt:
 the registry entry that `publish-to-bcr` generated from the candidate source and that the upstream
 BCR validator then checked, with its `admission.json` report. Schema 3 added it. Its inventory is
-`admission.json`, `registry/bazel_registry.json`, `registry/modules/donner/metadata.json` and the
-version's `MODULE.bazel`, `presubmit.yml` and `source.json`, plus any earlier `donner` versions
-that preflight copied from the upstream registry. The verifier requires:
+`admission.json`, `registry/bazel_registry.json`, `registry/modules/donner-svg/metadata.json` and the
+version's `MODULE.bazel`, `presubmit.yml` and `source.json`, plus any earlier
+`donner-svg` versions that preflight copied from the upstream registry. The verifier requires:
 
-- an admission report for `donner@X.Y.Z` with upstream exit code 0, or 42 (a BCR maintainer must
+- an admission report for `donner-svg@X.Y.Z` with upstream exit code 0, or 42 (a BCR maintainer must
   review the entry), a full validator revision and no `FAILED` result;
 - a `source.json` that names the stable release URL and the record's source archive digest;
 - `MODULE.bazel` and `presubmit.yml` byte-identical to the candidate's `MODULE.bazel` and
@@ -198,7 +198,7 @@ python3 -B -m tools.release_candidate verify \
 The evidence `jobs` list can be read with:
 
 ```sh
-gh api "repos/jwmcglynn/donner/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+gh api "repos/jwmcglynn/donner-svg/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
   --jq '[.jobs[] | {name, conclusion}]'
 ```
 
@@ -229,6 +229,12 @@ The `Release` workflow then:
    generated locks and NOTICE sidecars stay in the retained Actions artifacts and are still
    verified before upload. The editor ZIP includes its licenses. No artifact is rebuilt or repackaged.
    A release that is [signed before publication](#SignedReleasePublication) does not use this workflow.
+
+Attestations keep the repository name of the day they were signed. The tools accept
+`jwmcglynn/donner-svg` and the earlier name `jwmcglynn/donner`, and require this repository's numeric
+ID in the certificate. GitHub finds the older attestations through its redirect from the earlier
+name, so never create, fork, import or transfer a repository to `jwmcglynn/donner`: that would end
+the redirect.
 
 A missing, ambiguous, expired, mismatched or rewritten record fails the release before any upload.
 The docs site and BCR fork preparation are published by their own manually dispatched workflows;
@@ -322,7 +328,7 @@ repacking, signing or replacing published assets.
 
 ## Native release symbols {#NativeReleaseSymbols}
 
-The scheduled and manually dispatched **BCR Preflight** jobs on `jwmcglynn/donner`'s `main`
+The scheduled and manually dispatched **BCR Preflight** jobs on `jwmcglynn/donner-svg`'s `main`
 branch prepare fresh stripped copies of the Linux x86-64 and macOS arm64 CLIs and the macOS arm64
 editor. They verify that the compiler-generated diagnostics match the final packaged executables.
 Each eligible producer retains a separate `donner-native-symbols-<platform>-<commit>-<run-id>-<attempt>`
