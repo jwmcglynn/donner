@@ -138,7 +138,8 @@ jobs:
             "$RUNNER_TEMP"/release/editor-macos/donner-editor_darwin_arm64.zip.bazel.lock \
             "$RUNNER_TEMP"/release/editor-macos/donner-editor_darwin_arm64.zip.NOTICE.txt \
             "$RUNNER_TEMP"/release/source/*.tar.gz; do
-            python3 -B -m tools.repository_identity verify-attestation "$subject" \
+            python3 -B -m tools.repository_identity verify-attestation \
+              "$subject" \
               --workflow .github/workflows/bcr_preflight.yml \
               --commit "$GITHUB_SHA" --ref refs/heads/main
           done
