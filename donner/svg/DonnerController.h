@@ -82,8 +82,8 @@ public:
   public:
     /// Find the frontmost hit in the captured document geometry.
     /// @param point Point in document coordinates.
-    /// @param strokeTolerance Distance outside a stroke that still hits it, in document
-    /// coordinates. Must be finite and non-negative; any other value counts as zero.
+    /// @param strokeTolerance Distance outside a stroke or a thin fill that still hits it, in
+    /// document coordinates, as for \ref DonnerController::findIntersecting.
     /// @return The frontmost hit target at \p point, resolved as for
     /// \ref DonnerController::findIntersecting, or \c std::nullopt when nothing is hit or the
     /// capture is incomplete.
@@ -91,7 +91,7 @@ public:
                                                        double strokeTolerance = 0.0) const;
     /// Find the target and its instance event path in the captured geometry.
     /// @param point Point in document coordinates.
-    /// @param strokeTolerance Distance outside a stroke that still hits it, as for
+    /// @param strokeTolerance Distance outside a stroke or a thin fill that still hits it, as for
     /// \ref findIntersecting.
     std::optional<PointerTarget> pointerTargetAt(const Vector2d& point,
                                                  double strokeTolerance = 0.0) const;
@@ -167,8 +167,9 @@ public:
    * @param mode SVG event targeting by default; EditorSelection ignores pointer-events while
    * retaining visible painted geometry. Neither mode changes the document's properties.
    * @param strokeTolerance Distance outside a stroke that still hits it, in document coordinates.
-   *   Must be finite and non-negative; any other value counts as zero.
-   * Lets an editor keep thin lines selectable.
+   *   Must be finite and non-negative; any other value counts as zero. A fill is also hit from this
+   *   distance, but no further away than a tenth of a unit of its path.
+   * Lets an editor keep thin lines and thin fills selectable.
    * @return The topmost intersecting element, or \c std::nullopt if no element is hit.
    */
   std::optional<SVGGraphicsElement> findIntersecting(
@@ -184,8 +185,8 @@ public:
    *
    * @param point Position in document coordinates, as for \ref findIntersecting.
    * @param mode Hit eligibility policy, with the same semantics as findIntersecting.
-   * @param strokeTolerance Distance outside a stroke that still hits it, in document coordinates.
-   *   Must be finite and non-negative; any other value counts as zero.
+   * @param strokeTolerance Distance outside a stroke or a thin fill that still hits it, in document
+   *   coordinates, as for \ref findIntersecting.
    * @return Intersecting elements, topmost first, or an empty vector if no element is hit.
    */
   std::vector<SVGGraphicsElement> findAllIntersecting(
@@ -253,8 +254,8 @@ public:
   /// @param point Document-space pointer position.
   /// @param use The authored instance to hit-test.
   /// @param scope The authored editing scope within the instance.
-  /// @param strokeTolerance Distance outside a stroke that still hits it, in document coordinates.
-  /// Must be finite and non-negative; any other value counts as zero.
+  /// @param strokeTolerance Distance outside a stroke or a thin fill that still hits it, in
+  /// document coordinates, as for \ref findIntersecting.
   std::vector<SVGElement> hitTestUseContent(const Vector2d& point, const SVGGraphicsElement& use,
                                             const SVGElement& scope, double strokeTolerance = 0.0);
 
@@ -263,8 +264,8 @@ public:
   /// @param point Document-space pointer position.
   /// @param use The authored instance to hit-test.
   /// @param scope The authored editing scope within the instance.
-  /// @param strokeTolerance Distance outside a stroke that still hits it, in document coordinates.
-  /// Must be finite and non-negative; any other value counts as zero.
+  /// @param strokeTolerance Distance outside a stroke or a thin fill that still hits it, in
+  /// document coordinates, as for \ref findIntersecting.
   std::vector<SVGGraphicsElement> findAllInUse(const Vector2d& point, const SVGGraphicsElement& use,
                                                const SVGElement& scope,
                                                double strokeTolerance = 0.0);

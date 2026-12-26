@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/DonnerController.h"
@@ -882,6 +883,23 @@ TEST(SVGSVGElementTests, RectangleQueriesAreOutsideTheViewBox) {
       << "The rectangle is not in the units of the viewBox";
 }
 
+/// Rectangle queries find the caps of a closed subpath of one point.
+TEST(SVGSVGElementTests, RectangleQueriesFindCapsOfClosedPoint) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" stroke="black"
+         stroke-width="60">
+      <path id="square" d="M100 100Z" stroke-linecap="square" />
+      <path id="round" d="M100 100Z" stroke-linecap="round" />
+      <path id="butt" d="M100 100Z" />
+      <path id="open" d="M100 100" stroke-linecap="square" />
+    </svg>)");
+  const SVGSVGElement svg = document.svgElement();
+
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(128, 99, 1, 1))), ElementsAre("square", "round"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(128, 128, 1, 1))), ElementsAre("square"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(131, 99, 1, 1))), IsEmpty());
+}
+
 /// On a nested `svg` the rectangle is in the parent's user space, so ancestor transforms do not
 /// apply to it, while the nested element's own position and `viewBox` apply to its content.
 TEST(SVGSVGElementTests, RectangleQueriesOnNestedRotatedSvg) {
@@ -1470,6 +1488,57 @@ TEST(SVGSVGElementTests, RectangleQueriesStayPreciseInSmallViewBox) {
 
   EXPECT_THAT(Ids(svg.getIntersectionList(Rect(52, 52, 2, 2))), IsEmpty());
   EXPECT_THAT(Ids(svg.getIntersectionList(Rect(46, 46, 2, 2))), ElementsAre("r"));
+}
+
+/// A rectangle beside a stroke does not touch it, however close it is. The line is diagonal, so
+/// that its bounds do not exclude the rectangle.
+TEST(SVGSVGElementTests, RectangleQueriesEndAtTheEdgeOfAStroke) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <line id="line" x1="10" y1="10" x2="90" y2="90" stroke="black" stroke-width="10" />
+    </svg>)");
+  const SVGSVGElement svg = document.svgElement();
+
+  // The rectangles are about 4.95 and 5.05 away from the middle of the stroke.
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(53.5, 46.5, 0.01, 0.01))), ElementsAre("line"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(53.571, 46.429, 0.01, 0.01))), IsEmpty());
+  // The same, for the lower left corner of a larger rectangle.
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(53.571, 45.439, 1, 1))), IsEmpty());
+}
+
+/// A tiny rectangle that crosses the edge of a stroke touches it, although all of its corners are
+/// very close to the stroke.
+TEST(SVGSVGElementTests, TinyRectangleQueryFindsTheEdgeOfAStroke) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <path id="line" d="M 0 50 H 100" stroke="black" stroke-width="10" />
+    </svg>)");
+  const SVGSVGElement svg = document.svgElement();
+
+  // The edge of the stroke is at y = 45.
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(20, 44.98, 0.05, 0.05))), ElementsAre("line"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(20, 44.92, 0.05, 0.05))), IsEmpty());
+}
+
+/// All elements of a query share one limit for building stroke outlines. Once it is spent, a stroke
+/// is matched by its bounds.
+TEST(SVGSVGElementTests, RectangleQueriesShareTheirOutlineLimit) {
+  PathBuilder builder;
+  for (int i = 0; i < 4000; ++i) {
+    builder.addCircle({10 + i * 0.001, 10}, 0.1);
+  }
+  const auto query = [](const std::string& before, const Box2d& rect) {
+    SVGDocument document = parseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" fill="none" stroke="black">)" +
+        before + R"(<path id="line" d="M 10 90 L 90 10" stroke-width="10" /></svg>)");
+    return Ids(document.svgElement().getIntersectionList(rect));
+  };
+  const std::string circles = R"(<path id="circles" stroke-width="40" d=")" +
+                              std::string(builder.build().toSVGPathData()) + R"(" />)";
+
+  // The rectangle is inside the bounds of the line, but far from its stroke.
+  EXPECT_THAT(query("", Rect(20, 20, 5, 5)), IsEmpty());
+  EXPECT_THAT(query(circles, Rect(20, 20, 5, 5)), ElementsAre("circles", "line"));
 }
 
 /// Content that a very large `viewBox` scales down is still found.

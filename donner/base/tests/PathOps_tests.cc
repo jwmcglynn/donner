@@ -20,6 +20,7 @@ namespace donner {
 namespace {
 
 using ::testing::AllOf;
+using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
 using ::testing::HasSubstr;
@@ -1029,6 +1030,31 @@ TEST(PathOpsTest, IntersectOfDuplicateCurvedContoursKeepsOriginalRegion) {
   EXPECT_THAT(path, HasCommandVerb(Path::Verb::CurveTo));
   EXPECT_THAT(path, IsInside(Vector2d(20, 20)));
   EXPECT_THAT(path, IsOutside(Vector2d(40, 20)));
+}
+
+// The result for equal inputs is the first input, with the same vertices.
+TEST(PathOpsTest, DuplicateInputsKeepTheirVerticesAfterClosePath) {
+  const auto closed = [] {
+    return PathBuilder().moveTo({50, 50}).lineTo({150, 50}).lineTo({150, 150}).closePath();
+  };
+  const Path implicitMoveTo = closed().lineTo({50, 150}).build();
+  const Path explicitMoveTo = closed().moveTo({50, 50}).lineTo({50, 150}).build();
+  const Path repeatedClose = closed().closePath().build();
+  const Transform2d outputFromPath = Transform2d::Translate({10, 20});
+  const auto moved = [&](const Path& path) {
+    return PathBooleanInput{.path = path, .outputFromPath = outputFromPath};
+  };
+
+  for (const PathBooleanOp op : {PathBooleanOp::Union, PathBooleanOp::Intersect}) {
+    for (const auto& [first, second] :
+         {std::pair(implicitMoveTo, implicitMoveTo), std::pair(implicitMoveTo, explicitMoveTo),
+          std::pair(explicitMoveTo, implicitMoveTo), std::pair(repeatedClose, repeatedClose)}) {
+      SCOPED_TRACE(first.toSVGPathData());
+      const PathBooleanResult result = Boolean(op, {moved(first), moved(second)});
+      EXPECT_THAT(result.status, Eq(PathBooleanStatus::Ok)) << Diagnostics(result);
+      EXPECT_THAT(result.paths, ElementsAre(first.transformed(outputFromPath)));
+    }
+  }
 }
 
 TEST(PathOpsTest, DifferenceOfDuplicateCurvedContoursIsEmpty) {

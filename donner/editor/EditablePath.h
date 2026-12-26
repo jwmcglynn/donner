@@ -87,7 +87,8 @@ struct EditableSubpathSource {
   /// The anchors \ref text parsed to, compared exactly against the subpath's current anchors to
   /// tell whether it was edited.
   std::vector<EditableAnchor> anchors;
-  bool closed = false;  //!< Whether \ref text closed the subpath.
+  bool closed = false;          //!< Whether \ref text closed the subpath.
+  uint16_t repeatedCloses = 0;  //!< Repeated closepaths after the first in \ref text.
   /// For text that starts with a relative moveto, the end point of the previous subpath that the
   /// moveto is relative to. The text is reused only while that end point is unchanged.
   std::optional<Vector2d> relativeTo;
@@ -99,7 +100,11 @@ struct EditableSubpathSource {
 /// One subpath of an editable path: an ordered run of anchors, open or closed.
 struct EditableSubpath {
   std::vector<EditableAnchor> anchors;  //!< Anchors in drawing order.
-  bool closed = false;  //!< Whether a segment joins the last anchor back to the first.
+  bool closed = false;          //!< Whether a segment joins the last anchor back to the first.
+  uint16_t repeatedCloses = 0;  //!< Repeated closepaths after the first `Z`.
+  /// Whether the path data has no moveto for this subpath, because it follows a closepath and
+  /// starts at the same point as the subpath before it.
+  bool implicitMoveTo = false;
   /// Original path data, set by \ref EditablePath::Parse when the data has several subpaths.
   std::optional<EditableSubpathSource> source;
 
@@ -201,7 +206,9 @@ public:
   /// single spaces. A curved closing segment is written as an explicit `C` back to the first
   /// anchor before `Z`. A subpath that still matches its \ref EditableSubpath::source is written
   /// as its original text instead, joined to a neighboring original piece with no added bytes; a
-  /// single space separates a canonical piece from its neighbors.
+  /// single space separates a canonical piece from its neighbors. A subpath with an
+  /// \ref EditableSubpath::implicitMoveTo is written without `M` while it still starts where the
+  /// closed subpath before it does, because an `M` would add a vertex, and so a marker.
   [[nodiscard]] std::string toPathData() const;
 
   /// Whether the segment from \p from to \p to is a cubic rather than a straight line.

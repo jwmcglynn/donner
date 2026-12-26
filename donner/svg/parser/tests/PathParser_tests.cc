@@ -17,6 +17,7 @@ using testing::ElementsAreArray;
 using testing::HasSubstr;
 using testing::IsEmpty;
 using testing::Pointwise;
+using testing::SizeIs;
 
 namespace donner::svg::parser {
 
@@ -168,10 +169,11 @@ TEST(PathParser, ConsecutiveClosePath) {
     ASSERT_THAT(result, NoParseError());
 
     Path spline = result.result();
-    // Consecutive closePaths after the first are no-ops (no open subpath).
+    // Consecutive closePaths after the first add no command, only a vertex each.
     EXPECT_THAT(spline.points(), ElementsAre(Vector2d::Zero()));
     EXPECT_THAT(spline.commands(),
                 ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::ClosePath, 0}));
+    EXPECT_THAT(spline.vertices(), SizeIs(5));
   }
 
   // Consecutive z after a line.
@@ -180,11 +182,12 @@ TEST(PathParser, ConsecutiveClosePath) {
     ASSERT_THAT(result, NoParseError());
 
     Path spline = result.result();
-    // Second z is a no-op (subpath already closed).
+    // The second z adds no command, only a vertex.
     EXPECT_THAT(spline.points(), ElementsAre(Vector2d(1, 2), Vector2d(3, 4)));
     EXPECT_THAT(spline.commands(),
                 ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1},
                             Command{CommandType::ClosePath, 0}));
+    EXPECT_THAT(spline.vertices(), SizeIs(4));
   }
 }
 
@@ -795,6 +798,27 @@ void ExpectRoundTrip(std::string_view d) {
 
 }  // namespace
 
+// A moveto after a closepath has a vertex, and drawing on without one does not. The text keeps this
+// difference.
+TEST(PathToSVGPathDataRoundTrip, DrawingAfterClosePath) {
+  for (const std::string_view d : {
+           "M 50 50 L 150 50 L 150 150 Z L 50 150",
+           "M 50 50 L 150 50 L 150 150 Z M 50 50 L 50 150",
+           "M 50 50 L 150 50 L 150 150 Z Z C 30 80 30 120 50 150 Z Q 1 2 3 4",
+       }) {
+    SCOPED_TRACE(d);
+    const ParseResult<Path> path = PathParser::Parse(d);
+    ASSERT_THAT(path, NoParseError());
+    const RcString text = path.result().toSVGPathData();
+    EXPECT_THAT(text, testing::Eq(d));
+
+    const ParseResult<Path> again = PathParser::Parse(text);
+    ASSERT_THAT(again, NoParseError());
+    EXPECT_THAT(again.result(), testing::Eq(path.result()));
+    EXPECT_THAT(again.result().vertices(), testing::SizeIs(path.result().vertices().size()));
+  }
+}
+
 TEST(PathToSVGPathDataRoundTrip, Empty) {
   ParseResult<Path> result = PathParser::Parse("");
   ASSERT_THAT(result, NoParseError());
@@ -885,6 +909,15 @@ TEST(PathParser, CommandListCapsCommandsBeforeAppending) {
   ASSERT_THAT(result.hasResult(), testing::IsTrue());
   EXPECT_EQ(result.result().commands.size(), PathParser::kMaximumCommands);
   EXPECT_THAT(result.result().parameters, ElementsAre(0, 0));
+}
+
+// Every closepath counts against the command limit, also one that repeats another.
+TEST(PathParser, RepeatedClosePathsCountAgainstTheCommandLimit) {
+  const auto parse = [](std::size_t closes) {
+    return PathParser::Parse("M0 0H1" + std::string(closes, 'Z'));
+  };
+  EXPECT_THAT(parse(PathParser::kMaximumCommands - 2), NoParseError());
+  EXPECT_THAT(parse(PathParser::kMaximumCommands - 1), ParseErrorIs("Path command limit exceeded"));
 }
 
 TEST(PathParser, CommandListCapsScalarStorageBeforeAppending) {

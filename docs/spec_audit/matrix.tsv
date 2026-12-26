@@ -292,7 +292,7 @@ shapes_paths	feat:svg2/path-first-relative-moveto-is-absolute	conformant	-	-	yes
 shapes_paths	feat:svg2/path-command-repetition	conformant	-	-	yes
 shapes_paths	feat:svg2/path-relative-coordinates-per-command	conformant	-	-	yes
 shapes_paths	feat:svg2/path-closepath-next-subpath-start	conformant	-	-	yes
-shapes_paths	feat:svg2/path-closepath-repeated	divergent	low	S	yes
+shapes_paths	feat:svg2/path-closepath-repeated	partial	low	S	yes
 shapes_paths	feat:svg2/path-closed-vs-open-subpath	conformant	-	-	yes
 shapes_paths	feat:svg2/path-reflected-control-point	conformant	-	-	yes
 shapes_paths	feat:svg2/path-closepath-segment-completing	not-applicable	-	-	no
@@ -322,11 +322,11 @@ shapes_paths	feat:svg2/arc-x-axis-rotation	conformant	-	-	yes
 shapes_paths	feat:svg2/arc-non-finite-parameters	conformant	-	-	yes
 shapes_paths	feat:svg2/zero-length-segments-valid	conformant	-	-	yes
 shapes_paths	feat:svg2/zero-length-subpath-caps	conformant	-	-	yes
-shapes_paths	feat:svg2/zero-length-segment-markers	partial	low	S	yes
+shapes_paths	feat:svg2/zero-length-segment-markers	conformant	-	-	yes
 shapes_paths	feat:svg2/path-direction-at-distance	conformant	-	-	yes
-shapes_paths	feat:svg2/path-direction-segment-start	conformant-untested	-	-	yes
-shapes_paths	feat:svg2/path-direction-segment-end	conformant-untested	-	-	yes
-shapes_paths	feat:svg2/path-direction-zero-length-path	partial	low	S	yes
+shapes_paths	feat:svg2/path-direction-segment-start	conformant	-	-	yes
+shapes_paths	feat:svg2/path-direction-segment-end	conformant	-	-	yes
+shapes_paths	feat:svg2/path-direction-zero-length-path	conformant	-	-	yes
 shapes_paths	feat:svg2/path-direction-cusp	conformant	-	-	yes
 shapes_paths	feat:svg2/marker-orientation-data	conformant	-	-	yes
 shapes_paths	feat:svg2/distance-along-path	conformant	-	-	yes
@@ -704,7 +704,7 @@ paint_servers_markers_images	feat:svg2/marker-overflow-visible	conformant-untest
 paint_servers_markers_images	feat:svg2/marker-units-strokeWidth-scale	partial	low	S	yes
 paint_servers_markers_images	feat:svg2/marker-orient-open-subpath-ends	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-orient-interior-bisector	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/marker-orient-closed-subpath	divergent	low	S	yes
+paint_servers_markers_images	feat:svg2/marker-orient-closed-subpath	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-orient-auto-start-reverse	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-orient-fixed-angle	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/marker-ref-point-placement	conformant	-	-	yes

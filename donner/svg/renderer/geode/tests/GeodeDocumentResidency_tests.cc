@@ -377,6 +377,16 @@ struct DestroyedRepeatRecords {
   }
 };
 
+/// A marker placed at every vertex of the path \p d, in one unclipped run.
+std::string MarkerOnEveryVertexSvg(const std::string& d) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200"
+      height="200"><marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2"
+      overflow="visible"><rect width="4" height="4" fill="#c33"/></marker>
+    <path d=")svg" +
+         d + R"svg(" fill="none" marker-start="url(#m)" marker-mid="url(#m)"
+      marker-end="url(#m)"/></svg>)svg";
+}
+
 /// A marker placed at \p placements vertices of one unclipped run.
 /// @param placements Number of vertices, each carrying the marker.
 std::string ManyPlacementMarkerSvg(int placements) {
@@ -384,12 +394,7 @@ std::string ManyPlacementMarkerSvg(int placements) {
   for (int i = 1; i < placements; ++i) {
     d += i % 2 == 0 ? " H0" : " H200";
   }
-  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200"
-      height="200"><marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2"
-      overflow="visible"><rect width="4" height="4" fill="#c33"/></marker>
-    <path d=")svg" +
-         d + R"svg(" fill="none" marker-start="url(#m)" marker-mid="url(#m)"
-      marker-end="url(#m)"/></svg>)svg";
+  return MarkerOnEveryVertexSvg(d);
 }
 
 /// Draws \p document into one frame of \p renderer, holding the document for the whole frame as a
@@ -1224,6 +1229,20 @@ TEST_F(GeodeDocumentResidencyTest, MarkerRepeatRecordsStopAtTheSlotLimit) {
     });
   }
   EXPECT_THAT(retainedBytes, testing::Le(uint64_t{3} << 20));
+}
+
+// The markers of repeated closepaths count against the same limit.
+TEST_F(GeodeDocumentResidencyTest, MarkerRecordsOfRepeatedClosePathsStopAtTheSlotLimit) {
+  if (!RendererGeode::sceneBatchingEnabledForTesting()) {
+    GTEST_SKIP() << "Without scene batching a repeat draws solo and keeps no records.";
+  }
+  constexpr size_t kSlotLimit = 4096;
+  SVGDocument document =
+      ParseShapes(MarkerOnEveryVertexSvg("M0 100 H200" + std::string(kSlotLimit + 8, 'Z')));
+  RendererGeode renderer(first_);
+  renderer.draw(document);
+  renderer.draw(document);
+  EXPECT_THAT(RepeatRecordsOf(document), Eq(kSlotLimit));
 }
 
 TEST_F(GeodeDocumentResidencyTest, MarkerRepeatsFallBackWhenTheDocumentRefusesTheirRecords) {

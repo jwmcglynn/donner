@@ -21,12 +21,6 @@ using Params = ImageComparisonParams;
 
 namespace {
 
-ImageComparisonParams WithMaxPixels(int maxMismatchedPixels, std::string_view reason) {
-  ImageComparisonParams params;
-  params.withMaxPixelsDifferent(maxMismatchedPixels).withReason(reason);
-  return params;
-}
-
 ImageComparisonParams categoryFeatureRequirements(std::string_view category) {
   ImageComparisonParams params;
   if (category.rfind("filters/", 0) == 0) {
@@ -966,6 +960,24 @@ INSTANTIATE_TEST_SUITE_P(
         ValuesIn(getTestsInCategory(
             "painting/marker",
             {
+                {"marker-on-rounded-rect.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-marker-on-rounded-rect.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: SVG 2 gives the start point of a rounded rect two "
+                     "vertices, the first and the last")},
+                {"orient=auto-on-M-L-L-Z-Z-Z.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-marker-orient-M-L-L-Z-Z-Z.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: SVG 2 gives every repeated closepath a vertex, and "
+                     "orients the ends of a closed subpath half way between their segments")},
+                {"orient=auto-on-M-L-Z.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-marker-orient-M-L-Z.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: SVG 2 orients the ends of a closed subpath half way "
+                     "between the closing segment and the first one")},
                 {"target-with-subpaths-2.svg",
                  UbMarker("SVG 2 section 13.7.2 defines vertex markers on a path with several "
                           "subpaths (ResvgUbMarkerOracleTests.MarkerTargetWithSubpaths2)")},

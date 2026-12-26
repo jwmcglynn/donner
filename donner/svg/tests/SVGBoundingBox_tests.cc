@@ -262,6 +262,28 @@ TEST(SVGBoundingBoxTests, StrokeOptionOfThinRotatedEllipseIgnoresTheJoin) {
   }
 }
 
+/// A closed subpath of one point has caps, and a lone moveto has no stroke.
+TEST(SVGBoundingBoxTests, StrokeOptionIncludesCapsOfClosedPoint) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" stroke="black"
+         stroke-width="60">
+      <path id="square" d="M100 100Z" stroke-linecap="square" />
+      <path id="round" d="M100 100Z" stroke-linecap="round" />
+      <path id="open" d="M100 100" stroke-linecap="square" />
+      <polygon id="polygon" points="100,100" stroke-linecap="square" />
+      <path id="gap" d="M100 100Z" stroke-linecap="square" stroke-dasharray="1 1"
+            stroke-dashoffset="1.5" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#square").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+  EXPECT_THAT(Graphics(document, "#round").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+  EXPECT_THAT(Graphics(document, "#open").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#polygon").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+  // SVG 2 section 8.10 computes the box as if the element had no dash pattern.
+  EXPECT_THAT(Graphics(document, "#gap").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
@@ -295,6 +317,30 @@ TEST(SVGBoundingBoxTests, MarkersOption) {
 
   // The option reaches descendants, including content instanced by `use`.
   EXPECT_THAT(Graphics(document, "#group").getBBox({.markers = true}), IsBox(100, 94, 56, 12));
+}
+
+// The markers of a path of one moveto alone are the only part of it with an area.
+TEST(SVGBoundingBoxTests, MarkersOfOneMoveToAlone) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <marker id="start" markerWidth="10" markerHeight="10" refX="10" refY="5"
+              markerUnits="userSpaceOnUse">
+        <rect width="10" height="10" />
+      </marker>
+      <marker id="end" markerWidth="20" markerHeight="4" refY="2" markerUnits="userSpaceOnUse"
+              orient="auto">
+        <rect width="20" height="4" />
+      </marker>
+      <path id="point" d="M 100 100" marker-start="url(#start)" marker-end="url(#end)"
+            stroke="black" stroke-width="2" stroke-linecap="square" />
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement point = Graphics(document, "#point");
+  EXPECT_THAT(point.getBBox({.fill = false, .markers = true}), IsBox(90, 95, 30, 10));
+  EXPECT_THAT(point.getBBox({.markers = true}), IsBox(90, 95, 30, 10));
+  // The markers do not change the boxes without them.
+  EXPECT_THAT(point.getBBox(), IsBox(100, 100, 0, 0));
 }
 
 TEST(SVGBoundingBoxTests, ClippedOption) {
@@ -937,6 +983,27 @@ TEST(SVGBoundingBoxTests, MarkerChainsAreBounded) {
     EXPECT_THAT(Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true}),
                 IsBox(0, 0, 0, 0));
   }
+}
+
+// The markers of repeated closepaths count against the nested reference work limit.
+TEST(SVGBoundingBoxTests, MarkersOfRepeatedClosePathsAreBounded) {
+  const auto parse = [](std::size_t closes) {
+    return ParseDocument(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"inner\" "
+        "markerUnits=\"userSpaceOnUse\" overflow=\"visible\"><rect width=\"1\" height=\"1\" />"
+        "</marker><marker id=\"outer\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\">"
+        "<path d=\"M0 0H4" +
+        std::string(closes, 'Z') +
+        "\" marker-mid=\"url(#inner)\" /></marker></defs>"
+        "<path id=\"shape\" d=\"M0 0H10\" marker-start=\"url(#outer)\" /></svg>");
+  };
+  const SVGBoundingBoxOptions options{.markers = true};
+
+  SVGDocument few = parse(100);
+  EXPECT_FALSE(Graphics(few, "#shape").getBBox(options).isEmpty());
+  // A query that runs out of work reports the empty box.
+  SVGDocument many = parse(17000);
+  EXPECT_THAT(Graphics(many, "#shape").getBBox(options), IsBox(0, 0, 0, 0));
 }
 
 // Clip path chains that never end fail closed at the nesting limit.

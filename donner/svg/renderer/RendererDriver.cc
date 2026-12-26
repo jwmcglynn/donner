@@ -6901,8 +6901,7 @@ void RendererDriver::drawMarkers(RenderingInstanceView& view, Registry& registry
     return;
   }
 
-  const auto& commands = path.spline.commands();
-  if (commands.size() < 2) {
+  if (path.spline.empty()) {
     skipInlineMarkerContent(view, registry, instance);
     return;
   }

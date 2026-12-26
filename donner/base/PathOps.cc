@@ -266,8 +266,8 @@ bool PathsNearEqual(const Path& lhs, const Path& rhs, double tolerance) {
   for (std::size_t i = 0; i < lhs.commands().size(); ++i) {
     const Path::Command& lhsCommand = lhs.commands()[i];
     const Path::Command& rhsCommand = rhs.commands()[i];
-    if (lhsCommand.verb != rhsCommand.verb || lhsCommand.pointIndex != rhsCommand.pointIndex ||
-        lhsCommand.isInternal != rhsCommand.isInternal) {
+    // Ignores isInternal and repeatedCloses, which do not change the filled area.
+    if (lhsCommand != rhsCommand) {
       return false;
     }
   }
@@ -1215,27 +1215,6 @@ Edge ReverseEdge(const Edge& edge) {
   return edge;
 }
 
-Path TransformPath(const Path& path, const Transform2d& outputFromPath) {
-  PathBuilder builder;
-  path.forEach([&](Path::Verb verb, std::span<const Vector2d> points) {
-    switch (verb) {
-      case Path::Verb::MoveTo: builder.moveTo(outputFromPath.transformPosition(points[0])); break;
-      case Path::Verb::LineTo: builder.lineTo(outputFromPath.transformPosition(points[0])); break;
-      case Path::Verb::QuadTo:
-        builder.quadTo(outputFromPath.transformPosition(points[0]),
-                       outputFromPath.transformPosition(points[1]));
-        break;
-      case Path::Verb::CurveTo:
-        builder.curveTo(outputFromPath.transformPosition(points[0]),
-                        outputFromPath.transformPosition(points[1]),
-                        outputFromPath.transformPosition(points[2]));
-        break;
-      case Path::Verb::ClosePath: builder.closePath(); break;
-    }
-  });
-  return builder.build();
-}
-
 void CloseContourIfNeeded(std::vector<Segment>* segments, const Vector2d& currentPoint,
                           const Vector2d& contourStart, std::size_t inputIndex,
                           std::size_t contourIndex, double tolerance) {
@@ -1668,7 +1647,7 @@ std::optional<PathBooleanResult> CollectTransformedSegments(
     std::vector<InputPath>* transformedInputs, std::vector<Segment>* segments) {
   transformedInputs->reserve(inputs.size());
   for (std::size_t i = 0; i < inputs.size(); ++i) {
-    Path transformedPath = TransformPath(inputs[i].path, inputs[i].outputFromPath);
+    Path transformedPath = inputs[i].path.transformed(inputs[i].outputFromPath);
     transformedInputs->push_back(InputPath{
         .path = transformedPath,
         .fillRule = inputs[i].fillRule,
@@ -1868,7 +1847,10 @@ int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
     return 0;
   }
 
-  const Transform2d pathFromDocument = documentFromPath.inverse();
+  // Test in the space of the rectangle, where the transform does not magnify the tolerance.
+  constexpr double kRelativeBoundaryTolerance = 1e-5;
+  const Path pathInDocument = path.transformed(documentFromPath);
+  const double tolerance = kRelativeBoundaryTolerance * BoxMaxExtent(pathInDocument.bounds());
   int insideCount = 0;
   const std::array corners{
       documentRect.topLeft,
@@ -1877,7 +1859,7 @@ int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
       Vector2d(documentRect.topLeft.x, documentRect.bottomRight.y),
   };
   for (const Vector2d& corner : corners) {
-    if (path.isInside(pathFromDocument.transformPosition(corner), fillRule)) {
+    if (pathInDocument.isInside(corner, fillRule, tolerance)) {
       ++insideCount;
     }
   }
@@ -1970,7 +1952,7 @@ bool OverlappingContoursIntersectRect(const Path& path, FillRule fillRule,
   }
 
   constexpr double kTolerance = 1e-6;
-  const Path transformedPath = TransformPath(path, documentFromPath);
+  const Path transformedPath = path.transformed(documentFromPath);
   const Path overlappingContours =
       FilterContoursOverlappingRect(transformedPath, documentRect, kTolerance);
   if (overlappingContours.empty()) {
@@ -2055,7 +2037,7 @@ FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d
   const PathBooleanOptions options;
   const double tolerance = options.geometricTolerance;
   const Path contours =
-      FilterContoursOverlappingRect(TransformPath(path, targetFromPath), rect, tolerance);
+      FilterContoursOverlappingRect(path.transformed(targetFromPath), rect, tolerance);
   if (contours.empty()) {
     return {};
   }
@@ -2137,7 +2119,7 @@ bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& 
   // This also closes open contours. Contours outside the rectangle do not affect the area inside
   // it.
   const Path contours = FilterContoursOverlappingRect(
-      TransformPath(path, targetFromPath), inside ? rect : path.transformedBounds(targetFromPath),
+      path.transformed(targetFromPath), inside ? rect : path.transformedBounds(targetFromPath),
       tolerance);
   const std::array<PathBooleanInput, 1> inputs = {
       PathBooleanInput{.path = contours, .fillRule = fillRule}};
