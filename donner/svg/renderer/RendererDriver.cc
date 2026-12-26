@@ -1607,7 +1607,7 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
     // Compute objectBoundingBox and clipPath-self transform if needed.
     if (instance.clipPath && instance.clipPath->valid()) {
-      const Transform2d clipPathSelfTransform =
+      const Transform2d userFromClipPath =
           components::LayoutSystem()
               .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
               .worldFromEntity;
@@ -1616,13 +1616,12 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
                 RenderingObjectBoundingBox(registry, instance.styleHandle(registry))) {
           const Box2d bounds = maybeBounds.value();
           clip.clipPathUnitsTransform = Transform2d::Scale(bounds.size()) *
-                                        Transform2d::Translate(bounds.topLeft) *
-                                        clipPathSelfTransform;
+                                        Transform2d::Translate(bounds.topLeft) * userFromClipPath;
         } else {
-          clip.clipPathUnitsTransform = clipPathSelfTransform;
+          clip.clipPathUnitsTransform = userFromClipPath;
         }
       } else {
-        clip.clipPathUnitsTransform = clipPathSelfTransform;
+        clip.clipPathUnitsTransform = userFromClipPath;
       }
     }
 
@@ -6520,6 +6519,37 @@ std::vector<ResolvedStop> ResolveGradientStops(const std::vector<CssGradientStop
   return resolved;
 }
 
+std::array<double, 4> AveragePremultipliedStopColor(const std::vector<ResolvedStop>& stops) {
+  if (stops.empty()) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  if (stops.size() == 1) {
+    return {stops[0].r, stops[0].g, stops[0].b, stops[0].a};
+  }
+  // Per CSS Images 3 section 3.5.3, a zero-length repeating stop interval paints the average color
+  // of equally spaced stops (trapezoidal rule in premultiplied RGBA space).
+  double sumPr = 0.0;
+  double sumPg = 0.0;
+  double sumPb = 0.0;
+  double sumPa = 0.0;
+  for (std::size_t i = 1; i < stops.size(); ++i) {
+    const ResolvedStop& a = stops[i - 1];
+    const ResolvedStop& b = stops[i];
+    sumPr += 0.5 * (a.r * a.a + b.r * b.a);
+    sumPg += 0.5 * (a.g * a.a + b.g * b.a);
+    sumPb += 0.5 * (a.b * a.a + b.b * b.a);
+    sumPa += 0.5 * (a.a + b.a);
+  }
+  const double segments = static_cast<double>(stops.size() - 1);
+  const double avgA = std::clamp(sumPa / segments, 0.0, 1.0);
+  if (avgA <= 0.0) {
+    return {0.0, 0.0, 0.0, 0.0};
+  }
+  return {std::clamp((sumPr / segments) / avgA, 0.0, 1.0),
+          std::clamp((sumPg / segments) / avgA, 0.0, 1.0),
+          std::clamp((sumPb / segments) / avgA, 0.0, 1.0), avgA};
+}
+
 std::array<double, 4> SampleResolvedStops(const std::vector<ResolvedStop>& stops, double t,
                                           bool repeating) {
   if (stops.empty()) {
@@ -6527,9 +6557,13 @@ std::array<double, 4> SampleResolvedStops(const std::vector<ResolvedStop>& stops
   }
   const double first = stops.front().pos;
   const double last = stops.back().pos;
-  if (repeating && last > first) {
-    const double span = last - first;
-    t = first + std::fmod(std::fmod(t - first, span) + span, span);
+  if (repeating) {
+    if (last > first) {
+      const double span = last - first;
+      t = first + std::fmod(std::fmod(t - first, span) + span, span);
+    } else {
+      return AveragePremultipliedStopColor(stops);
+    }
   }
   if (t <= first) {
     return {stops.front().r, stops.front().g, stops.front().b, stops.front().a};
@@ -6679,10 +6713,16 @@ PreparedCssGradient PrepareRadialCssGradient(const CssRadialGradient& rad, doubl
     return prepared;
   }
   if (radii.x == 0.0 || radii.y == 0.0) {
-    if (!rad.repeating && !rad.stops.empty()) {
+    if (!rad.stops.empty()) {
       prepared.kind = PreparedCssGradient::Kind::SolidLastStop;
-      prepared.stops.push_back(
-          ConvertCssGradientStop(rad.stops.back(), 0.0, fontMetrics, currentColor));
+      if (rad.repeating) {
+        const auto resolved = ResolveGradientStops(rad.stops, 0.0, fontMetrics, currentColor);
+        const auto avg = AveragePremultipliedStopColor(resolved);
+        prepared.stops.push_back(ResolvedStop{0.0, avg[0], avg[1], avg[2], avg[3]});
+      } else {
+        prepared.stops.push_back(
+            ConvertCssGradientStop(rad.stops.back(), 0.0, fontMetrics, currentColor));
+      }
     }
     return prepared;
   }
@@ -7179,7 +7219,7 @@ void RendererDriver::renderMaskLayerIntoActiveTarget(
 
   renderer_.setTransform(surfaceFromEntity);
   PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
-  const Transform2d savedSurface = surfaceFromCanvasTransform_;
+  const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = surfaceFromEntity;
   if (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
     const Transform2d userFromMask =
@@ -7189,7 +7229,7 @@ void RendererDriver::renderMaskLayerIntoActiveTarget(
   if (layer.subtreeInfo.has_value()) {
     replayMaskSubtree(view, registry, *layer.subtreeInfo, shapeBounds);
   }
-  surfaceFromCanvasTransform_ = savedSurface;
+  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   renderer_.transitionMaskToContent();
   renderer_.setTransform(surfaceFromEntity);
   PaintParams whitePaint;
@@ -8708,12 +8748,12 @@ void RendererDriver::applyExternalUseClipBounds(
     return;
   }
   if (const auto bounds = objectBoundingBox(registry, instance.styleHandle(registry).entity())) {
-    const Transform2d clipPathSelfTransform =
+    const Transform2d userFromClipPath =
         components::LayoutSystem()
             .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
             .worldFromEntity;
     clip.clipPathUnitsTransform = Transform2d::Scale(bounds->size()) *
-                                  Transform2d::Translate(bounds->topLeft) * clipPathSelfTransform;
+                                  Transform2d::Translate(bounds->topLeft) * userFromClipPath;
   }
 }
 

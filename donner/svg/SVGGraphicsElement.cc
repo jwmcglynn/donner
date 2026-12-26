@@ -58,12 +58,12 @@ std::optional<Transform2d> ClipUnitsTransform(
   if (!instance.clipPath) {
     return std::nullopt;
   }
-  const Transform2d clipPathSelfTransform =
+  const Transform2d userFromClipPath =
       components::LayoutSystem()
           .getAbsoluteTransformComponent(instance.clipPath->reference.handle)
           .worldFromEntity;
   if (instance.clipPath->units == ClipPathUnits::UserSpaceOnUse) {
-    return clipPathSelfTransform;
+    return userFromClipPath;
   }
   if (instance.clipPath->units != ClipPathUnits::ObjectBoundingBox ||
       !owner.isa<SVGGeometryElement>()) {
@@ -80,7 +80,7 @@ std::optional<Transform2d> ClipUnitsTransform(
     return std::nullopt;
   }
   return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft) *
-         clipPathSelfTransform;
+         userFromClipPath;
 }
 
 /// Whether an attribute with a value of \p valueSize bytes can fit the document's limit for parsed

@@ -4444,6 +4444,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     gpu::Texture savedTarget;
     std::unique_ptr<geode::GeoEncoder> savedEncoder;
     MaskCompositeMode mode = MaskCompositeMode::Add;
+    bool failed = false;
   };
   static_assert(!std::is_copy_constructible_v<MaskCompositeStackFrame>,
                 "A copyable mask composite frame would let vector growth copy its texture.");
@@ -11569,7 +11570,16 @@ void RendererGeode::pushMaskCompositeLayer(MaskCompositeMode mode) {
           gpu::TextureUsage::CopySrc};
   frame.layerTexture = impl_->acquireTexture(frame.layerDesc);
   if (!frame.layerTexture.isValid()) {
-    impl_->maskCompositeStack.push_back({});
+    impl_->encoder->finish();
+    frame.savedEncoder = std::move(impl_->encoder);
+    frame.savedTarget = Impl::aliasOf(impl_->target);
+    frame.failed = true;
+    // Fail closed: clear the accumulated mask target and detach the active encoder so layer
+    // drawing is suppressed rather than leaking into the mask as source-over.
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
+    impl_->retireActiveEncoder();
+    impl_->replaceActiveEncoder(nullptr);
+    impl_->maskCompositeStack.push_back(std::move(frame));
     return;
   }
 
@@ -11599,6 +11609,10 @@ void RendererGeode::popMaskCompositeLayer() {
     impl_->target = Impl::aliasOf(frame.savedTarget);
     impl_->replaceActiveEncoder(nullptr);
     impl_->retainTextureAfterAbandonedFrame(std::move(frame.layerTexture), frame.layerDesc);
+    return;
+  }
+  if (frame.failed) {
+    impl_->reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
     return;
   }
   if (frame.mode == MaskCompositeMode::Add) {

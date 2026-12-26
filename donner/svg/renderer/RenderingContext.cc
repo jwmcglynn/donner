@@ -1247,10 +1247,10 @@ public:
   static std::optional<NestedReferenceMapping> resolveNestedReferenceMapping(
       ClipPathUnits units, const ComputedPathComponent* clipPathData,
       const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference,
-      const Transform2d& targetClipSelfTransform) {
+      const Transform2d& parentFromTargetClip) {
     const Transform2d rootClipFromEntity = referenceFromEntity * rootClipFromReference;
     if (units == ClipPathUnits::UserSpaceOnUse) {
-      const Transform2d parentFromNested = targetClipSelfTransform * rootClipFromEntity;
+      const Transform2d parentFromNested = parentFromTargetClip * rootClipFromEntity;
       if (!isFiniteClipTransform(rootClipFromEntity) || !isFiniteClipTransform(parentFromNested)) {
         return std::nullopt;
       }
@@ -1263,11 +1263,11 @@ public:
 
     // Container boxes are unmodeled here; retain their existing definition-space geometry.
     if (!clipPathData) {
-      if (!isFiniteClipTransform(targetClipSelfTransform)) {
+      if (!isFiniteClipTransform(parentFromTargetClip)) {
         return std::nullopt;
       }
       return NestedReferenceMapping{
-          .parentFromNested = targetClipSelfTransform,
+          .parentFromNested = parentFromTargetClip,
           .parentFromEntity = Transform2d(),
           .resetsToRootSpace = true,
       };
@@ -1282,7 +1282,7 @@ public:
     const Transform2d entityFromNormalized =
         Transform2d::Scale(box.size()) * Transform2d::Translate(box.topLeft);
     const Transform2d rootClipFromNormalized =
-        entityFromNormalized * targetClipSelfTransform * rootClipFromEntity;
+        entityFromNormalized * parentFromTargetClip * rootClipFromEntity;
     if (!isFiniteClipTransform(rootClipFromNormalized)) {
       return std::nullopt;
     }

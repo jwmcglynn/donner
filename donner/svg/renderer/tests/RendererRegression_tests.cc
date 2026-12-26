@@ -15571,6 +15571,36 @@ TEST_F(RendererRegressionTests, CssMaskMultiLayerWorksThroughSnapshotReplay) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskRepeatingZeroSpanGradientUsesAverageColor) {
+  const RendererBitmap halfAlphaRef = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.5))"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(halfAlphaRef, "css_mask_repeating_zero_span_ref_visible");
+
+  const RendererBitmap repeatingLinearZero = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: repeating-linear-gradient(to right, white 0px, transparent 0px)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(repeatingLinearZero, halfAlphaRef,
+                                       "css_mask_repeating_linear_zero_span",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap repeatingRadialZero = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: repeating-radial-gradient(circle, white 0px, transparent 0px)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(repeatingRadialZero, halfAlphaRef,
+                                       "css_mask_repeating_radial_zero_span",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
