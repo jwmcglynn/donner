@@ -472,6 +472,28 @@ bool UsesCssLayoutBoxForTransform(EntityHandle handle) {
          !PlacesContentInUserSpace(handle);
 }
 
+/// Resolve the transform reference box from the registered provider, mapping `content-box` to
+/// `fill-box` and `border-box` to `stroke-box`.
+Box2d ResolveProviderTransformReferenceBox(Registry& registry, Entity entity,
+                                           TransformBox transformBox) {
+  const bool includeStroke =
+      transformBox == TransformBox::StrokeBox || transformBox == TransformBox::BorderBox;
+  if (const auto* provider = registry.ctx().find<TransformReferenceBoxProvider>();
+      provider && provider->resolve) {
+    if (const std::optional<Box2d> referenceBox =
+            provider->resolve(registry, entity, includeStroke)) {
+      return *referenceBox;
+    }
+  }
+  return Box2d();
+}
+
+/// Whether the CSS transform or its origin depends on the nearest viewport/viewBox size.
+bool TransformUsesViewBox(const CssTransform& raw, const TransformOrigin& originValue) {
+  return raw.usesViewBox() ||
+         (!raw.isEmpty() && (LengthUsesViewBox(originValue.x) || LengthUsesViewBox(originValue.y)));
+}
+
 /// Returns the entity whose viewport establishes the `view-box` reference box for \p handle.
 EntityHandle NearestViewportEntity(EntityHandle handle) {
   const Entity ancestor = ViewportAncestor(*handle.registry(), handle.entity());
@@ -2018,17 +2040,8 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
       // sits at user-space (0, 0) with the size of the nearest SVG viewport.
       bounds = Box2d::WithSize(getViewBox(NearestViewportEntity(handle)).size());
     } else {
-      // For SVG elements without an associated CSS layout box, `content-box` maps to `fill-box`
-      // and `border-box` maps to `stroke-box`.
-      const bool includeStroke =
-          transformBox == TransformBox::StrokeBox || transformBox == TransformBox::BorderBox;
-      if (const auto* provider = handle.registry()->ctx().find<TransformReferenceBoxProvider>();
-          provider && provider->resolve) {
-        if (const std::optional<Box2d> referenceBox =
-                provider->resolve(*handle.registry(), handle.entity(), includeStroke)) {
-          bounds = *referenceBox;
-        }
-      }
+      bounds =
+          ResolveProviderTransformReferenceBox(*handle.registry(), handle.entity(), transformBox);
     }
 
     // Percentages are resolved against the size of the bounding box.
@@ -2043,9 +2056,7 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
                                   ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
-    computedTransform.usesViewBox =
-        raw->usesViewBox() ||
-        (!raw->isEmpty() && (LengthUsesViewBox(originValue.x) || LengthUsesViewBox(originValue.y)));
+    computedTransform.usesViewBox = TransformUsesViewBox(*raw, originValue);
 
     // The transform itself is also computed relative to the element's bounding box.
     if (const std::optional<Transform2d> maybeParentFromEntity =
