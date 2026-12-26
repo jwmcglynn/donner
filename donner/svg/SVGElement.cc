@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <span>
 #include <string>
 #include <unordered_set>
@@ -34,6 +35,7 @@
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
@@ -970,13 +972,63 @@ void SVGElement::setClassNameWithRouter(std::string_view name, StyleEditRouter r
 
 namespace {
 
+/// WHATWG ASCII whitespace used to separate tokens in the "class" attribute (excludes vertical tab,
+/// matching \ref StringUtils::SplitAsciiWhitespace).
+constexpr std::string_view kAsciiWhitespace = " \t\n\f\r";
+
+std::size_t MaximumRetainedAttributeBytes(const ElementAnchor& handle) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  [[maybe_unused]] DocumentReadAccess access = handle.readAccess();
+  return handle.registry()->ctx().get<Budget>().maximumRetainedBytes();
+}
+
+bool AttributeSizeFits(std::string_view name, std::size_t valueSize,
+                       std::size_t maximumRetainedBytes) {
+  using Budget = components::ParsedPayloadResourceBudget;
+  if (valueSize > std::numeric_limits<std::size_t>::max() - name.size()) {
+    return false;
+  }
+  const std::optional<std::size_t> bytes =
+      Budget::estimateAttributeBytes(name.size() + valueSize, /*attributeCount=*/1);
+  return bytes && *bytes <= maximumRetainedBytes;
+}
+
+/// Whether an attribute with a value of \p valueSize bytes can fit the document's limit for parsed
+/// values. The estimate allows for more memory than building a list of the entries takes. It does
+/// not depend on what else the document holds, so a value that a setter wrote can be read again.
+bool ListAttributeFits(const ElementAnchor& handle, std::string_view name, std::size_t valueSize) {
+  return AttributeSizeFits(name, valueSize, MaximumRetainedAttributeBytes(handle));
+}
+
+DomError ListTooLargeError() {
+  return DomError{DomErrorType::OperationError,
+                  "The list exceeds the document's limit for parsed values"};
+}
+
+/// Scans \p value token-by-token without allocating a list.
+bool ContainsClassToken(std::string_view value, std::string_view name) {
+  if (name.empty()) {
+    return false;
+  }
+  for (std::size_t start = value.find_first_not_of(kAsciiWhitespace);
+       start != std::string_view::npos;) {
+    const std::size_t end = value.find_first_of(kAsciiWhitespace, start);
+    const std::string_view token =
+        value.substr(start, end == std::string_view::npos ? end : end - start);
+    if (token == name) {
+      return true;
+    }
+    start = end == std::string_view::npos ? end : value.find_first_not_of(kAsciiWhitespace, end);
+  }
+  return false;
+}
+
 /// The checks that https://dom.spec.whatwg.org/#dom-domtokenlist-add makes before any change.
 Expected<void, DomError> CheckClassName(std::string_view name) {
   if (name.empty()) {
     return Unexpected(DomError{DomErrorType::SyntaxError, "Empty class name"});
   }
-  const std::vector<std::string_view> names = StringUtils::SplitAsciiWhitespace(name);
-  if (names.size() != 1 || names.front().size() != name.size()) {
+  if (name.find_first_of(kAsciiWhitespace) != std::string_view::npos) {
     return Unexpected(
         DomError{DomErrorType::InvalidCharacterError, "Class name contains whitespace"});
   }
@@ -985,15 +1037,24 @@ Expected<void, DomError> CheckClassName(std::string_view name) {
 
 /// Write \p names to the "class" attribute, following the update steps of
 /// https://dom.spec.whatwg.org/#concept-dtl-update.
-Expected<void, DomError> WriteClassNames(SVGElement& element, const std::vector<RcString>& names) {
+Expected<void, DomError> WriteClassNames(const ElementAnchor& handle, SVGElement& element,
+                                         const std::vector<RcString>& names) {
   const std::optional<RcString> previous = element.getAttribute("class");
   if (names.empty() && !previous.has_value()) {
     return {};
   }
 
+  const std::size_t maximumRetainedBytes = MaximumRetainedAttributeBytes(handle);
   std::string value;
   for (const RcString& name : names) {
-    if (!value.empty()) {
+    const std::size_t separatorSize = value.empty() ? 0 : 1;
+    if (separatorSize > std::numeric_limits<std::size_t>::max() - value.size() ||
+        name.size() > std::numeric_limits<std::size_t>::max() - value.size() - separatorSize ||
+        !AttributeSizeFits("class", value.size() + separatorSize + name.size(),
+                           maximumRetainedBytes)) {
+      return Unexpected(ListTooLargeError());
+    }
+    if (separatorSize != 0) {
       value += ' ';
     }
     value += name;
@@ -1006,11 +1067,17 @@ Expected<void, DomError> WriteClassNames(SVGElement& element, const std::vector<
 
 }  // namespace
 
-std::vector<RcString> SVGElement::classList() const {
-  const RcString value = getAttribute("class").value_or(RcString());
+Expected<std::vector<RcString>, DomError> SVGElement::classList() const {
+  const std::optional<RcString> value = getAttribute("class");
+  if (!value) {
+    return std::vector<RcString>{};
+  }
+  if (!ListAttributeFits(handle_, "class", value->size())) {
+    return Unexpected(ListTooLargeError());
+  }
   std::vector<RcString> result;
   std::unordered_set<std::string_view> seen;
-  for (const std::string_view name : StringUtils::SplitAsciiWhitespace(value)) {
+  for (const std::string_view name : StringUtils::SplitAsciiWhitespace(*value)) {
     if (seen.insert(name).second) {
       result.emplace_back(name);
     }
@@ -1019,8 +1086,8 @@ std::vector<RcString> SVGElement::classList() const {
 }
 
 bool SVGElement::hasClass(std::string_view name) const {
-  const std::vector<RcString> names = classList();
-  return std::ranges::find(names, name) != names.end();
+  const std::optional<RcString> value = getAttribute("class");
+  return value.has_value() && ContainsClassToken(*value, name);
 }
 
 Expected<void, DomError> SVGElement::addClass(std::string_view name) {
@@ -1029,11 +1096,14 @@ Expected<void, DomError> SVGElement::addClass(std::string_view name) {
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch(false);
-  std::vector<RcString> names = classList();
-  if (std::ranges::find(names, name) == names.end()) {
-    names.emplace_back(name);
+  Expected<std::vector<RcString>, DomError> names = classList();
+  if (!names) {
+    return Unexpected(names.error());
   }
-  return WriteClassNames(*this, names);
+  if (std::ranges::find(*names, name) == names->end()) {
+    names->emplace_back(name);
+  }
+  return WriteClassNames(handle_, *this, *names);
 }
 
 Expected<void, DomError> SVGElement::removeClass(std::string_view name) {
@@ -1042,9 +1112,12 @@ Expected<void, DomError> SVGElement::removeClass(std::string_view name) {
   }
 
   DocumentMutationBatch mutation = handle_.mutationBatch(false);
-  std::vector<RcString> names = classList();
-  std::erase(names, name);
-  return WriteClassNames(*this, names);
+  Expected<std::vector<RcString>, DomError> names = classList();
+  if (!names) {
+    return Unexpected(names.error());
+  }
+  std::erase(*names, name);
+  return WriteClassNames(handle_, *this, *names);
 }
 
 Expected<bool, DomError> SVGElement::toggleClass(std::string_view name, std::optional<bool> force) {
