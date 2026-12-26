@@ -168,8 +168,113 @@ test("the project's headless setting wins over a launch option, as for a case", 
 test("a probed browser that does not close fails setup within its own bound", async () => {
   const { types } = fakeBrowserTypes({ chromium: "hangs on close" });
   await assert.rejects(
-    probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types, { closeTimeoutMs: 10 }),
+    probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types, {
+      closeTimeoutMs: 10,
+      onCloseStall: async () => {},
+    }),
     { message: "chromium launched for project p but did not close within 10 ms, so no case ran" },
+  );
+});
+
+// Runs the probe on one project with a recording close-stall report.
+async function probeWithReport(outcome, report, bounds) {
+  const { types } = fakeBrowserTypes({ chromium: outcome });
+  const stalls = [];
+  const failure = await probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types, {
+    ...bounds,
+    onCloseStall: (stall) => {
+      stalls.push(stall);
+      return report();
+    },
+  }).then(() => null, (error) => error.message);
+  return { failure, stalls };
+}
+
+const kCloseFailure = "chromium launched for project p but did not close within 100 ms, "
+  + "so no case ran";
+const kCloseStall = { browserName: "chromium", pendingMs: 25, budgetMs: 60 };
+
+test("a close that hangs is reported once while it is pending and still fails", async () => {
+  let reportedBeforeVerdict = false;
+  const { failure, stalls } = await probeWithReport("hangs on close", async () => {
+    reportedBeforeVerdict = true;
+  }, { closeTimeoutMs: 100 });
+  assert.deepEqual([failure, stalls, reportedBeforeVerdict], [kCloseFailure, [kCloseStall], true]);
+});
+
+test("a close report that fails or never ends does not change the verdict", async () => {
+  const reports = {
+    throws: () => {
+      throw new Error("report broke");
+    },
+    rejects: () => Promise.reject(new Error("report broke")),
+    "never ends": () => new Promise(() => {}),
+  };
+  for (const [name, report] of Object.entries(reports)) {
+    const { failure, stalls } = await probeWithReport("hangs on close", report, {
+      closeTimeoutMs: 100,
+    });
+    assert.deepEqual([failure, stalls], [kCloseFailure, [kCloseStall]], name);
+  }
+});
+
+test("a pending cleanup close is reported behind the first error", async () => {
+  const { failure, stalls } = await probeWithReport(
+    { newPage: new Error("newPage broke"), close: "hang" },
+    async () => {},
+    { closeTimeoutMs: 100 },
+  );
+  assert.deepEqual([failure, stalls], [
+    "chromium failed during newPage for project p, so no case ran: newPage broke "
+      + "(cleanup close also timed out after 100 ms)",
+    [kCloseStall],
+  ]);
+});
+
+// Lets everything that waits on no timer finish, while setTimeout is mocked.
+async function settle() {
+  for (let turn = 0; turn < 20; ++turn) await new Promise((resolve) => setImmediate(resolve));
+}
+
+test("a browser that closes is never reported", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { failure, stalls } = await probeWithReport("closes", async () => {}, {
+    closeTimeoutMs: 100,
+  });
+  context.mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual([failure, stalls], [null, []]);
+});
+
+test("the close report ends before Playwright kills the browser", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { types } = fakeBrowserTypes({ chromium: "hangs on close" });
+  const stalls = [];
+  let failure = null;
+  const probing = probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types, {
+    onCloseStall: async (stall) => {
+      stalls.push(stall);
+    },
+  }).catch((error) => {
+    failure = error.message;
+  });
+  await settle();
+  context.mock.timers.tick(7_499);
+  await settle();
+  assert.deepEqual(stalls, []);
+  context.mock.timers.tick(1);
+  await settle();
+  // Playwright 1.65.2 kills a browser 30 s after browser.close() (DEFAULT_PLAYWRIGHT_TIMEOUT). The
+  // report ends 25.5 s after it.
+  assert.deepEqual(stalls, [{ browserName: "chromium", pendingMs: 7_500, budgetMs: 18_000 }]);
+  context.mock.timers.tick(22_499);
+  await settle();
+  assert.equal(failure, null);
+  context.mock.timers.tick(1);
+  await probing;
+  assert.equal(
+    failure,
+    "chromium launched for project p but did not close within 30000 ms, so no case ran",
   );
 });
 
@@ -276,7 +381,7 @@ test("cleanup close after a warm-up stall is bounded and preserves the primary p
     probeBrowserLaunch(
       { projects: [{ name: "p", use: {} }] },
       types,
-      { phaseTimeoutMs: 15, closeTimeoutMs: 10 },
+      { phaseTimeoutMs: 15, closeTimeoutMs: 10, onCloseStall: async () => {} },
     ),
     {
       message: "chromium stalled during setViewportSize (within 15 ms probe budget) for project p, "

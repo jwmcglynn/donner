@@ -66,6 +66,9 @@ bool PseudoClassDependsOnTreePosition(const PseudoClassSelector& pseudoClass) {
 bool CompoundDependsOnTreePosition(const CompoundSelector& compound) {
   return std::any_of(
       compound.entries.begin(), compound.entries.end(), [](const CompoundSelector::Entry& entry) {
+        if (std::holds_alternative<NestingSelector>(entry)) {
+          return true;
+        }
         const auto* pseudoClass = std::get_if<PseudoClassSelector>(&entry);
         return pseudoClass != nullptr && PseudoClassDependsOnTreePosition(*pseudoClass);
       });

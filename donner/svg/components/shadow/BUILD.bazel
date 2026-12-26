@@ -2,6 +2,9 @@ load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 
 donner_cc_library(
     name = "components",
+    srcs = [
+        "ComputedShadowTreeComponent.cc",
+    ],
     hdrs = [
         "ComputedShadowTreeComponent.h",
         "OffscreenShadowTreeComponent.h",

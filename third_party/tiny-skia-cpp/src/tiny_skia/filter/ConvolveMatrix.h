@@ -25,7 +25,9 @@ struct ConvolveParams {
   int targetX = 1;                 ///< X offset of kernel center.
   int targetY = 1;                 ///< Y offset of kernel center.
   ConvolveEdgeMode edgeMode = ConvolveEdgeMode::Duplicate;  ///< Edge handling.
-  bool preserveAlpha = false;  ///< If true, alpha passes through unchanged.
+  bool preserveAlpha = false;      ///< If true, alpha passes through unchanged.
+  double kernelUnitLengthX = 1.0;  ///< Horizontal kernel step in raster pixels.
+  double kernelUnitLengthY = 1.0;  ///< Vertical kernel step in raster pixels.
 };
 
 /// Applies a 2D convolution matrix to a premultiplied RGBA pixmap.

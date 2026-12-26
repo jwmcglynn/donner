@@ -2722,7 +2722,7 @@ bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, const svg::SVGEl
     return true;
   }
   svg::SVGStyleElement style = candidate.cast<svg::SVGStyleElement>();
-  const RcString styleText = style.textContent();
+  const RcString styleText = style.contents();
   CssIdReferenceRewriter rewriter(std::string_view(styleText), oldId, newId,
                                   CssTextKind::Stylesheet, &budget);
   std::optional<std::string> rewritten = rewriter.run();
@@ -2734,6 +2734,8 @@ bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, const svg::SVGEl
     if (auto built =
             BuildStyleSpanEdits(doc, style, std::string_view(styleText), rewriter.replacements())) {
       spanEdits = std::move(*built);
+    } else if (style.firstChild().has_value()) {
+      return false;  // Replacing the whole text would remove the child elements.
     }
     styleUpdates.push_back(PendingRenameStyle{
         .element = style,

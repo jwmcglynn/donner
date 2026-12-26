@@ -3,7 +3,7 @@
 # editor_wasm_lane.sh - the Bazel phases of the Editor WASM workflow's build job.
 #
 # prefetch resolves the same graph as build, so only repository downloads can be retried.
-# build runs hosted package, pixel, size, link and browser qualification in one Bazel invocation.
+# build builds the hosted graph, then runs its package, pixel, size, link and browser tests.
 # prove-lockfile SNAPSHOT retains the source-stamped candidate's update/error-mode lockfile proof.
 
 set -euo pipefail
@@ -57,21 +57,38 @@ prefetch() {
     ${source_args[@]+"${source_args[@]}"} "${graph_roots[@]}"
 }
 
-graph_test() {
-  local phase="$1" bep="$2"
+# Records the browser processes when a launch probe's browser does not close
+# (browser-launch-probe.js). The record describes the host, so only GitHub's ephemeral runners
+# make it; everywhere else, self-hosted runners included, it stays off.
+stall_args=()
+if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+  stall_args=(--test_env=DONNER_BROWSER_STALL_DIAGNOSTICS=launch-probe)
+fi
+
+# Runs `bazelisk COMMAND` on the graph. `build` and `test` take the same flags, so `test` finds
+# the configuration `build` used and builds nothing that `build` has built.
+graph_phase() {
+  local phase="$1" command="$2"
   shift 2
-  lane_phase "$phase" bazelisk test ${source_args[@]+"${source_args[@]}"} \
+  lane_phase "$phase" bazelisk "$command" ${source_args[@]+"${source_args[@]}"} \
+    ${stall_args[@]+"${stall_args[@]}"} \
     --test_output=errors --keep_going --test_keep_going --nobuild_tests_only \
     --noskip_incompatible_explicit_targets --test_tag_filters= --flaky_test_attempts=1 \
     --local_resources=local_gpu=1 --zip_undeclared_test_outputs \
-    --remote_download_outputs=toplevel '--remote_download_regex=.*(test[.]log|test[.]xml|outputs[.]zip)$' \
-    --nobuild_event_json_file_path_conversion --build_event_json_file="$bep" "$@"
+    --remote_download_outputs=toplevel '--remote_download_regex=.*(test[.]log|test[.]xml|outputs[.]zip)$' "$@"
 }
 
 build() {
   lane_begin "Hosted Editor Wasm graph"
-  graph_test "Qualify editor package and browsers" "${RUNNER_TEMP}/editor-wasm-graph.bep.json" \
-    "${graph_roots[@]}"
+  # A browser on the three-core hosted runner shares the CPU with whatever runs beside it, so
+  # everything is built before the first browser starts. When a target fails to build (status 1),
+  # the tests that could be built still run and report, and the lane still fails.
+  local build_status=0
+  (graph_phase "Build editor package and browser tests" build "${graph_roots[@]}") || build_status=$?
+  if [[ "$build_status" -gt 1 ]]; then exit "$build_status"; fi
+  graph_phase "Qualify editor package and browsers" test --nobuild_event_json_file_path_conversion \
+    --build_event_json_file="${RUNNER_TEMP}/editor-wasm-graph.bep.json" "${graph_roots[@]}"
+  exit "$build_status"
 }
 
 # The repository ignores MODULE.bazel.lock, so the builds before this resolved one in update mode.

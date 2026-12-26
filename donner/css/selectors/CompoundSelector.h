@@ -6,6 +6,7 @@
 #include "donner/css/selectors/AttributeSelector.h"
 #include "donner/css/selectors/ClassSelector.h"
 #include "donner/css/selectors/IdSelector.h"
+#include "donner/css/selectors/NestingSelector.h"
 #include "donner/css/selectors/PseudoClassSelector.h"
 #include "donner/css/selectors/PseudoElementSelector.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
@@ -27,7 +28,7 @@ struct CompoundSelector {
    * variant.
    */
   using Entry = std::variant<PseudoElementSelector, TypeSelector, IdSelector, ClassSelector,
-                             PseudoClassSelector, AttributeSelector>;
+                             PseudoClassSelector, AttributeSelector, NestingSelector>;
 
   /// Default constructor.
   CompoundSelector() = default;
@@ -99,6 +100,8 @@ struct CompoundSelector {
                   return result.matches;
                 } else if constexpr (std::is_same_v<SelectorType, PseudoElementSelector>) {
                   return selector.matches(element, options);
+                } else if constexpr (std::is_same_v<SelectorType, NestingSelector>) {
+                  return selector.matches(element, nestedOptions);
                 } else if constexpr (std::is_same_v<SelectorType, ClassSelector> ||
                                      std::is_same_v<SelectorType, AttributeSelector>) {
                   return selector.matches(element, nestedOptions.traversalBudget);

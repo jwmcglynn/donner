@@ -227,3 +227,5 @@ static_assert(std::is_same_v<decltype(std::declval<ComputedStyleComponent&>().pr
               "Computed properties are read through a const accessor");
 
 }  // namespace donner::svg::components
+
+DONNER_DECLARE_ECS_STORAGE_EXTERN(::donner::svg::components::ComputedStyleComponent)

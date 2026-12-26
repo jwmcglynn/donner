@@ -159,6 +159,8 @@ public:
     bool hasImportRule = false;
     /// An `@media` or `@supports` rule appeared, including one whose condition is false.
     bool hasConditionalRule = false;
+    /// A nested style rule or nested at-rule appeared inside a style rule block.
+    bool hasNestedRule = false;
     /// Raw top-level entries charged by RuleParser, including ignored rules.
     std::size_t rawRules = 0;
   };
@@ -168,6 +170,10 @@ public:
   /// Maximum distinct layer nodes and path depth in one sheet.
   static constexpr std::size_t kMaximumLayers = 4096;
   static constexpr std::size_t kMaximumLayerDepth = 32;
+  /// Maximum nesting depth for style rules and nested conditional/layer blocks.
+  static constexpr std::size_t kMaximumNestingDepth = 32;
+  /// Maximum simple-selector nodes produced when expanding nested `&` selectors.
+  static constexpr std::size_t kMaximumExpandedSelectorNodes = 4096;
 
   /// Default constructor.
   Stylesheet() = default;

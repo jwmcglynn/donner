@@ -120,6 +120,9 @@ struct EncodedPath {
 
   EncodingStats stats;               ///< Encode diagnostics; does not affect rendering.
   Outcome outcome = Outcome::Empty;  //!< Result of encoding and resource admission.
+  /// True when the encoded path is a single closed axis-aligned rectangle `[x0, x1] x [y0, y1]`
+  /// whose exact edges are stored in `curves[0..1]` (vertical) and `vCurves[0..1]` (horizontal).
+  bool isAxisAlignedRect = false;
 
   /// Sum encoded curve, index, band, and grid item counts, saturating on overflow.
   [[nodiscard]] std::size_t geometryItemCount() const {

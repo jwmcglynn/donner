@@ -367,61 +367,64 @@ private:
     return complexSelector;
   }
 
-  std::optional<CompoundSelector::Entry> handleColonCompoundEntry() {
+  enum class CompoundEntryStatus { Added, End, Error };
+
+  template <typename T>
+  CompoundEntryStatus appendCompoundEntry(CompoundSelector& result, std::optional<T>&& value) {
+    if (!value.has_value()) {
+      return CompoundEntryStatus::Error;
+    }
+    result.entries.emplace_back(std::move(value.value()));
+    return CompoundEntryStatus::Added;
+  }
+
+  CompoundEntryStatus parseCompoundColonEntry(CompoundSelector& result) {
     // If there is a second <colon-token>, then it's a <pseudo-element-selector>.
     // CSS Selectors Level 4 also permits single-colon `:first-line` and `:first-letter`.
     if (nextTokenIs<Token::Colon>(1)) {
-      if (auto pseudo = handlePseudoElementSelector()) {
-        return CompoundSelector::Entry(std::move(*pseudo));
-      }
-      return std::nullopt;
+      return appendCompoundEntry(result, handlePseudoElementSelector());
     }
     if (isLegacySingleColonPseudoElement()) {
-      if (auto pseudo = handleLegacySingleColonPseudoElement()) {
-        return CompoundSelector::Entry(std::move(*pseudo));
-      }
-      return std::nullopt;
+      return appendCompoundEntry(result, handleLegacySingleColonPseudoElement());
     }
-    return subclassToCompoundEntry(handleSubclassSelector());
+    return appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
   }
 
-  std::optional<CompoundSelector::Entry> handleDelimCompoundEntry(char delim, bool& matchedToken) {
+  CompoundEntryStatus parseCompoundDelimEntry(CompoundSelector& result, char delim) {
     if (delim == '|' || delim == '*') {
-      if (auto type = handleTypeSelector()) {
-        return CompoundSelector::Entry(std::move(*type));
-      }
-      return std::nullopt;
+      return appendCompoundEntry(result, handleTypeSelector());
     }
     if (delim == '.') {
-      return subclassToCompoundEntry(handleSubclassSelector());
+      return appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
     }
-    matchedToken = false;
-    return std::nullopt;
+    if (delim == '&') {
+      advance();
+      result.entries.emplace_back(NestingSelector{});
+      return CompoundEntryStatus::Added;
+    }
+    return CompoundEntryStatus::End;
   }
 
-  std::optional<CompoundSelector::Entry> handleNextCompoundEntry(bool& matchedToken) {
-    matchedToken = true;
+  CompoundEntryStatus parseCompoundSelectorEntry(CompoundSelector& result) {
     if (const Token* token = next<Token>()) {
       if (token->is<Token::Ident>()) {
-        if (auto type = handleTypeSelector()) {
-          return CompoundSelector::Entry(std::move(*type));
-        }
-        return std::nullopt;
+        return appendCompoundEntry(result, handleTypeSelector());
       }
       if (token->is<Token::Delim>()) {
-        return handleDelimCompoundEntry(token->get<Token::Delim>().value, matchedToken);
+        return parseCompoundDelimEntry(result, token->get<Token::Delim>().value);
       }
       if (token->is<Token::Colon>()) {
-        return handleColonCompoundEntry();
+        return parseCompoundColonEntry(result);
       }
       if (token->is<Token::Hash>()) {
-        return subclassToCompoundEntry(handleSubclassSelector());
+        return appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
       }
-    } else if (nextIs<SimpleBlock>()) {
-      return subclassToCompoundEntry(handleSubclassSelector());
+      return CompoundEntryStatus::End;
     }
-    matchedToken = false;
-    return std::nullopt;
+    if (nextIs<SimpleBlock>()) {
+      return appendCompoundEntry(result, subclassToCompoundEntry(handleSubclassSelector()));
+    }
+    return CompoundEntryStatus::End;
   }
 
   std::optional<CompoundSelector> handleCompoundSelector() {
@@ -429,22 +432,18 @@ private:
     //                    [ <pseudo-element-selector> <pseudo-class-selector>* ]* ]!
     CompoundSelector result;
     for (bool first = true;; first = false) {
-      bool matchedToken = false;
-      auto entry = handleNextCompoundEntry(matchedToken);
-      if (entry.has_value()) {
-        result.entries.emplace_back(std::move(*entry));
-        continue;
-      }
-      if (matchedToken) {
+      const CompoundEntryStatus status = parseCompoundSelectorEntry(result);
+      if (status == CompoundEntryStatus::Error) {
         return std::nullopt;
       }
-      if (first) {
-        setError("Unexpected token when parsing compound selector");
-        return std::nullopt;
+      if (status == CompoundEntryStatus::End) {
+        if (first) {
+          setError("Unexpected token when parsing compound selector");
+          return std::nullopt;
+        }
+        return result;
       }
-      break;
     }
-    return result;
   }
 
   std::optional<Combinator> handleCombinator() {
@@ -1074,6 +1073,12 @@ private:
 ParseResult<Selector> SelectorParser::ParseComponents(std::span<const ComponentValue> components) {
   SelectorParserImpl parser(components);
   return parser.parse();
+}
+
+ParseResult<Selector> SelectorParser::ParseRelativeComponents(
+    std::span<const ComponentValue> components) {
+  SelectorParserImpl parser(components);
+  return parser.parse(/*relative=*/true);
 }
 
 ParseResult<Selector> SelectorParser::Parse(std::string_view str) {

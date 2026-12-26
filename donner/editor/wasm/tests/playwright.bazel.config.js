@@ -34,7 +34,7 @@ module.exports = {
     ...baseConfig.use,
     launchOptions: {
       ...baseConfig.use.launchOptions,
-      // In the ephemeral hosted job only (the one that enables the stall recorder), Chromium's own
+      // Only in the ephemeral hosted job that turns the whole stall recorder on, Chromium's own
       // log, GPU-process errors included, goes with the test outputs: a session whose GPU work
       // never arrives keeps that record in its artifacts. A persistent self-hosted runner never
       // publishes it. One file per Playwright worker process, which launches its own browser.

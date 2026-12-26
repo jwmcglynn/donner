@@ -669,6 +669,7 @@ private:
   /// Return true while queued mutations, deferred render requests, or coordinator presentation work
   /// still require a subsequent UI frame or worker render before the editor is idle.
   [[nodiscard]] bool hasPendingRenderWorkForIdleStats() const;
+  [[gnu::noinline]] void runFrameEndOfFrameTasks(EditorFrameKind frameKind);
   [[gnu::noinline]] void applyDeferredRenderRequest();
   [[gnu::noinline]] void recordFrameTelemetry(
       const FrameCostBreakdown::MainFrame& mainFrameCost,
