@@ -15,13 +15,13 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenType.h"
 #include "donner/base/xml/XMLTokenizer.h"
-#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 
 namespace donner::xml {
 
@@ -5068,7 +5068,7 @@ void XMLDocument::setSource(std::string source, std::size_t maximumSourceSize) {
 }
 
 Expected<std::string, WriteError> WriteXmlDocument(const XMLDocument& document) {
-  return WriteXmlEntity(document.rootEntityHandle());
+  return internal::WriteXmlEntity(document.rootEntityHandle());
 }
 
 }  // namespace donner::xml

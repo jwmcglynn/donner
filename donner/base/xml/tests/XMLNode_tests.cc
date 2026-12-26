@@ -11,9 +11,9 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 
 using testing::AllOf;
 using testing::ElementsAre;
@@ -753,7 +753,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_ProcessingInstructionAndValidation) {
 }
 
 TEST_F(XMLNodeTests, WriteXmlEntity_RefusesInvalidHandleAndExcessiveDepth) {
-  const auto invalidRes = WriteXmlEntity(EntityHandle());
+  const auto invalidRes = internal::WriteXmlEntity(EntityHandle());
   ASSERT_FALSE(invalidRes.has_value());
   EXPECT_EQ(invalidRes.error().type, WriteErrorType::InvalidName);
 

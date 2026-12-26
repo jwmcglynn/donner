@@ -136,5 +136,26 @@ TEST(SVGWriterTests, DoesNotDuplicateExistingXmlnsAndEscapesCarriageReturn) {
   EXPECT_THAT(written.value(), HasSubstr("a&#13;b"));
 }
 
+TEST(SVGWriterTests, AcceptsLexicalQualifiedAttributeNamesAndRefusesMalformedOnes) {
+  SVGDocument built;
+  ASSERT_TRUE(built.svgElement().setAttribute("xml:space", "preserve").has_value());
+
+  const auto written = WriteSvg(built);
+  ASSERT_TRUE(written.has_value()) << written.error();
+  EXPECT_THAT(written.value(), HasSubstr(R"(xml:space="preserve")"));
+
+  for (const std::string_view badName : {"a:b:c", ":bad", "bad:"}) {
+    SCOPED_TRACE(badName);
+    SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+    xml::XMLDocument xmlDoc = document.xmlDocument();
+    xml::XMLNode root = xmlDoc.root().firstChild().value();
+    root.setAttribute(xml::XMLQualifiedNameRef(badName), "v");
+
+    const auto badWritten = WriteSvg(document);
+    ASSERT_FALSE(badWritten.has_value());
+    EXPECT_EQ(badWritten.error().type, xml::WriteErrorType::InvalidName);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

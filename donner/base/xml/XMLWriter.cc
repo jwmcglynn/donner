@@ -1,5 +1,3 @@
-#include "donner/base/xml/XMLWriter.h"
-
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -13,6 +11,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 
 namespace donner::xml {
 namespace {
@@ -150,12 +149,21 @@ bool IsReservedXmlPiTarget(std::string_view target) {
 
 std::optional<WriteError> ValidateQualifiedName(const XMLQualifiedNameRef& name,
                                                 std::string_view label) {
-  if (!name.namespacePrefix.empty() && !IsValidXmlNCName(name.namespacePrefix)) {
+  std::string_view prefix = name.namespacePrefix;
+  std::string_view local = name.name;
+  const bool hasExplicitPrefix = !prefix.empty();
+  const std::size_t colon = hasExplicitPrefix ? std::string_view::npos : local.find(':');
+  if (colon != std::string_view::npos) {
+    prefix = local.substr(0, colon);
+    local = local.substr(colon + 1);
+  }
+  if ((hasExplicitPrefix || colon != std::string_view::npos) &&
+      !internal::IsValidXmlNCName(prefix)) {
     return WriteError{
         WriteErrorType::InvalidName,
         RcString(std::string("Invalid XML namespace prefix on ") + std::string(label))};
   }
-  if (!IsValidXmlNCName(name.name)) {
+  if (!internal::IsValidXmlNCName(local)) {
     return WriteError{WriteErrorType::InvalidName,
                       RcString(std::string("Invalid XML name on ") + std::string(label))};
   }
@@ -319,7 +327,8 @@ std::optional<WriteError> WriteNonElementNode(const Registry& registry, Entity e
 
 constexpr std::size_t kMaxXmlWriteDepth = 512;
 
-bool IsWritableChild(const Registry& registry, Entity child, const XmlEntityWriteOptions& options) {
+bool IsWritableChild(const Registry& registry, Entity child,
+                     const internal::XmlEntityWriteOptions& options) {
   const bool isXmlNode = registry.all_of<components::XMLNodeTypeComponent>(child);
   const bool isExtraElement =
       options.isElementEntity != nullptr && options.isElementEntity(registry, child);
@@ -330,7 +339,7 @@ bool IsWritableChild(const Registry& registry, Entity child, const XmlEntityWrit
 }
 
 bool HasWritableChild(const Registry& registry, const TreeComponent& tree,
-                      const XmlEntityWriteOptions& options) {
+                      const internal::XmlEntityWriteOptions& options) {
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).nextSibling()) {
     if (IsWritableChild(registry, child, options)) {
@@ -341,12 +350,12 @@ bool HasWritableChild(const Registry& registry, const TreeComponent& tree,
 }
 
 std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
-                                               const XmlEntityWriteOptions& options, bool isRoot,
-                                               std::size_t depth, std::string& out);
+                                               const internal::XmlEntityWriteOptions& options,
+                                               bool isRoot, std::size_t depth, std::string& out);
 
 std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComponent& tree,
-                                        const XmlEntityWriteOptions& options, std::size_t depth,
-                                        std::string& out) {
+                                        const internal::XmlEntityWriteOptions& options,
+                                        std::size_t depth, std::string& out) {
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).nextSibling()) {
     if (!IsWritableChild(registry, child, options)) {
@@ -361,8 +370,8 @@ std::optional<WriteError> WriteChildren(const Registry& registry, const TreeComp
 }
 
 std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity entity,
-                                             const XmlEntityWriteOptions& options, bool isRoot,
-                                             std::size_t depth, std::string& out) {
+                                             const internal::XmlEntityWriteOptions& options,
+                                             bool isRoot, std::size_t depth, std::string& out) {
   const TreeComponent& tree = registry.get<TreeComponent>(entity);
   const XMLQualifiedName& tag = tree.tagName();
   if (std::optional<WriteError> err = ValidateQualifiedName(tag, "element")) {
@@ -395,8 +404,8 @@ std::optional<WriteError> WriteElementEntity(const Registry& registry, Entity en
 }
 
 std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity entity,
-                                               const XmlEntityWriteOptions& options, bool isRoot,
-                                               std::size_t depth, std::string& out) {
+                                               const internal::XmlEntityWriteOptions& options,
+                                               bool isRoot, std::size_t depth, std::string& out) {
   if (depth > kMaxXmlWriteDepth) {
     return WriteError{WriteErrorType::NestingLimitExceeded,
                       RcString("XML nesting depth exceeds writer limit")};
@@ -412,6 +421,8 @@ std::optional<WriteError> WriteEntityRecursive(const Registry& registry, Entity 
 }
 
 }  // namespace
+
+namespace internal {
 
 bool IsValidXmlNCName(std::string_view name) {
   if (name.empty()) {
@@ -442,5 +453,7 @@ Expected<std::string, WriteError> WriteXmlEntity(EntityHandle root, XmlEntityWri
   }
   return out;
 }
+
+}  // namespace internal
 
 }  // namespace donner::xml

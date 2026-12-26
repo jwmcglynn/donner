@@ -47,13 +47,26 @@ donner_cc_library(
 
 donner_cc_library(
     name = "xml_writer",
-    srcs = ["XMLWriter.cc"],
     hdrs = ["XMLWriter.h"],
     visibility = donner_internal_visibility(),
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "xml_writer_entity",
+    srcs = ["XMLWriter.cc"],
+    hdrs = ["internal/XMLWriterEntity.h"],
+    visibility = [
+        "//donner/base/xml:__subpackages__",
+        "//donner/svg:__subpackages__",
+    ],
     deps = [
         ":xml_escape",
         ":xml_node_type",
         ":xml_qualified_name",
+        ":xml_writer",
         "//donner/base",
         "//donner/base/xml/components",
     ],
@@ -78,6 +91,9 @@ donner_cc_library(
         "XMLTokenizer.h",
     ],
     copts = _XML_EDIT_COPTS,
+    implementation_deps = [
+        ":xml_writer_entity",
+    ],
     visibility = donner_internal_visibility(),
     deps = [
         ":xml_escape",
@@ -122,6 +138,7 @@ donner_cc_test(
     deps = [
         ":xml",
         ":xml_writer",
+        ":xml_writer_entity",
         "//donner/base:base_test_utils",
         "@com_google_gtest//:gtest_main",
     ],

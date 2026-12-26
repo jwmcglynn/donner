@@ -22,13 +22,13 @@
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
-#include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 
 namespace donner::xml {
 
@@ -1745,7 +1745,7 @@ Entity XMLNode::CreateEntity(Registry& registry, Type type, const XMLQualifiedNa
 }
 
 Expected<std::string, WriteError> WriteXmlNode(const XMLNode& node) {
-  return WriteXmlEntity(node.entityHandle());
+  return internal::WriteXmlEntity(node.entityHandle());
 }
 
 }  // namespace donner::xml

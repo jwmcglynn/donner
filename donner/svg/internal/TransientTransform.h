@@ -19,7 +19,7 @@ enum class CssTransformCascade : std::uint8_t {
 
 /// Apply a transient parent-space transform override to \p element without mutating document
 /// source text, and invalidate layout and render-tree caches.
-void SetTransientElementTransform(const SVGElement& element, const Transform2d& transform);
+void SetTransientElementTransform(const SVGElement& element, const Transform2d& parentFromEntity);
 
 /// Clear any transient override-specificity transform on \p element, restore its authored
 /// `transform` presentation attribute at presentation specificity if present, and invalidate

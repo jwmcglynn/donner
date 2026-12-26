@@ -1,5 +1,6 @@
 #include "donner/svg/SVGWriter.h"
 
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
@@ -20,11 +21,11 @@ bool IsSvgElementEntity(const Registry& registry, Entity entity) {
 
 Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   DocumentReadAccess access = document.readAccess();
-  xml::XmlEntityWriteOptions options;
+  xml::internal::XmlEntityWriteOptions options;
   options.skipEntity = &IsShadowEntity;
   options.isElementEntity = &IsSvgElementEntity;
   options.addSvgXmlnsIfMissing = true;
-  return xml::WriteXmlEntity(document.rootEntityHandle(), options);
+  return xml::internal::WriteXmlEntity(document.rootEntityHandle(), options);
 }
 
 }  // namespace donner::svg

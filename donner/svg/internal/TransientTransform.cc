@@ -15,9 +15,9 @@
 
 namespace donner::svg::internal {
 
-void SetTransientElementTransform(const SVGElement& element, const Transform2d& transform) {
-  element.withWriteAccess([&transform](DocumentWriteAccess& access, EntityHandle handle) {
-    components::LayoutSystem().setRawEntityFromParentTransform(handle, transform);
+void SetTransientElementTransform(const SVGElement& element, const Transform2d& parentFromEntity) {
+  element.withWriteAccess([&parentFromEntity](DocumentWriteAccess& access, EntityHandle handle) {
+    components::LayoutSystem().setRawEntityFromParentTransform(handle, parentFromEntity);
     access.bumpMutationRevision();
   });
 }
