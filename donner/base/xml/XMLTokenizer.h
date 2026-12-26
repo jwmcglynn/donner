@@ -234,14 +234,16 @@ private:
     if (pos_ + 3 < size_ && source_[pos_ + 1] == '!' && source_[pos_ + 2] == '-' &&
         source_[pos_ + 3] == '-') {
       pos_ += 4;
-      emit(fn, scanUntil("-->") ? T::Comment : T::ErrorRecovery, tagStart, pos_);
+      const bool found = scanUntil("-->");
+      emit(fn, found ? T::Comment : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 
     // CDATA: <![CDATA[
     if (pos_ + 8 < size_ && source_.substr(pos_, 9) == "<![CDATA[") {
       pos_ += 9;
-      emit(fn, scanUntil("]]>") ? T::CData : T::ErrorRecovery, tagStart, pos_);
+      const bool found = scanUntil("]]>");
+      emit(fn, found ? T::CData : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 
@@ -268,14 +270,16 @@ private:
     // XML declaration: <?xml (any ASCII case) followed by XML whitespace or ?>
     if (isXmlDeclarationStart()) {
       pos_ += 5;
-      emit(fn, scanUntil("?>") ? T::XmlDeclaration : T::ErrorRecovery, tagStart, pos_);
+      const bool found = scanUntil("?>");
+      emit(fn, found ? T::XmlDeclaration : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 
     // Processing instruction: <?name ... ?>
     if (pos_ + 1 < size_ && source_[pos_ + 1] == '?') {
       pos_ += 2;
-      emit(fn, scanUntil("?>") ? T::ProcessingInstruction : T::ErrorRecovery, tagStart, pos_);
+      const bool found = scanUntil("?>");
+      emit(fn, found ? T::ProcessingInstruction : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 

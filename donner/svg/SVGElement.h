@@ -461,12 +461,20 @@ public:
    * Get the class names in the "class" attribute, matching the DOM `classList`: the names between
    * whitespace, in order and without duplicates. This is a copy that later changes do not affect.
    *
-   * @return The class names, empty if there is no "class" attribute.
+   * A value that alone exceeds the document's limit for parsed values, \ref
+   * parser::SVGParser::Options::maximumParsedPayloadSize, is not split, because the list would take
+   * many times the memory of the text. By default that is about 1 MiB of text. \ref getAttribute
+   * still returns the text.
+   *
+   * @return The class names, empty if there is no "class" attribute. `OperationError` if the value
+   *   exceeds the document's limit, never a shortened list.
    */
-  std::vector<RcString> classList() const;
+  [[nodiscard]] Expected<std::vector<RcString>, DomError> classList() const;
 
   /**
    * Returns true if the "class" attribute contains a class name. Names are case-sensitive.
+   * Scans token-by-token without building a list, so it also handles values over the limit for
+   * parsed values.
    *
    * @param name Class name to look for.
    */
@@ -478,7 +486,8 @@ public:
    *
    * @param name Class name to add.
    * @return `SyntaxError` if \p name is empty, `InvalidCharacterError` if it contains whitespace,
-   *   or an error from \ref setAttribute. After an error, nothing is changed.
+   *   `OperationError` if the existing or resulting value exceeds the document's limit (see \ref
+   *   classList), or an error from \ref setAttribute. After an error, nothing is changed.
    */
   Expected<void, DomError> addClass(std::string_view name);
 
@@ -487,7 +496,8 @@ public:
    * \ref classList joined with single spaces, and removing the last name leaves an empty attribute.
    *
    * @param name Class name to remove. It is not an error if the element does not have it.
-   * @return The same errors as \ref addClass.
+   * @return The same errors as \ref addClass, including `OperationError` if the existing or
+   *   resulting value exceeds the document's limit (see \ref classList).
    */
   Expected<void, DomError> removeClass(std::string_view name);
 
@@ -496,7 +506,9 @@ public:
    *
    * @param name Class name to toggle.
    * @param force If set, only add the name (true) or only remove it (false).
-   * @return Whether the element has the class afterwards, or the same errors as \ref addClass.
+   * @return Whether the element has the class afterwards, or the same errors as \ref addClass,
+   *   including `OperationError` if the existing or resulting value exceeds the document's limit
+   *   (see \ref classList).
    */
   Expected<bool, DomError> toggleClass(std::string_view name,
                                        std::optional<bool> force = std::nullopt);
