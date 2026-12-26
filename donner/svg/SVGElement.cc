@@ -179,7 +179,8 @@ LineAttributeMutationResult SetLineCoordinateAttribute(EntityHandle handle,
       *handle.registry(), name, RcString(value));
   markNeedsFullStyleRecompute(handle);
   handle.remove<components::ComputedPathComponent>();
-  markDirty(handle, components::DirtyFlagsComponent::Shape);
+  markDirty(handle, components::DirtyFlagsComponent::Shape |
+                        components::DirtyFlagsComponent::RenderInstance);
   auto& line = handle.get_or_emplace<components::LineComponent>();
   line.*field = Lengthd();
   if (parsed.hasError()) {
@@ -197,7 +198,8 @@ bool RemoveLineCoordinateAttribute(EntityHandle handle, const xml::XMLQualifiedN
   }
   handle.get_or_emplace<components::LineComponent>().*field = Lengthd();
   handle.remove<components::ComputedPathComponent>();
-  markDirty(handle, components::DirtyFlagsComponent::Shape);
+  markDirty(handle, components::DirtyFlagsComponent::Shape |
+                        components::DirtyFlagsComponent::RenderInstance);
   markNeedsFullStyleRecompute(handle);
   return true;
 }

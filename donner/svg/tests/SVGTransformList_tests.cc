@@ -351,8 +351,7 @@ TEST(SVGTransformListTests, PatternTransform) {
   ExpectDrawsLike(document, before, content("skewX(20)"), "transform_list_pattern");
 
   pattern.setPatternTransform(Transform2d::Scale(2.0));
-  EXPECT_THAT(pattern.patternTransformList(),
-              ElementsAre(TransformFunction::Matrix(Transform2d::Scale(2.0))));
+  EXPECT_THAT(pattern.patternTransformList(), ElementsAre(TransformFunction::Scale({2, 2})));
 }
 
 TEST(SVGTransformListTests, ClipPathTransform) {

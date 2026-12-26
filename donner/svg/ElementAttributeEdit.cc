@@ -339,11 +339,12 @@ void InvalidateShapeOrGeometry(EntityHandle handle, ElementType type,
     handle.remove<components::ComputedEllipseComponent>();
   }
   handle.remove<components::ComputedPathComponent>();
+  auto& dirty = handle.get_or_emplace<components::DirtyFlagsComponent>();
+  dirty.mark(components::DirtyFlagsComponent::Shape |
+             components::DirtyFlagsComponent::RenderInstance);
   // Editing pathLength must mark style dirty so dependent <textPath> layout refreshes (#3679).
   if (name == XMLQualifiedNameRef("pathLength")) {
-    handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
-        components::DirtyFlagsComponent::Style | components::DirtyFlagsComponent::Shape |
-        components::DirtyFlagsComponent::Paint);
+    dirty.mark(components::DirtyFlagsComponent::Style | components::DirtyFlagsComponent::Paint);
     components::StyleSystem().invalidateComputed(handle);
   }
   components::RenderingContext(*handle.registry()).invalidateRenderTree();
