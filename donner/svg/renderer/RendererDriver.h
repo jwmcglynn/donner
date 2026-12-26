@@ -12,6 +12,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shape/BoundsGeometry.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -138,6 +139,42 @@ public:
    * Render the given \ref SVGDocument using the configured backend.
    */
   void draw(SVGDocument& document);
+
+  /**
+   * Acquire write access to \p document after prefetching any pending external resources outside
+   * document write access when \p document uses \ref ThreadingMode::ConcurrentDom and this thread
+   * does not already hold access.
+   *
+   * When the check finds no uncached external URLs, the returned write guard remains held with no
+   * lock gap before preparation.
+   *
+   * @param document Document to lock and prefetch for.
+   * @param shouldCancel Optional cancellation callback polled between fetch batches.
+   * @param warningSink Optional buffered warning sink (must be safe to write under write access,
+   *   such as \ref DeferredWarnings).
+   * @return Held write access, or `std::nullopt` if cancelled.
+   */
+  [[nodiscard]] static std::optional<DocumentWriteAccess> acquireWriteAccessWithPrefetchedResources(
+      SVGDocument& document, const std::function<bool()>& shouldCancel = {},
+      ParseWarningSink* warningSink = nullptr);
+
+  /**
+   * Collect the next batch of uncached external resources for \p document while the caller already
+   * holds document write access. Used by multi-document renderers (such as atlas rendering) to
+   * avoid releasing locks out of order or introducing a check-then-render gap.
+   *
+   * When all imports are cached, cached `@import`s are installed before inspecting fonts so
+   * imported `@font-face` rules are discovered.
+   *
+   * @param document Document whose write lock is currently held.
+   * @param warningSink Optional buffered warning sink.
+   * @param fontWarnings Optional sink accumulating font warnings to merge only once no fetches
+   *   remain.
+   * @return Pending batch to fetch outside document locks, or an empty batch when ready to render.
+   */
+  [[nodiscard]] static components::ResourceManagerContext::PendingExternalFetches
+  collectPendingExternalResources(SVGDocument& document, ParseWarningSink* warningSink = nullptr,
+                                  ParseWarningSink* fontWarnings = nullptr);
 
   /**
    * Render the given \ref SVGDocument into @p viewport after applying

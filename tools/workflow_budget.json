@@ -1,6 +1,6 @@
 {
   "tree": {
-    "lines": 5727,
+    "lines": 5737,
     "comment_lines": 571,
     "multiline_runs": 69,
     "longest_run": 225,
@@ -81,7 +81,7 @@
       "longest_if": 9
     },
     ".github/workflows/gcc_consumer.yml": {
-      "lines": 71,
+      "lines": 81,
       "comment_lines": 9,
       "multiline_runs": 0,
       "longest_run": 0,
