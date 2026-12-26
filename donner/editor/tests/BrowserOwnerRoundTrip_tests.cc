@@ -91,7 +91,8 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
 
   for (const HeldFrame& frame : kHeldFrames) {
     SCOPED_TRACE(testing::Message() << "held move to x=" << frame.x);
-    svg::internal::SetTransientElementTransform(*target, Transform2d::Translate(Vector2d(frame.x, 0)));
+    svg::internal::SetTransientElementTransform(*target,
+                                                Transform2d::Translate(Vector2d(frame.x, 0)));
     // The render worker repeats the active-drag request on every held move.
     ASSERT_EQ(compositor.promoteEntity(target->entity(), InteractionHint::ActiveDrag),
               CompositorController::PromoteResult::OwningTilesRequired);

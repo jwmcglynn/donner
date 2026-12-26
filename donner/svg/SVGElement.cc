@@ -1993,7 +1993,8 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
           DomError{DomErrorType::HierarchyRequestError, RcString("Cannot replace document root")});
     }
     const bool newChildWasInSource = SVGDocument::IsInSource(newChild.handle_);
-    const xml::ApplySourceEditResult insertResult = document.insertElement(*this, newChild, oldChild);
+    const xml::ApplySourceEditResult insertResult =
+        document.insertElement(*this, newChild, oldChild);
     if (!insertResult.applied || insertResult.diagnostic.has_value()) {
       return Unexpected(DomError{DomErrorType::OperationError,
                                  insertResult.diagnostic ? insertResult.diagnostic->reason

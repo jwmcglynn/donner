@@ -32,9 +32,8 @@ void SVGFEGaussianBlurElement::setStdDeviation(double valueX, double valueY) {
   if (valueX == valueY) {
     (void)setAttribute("stdDeviation", donner::detail::FormatNumberForSVG(valueX));
   } else {
-    const RcString value =
-        RcString::fromFormat("{} {}", donner::detail::FormatNumberForSVG(valueX),
-                             donner::detail::FormatNumberForSVG(valueY));
+    const RcString value = RcString::fromFormat("{} {}", donner::detail::FormatNumberForSVG(valueX),
+                                                donner::detail::FormatNumberForSVG(valueY));
     (void)setAttribute("stdDeviation", value);
   }
 }

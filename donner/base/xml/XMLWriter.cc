@@ -318,8 +318,7 @@ std::optional<WriteError> WriteNonElementNode(const Registry& registry, Entity e
 
 constexpr std::size_t kMaxXmlWriteDepth = 512;
 
-bool IsWritableChild(const Registry& registry, Entity child,
-                     const XmlEntityWriteOptions& options) {
+bool IsWritableChild(const Registry& registry, Entity child, const XmlEntityWriteOptions& options) {
   const bool isXmlNode = registry.all_of<components::XMLNodeTypeComponent>(child);
   const bool isExtraElement =
       options.isElementEntity != nullptr && options.isElementEntity(registry, child);

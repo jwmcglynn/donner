@@ -125,7 +125,8 @@ TEST(SVGWriterTests, RefusesInvalidElementNames) {
 }
 
 TEST(SVGWriterTests, DoesNotDuplicateExistingXmlnsAndEscapesCarriageReturn) {
-  SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a</text></svg>)");
+  SVGDocument document =
+      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a</text></svg>)");
   ASSERT_TRUE(document.querySelector("text")->setTextContent("a\rb").has_value());
   const auto written = WriteSvg(document);
   ASSERT_TRUE(written.has_value()) << written.error();

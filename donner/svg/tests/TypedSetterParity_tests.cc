@@ -50,15 +50,15 @@ void ExpectPixelsEqual(SVGDocument& a, SVGDocument& b, std::string_view label) {
 }
 
 TEST(TypedSetterParityTests, BasicShapeSettersMatchFreshParse) {
-  SVGDocument doc = ParseOrFail(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
-      R"(<rect id="r" x="1" y="2" width="10" height="20" rx="3" ry="4"/>)"
-      R"(<circle id="c" cx="10" cy="20" r="5"/>)"
-      R"(<ellipse id="e" cx="10" cy="20" rx="5" ry="7"/>)"
-      R"(<line id="l" x1="1" y1="2" x2="3" y2="4"/>)"
-      R"(<polygon id="pg" points="0,0 10,0 10,10"/>)"
-      R"(<polyline id="pl" points="0,0 5,5 10,0"/>)"
-      R"(</svg>)");
+  SVGDocument doc =
+      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
+                  R"(<rect id="r" x="1" y="2" width="10" height="20" rx="3" ry="4"/>)"
+                  R"(<circle id="c" cx="10" cy="20" r="5"/>)"
+                  R"(<ellipse id="e" cx="10" cy="20" rx="5" ry="7"/>)"
+                  R"(<line id="l" x1="1" y1="2" x2="3" y2="4"/>)"
+                  R"(<polygon id="pg" points="0,0 10,0 10,10"/>)"
+                  R"(<polyline id="pl" points="0,0 5,5 10,0"/>)"
+                  R"(</svg>)");
 
   auto r = doc.querySelector("#r")->cast<SVGRectElement>();
   r.setX(Lengthd(5, Lengthd::Unit::Px));
@@ -99,10 +99,10 @@ TEST(TypedSetterParityTests, BasicShapeSettersMatchFreshParse) {
 }
 
 TEST(TypedSetterParityTests, PathSettersAndSplineRoundTrip) {
-  SVGDocument doc = ParseOrFail(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
-      R"(<path id="p" d="M 0 0 L 10 10" fill="black"/>)"
-      R"(</svg>)");
+  SVGDocument doc =
+      ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">)"
+                  R"(<path id="p" d="M 0 0 L 10 10" fill="black"/>)"
+                  R"(</svg>)");
 
   auto p = doc.querySelector("#p")->cast<SVGPathElement>();
   p.setD("M 5 5 L 25 25 L 5 45 Z");
@@ -156,8 +156,7 @@ TEST(TypedSetterParityTests, PathSetSplineTenThousandPointsBenchmark) {
   p.setSpline(path);
   const auto end = std::chrono::steady_clock::now();
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-  std::cout << "[BENCH] setSpline(10000 points): " << ms << " ms, d bytes=" << p.d().size()
-            << "\n";
+  std::cout << "[BENCH] setSpline(10000 points): " << ms << " ms, d bytes=" << p.d().size() << "\n";
   EXPECT_FALSE(p.d().empty());
   EXPECT_EQ(p.computedSpline()->points().size(), 10000u);
 }

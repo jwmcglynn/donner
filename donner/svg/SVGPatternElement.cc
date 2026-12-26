@@ -129,9 +129,8 @@ void SVGPatternElement::setHeight(OptionalRef<Lengthd> value) {
 }
 
 void SVGPatternElement::setPatternUnits(PatternUnits value) {
-  (void)setAttribute("patternUnits", value == PatternUnits::UserSpaceOnUse
-                                         ? "userSpaceOnUse"
-                                         : "objectBoundingBox");
+  (void)setAttribute("patternUnits", value == PatternUnits::UserSpaceOnUse ? "userSpaceOnUse"
+                                                                           : "objectBoundingBox");
 }
 
 void SVGPatternElement::setPatternContentUnits(PatternContentUnits value) {

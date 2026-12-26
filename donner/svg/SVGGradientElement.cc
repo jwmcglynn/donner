@@ -61,9 +61,8 @@ void SVGGradientElement::setHref(const std::optional<RcString>& value) {
 }
 
 void SVGGradientElement::setGradientUnits(GradientUnits value) {
-  (void)setAttribute("gradientUnits", value == GradientUnits::UserSpaceOnUse
-                                          ? "userSpaceOnUse"
-                                          : "objectBoundingBox");
+  (void)setAttribute("gradientUnits", value == GradientUnits::UserSpaceOnUse ? "userSpaceOnUse"
+                                                                             : "objectBoundingBox");
 }
 
 void SVGGradientElement::setGradientTransform(const Transform2d& value) {
