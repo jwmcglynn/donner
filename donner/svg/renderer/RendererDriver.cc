@@ -6668,18 +6668,14 @@ void RasterizeSingleCssMaskLayer(const components::ResolvedMaskLayer& layer,
   }
 }
 
-void CompositeAlphaBuffer(std::span<const double> srcAlpha, MaskComposite op, bool isBottom,
-                          std::vector<double>& accum) {
-  for (std::size_t i = 0; i < accum.size(); ++i) {
-    const double src = std::isfinite(srcAlpha[i]) ? std::clamp(srcAlpha[i], 0.0, 1.0) : 0.0;
-    accum[i] = isBottom ? src : CompositeMaskAlpha(src, accum[i], op);
+MaskCompositeMode ToMaskCompositeMode(MaskComposite op) {
+  switch (op) {
+    case MaskComposite::Add: return MaskCompositeMode::Add;
+    case MaskComposite::Subtract: return MaskCompositeMode::Subtract;
+    case MaskComposite::Intersect: return MaskCompositeMode::Intersect;
+    case MaskComposite::Exclude: return MaskCompositeMode::Exclude;
   }
-}
-
-void CompositeZeroLayer(MaskComposite op, bool isBottom, std::vector<double>& accum) {
-  for (double& dst : accum) {
-    dst = isBottom ? 0.0 : CompositeMaskAlpha(0.0, dst, op);
-  }
+  return MaskCompositeMode::Add;
 }
 
 ImageResource BuildAlphaMaskImageResource(int pixelW, int pixelH,
@@ -6812,83 +6808,91 @@ int RendererDriver::renderCssImageMask(Registry& registry,
   return 1;
 }
 
-bool RendererDriver::rasterizeMaskElementLayerAlpha(
-    Registry& registry, const components::RenderingInstanceComponent& instance,
-    const components::ResolvedMaskLayer& layer, const Box2d& localRect, int pixelW, int pixelH,
-    std::vector<double>& outLayerAlpha) {
-  auto offscreen = renderer_.createOffscreenInstance();
-  if (!offscreen) {
-    return false;
+void RendererDriver::replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
+                                       const components::SubtreeInfo& subtree,
+                                       const Box2d& bounds) {
+  if (bounds.isEmpty()) {
+    return;
   }
+  RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
+  const RenderingInstanceView::SavedState savedPosition = view.save();
+  if (view.isFullSnapshot() && view.seek(subtree.firstRenderedEntity)) {
+    traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
+    view.restore(savedPosition);
+  } else {
+    RenderingInstanceView replay(registry);
+    traverseRange(replay, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
+  }
+}
+
+void DrawSingleCssMaskLayerImage(RendererInterface& renderer, Registry& registry,
+                                 const components::RenderingInstanceComponent& instance,
+                                 const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
+                                 const Box2d& strokeBox, const Transform2d& surfaceFromEntity) {
+  Box2d localRect;
+  const std::span<const components::ResolvedMaskLayer> singleSpan(&layer, 1);
+  const ImageResource image = RasterizeCssMaskLayers(registry, instance, singleSpan, fillBox,
+                                                     strokeBox, surfaceFromEntity, localRect);
+  if (!localRect.isEmpty() && image.width > 0 && image.height > 0) {
+    renderer.setTransform(surfaceFromEntity);
+    ImageParams params;
+    params.targetRect = localRect;
+    params.opacity = 1.0;
+    renderer.drawImage(image, params);
+  }
+}
+
+void RendererDriver::renderMaskLayerIntoActiveTarget(
+    RenderingInstanceView& view, Registry& registry,
+    const components::RenderingInstanceComponent& instance,
+    const components::ResolvedMaskLayer& layer, const Box2d& fillBox, const Box2d& strokeBox,
+    const Box2d& coverRect, const Transform2d& surfaceFromEntity) {
+  if (layer.isNone) {
+    return;
+  }
+  if (layer.isCssImage()) {
+    DrawSingleCssMaskLayerImage(renderer_, registry, instance, layer, fillBox, strokeBox,
+                                surfaceFromEntity);
+    return;
+  }
+  if (!layer.isMaskElement()) {
+    return;
+  }
+
   const EntityHandle maskHandle = layer.reference.handle;
   const auto mc = components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
   if (!mc) {
-    return false;
+    return;
   }
-
   const Box2d shapeBounds = maskObjectBounds(registry, instance, *mc);
   const std::optional<Box2d> maskBounds =
       MaskRegionBounds(instance.dataHandle(registry), *mc, shapeBounds);
   auto [maskType, colorInterpolation] = MaskPaintOptions(maskHandle);
   maskType = ApplyMaskModeOverride(maskType, layer.mode);
 
-  RenderViewport viewport;
-  viewport.size = Vector2d(pixelW, pixelH);
-  viewport.devicePixelRatio = 1.0;
-  offscreen->beginFrame(viewport);
-
-  const Transform2d offscreenSurfaceFromEntity =
-      Transform2d::Translate(-localRect.topLeft) *
-      Transform2d::Scale(Vector2d(static_cast<double>(pixelW) / localRect.width(),
-                                  static_cast<double>(pixelH) / localRect.height()));
-
-  offscreen->setTransform(offscreenSurfaceFromEntity);
-  PushMaskWithColorSpace(*offscreen, maskBounds, maskType, colorInterpolation);
-
-  if (layer.subtreeInfo.has_value() && !shapeBounds.isEmpty()) {
-    RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
-    subDriver.renderingSize_ = Vector2i(pixelW, pixelH);
-    subDriver.drawSurfaceSize_ = Vector2i(pixelW, pixelH);
-    subDriver.feImageFragmentGuard_ = feImageFragmentGuard_;
-    subDriver.feImageFragmentDepth_ = feImageFragmentDepth_;
-    subDriver.filterPreparationBudget_ = filterPreparationBudget_;
-    subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
-    subDriver.securityStats_ = securityStats_;
-    subDriver.fontCollectionCache_ = fontCollectionCache_;
-    subDriver.surfaceFromCanvasTransform_ = offscreenSurfaceFromEntity;
-    if (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
-      const Transform2d userFromMask =
-          Transform2d::Scale(shapeBounds.size()) * Transform2d::Translate(shapeBounds.topLeft);
-      subDriver.surfaceFromCanvasTransform_ = userFromMask * subDriver.surfaceFromCanvasTransform_;
-    }
-    RenderingInstanceView replay(registry);
-    subDriver.traverseRange(replay, registry, layer.subtreeInfo->firstRenderedEntity,
-                            layer.subtreeInfo->lastRenderedEntity);
+  renderer_.setTransform(surfaceFromEntity);
+  PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
+  const Transform2d savedSurface = surfaceFromCanvasTransform_;
+  surfaceFromCanvasTransform_ = surfaceFromEntity;
+  if (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
+    const Transform2d userFromMask =
+        Transform2d::Scale(shapeBounds.size()) * Transform2d::Translate(shapeBounds.topLeft);
+    surfaceFromCanvasTransform_ = userFromMask * surfaceFromCanvasTransform_;
   }
-
-  offscreen->transitionMaskToContent();
-  offscreen->setTransform(offscreenSurfaceFromEntity);
+  if (layer.subtreeInfo.has_value()) {
+    replayMaskSubtree(view, registry, *layer.subtreeInfo, shapeBounds);
+  }
+  surfaceFromCanvasTransform_ = savedSurface;
+  renderer_.transitionMaskToContent();
+  renderer_.setTransform(surfaceFromEntity);
   PaintParams whitePaint;
   whitePaint.fill = PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
   whitePaint.stroke = PaintServer::None();
   whitePaint.opacity = 1.0;
   whitePaint.fillOpacity = 1.0;
-  offscreen->setPaint(whitePaint);
-  offscreen->drawRect(localRect, StrokeParams{});
-  offscreen->popMask();
-  offscreen->endFrame();
-
-  const RendererBitmap snapshot = offscreen->takeSnapshot();
-  const std::size_t expectedPixels =
-      static_cast<std::size_t>(pixelW) * static_cast<std::size_t>(pixelH);
-  outLayerAlpha.assign(expectedPixels, 0.0);
-  if (snapshot.dimensions.x == pixelW && snapshot.dimensions.y == pixelH &&
-      snapshot.pixels.size() >= expectedPixels * 4u) {
-    for (std::size_t i = 0; i < expectedPixels; ++i) {
-      outLayerAlpha[i] = static_cast<double>(snapshot.pixels[i * 4 + 3]) / 255.0;
-    }
-  }
-  return true;
+  renderer_.setPaint(whitePaint);
+  renderer_.drawRect(coverRect, StrokeParams{});
+  renderer_.popMask();
 }
 
 void RendererDriver::skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
@@ -6929,47 +6933,21 @@ int RendererDriver::renderMultiLayerMask(RenderingInstanceView& view, Registry& 
                                          const components::ResolvedMask& mask, const Box2d& fillBox,
                                          const Box2d& strokeBox,
                                          const Transform2d& surfaceFromEntity) {
-  // Strictly O(N) iterative compositing of multi-layer `<mask>` stacks using one bounded offscreen
-  // surface at a time (O(1) nesting depth).
+  // Strictly O(N) iterative, backend-native (GPU-resident on Geode, zero readback) compositing of
+  // multi-layer `<mask>` stacks with O(1) extra surfaces.
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  const FontMetrics fontMetrics = components::LayoutSystem::resolveFontMetrics(
-      registry, instance.styleHandle(registry).entity(), viewBox);
   const Box2d coverRect = ComputeMaskCoverRect(viewBox, strokeBox);
 
-  const double scaleX = std::hypot(surfaceFromEntity.data[0], surfaceFromEntity.data[1]);
-  const double scaleY = std::hypot(surfaceFromEntity.data[2], surfaceFromEntity.data[3]);
-  constexpr int kMaxMaskRasterDim = 1024;
-  const int pixelW = SafeClampedRasterDim(coverRect.width(), scaleX, kMaxMaskRasterDim);
-  const int pixelH = SafeClampedRasterDim(coverRect.height(), scaleY, kMaxMaskRasterDim);
-
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  if (pixelW > 0 && pixelH > 0) {
-    const std::size_t pixelCount =
-        static_cast<std::size_t>(pixelW) * static_cast<std::size_t>(pixelH);
-    std::vector<double> accum(pixelCount, 0.0);
-    std::vector<double> layerAlpha;
-    for (std::size_t idx = mask.layers.size(); idx-- > 0;) {
-      const auto& layer = mask.layers[idx];
-      const bool isBottom = (idx + 1 == mask.layers.size());
-      if (layer.isCssImage()) {
-        const auto layout =
-            ResolveMaskLayerTileLayout(registry, instance, layer, fillBox, strokeBox, fontMetrics);
-        RasterizeSingleCssMaskLayer(layer, layout, coverRect, pixelW, pixelH, fontMetrics, isBottom,
-                                    accum);
-      } else if (layer.isMaskElement() &&
-                 rasterizeMaskElementLayerAlpha(registry, instance, layer, coverRect, pixelW,
-                                                pixelH, layerAlpha)) {
-        CompositeAlphaBuffer(layerAlpha, layer.composite, isBottom, accum);
-      } else {
-        CompositeZeroLayer(layer.composite, isBottom, accum);
-      }
-    }
-    const ImageResource image = BuildAlphaMaskImageResource(pixelW, pixelH, accum);
-    renderer_.setTransform(surfaceFromEntity);
-    ImageParams params;
-    params.targetRect = coverRect;
-    params.opacity = 1.0;
-    renderer_.drawImage(image, params);
+  for (std::size_t idx = mask.layers.size(); idx-- > 0;) {
+    const auto& layer = mask.layers[idx];
+    const bool isBottom = (idx + 1 == mask.layers.size());
+    const MaskCompositeMode mode =
+        isBottom ? MaskCompositeMode::Add : ToMaskCompositeMode(layer.composite);
+    renderer_.pushMaskCompositeLayer(mode);
+    renderMaskLayerIntoActiveTarget(view, registry, instance, layer, fillBox, strokeBox, coverRect,
+                                    surfaceFromEntity);
+    renderer_.popMaskCompositeLayer();
   }
   renderer_.transitionMaskToContent();
   skipAheadMaskSubtrees(view, registry, instance, mask);

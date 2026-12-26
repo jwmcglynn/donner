@@ -200,6 +200,8 @@ public:
 
   /// Pops the current mask and composites the masked content.
   void popMask() override;
+  void pushMaskCompositeLayer(MaskCompositeMode mode) override;
+  void popMaskCompositeLayer() override;
 
   /**
    * Begins pattern tile recording.
@@ -410,6 +412,7 @@ private:
     FilterLayer,
     MaskCapture,
     MaskContent,
+    MaskCompositeLayer,
     PatternTile,
   };
 
@@ -429,6 +432,7 @@ private:
     std::optional<tiny_skia::Pixmap> backdropPixmap;
     double opacity = 1.0;
     MixBlendMode blendMode = MixBlendMode::Normal;
+    MaskCompositeMode maskCompositeMode = MaskCompositeMode::Add;
     components::FilterGraph filterGraph;
     components::FilterExecutionBudget::Reservation filterReservation;
     std::optional<Box2d> filterRegion;

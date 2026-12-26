@@ -50,6 +50,14 @@ class SVGDocument;
 struct PreparedTextDraw;
 class OpenTypeSvgGlyphSelector;
 
+/// Porter-Duff compositing operator for CSS Masking 1 `mask-composite` layers.
+enum class MaskCompositeMode : uint8_t {
+  Add,        ///< Source over destination (`src + dst * (1 - src)`).
+  Subtract,   ///< Source out destination (`src * (1 - dst)`).
+  Intersect,  ///< Source in destination (`src * dst`).
+  Exclude,    ///< Source xor destination (`src * (1 - dst) + dst * (1 - src)`).
+};
+
 /**
  * Describes the viewport for a render pass.
  */
@@ -1723,6 +1731,18 @@ public:
     (void)colorInterpolation;
     pushMask(maskBounds, maskType);
   }
+
+  /**
+   * Begin capturing an isolated alpha mask layer to be composited onto the active surface
+   * when \ref popMaskCompositeLayer is called.
+   *
+   * @param mode Porter-Duff operator combining the captured layer (source) with the existing
+   *   target surface (destination), replacing the target pixels.
+   */
+  virtual void pushMaskCompositeLayer(MaskCompositeMode mode) { (void)mode; }
+
+  /// Composite the layer captured since \ref pushMaskCompositeLayer onto the previous surface.
+  virtual void popMaskCompositeLayer() {}
 
   /**
    * Renders the given SVG document and reports the warnings found while preparing it.

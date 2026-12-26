@@ -621,11 +621,14 @@ private:
                          std::span<const components::ResolvedMaskLayer> layers,
                          const Box2d& fillBox, const Box2d& strokeBox,
                          const Transform2d& surfaceFromEntity);
-  bool rasterizeMaskElementLayerAlpha(Registry& registry,
-                                      const components::RenderingInstanceComponent& instance,
-                                      const components::ResolvedMaskLayer& layer,
-                                      const Box2d& localRect, int pixelW, int pixelH,
-                                      std::vector<double>& outLayerAlpha);
+  void replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
+                         const components::SubtreeInfo& subtree, const Box2d& bounds);
+  void renderMaskLayerIntoActiveTarget(RenderingInstanceView& view, Registry& registry,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const components::ResolvedMaskLayer& layer,
+                                       const Box2d& fillBox, const Box2d& strokeBox,
+                                       const Box2d& coverRect,
+                                       const Transform2d& surfaceFromEntity);
   int renderMultiLayerMask(RenderingInstanceView& view, Registry& registry,
                            const components::RenderingInstanceComponent& instance,
                            const components::ResolvedMask& mask, const Box2d& fillBox,
