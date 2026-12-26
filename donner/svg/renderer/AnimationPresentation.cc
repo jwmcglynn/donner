@@ -196,7 +196,9 @@ void RestoreAnimationPresentation(Registry& registry) {
 namespace {
 
 void RecomputeAnimationStyles(Registry& registry, bool enabled) {
-  registry.ctx().get<AnimationStyleContext>().enabled = enabled;
+  auto& animationStyle = registry.ctx().get<AnimationStyleContext>();
+  animationStyle.enabled = enabled;
+  animationStyle.deferredInherited.store(false, std::memory_order_relaxed);
   StyleSystem::discardComputedStyles(registry);
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   StyleSystem().computeAllStyles(registry, warnings);
@@ -211,7 +213,8 @@ void RestoreRejectedAnimationPresentation(Registry& registry, AnimationPass pass
   }
   registry.clear<AnimationBaseBackup>();
   registry.clear<AnimatedValuesComponent>();
-  RecomputeAnimationStyles(registry, false);
+  // Resolve any inherited lengths deferred during pass 1 even though overrides were rejected.
+  RecomputeAnimationStyles(registry, true);
   FinalizeAnimationReferences(registry, pass);
 }
 
@@ -308,7 +311,10 @@ void ApplyAnimatedOverrides(Registry& registry) {
 void ApplyAnimationPresentation(Registry& registry, AnimationPass pass) {
   const double documentTime = registry.ctx().get<SVGDocumentContext>().documentTime;
   AnimationSystem().advance(registry, documentTime, nullptr);
-  if (!registry.view<AnimatedValuesComponent>().empty()) {
+  const auto* animationStyle = registry.ctx().find<AnimationStyleContext>();
+  const bool hasDeferred =
+      animationStyle && animationStyle->deferredInherited.load(std::memory_order_relaxed);
+  if (!registry.view<AnimatedValuesComponent>().empty() || hasDeferred) {
     RecomputeAnimationStyles(registry, true);
   }
 

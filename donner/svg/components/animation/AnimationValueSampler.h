@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -31,7 +32,8 @@ namespace detail {
 /// @param recipe Admitted stack to fold.
 /// @param base Value that frozen-underlying layers start from.
 /// @param underlying Value beneath the first layer.
-/// @param sampler Callable(sample, lowerValue) returning a contributed value or nullopt.
+/// @param sampler Callable(sample, lowerValue) or Callable(sample, lowerValue, underlyingCombined)
+///   returning a contributed value or nullopt.
 /// @param combined False on entry. Set to \ref IsCombinedAnimationValue of the last contributing
 ///   layer.
 template <typename Value, typename Sampler>
@@ -54,7 +56,15 @@ std::optional<Value> SampleContextualAnimationRecipeImpl(const ContextualLengthR
         underlyingCombined = frozenCombined;
       }
     }
-    if (auto value = sampler(sample, layerUnderlying)) {
+    auto value = [&]() {
+      if constexpr (std::is_invocable_v<Sampler&, const ContextualLengthSample&, const Value&,
+                                        bool>) {
+        return sampler(sample, layerUnderlying, underlyingCombined);
+      } else {
+        return sampler(sample, layerUnderlying);
+      }
+    }();
+    if (value) {
       underlying = *value;
       result = std::move(*value);
       combined = IsCombinedAnimationValue(std::get_if<AnimateValueComponent>(&sample.declaration),
@@ -70,7 +80,8 @@ std::optional<Value> SampleContextualAnimationRecipeImpl(const ContextualLengthR
  * @tparam Value Owning consumer value copied at frozen sandwich boundaries.
  * @param recipe Immutable admitted stack.
  * @param underlying Authored, styled, or typed base for the referencing instance.
- * @param sampler Callable(sample, lowerValue) returning a valid contributed value or nullopt.
+ * @param sampler Callable(sample, lowerValue) or Callable(sample, lowerValue, underlyingCombined)
+ *   returning a valid contributed value or nullopt.
  * @param clamp Callable(value) that brings the result into the range of the property. Called only
  *   for the final value, and only if it is computed from an offset.
  * @return Last valid contribution, or nullopt when no layer contributes.

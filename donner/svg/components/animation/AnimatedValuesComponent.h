@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,8 @@ namespace donner::svg::components {
 /// Enables animated presentation values during the final style cascade pass.
 struct AnimationStyleContext {
   bool enabled = false;  ///< Base-value sampling runs with this disabled.
+  /// Set when pass 1 defers inherited stroke or spacing lengths for animation sampling.
+  mutable std::atomic<bool> deferredInherited{false};
 };
 
 /**

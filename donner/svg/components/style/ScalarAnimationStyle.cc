@@ -260,8 +260,8 @@ double BasePathLength(const Registry& registry, Entity styleEntity, Entity dataE
 
 /// Value of one `pathLength` animation, or `std::nullopt` if it is invalid or a negative literal on
 /// a non-combined layer.
-std::optional<double> SamplePathLengthLayer(const ContextualLengthSample& sample,
-                                            double underlying) {
+std::optional<double> SamplePathLengthLayer(const ContextualLengthSample& sample, double underlying,
+                                            bool underlyingCombined) {
   AnimationValueContext context;
   context.maximumNumbers = 1;
   const auto* animate = std::get_if<AnimateValueComponent>(&sample.declaration);
@@ -271,7 +271,7 @@ std::optional<double> SamplePathLengthLayer(const ContextualLengthSample& sample
   if (!value) {
     return std::nullopt;
   }
-  const bool combined = IsCombinedAnimationValue(animate, sample.iteration, false);
+  const bool combined = IsCombinedAnimationValue(animate, sample.iteration, underlyingCombined);
   const auto number = parser::ParseNumberAttributeValue(value->second, /*minClamp=*/0.0);
   if (!number.hasResult() || !std::isfinite(number.result()) ||
       (!combined && number.result() < 0.0)) {
