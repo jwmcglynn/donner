@@ -177,19 +177,14 @@ donner_perf_sensitive_cc_library(
         "//donner/svg:__subpackages__",
         "//donner/svg/components:__subpackages__",
     ],
-    deps = [
-        ":components",
+    implementation_deps = [
         ":custom_property_map",
         ":matched_properties_cache",
         ":rule_index",
         ":style_ancestor_filter",
-        ":style_pass_scheduler",
-        ":style_system_headers",
-        "//donner/base",
         "//donner/base:mutex",
         "//donner/base/tasks:task_scheduler",
         "//donner/base/xml",
-        "//donner/css",
         "//donner/svg/components:components_core",
         "//donner/svg/components/animation:components",
         "//donner/svg/components/animation:value_sampler",
@@ -201,6 +196,13 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components/shadow:shadow_tree_system",
         "//donner/svg/components/text:components",
         "//donner/svg/properties:property_parsing",
+    ],
+    deps = [
+        ":components",
+        ":style_pass_scheduler",
+        ":style_system_headers",
+        "//donner/base",
+        "//donner/css",
     ],
 )
 

@@ -38,7 +38,7 @@ load("@bazel_features//:features.bzl", "bazel_features")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
-load("//build_defs:variant_settings.bzl", "variant_neutral_transition")
+load("//build_defs:variant_settings.bzl", "text_full_variant_neutral_transition", "variant_neutral_transition")
 
 _ZLIB_COPIES = str(Label("@zlib//:copy_public_header_")) + "*"
 
@@ -327,25 +327,36 @@ def _variant_neutral_objects_impl(ctx):
         fail("expected objects for {}, found {}".format(ctx.attr.source_stems, [file.basename for file in objects]))
     return [DefaultInfo(files = depset(objects))]
 
-_variant_neutral_objects = rule(
-    implementation = _variant_neutral_objects_impl,
-    attrs = {
-        # Analyzed for comparison only; nothing in this configuration builds it.
-        "consumer_library": attr.label(mandatory = True, aspects = [_compile_actions]),
-        "consumer_inputs": attr.label(mandatory = True, providers = [_CompileInputsInfo]),
-        "library": attr.label(
-            mandatory = True,
-            cfg = variant_neutral_transition,
-            aspects = [_compile_actions],
-            providers = [OutputGroupInfo],
-        ),
-        "library_label": attr.string(mandatory = True),
-        "neutral_inputs": attr.label(mandatory = True, cfg = variant_neutral_transition, providers = [_CompileInputsInfo]),
-        "source_stems": attr.string_list(mandatory = True),
-        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
-    },
-    doc = "The library's objects from the variant-neutral configuration, after the compile check.",
-)
+def _make_variant_neutral_objects_rule(cfg_transition):
+    return rule(
+        implementation = _variant_neutral_objects_impl,
+        attrs = {
+            # Analyzed for comparison only; nothing in this configuration builds it.
+            "consumer_library": attr.label(mandatory = True, aspects = [_compile_actions]),
+            "consumer_inputs": attr.label(mandatory = True, providers = [_CompileInputsInfo]),
+            "library": attr.label(
+                mandatory = True,
+                cfg = cfg_transition,
+                aspects = [_compile_actions],
+                providers = [OutputGroupInfo],
+            ),
+            "library_label": attr.string(mandatory = True),
+            "neutral_inputs": attr.label(mandatory = True, cfg = cfg_transition, providers = [_CompileInputsInfo]),
+            "source_stems": attr.string_list(mandatory = True),
+            "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+        },
+        doc = "The target's objects from a variant-neutral configuration, after the compile check.",
+    )
+
+_variant_neutral_objects = _make_variant_neutral_objects_rule(variant_neutral_transition)
+_text_full_variant_neutral_objects = _make_variant_neutral_objects_rule(text_full_variant_neutral_transition)
+
+def _objects_rule_for_mode(mode):
+    if mode == "default":
+        return _variant_neutral_objects
+    if mode == "text_full":
+        return _text_full_variant_neutral_objects
+    fail("Unknown variant_neutral mode: " + repr(mode))
 
 def _extension(path):
     basename = path.rpartition("/")[2]
@@ -367,41 +378,18 @@ def _classify(srcs):
             return None
     return struct(compiled = compiled, headers = headers) if compiled else None
 
-def variant_neutral_srcs(
+def _declare_neutral_objects(
         name,
         srcs,
         hdrs = [],
         copts = [],
         testonly = None,
+        mode = "default",
         target_compatible_with = None,  # @unused
         **kwargs):
-    """Declares the neutral compile of a library and returns the `srcs` for the library itself.
-
-    The returned value compiles `srcs` in place unless `//build_defs:share_variant_neutral_compiles`
-    (on by default) is set on Linux or macOS without coverage collection. Then the library links
-    its objects from the variant-neutral configuration, which fails analysis if the compile would
-    differ. Sources given as a select(), as labels or as generated files, and libraries with nothing
-    to compile, are returned unchanged and always compile in place.
-
-    Args:
-      name: The library's name.
-      srcs: The library's sources.
-      hdrs: The library's headers.
-      copts: The library's compile options.
-      testonly: The library's testonly value.
-      target_compatible_with: The library's compatibility constraints. They stay on the library,
-        in the consumer's configuration, and are not applied to the neutral compile: constraints
-        that follow a product variant would make the neutral compile, and through it the library,
-        incompatible in every variant. The comparison catches such a library instead.
-      **kwargs: The library's other cc_library attributes. Those that affect compilation are
-        applied to the neutral compile and compared.
-
-    Returns:
-      The `srcs` value for the library's cc_library.
-    """
     sources = _classify(srcs)
     if sources == None:
-        return srcs
+        return None
     compiled = sources.compiled
     headers = sources.headers
 
@@ -431,7 +419,7 @@ def variant_neutral_srcs(
         library_label = library_label,
         **(compile_kwargs | common)
     )
-    _variant_neutral_objects(
+    _objects_rule_for_mode(mode)(
         name = "_" + name + "_neutral_objects",
         consumer_inputs = ":_" + name + "_compile_inputs",
         consumer_library = ":_" + name + "_neutral_compile",
@@ -441,9 +429,109 @@ def variant_neutral_srcs(
         source_stems = [src.rpartition("/")[2].rpartition(".")[0] for src in compiled],
         **common
     )
-    shared = headers + [":_" + name + "_neutral_objects"]
+    return struct(headers = headers, objects_target = ":_" + name + "_neutral_objects")
+
+def variant_neutral_srcs(
+        name,
+        srcs,
+        hdrs = [],
+        copts = [],
+        testonly = None,
+        mode = "default",
+        target_compatible_with = None,
+        **kwargs):
+    """Declares the neutral compile of a library and returns the `srcs` for the library itself.
+
+    The returned value compiles `srcs` in place unless `//build_defs:share_variant_neutral_compiles`
+    (on by default) is set on Linux or macOS without coverage collection. Then the library links
+    its objects from the variant-neutral configuration, which fails analysis if the compile would
+    differ. Sources given as a select(), as labels or as generated files, and libraries with nothing
+    to compile, are returned unchanged and always compile in place.
+
+    Args:
+      name: The library's name.
+      srcs: The library's sources.
+      hdrs: The library's headers.
+      copts: The library's compile options.
+      testonly: The library's testonly value.
+      mode: Neutral configuration mode: `"default"` (reset all variant settings) or `"text_full"`
+        (pin the full text tier and reset renderer backend and platform test settings).
+      target_compatible_with: The library's compatibility constraints. They stay on the library,
+        in the consumer's configuration, and are not applied to the neutral compile: constraints
+        that follow a product variant would make the neutral compile, and through it the library,
+        incompatible in every variant. The comparison catches such a library instead.
+      **kwargs: The library's other cc_library attributes. Those that affect compilation are
+        applied to the neutral compile and compared.
+
+    Returns:
+      The `srcs` value for the library's cc_library.
+    """
+    declared = _declare_neutral_objects(
+        name = name,
+        srcs = srcs,
+        hdrs = hdrs,
+        copts = copts,
+        testonly = testonly,
+        mode = mode,
+        target_compatible_with = target_compatible_with,
+        **kwargs
+    )
+    if declared == None:
+        return srcs
+    shared = declared.headers + [declared.objects_target]
     return select({
         Label("//build_defs:share_variant_neutral_compiles_linux"): shared,
         Label("//build_defs:share_variant_neutral_compiles_macos"): shared,
         "//conditions:default": srcs,
     })
+
+def variant_neutral_test_lib(
+        name,
+        srcs,
+        copts = [],
+        mode = "default",
+        testonly = True,  # @unused
+        target_compatible_with = None,
+        **kwargs):
+    """Declares the neutral compile of a test and returns an alwayslink helper library label.
+
+    The returned label is a private `alwayslink = True` `cc_library` wrapping the neutral `.o`
+    files so GTest `TEST()` / `TEST_F()` static registrations and `LLVMFuzzerTestOneInput` symbols
+    are never dead-stripped by the linker. The caller's `cc_test` links this helper in its own
+    variant configuration alongside its variant-specific `deps`.
+
+    Args:
+      name: The test's name.
+      srcs: The test's sources.
+      copts: The test's compile options.
+      mode: Neutral configuration mode: `"default"` or `"text_full"`.
+      testonly: Ignored; test helpers are always `testonly = True`.
+      target_compatible_with: Ignored; stays on the `cc_test`.
+      **kwargs: The test's other cc_test attributes. Those that affect compilation are applied to
+        the neutral compile and compared.
+
+    Returns:
+      The package-relative label of the helper `cc_library`, or `None` if `srcs` is not eligible
+      for neutral compile sharing.
+    """
+    declared = _declare_neutral_objects(
+        name = name,
+        srcs = srcs,
+        copts = copts,
+        testonly = True,
+        mode = mode,
+        target_compatible_with = target_compatible_with,
+        **kwargs
+    )
+    if declared == None:
+        return None
+    helper_name = "_" + name + "_neutral_test_lib"
+    cc_library(
+        name = helper_name,
+        srcs = [declared.objects_target],
+        alwayslink = True,
+        tags = ["manual"],
+        testonly = True,
+        visibility = ["//visibility:private"],
+    )
+    return ":" + helper_name

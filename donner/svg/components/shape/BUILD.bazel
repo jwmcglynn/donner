@@ -91,6 +91,14 @@ cc_library(
         "//donner/svg/components:__subpackages__",
         "//donner/svg/properties:__pkg__",
     ],
+    implementation_deps = select({
+        "//donner/svg/renderer:text_enabled": [
+            "//donner/svg/components/text:components",
+            "//donner/svg/resources:font_manager",
+            "//donner/svg/text:text_engine",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
         ":components",
         ":shape_system_headers",
@@ -101,14 +109,7 @@ cc_library(
         "//donner/svg/components/shadow:components",
         "//donner/svg/components/shadow:shadow_tree_system",
         "//donner/svg/components/style:style_system",
-    ] + select({
-        "//donner/svg/renderer:text_enabled": [
-            "//donner/svg/components/text:components",
-            "//donner/svg/resources:font_manager",
-            "//donner/svg/text:text_engine",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 donner_cc_test(
