@@ -617,10 +617,32 @@ TEST(DocumentParityTests, Issue3459_SetAttributeRejectsInvalidName) {
 TEST(DocumentParityTests, Issue3494_ParentKeepsOldContentAfterChildRepaired) {
   ExpectKnownFailure(3494, "Issue3494_ParentKeepsOldContentAfterChildRepaired", []() {
     SVGDocument doc = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g>x</g></svg>)");
-    (void)ReplaceFirstInSource(doc, "x", "x<");
-    (void)ReplaceFirstInSource(doc, "</svg>", "<rect/></svg>");
+    const std::size_t groupPos = doc.source().find("<g>x</g>");
+    ASSERT_THAT(groupPos, testing::Ne(std::string_view::npos));
+    const std::size_t afterX = groupPos + 4;
+    (void)doc.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(afterX), FileOffset::Offset(afterX)},
+        .replacement = "<",
+        .sourceVersion = doc.sourceVersion(),
+    });
+    EXPECT_THAT(doc.xmlDocument().sourceDiagnostic(), testing::Ne(std::nullopt));
+
+    const std::size_t closeSvg = doc.source().find("</svg>");
+    ASSERT_THAT(closeSvg, testing::Ne(std::string_view::npos));
+    (void)doc.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(closeSvg), FileOffset::Offset(closeSvg)},
+        .replacement = "<rect/>",
+        .sourceVersion = doc.sourceVersion(),
+    });
+
     const std::uint64_t beforeRepairRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(doc, "x<", "x");
+    (void)doc.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(afterX), FileOffset::Offset(afterX + 1)},
+        .replacement = "",
+        .sourceVersion = doc.sourceVersion(),
+    });
+    EXPECT_THAT(std::string(doc.source()),
+                Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><g>x</g><rect/></svg>)"));
     EXPECT_THAT(doc.xmlDocument().sourceDiagnostic(), Eq(std::nullopt));
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRepairRev));
   });
@@ -865,6 +887,33 @@ TEST(DocumentParityTests, Issue3706_RootClosingTagRepairLeavesElementWithoutSour
     EXPECT_TRUE(res.applied);
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
   });
+}
+
+TEST(DocumentParityTests, ComparatorSynchronizesAnimationTimeWithFreshParse) {
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect id="r" width="4" height="4" fill="red"><set attributeName="fill" to="lime" dur="2s"/></rect></svg>)");
+  doc.setTime(0.5);
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res = doc.setElementAttribute(*doc.querySelector("#r"), "opacity", "0.8");
+  EXPECT_TRUE(res.applied);
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+}
+
+TEST(DocumentParityTests, ComparatorReportsDifferingRenderInstanceValues) {
+  SVGDocument edited = MustParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect id="r" width="4" height="4" transform="translate(2 3)"/></svg>)svg");
+  SVGDocument fresh = MustParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect id="r" width="4" height="4" transform="translate(5 7)"/></svg>)svg");
+  DocumentParityOptions opts;
+  opts.checkRevision = false;
+  const ParityReport report = CompareDocumentsParity(edited, fresh, 0, opts);
+  EXPECT_TRUE(report.hasCategory(ParityMismatchCategory::TypedState));
+  EXPECT_THAT(
+      testing::PrintToString(report),
+      testing::AllOf(testing::HasSubstr("render/instances"),
+                     testing::HasSubstr("first diff at [1]"), testing::HasSubstr("actual="),
+                     testing::HasSubstr("expected="), testing::HasSubstr("matrix(1 0 0 1 2 3)"),
+                     testing::HasSubstr("matrix(1 0 0 1 5 7)")));
 }
 
 }  // namespace

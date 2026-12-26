@@ -1,6 +1,7 @@
 #include "donner/svg/tests/DocumentParityCheck.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <sstream>
@@ -555,6 +556,81 @@ void PrepareRenderTree(SVGDocument& document) {
   registry.ctx().get<components::RenderingContext>().instantiateRenderTree(false, warnings);
 }
 
+std::string FormatRenderInstanceTargets(const std::array<std::string, 8>& refs) {
+  static constexpr std::array<std::string_view, 8> kRefNames = {
+      "fill", "stroke", "clip", "mask", "markerStart", "markerMid", "markerEnd", "filter",
+  };
+  std::ostringstream os;
+  bool first = true;
+  for (std::size_t i = 0; i < refs.size(); ++i) {
+    if (refs[i].empty()) {
+      continue;
+    }
+    if (!first) {
+      os << ", ";
+    }
+    os << kRefNames[i] << "=" << refs[i];
+    first = false;
+  }
+  return os.str();
+}
+
+std::string FormatRenderInstance(const components::PositionedRenderInstance& instance) {
+  std::ostringstream os;
+  os << "{pos=" << std::get<0>(instance) << ", drawOrder=" << std::get<1>(instance)
+     << ", visible=" << (std::get<2>(instance) ? "true" : "false")
+     << ", isolatedLayer=" << (std::get<3>(instance) ? "true" : "false")
+     << ", subtreeEnd=" << std::get<4>(instance) << ", transform=" << std::get<5>(instance)
+     << ", refs=[" << FormatRenderInstanceTargets(std::get<6>(instance)) << "]}";
+  return os.str();
+}
+
+std::string FormatPositionedStylesDiff(
+    const std::vector<components::PositionedStyle>& editedStyles,
+    const std::vector<components::PositionedStyle>& freshStyles) {
+  std::ostringstream os;
+  os << "PositionedStyles mismatch (edited count=" << editedStyles.size()
+     << ", fresh count=" << freshStyles.size() << ")";
+  const std::size_t commonSize = std::min(editedStyles.size(), freshStyles.size());
+  for (std::size_t i = 0; i < commonSize; ++i) {
+    if (!(editedStyles[i] == freshStyles[i])) {
+      os << "; first diff at [" << i << "]: actual=" << editedStyles[i]
+         << " expected=" << freshStyles[i];
+      return os.str();
+    }
+  }
+  if (editedStyles.size() > commonSize) {
+    os << "; extra actual[" << commonSize << "]=" << editedStyles[commonSize];
+  } else if (freshStyles.size() > commonSize) {
+    os << "; missing expected[" << commonSize << "]=" << freshStyles[commonSize];
+  }
+  return os.str();
+}
+
+std::string FormatRenderInstancesDiff(
+    const std::vector<components::PositionedRenderInstance>& editedInstances,
+    const std::vector<components::PositionedRenderInstance>& freshInstances) {
+  std::ostringstream os;
+  os << "PositionedRenderInstances mismatch (edited count=" << editedInstances.size()
+     << ", fresh count=" << freshInstances.size() << ")";
+  const std::size_t commonSize = std::min(editedInstances.size(), freshInstances.size());
+  for (std::size_t i = 0; i < commonSize; ++i) {
+    if (editedInstances[i] != freshInstances[i]) {
+      os << "; first diff at [" << i << "]: actual=" << FormatRenderInstance(editedInstances[i])
+         << " expected=" << FormatRenderInstance(freshInstances[i]);
+      return os.str();
+    }
+  }
+  if (editedInstances.size() > commonSize) {
+    os << "; extra actual[" << commonSize
+       << "]=" << FormatRenderInstance(editedInstances[commonSize]);
+  } else if (freshInstances.size() > commonSize) {
+    os << "; missing expected[" << commonSize
+       << "]=" << FormatRenderInstance(freshInstances[commonSize]);
+  }
+  return os.str();
+}
+
 void ComparePreparedRenderState(SVGDocument& edited, SVGDocument& fresh, ParityReport& report) {
   PrepareRenderTree(edited);
   PrepareRenderTree(fresh);
@@ -562,26 +638,15 @@ void ComparePreparedRenderState(SVGDocument& edited, SVGDocument& fresh, ParityR
   const auto editedStyles = components::PositionedStyles(edited);
   const auto freshStyles = components::PositionedStyles(fresh);
   if (editedStyles != freshStyles) {
-    std::ostringstream os;
-    os << "PositionedStyles mismatch (edited count=" << editedStyles.size()
-       << ", fresh count=" << freshStyles.size() << ")";
-    const std::size_t n = std::min(editedStyles.size(), freshStyles.size());
-    for (std::size_t i = 0; i < n; ++i) {
-      if (!(editedStyles[i] == freshStyles[i])) {
-        os << " first diff at " << editedStyles[i].position << " vs " << freshStyles[i].position;
-        break;
-      }
-    }
-    Record(report, ParityMismatchCategory::TypedState, "render/styles", os.str());
+    Record(report, ParityMismatchCategory::TypedState, "render/styles",
+           FormatPositionedStylesDiff(editedStyles, freshStyles));
   }
 
   const auto editedInstances = components::PositionedRenderInstances(edited);
   const auto freshInstances = components::PositionedRenderInstances(fresh);
   if (editedInstances != freshInstances) {
     Record(report, ParityMismatchCategory::TypedState, "render/instances",
-           "PositionedRenderInstances mismatch (edited count=" +
-               std::to_string(editedInstances.size()) +
-               ", fresh count=" + std::to_string(freshInstances.size()) + ")");
+           FormatRenderInstancesDiff(editedInstances, freshInstances));
   }
 }
 
@@ -684,6 +749,7 @@ ParityReport CompareEditedDocumentToFreshParse(SVGDocument& edited, std::uint64_
   if (const auto overrideSize = edited.canvasSizeOverride()) {
     fresh.setCanvasSize(overrideSize->x, overrideSize->y);
   }
+  fresh.setTime(edited.currentTime());
   return CompareDocumentsParity(edited, fresh, beforeRevision, options);
 }
 

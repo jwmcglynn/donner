@@ -474,22 +474,22 @@ edited run.
 
 ## Testing and Validation
 
-Each rule has a test that fails when it is broken. Targets marked *new* do not exist yet, so until
-then the rule is a goal and not a guarantee.
+Each rule has a test that fails when it is broken. Targets or checks marked *new* do not exist yet,
+so until their milestone lands the rule is a design goal and not an enforced guarantee.
 
 | Rule | Target |
 | ---- | ------ |
-| An edited document equals a fresh load of its source | `//donner/svg/tests:document_parity_tests`, `//donner/svg/tests:document_parity_fuzzer` |
-| A typed setter equals setting the attribute | *new* `//donner/svg/tests:typed_setter_parity_tests`, one case for each setter |
-| A failed edit changes nothing | the parity fuzzer compares tree, source and revision before and after |
-| `commit` cannot fail | *new* `//donner/svg/source/tests:source_view_failure_tests`, which makes `check` refuse at each step and compares the state, and after each `commit` compares the text with the prepared one |
-| The document is never read whole for an ordinary edit | `//donner/svg/source/tests:source_view_tests` counts the bytes read for each kind of edit, except the listed exceptions |
-| If the pane loads and is within the limits, there are no drafts | the parity fuzzer, after each step and its retries |
-| Node lengths add up to the file | the parity fuzzer, after each step |
-| Untouched bytes stay the same | *new* `//donner/svg/source/tests:source_view_tests` |
-| Undo restores the exact bytes | *new* `//donner/editor/tests:undo_parity_tests` |
-| Export loads to an equal document | *new* `//donner/svg/tests:svg_writer_tests`, over the test corpus |
-| Non-editor products have no source view | `//tools/ci:native_shipped_symbol_absence_test`, *new* dependency audit |
+| An edited document equals a fresh load of its source | `//donner/svg/tests:document_parity_tests` (open defects tracked as ratcheted known failures); `//donner/svg/tests:document_parity_fuzzer` (structured attribute, tree, and text edits enabled today; *new* fuzzer gates for arbitrary source edits, trivia moves, typed setters, and raw `XMLNode` edits turn on in Milestones 2-5) |
+| A typed setter equals setting the attribute | *new* `//donner/svg/tests:typed_setter_parity_tests`, one case for each setter (Milestone 2) |
+| A failed edit changes nothing | `//donner/svg/tests:document_parity_tests` (`Issue3459_SetAttributeRejectsInvalidName`); *new* pre/post tree, source, and revision comparison on refused edits in `//donner/svg/tests:document_parity_fuzzer` (Milestones 4-5, once `DomError` pre-checks and `SourceView` drafts replace in-place `unreparsedSpans`) |
+| `commit` cannot fail | *new* `//donner/svg/source/tests:source_view_failure_tests`, which makes `check` refuse at each step and compares the state, and after each `commit` compares the text with the prepared one (Milestone 5) |
+| The document is never read whole for an ordinary edit | *new* `//donner/svg/source/tests:source_view_tests` counts the bytes read for each kind of edit, except the listed exceptions (Milestone 5) |
+| If the pane loads and is within the limits, there are no drafts | *new* draft-drain check in `//donner/svg/tests:document_parity_fuzzer`, after each step and its retries (Milestone 5) |
+| Node lengths add up to the file | *new* length-sum check in `//donner/svg/tests:document_parity_fuzzer` and `//donner/svg/source/tests:source_view_tests`, after each step (Milestone 5) |
+| Untouched bytes stay the same | *new* `//donner/svg/source/tests:source_view_tests` (Milestone 5) |
+| Undo restores the exact bytes | *new* `//donner/editor/tests:undo_parity_tests` (Milestone 7) |
+| Export loads to an equal document | *new* `//donner/svg/tests:svg_writer_tests`, over the test corpus (Milestone 4) |
+| Non-editor products have no source view | `//tools/ci:native_shipped_symbol_absence_test` (manual target today); *new* Bazel dependency audit on `//donner/svg/...` (Milestone 5) |
 
 The parity test also runs a case for each open issue in the evidence table that is observable at the
 `SVGDocument` / `XMLDocument` layer, listing currently failing issues as ratcheted known failures.
