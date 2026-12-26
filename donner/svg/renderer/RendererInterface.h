@@ -375,12 +375,6 @@ struct RendererFilterPreparedImage {
 
 }  // namespace renderer_detail
 
-/**
- * Aggregate filter preparation budget and bounded prepared-image cache for one renderer family.
- *
- * The renderer family owns cached payloads. Document identities in keys are
- * weak, while a backend texture snapshot retains the device needed to retire its backing safely.
- */
 /// Per-frame aggregate budget for CPU rasterization of CSS mask image layers, shared across
 /// nested sub-documents and compositor tile drivers within one renderer family.
 struct RendererCssMaskRasterWorkBudget {
@@ -409,6 +403,12 @@ struct RendererCssMaskRasterWorkBudget {
   }
 };
 
+/**
+ * Aggregate filter preparation budget and bounded prepared-image cache for one renderer family.
+ *
+ * The renderer family owns cached payloads. Document identities in keys are
+ * weak, while a backend texture snapshot retains the device needed to retire its backing safely.
+ */
 class RendererFilterPreparationBudget {
 public:
   /// Maximum filter graph attempts in one frame.

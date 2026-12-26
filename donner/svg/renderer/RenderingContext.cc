@@ -1150,26 +1150,26 @@ public:
     bool valid = true;
   };
 
-  Transform2d clipPathLocalTransform(EntityHandle entity, Entity clipPathRoot) const {
+  Transform2d clipPathFromEntityTransform(EntityHandle entity, Entity clipPathRoot) const {
     if (entity.entity() == clipPathRoot) {
       return Transform2d();
     }
-    Transform2d result;
+    Transform2d clipPathFromEntity;
     Entity current = entity.entity();
     LayoutSystem layout;
     while (current != entt::null && current != clipPathRoot) {
       const EntityHandle handle(registry_, current);
-      const Transform2d step = current == entity.entity()
-                                   ? layout.getEntityFromParentTransform(handle)
-                                   : layout.getEntityContentFromParentTransform(handle);
-      result = result * step;
+      const Transform2d parentFromCurrent =
+          current == entity.entity() ? layout.getEntityFromParentTransform(handle)
+                                     : layout.getEntityContentFromParentTransform(handle);
+      clipPathFromEntity = clipPathFromEntity * parentFromCurrent;
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       if (!tree) {
         break;
       }
       current = tree->parent();
     }
-    return result;
+    return clipPathFromEntity;
   }
 
   static bool isFiniteClipTransform(const Transform2d& clipFromEntity) {
@@ -1427,7 +1427,8 @@ public:
     if (!clip) {
       return true;
     }
-    const Transform2d referenceFromEntity = clipPathLocalTransform(entity, collection.clipPathRoot);
+    const Transform2d referenceFromEntity =
+        clipPathFromEntityTransform(entity, collection.clipPathRoot);
     if (!std::holds_alternative<Reference>(clip->value)) {
       const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
       if (!isFiniteClipTransform(rootClipFromEntity)) {
@@ -1573,7 +1574,8 @@ public:
       return;
     }
     collection.hasAnyChildren = true;
-    const Transform2d referenceFromEntity = clipPathLocalTransform(entity, collection.clipPathRoot);
+    const Transform2d referenceFromEntity =
+        clipPathFromEntityTransform(entity, collection.clipPathRoot);
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
     appendClipGeometry(clipPathData, dataEntity, textEntity, entity, rootClipFromEntity,
                        style.clipRule.get().value_or(ClipRule::NonZero), collection);

@@ -4505,14 +4505,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   void compositeMaskLayerWithFilter(MaskCompositeStackFrame& frame) {
     const gpu::Extent2d extent = frame.layerDesc.size;
-    if (filterExecutionBudget->rejected()) {
+    if (filterExecutionBudget->rejected() || !canCopyFrom(frame.savedTarget) ||
+        !ensureMaskCompositeBackdrop(extent)) {
+      // Fail closed when the frame filter budget is exhausted or the backdrop copy texture cannot
+      // be allocated: clearing the mask target prevents `subtract`/`intersect`/`exclude` from
+      // silently falling back to source-over and revealing masked-out content.
       reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/true);
-      releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
-      return;
-    }
-    if (!canCopyFrom(frame.savedTarget) || !ensureMaskCompositeBackdrop(extent)) {
-      reopenMaskCompositeTarget(frame.savedTarget, /*clearTarget=*/false);
-      encoder->blitFullTarget(frame.layerTexture, 1.0);
       releaseTextureWithinFrame(std::move(frame.layerTexture), frame.layerDesc);
       return;
     }
