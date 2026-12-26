@@ -107,12 +107,21 @@ public:
     size_t remainingBytes = 0;
     /// Remaining external fetch attempts enforced during \ref fetchPendingExternalResources.
     size_t remainingAttempts = 0;
+    /// True when \ref collectPendingExternalFetches reserved \c urls.size() attempts from
+    /// \ref remainingResourceFetchAttempts_.
+    bool attemptsReserved = false;
     std::vector<PendingExternalUrl> urls;  ///< Deduplicated URLs to fetch.
   };
 
   /**
-   * Collect external resource URLs that are not yet in the external fetch cache.
+   * Collect external resource URLs that are not yet in the external fetch cache and reserve one
+   * fetch attempt per collected URL from \ref remainingResourceFetchAttempts_.
    * Caller must hold document write access (or be single-threaded).
+   *
+   * Because attempts are reserved before releasing document access, concurrent prefetches cannot
+   * exceed the per-document attempt limit and discarded/cancelled fetches never refund loader
+   * calls that already ran. Callers that abort before calling every URL may return only the
+   * unattempted count via \ref releaseUnusedFetchAttempts.
    *
    * For queued `@font-face` rules, scans past `data:` sources and negatively cached external URLs
    * so fallback external sources are prefetched without eagerly fetching behind valid cached bytes.
@@ -143,9 +152,26 @@ public:
    * @param pending Batch collected under document write access.
    * @param shouldCancel Optional cancellation callback polled before each fetch. When triggered,
    *   returns an empty vector immediately.
+   * @param attemptedCount Optional output receiving the exact number of
+   *   `ResourceLoaderInterface::fetchExternalResource()` calls invoked before returning or
+   *   cancelling.
    */
   static std::vector<std::pair<std::string, FetchedExternalResource>> fetchPendingExternalResources(
-      const PendingExternalFetches& pending, const std::function<bool()>& shouldCancel = {});
+      const PendingExternalFetches& pending, const std::function<bool()>& shouldCancel = {},
+      size_t* attemptedCount = nullptr);
+
+  /**
+   * Return unattempted fetch reservations from a batch whose `fetchPendingExternalResources()`
+   * call returned early or cancelled before invoking every URL.
+   * Caller must hold document write access (or be single-threaded).
+   *
+   * Never pass attempts for loader calls that already ran (even if cached concurrently or
+   * discarded on cancellation). Stale generations are ignored.
+   *
+   * @param cacheGeneration Generation from the matching \ref PendingExternalFetches.
+   * @param unusedAttempts Number of reserved URLs for which the loader was never invoked.
+   */
+  void releaseUnusedFetchAttempts(uint64_t cacheGeneration, size_t unusedAttempts);
 
   /**
    * Commit results from \ref fetchPendingExternalResources into the external fetch cache,
@@ -157,10 +183,13 @@ public:
    * @param cacheGeneration Generation from the matching \ref PendingExternalFetches.
    * @param entries Matching \ref PendingExternalFetches::urls metadata.
    * @param fetched URL/result pairs returned by \ref fetchPendingExternalResources.
+   * @param attemptsReserved True when \ref collectPendingExternalFetches already decremented
+   *   \ref remainingResourceFetchAttempts_ for this batch.
    */
   void commitFetchedExternalResources(
       uint64_t cacheGeneration, std::span<const PendingExternalUrl> entries,
-      std::vector<std::pair<std::string, FetchedExternalResource>> fetched);
+      std::vector<std::pair<std::string, FetchedExternalResource>> fetched,
+      bool attemptsReserved = false);
 
   /**
    * Set the user-supplied \ref ResourceLoaderInterface which handles loading URLs and returning
@@ -418,6 +447,9 @@ private:
 
   /// Bounded negative cache for image fetch, parse, and decode failures.
   mutable VectorSet<RcString> failedImageUrls_;
+
+  /// Configured per-document cap on external fetch calls (upper bound for unused refunds).
+  size_t maximumResourceFetchAttempts_;
 
   /// Remaining application fetch calls before external loading latches closed.
   mutable size_t remainingResourceFetchAttempts_;

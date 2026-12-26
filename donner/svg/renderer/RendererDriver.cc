@@ -3563,18 +3563,23 @@ bool FetchAndCommitExternalBatch(
     const components::ResourceManagerContext::PendingExternalFetches& pending,
     const std::function<bool()>& shouldCancel) {
   access.reset();
-  auto fetched =
-      components::ResourceManagerContext::fetchPendingExternalResources(pending, shouldCancel);
-  if (shouldCancel && shouldCancel()) {
-    return false;
-  }
+  size_t attemptedCount = 0;
+  auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(
+      pending, shouldCancel, &attemptedCount);
+  const bool cancelled = shouldCancel && shouldCancel();
   access.emplace(document.writeAccess());
   if (auto* resourceManager =
           document.registry().ctx().find<components::ResourceManagerContext>()) {
-    resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
-                                                    std::move(fetched));
+    if (pending.attemptsReserved && attemptedCount < pending.urls.size()) {
+      resourceManager->releaseUnusedFetchAttempts(pending.cacheGeneration,
+                                                  pending.urls.size() - attemptedCount);
+    }
+    if (!cancelled) {
+      resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                      std::move(fetched), pending.attemptsReserved);
+    }
   }
-  return true;
+  return !cancelled;
 }
 
 }  // namespace

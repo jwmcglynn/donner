@@ -1055,12 +1055,18 @@ FindPendingAtlasDocument(std::span<SVGDocument* const> documents) {
 void FetchAndCommitAtlasDocument(
     SVGDocument& document,
     const components::ResourceManagerContext::PendingExternalFetches& pending) {
-  auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending);
+  size_t attemptedCount = 0;
+  auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending, {},
+                                                                                   &attemptedCount);
   DocumentWriteAccess commitAccess = document.writeAccess();
   if (auto* resourceManager =
           document.registry().ctx().find<components::ResourceManagerContext>()) {
+    if (pending.attemptsReserved && attemptedCount < pending.urls.size()) {
+      resourceManager->releaseUnusedFetchAttempts(pending.cacheGeneration,
+                                                  pending.urls.size() - attemptedCount);
+    }
     resourceManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
-                                                    std::move(fetched));
+                                                    std::move(fetched), pending.attemptsReserved);
   }
 }
 

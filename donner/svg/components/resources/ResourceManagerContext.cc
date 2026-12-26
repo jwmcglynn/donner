@@ -816,6 +816,7 @@ ResourceManagerContext::ResourceManagerContext(Registry& registry,
                                                size_t maximumExternalFetchAttempts)
     : registry_(registry),
       remainingResourceBytes_(maximumAggregateResourceSize),
+      maximumResourceFetchAttempts_(maximumExternalFetchAttempts),
       remainingResourceFetchAttempts_(maximumExternalFetchAttempts) {
   registry_.on_destroy<StylesheetComponent>().connect<&ResourceManagerContext::onStylesheetDestroy>(
       this);
@@ -1074,13 +1075,16 @@ void CollectPendingFontFaceUrl(const css::FontFace& face, const ExternalFetchCac
 bool FetchOnePendingExternalResource(
     const ResourceManagerContext::PendingExternalFetches& pending,
     const ResourceManagerContext::PendingExternalUrl& entry, size_t& remainingBytes,
-    size_t& remainingAttempts,
+    size_t& remainingAttempts, size_t* attemptedCount,
     std::vector<std::pair<std::string, ResourceManagerContext::FetchedExternalResource>>& results) {
   if (remainingAttempts == 0 || remainingBytes == 0) {
     results.emplace_back(entry.url, ResourceLoaderError::TooLarge);
     return false;
   }
   --remainingAttempts;
+  if (attemptedCount != nullptr) {
+    ++(*attemptedCount);
+  }
   auto result = pending.loader->fetchExternalResource(entry.url);
   if (const auto* error = std::get_if<ResourceLoaderError>(&result)) {
     const bool keepGoing = *error != ResourceLoaderError::TooLarge;
@@ -1181,18 +1185,25 @@ ResourceManagerContext::collectPendingExternalFetches(
     }
   }
   if (!pending.urls.empty()) {
+    const size_t reservedAttempts = pending.urls.size();
+    remainingResourceFetchAttempts_ -= reservedAttempts;
     pending.loader = loader_;
     pending.cacheGeneration = cacheGeneration_;
     pending.maximumResourceSize = UrlLoader::kDefaultMaximumResourceSize;
     pending.remainingBytes = remainingResourceBytes_;
-    pending.remainingAttempts = remainingResourceFetchAttempts_;
+    pending.remainingAttempts = reservedAttempts;
+    pending.attemptsReserved = true;
   }
   return pending;
 }
 
 std::vector<std::pair<std::string, ResourceManagerContext::FetchedExternalResource>>
 ResourceManagerContext::fetchPendingExternalResources(const PendingExternalFetches& pending,
-                                                      const std::function<bool()>& shouldCancel) {
+                                                      const std::function<bool()>& shouldCancel,
+                                                      size_t* attemptedCount) {
+  if (attemptedCount != nullptr) {
+    *attemptedCount = 0;
+  }
   std::vector<std::pair<std::string, FetchedExternalResource>> results;
   if (!pending.loader || pending.urls.empty()) {
     return results;
@@ -1205,16 +1216,46 @@ ResourceManagerContext::fetchPendingExternalResources(const PendingExternalFetch
       return {};
     }
     if (!FetchOnePendingExternalResource(pending, entry, remainingBytes, remainingAttempts,
-                                         results)) {
+                                         attemptedCount, results)) {
       break;
     }
   }
   return results;
 }
 
+void ResourceManagerContext::releaseUnusedFetchAttempts(uint64_t cacheGeneration,
+                                                        size_t unusedAttempts) {
+  if (cacheGeneration_ != cacheGeneration || unusedAttempts == 0) {
+    return;
+  }
+  const size_t headroom = maximumResourceFetchAttempts_ >= remainingResourceFetchAttempts_
+                              ? maximumResourceFetchAttempts_ - remainingResourceFetchAttempts_
+                              : 0;
+  remainingResourceFetchAttempts_ += std::min(unusedAttempts, headroom);
+}
+
+namespace {
+
+bool ConsumeCommitBudgetSlot(bool attemptsReserved, size_t& remainingResourceFetchAttempts,
+                             size_t& remainingResourceBytes,
+                             ResourceManagerContext::FetchSecurityStats& stats) {
+  if (remainingResourceBytes == 0 || (!attemptsReserved && remainingResourceFetchAttempts == 0)) {
+    remainingResourceBytes = 0;
+    stats.rejected = true;
+    return false;
+  }
+  if (!attemptsReserved) {
+    --remainingResourceFetchAttempts;
+  }
+  ++stats.attempts;
+  return true;
+}
+
+}  // namespace
+
 void ResourceManagerContext::commitFetchedExternalResources(
     uint64_t cacheGeneration, std::span<const PendingExternalUrl> entries,
-    std::vector<std::pair<std::string, FetchedExternalResource>> fetched) {
+    std::vector<std::pair<std::string, FetchedExternalResource>> fetched, bool attemptsReserved) {
   if (cacheGeneration_ != cacheGeneration) {
     return;
   }
@@ -1225,13 +1266,10 @@ void ResourceManagerContext::commitFetchedExternalResources(
     if (externalFetchCache_.find(url) != externalFetchCache_.end()) {
       continue;
     }
-    if (remainingResourceFetchAttempts_ == 0 || remainingResourceBytes_ == 0) {
-      remainingResourceBytes_ = 0;
-      fetchSecurityStats_.rejected = true;
+    if (!ConsumeCommitBudgetSlot(attemptsReserved, remainingResourceFetchAttempts_,
+                                 remainingResourceBytes_, fetchSecurityStats_)) {
       return;
     }
-    --remainingResourceFetchAttempts_;
-    ++fetchSecurityStats_.attempts;
     ChargeCommittedExternalResource(url, result, remainingResourceBytes_, prechargedExternalBytes_,
                                     fetchSecurityStats_);
     externalFetchCache_.tryEmplace(std::move(url), std::move(result));

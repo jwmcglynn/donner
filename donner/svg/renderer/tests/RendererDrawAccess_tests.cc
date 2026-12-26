@@ -654,6 +654,44 @@ TEST(RendererDrawAccessConcurrentTest, DrawInterruptiblyCancelsDuringBatchPrefet
   EXPECT_FALSE(document.handle()->currentThreadHasAccess());
 }
 
+TEST(RendererDrawAccessConcurrentTest, RepeatedCancelledDrawsExhaustAttemptLimit) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+      <image x="0" y="0" width="20" height="20" href="first.png"/>
+      <image x="20" y="0" width="20" height="20" href="second.png"/>
+    </svg>
+  )svg";
+  const std::vector<uint8_t> png = LoadTinyPngBytes();
+  const std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {
+      {"first.png", png},
+      {"second.png", png},
+  };
+
+  std::atomic<bool> cancelled = false;
+  std::atomic<size_t> fetchCount = 0;
+  SVGDocument document = ParseWithExternalResources(
+      kSource,
+      std::make_unique<MapResourceLoader>(files,
+                                          [&](std::string_view /*url*/) {
+                                            fetchCount.fetch_add(1, std::memory_order_relaxed);
+                                            cancelled.store(true, std::memory_order_relaxed);
+                                          }),
+      ThreadingMode::ConcurrentDom);
+
+  RendererTinySkia backend;
+  RendererDriver driver(backend);
+  constexpr size_t kLimit = components::ResourceManagerContext::kMaximumResourceFetchAttempts;
+  for (size_t i = 0; i < kLimit + 5; ++i) {
+    cancelled.store(false, std::memory_order_relaxed);
+    const bool completed =
+        driver.drawInterruptibly(document, RenderViewport{.size = Vector2d(40, 20)}, Transform2d(),
+                                 [&] { return cancelled.load(std::memory_order_relaxed); });
+    EXPECT_EQ(completed, i >= kLimit);
+  }
+  EXPECT_EQ(fetchCount.load(std::memory_order_relaxed), kLimit)
+      << "Repeated cancelled draws must not refund executed attempts";
+}
+
 TEST(RendererDrawAccessConcurrentTest,
      AtlasAndRenderElementLoadExternalResourcesOutsideWriteAccess) {
   constexpr std::string_view kSourceA = R"svg(

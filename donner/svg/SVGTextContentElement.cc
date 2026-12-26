@@ -26,6 +26,25 @@ namespace donner::svg {
 
 namespace {
 
+bool CommitTextQueryBatch(
+    SVGDocument& document, const ElementAnchor& handle,
+    const components::ResourceManagerContext::PendingExternalFetches& pending,
+    size_t attemptedCount,
+    std::vector<std::pair<std::string, components::ResourceManagerContext::FetchedExternalResource>>
+        fetched) {
+  if (auto* currentManager = document.registry().ctx().find<components::ResourceManagerContext>()) {
+    if (pending.attemptsReserved && attemptedCount < pending.urls.size()) {
+      currentManager->releaseUnusedFetchAttempts(pending.cacheGeneration,
+                                                 pending.urls.size() - attemptedCount);
+    }
+    if (handle.valid()) {
+      currentManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
+                                                     std::move(fetched), pending.attemptsReserved);
+    }
+  }
+  return handle.valid();
+}
+
 DocumentWriteAccess acquireWriteAccessForTextQuery(const SVGTextContentElement& element,
                                                    const ElementAnchor& handle) {
   SVGDocument document = const_cast<SVGTextContentElement&>(element).ownerDocument();
@@ -57,15 +76,12 @@ DocumentWriteAccess acquireWriteAccessForTextQuery(const SVGTextContentElement& 
     }
 
     access.reset();
-    auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(pending);
+    size_t attemptedCount = 0;
+    auto fetched = components::ResourceManagerContext::fetchPendingExternalResources(
+        pending, {}, &attemptedCount);
     access.emplace(document.writeAccess());
-    if (!handle.valid()) {
+    if (!CommitTextQueryBatch(document, handle, pending, attemptedCount, std::move(fetched))) {
       return std::move(*access);
-    }
-    if (auto* currentManager =
-            document.registry().ctx().find<components::ResourceManagerContext>()) {
-      currentManager->commitFetchedExternalResources(pending.cacheGeneration, pending.urls,
-                                                     std::move(fetched));
     }
   }
 }
