@@ -6601,6 +6601,43 @@ TEST(TextEngineTest, FirstLetterDistinctFontFamilyMeasuresPseudoFaceForChUnit) {
   EXPECT_NEAR(text.spans[0].letterSpacingPx, 18.0, 1e-6);
 }
 
+TEST(TextEngineTest, FirstLetterFontSizeDoesNotAlterOriginatingPositionAttributes) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-size: 20px; }
+          text::first-letter { font-size: 40px; }
+        </style>
+        <text id="t" x="1em">Abc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_THAT(text.spans[0].fontSize, Eq(Lengthd(40.0, Lengthd::Unit::Px)));
+
+  TextLayoutParams params = MakeTextParams(20.0);
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(2));
+  ASSERT_THAT(runs[0].glyphs, Not(IsEmpty()));
+  EXPECT_DOUBLE_EQ(runs[0].glyphs.front().xPosition, 20.0);
+}
+
 }  // namespace
 
 }  // namespace donner::svg

@@ -1324,18 +1324,17 @@ void ResolveSpanPositioningStyle(Registry& registry,
 void BindOwnedPositionList(Registry& registry, SmallVector<std::optional<Lengthd>, 1>& values,
                            const SmallVector<Entity, 1>& owners, Lengthd::Extent extent,
                            const Box2d& viewBox, const TextStyleContext* styleContext,
-                           Entity spanSource, const FontMetrics& spanMetrics,
+                           Entity spanSource, const FontMetrics& spanMetrics, bool hasPseudoStyle,
                            SpanMetricsCache& metrics) {
   const size_t count = std::min(values.size(), owners.size());
   for (size_t index = 0; index < count; ++index) {
     if (!values[index] || owners[index] == entt::null) {
       continue;
     }
-    if (owners[index] == spanSource && styleContext) {
-      continue;
-    }
-    if (owners[index] == spanSource) {
-      values[index] = Lengthd(values[index]->toPixels(viewBox, spanMetrics, extent));
+    if (!hasPseudoStyle && owners[index] == spanSource) {
+      if (!styleContext) {
+        values[index] = Lengthd(values[index]->toPixels(viewBox, spanMetrics, extent));
+      }
       continue;
     }
     const ResolvedSpanStyle owner = FindSpanStyle(registry, owners[index], styleContext);
@@ -1355,14 +1354,15 @@ void BindOwnedPositionLists(Registry& registry, components::ComputedTextComponen
   if (!styleContext && span.hasResolvedFontSize) {
     localMetrics.fontSize = span.fontSize.toPixels(viewBox, rootMetrics, Lengthd::Extent::Mixed);
   }
+  const bool hasPseudoStyle = span.pseudoStyle != nullptr;
   BindOwnedPositionList(registry, span.xList, span.xListOwners, Lengthd::Extent::X, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
   BindOwnedPositionList(registry, span.yList, span.yListOwners, Lengthd::Extent::Y, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
   BindOwnedPositionList(registry, span.dxList, span.dxListOwners, Lengthd::Extent::X, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
   BindOwnedPositionList(registry, span.dyList, span.dyListOwners, Lengthd::Extent::Y, viewBox,
-                        styleContext, span.sourceEntity, localMetrics, metrics);
+                        styleContext, span.sourceEntity, localMetrics, hasPseudoStyle, metrics);
 }
 
 void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComponent& text,
