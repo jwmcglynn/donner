@@ -173,12 +173,12 @@ PULL_REQUEST_SCENARIOS = ("trusted-pr", "untrusted-pr", "renovate-pr")
 _SHARED_STEP_DIGESTS = {
     # Both entry points include the complete determine_targets.sh in their rendered view.
     ("main.yml", "determine-targets",
-     "Determine affected Bazel targets"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "765aa9f94c0e20a7"),
+     "Determine affected Bazel targets"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "3edb0be30a2f63f1"),
     ("main.yml", "determine-targets",
-     "Extract SHA for hash caching"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "6917c8c368a25a69"),
+     "Extract SHA for hash caching"): dict.fromkeys(PULL_REQUEST_SCENARIOS, "c97007d3e66b89ae"),
     ("main.yml", "determine-targets",
      "Skip the test jobs of a docs-only change that selects nothing"): dict.fromkeys(
-         PULL_REQUEST_SCENARIOS, "09be7141f51c1a76"),
+         PULL_REQUEST_SCENARIOS, "727f7f8af8195f0e"),
 }
 
 SHARED_STEP_ALLOWLIST = {
@@ -320,6 +320,7 @@ _PULL_REQUEST = {
     "github.ref": "refs/pull/1/merge",
     "fallback": "false",
     "affected": "//donner/editor/wasm/tests:standalone_geode_browser_renderer_test",
+    "affected_overflow": "",
     "browser_affected": "true",
     "metal_affected": "true",
     "wgpu_reference": "false",
@@ -338,6 +339,7 @@ SCENARIOS = {
         "renovate_pr": "false",
         "fallback": "true",
         "affected": "",
+        "affected_overflow": "",
         "wgpu_reference": "",
         "browser_affected": "",
         "metal_affected": "",
@@ -368,6 +370,8 @@ STEP_OUTPUTS = {
     "steps.duplicate.outputs.is_duplicate_push": ("false", "The event is a nonduplicate run."),
     "steps.changes.outputs.needs_bazel": ("true", "A changed build input needs Bazel."),
     "steps.pr-meta.outputs.identical_tree": ("", "Changed trees use the full target planner setup."),
+    "steps.determine.outputs.affected_overflow": (
+        "", "Normal runs fit inline; overflow only switches delivery of the same selection to an artifact."),
     **{"steps.%s.outputs.cache-hit" % step_id: _CACHE_HIT
        for step_id in ("base-hashes", "bazel-cache")},
     "steps.browser_gpu_failure.outputs.run_probe": (
@@ -413,6 +417,7 @@ _MODELLED_OUTPUTS = {
     "needs.trust.outputs.renovate_pr": "renovate_pr",
     "needs.determine-targets.outputs.fallback": "fallback",
     "needs.determine-targets.outputs.affected": "affected",
+    "needs.determine-targets.outputs.affected_overflow": "affected_overflow",
     "needs.determine-targets.outputs.wgpu_reference": "wgpu_reference",
     "needs.determine-targets.outputs.browser_affected": "browser_affected",
     "needs.determine-targets.outputs.metal_affected": "metal_affected",
@@ -885,7 +890,7 @@ _LANE_CALL = re.compile(r"^python3 tools/ci/lane\.py phase ([\w-]+) ([\w-]+)$")
 # The job environment that carries the planner's selection to a lane phase. A phase is compared
 # with the selection left out, so its dry run prints SELECTED_TARGETS in its place;
 # test_lane_steps_pass_the_planner_selection pins what the jobs pass.
-SELECTION_ENVIRONMENT = ("TARGETS_FALLBACK", "TARGETS_AFFECTED")
+SELECTION_ENVIRONMENT = ("TARGETS_FALLBACK", "TARGETS_AFFECTED", "TARGETS_AFFECTED_OVERFLOW")
 
 
 def lane_phase(step):
@@ -2080,7 +2085,8 @@ class CiLaneParityTest(unittest.TestCase):
         # A phase reads the selection only from its job's environment, set from the planner's
         # outputs, so the dry run's symbol stands for exactly the planner's selection.
         expected = {"TARGETS_FALLBACK": "${{ needs.determine-targets.outputs.fallback }}",
-                    "TARGETS_AFFECTED": "${{ needs.determine-targets.outputs.affected }}"}
+                    "TARGETS_AFFECTED": "${{ needs.determine-targets.outputs.affected }}",
+                    "TARGETS_AFFECTED_OVERFLOW": "${{ needs.determine-targets.outputs.affected_overflow }}"}
         workflow = self.workflows["main.yml"]
         reading = {job_name for job_name, _, step in lane_steps(workflow)
                    if SELECTED_TARGETS in json.dumps(lane_description(step))}

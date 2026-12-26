@@ -176,6 +176,17 @@ RenderResult::CompositedPreview BuildFullCanvasCompositedPreview(
 
 namespace {
 
+/// Returns the presented root viewBox when it has a positive size, or a fallback box covering
+/// \p fallbackSizePx when absent or zero-sized.
+Box2d UsableDocumentViewBox(const svg::SVGDocument& document, const Vector2i& fallbackSizePx) {
+  if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document);
+      viewBox && !viewBox->isEmpty()) {
+    return *viewBox;
+  }
+  return Box2d::FromXYWH(0.0, 0.0, static_cast<double>(fallbackSizePx.x),
+                         static_cast<double>(fallbackSizePx.y));
+}
+
 EditorRasterViewport EffectiveRasterViewportForRequest(svg::SVGDocument& document,
                                                        const EditorRasterViewport& requested) {
   if (requested.outputSizePx.x > 0 && requested.outputSizePx.y > 0 &&
@@ -186,12 +197,7 @@ EditorRasterViewport EffectiveRasterViewportForRequest(svg::SVGDocument& documen
   EditorRasterViewport fallback;
   fallback.outputSizePx = document.canvasSize();
   fallback.semanticCanvasSizePx = fallback.outputSizePx;
-  if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document)) {
-    fallback.documentRect = *viewBox;
-  } else {
-    fallback.documentRect = Box2d::FromXYWH(0.0, 0.0, static_cast<double>(fallback.outputSizePx.x),
-                                            static_cast<double>(fallback.outputSizePx.y));
-  }
+  fallback.documentRect = UsableDocumentViewBox(document, fallback.outputSizePx);
   fallback.outputFromDocument = document.canvasFromDocumentTransform();
   return fallback;
 }
@@ -2715,10 +2721,7 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
 
   // Tile offsets are relative to the document origin that the capture records, so both read the
   // viewBox that this render presented.
-  const Box2d documentViewBox =
-      svg::internal::PresentedRootViewBox(requestDocument)
-          .value_or(Box2d::FromXYWH(0, 0, static_cast<double>(semanticCanvasSize.x),
-                                    static_cast<double>(semanticCanvasSize.y)));
+  const Box2d documentViewBox = UsableDocumentViewBox(requestDocument, semanticCanvasSize);
   const auto captured = CapturePresentationForRequest(request, requestDocument, compositorEntities_,
                                                       desiredPromotionCoverageComplete);
   releaseDocumentAccess();

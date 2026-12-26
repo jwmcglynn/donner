@@ -82,11 +82,7 @@ donner_cc_library(
         "//donner/editor:__subpackages__",
         "//donner/svg:__subpackages__",
     ],
-    deps = [
-        ":animation_system_headers",
-        ":components",
-        ":value_sampler",
-        "//donner/base",
+    implementation_deps = [
         "//donner/base/parser",
         "//donner/base/xml/components",
         "//donner/css/parser",
@@ -94,7 +90,6 @@ donner_cc_library(
         "//donner/svg/components:element_type_component",
         "//donner/svg/components:node_lifetime_component",
         "//donner/svg/components:svg_document_context",
-        "//donner/svg/components/filter:components",
         "//donner/svg/components/layout:layout_system",
         "//donner/svg/components/paint:components",
         "//donner/svg/components/resources:gif_playback",
@@ -107,6 +102,13 @@ donner_cc_library(
         "//donner/svg/components/text:text_invalidation",
         "//donner/svg/core",
         "//donner/svg/parser:parser_core",
+    ],
+    deps = [
+        ":animation_system_headers",
+        ":components",
+        ":value_sampler",
+        "//donner/base",
+        "//donner/svg/components/filter:components",
     ],
     # AnimationSystem::advance is referenced by //donner/svg/renderer:rendering_context
     # (RenderingContext.cc). Under gold (linker canary), RenderingContext.o is pulled

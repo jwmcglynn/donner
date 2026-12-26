@@ -35,6 +35,9 @@ struct ComputedLocalTransformComponent {
   CssTransform rawCssTransform;
   /// Resolved transform origin in pixels.
   Vector2d transformOrigin;
+  /// Whether \ref parentFromEntity may differ in another viewport: the transform or its origin has
+  /// a percentage or a viewport unit.
+  bool usesViewBox = false;
   /// False when resolving the local transform overflowed to a non-finite matrix, so the element and
   /// its content are not displayed per CSS Transforms 1.
   bool valid = true;

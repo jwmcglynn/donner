@@ -148,6 +148,9 @@ public:
   void popMask() override;
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
+  [[nodiscard]] bool beginPatternWindow(const Box2d& windowRect,
+                                        const Transform2d& targetFromWindow,
+                                        const Vector2i& rasterSize) override;
   void endPatternTile(bool forStroke, std::optional<std::uint64_t> spanSlot) override;
   void setPaint(const PaintParams& paint) override;
   void drawPath(const PathShape& path, const StrokeParams& stroke) override;

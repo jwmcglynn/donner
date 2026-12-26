@@ -400,8 +400,8 @@ donner_cc_library(
         "//donner/base",
         "//donner/svg/resources:font_manager",
     ],
-    # Sees the WOFF2 parser headers through its deps only in the full text tier.
-    variant_neutral = False,
+    # Compatible only in the full text tier, where it is independent of the renderer backend.
+    variant_neutral = "text_full",
 )
 
 donner_cc_test(
@@ -471,6 +471,8 @@ donner_cc_fuzzer(
 
 donner_cc_test(
     name = "text_backend_full_bitmap_tests",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = [
         "tests/HarfBuzzThreading_tests.cc",
         "tests/TextBackendFullBitmap_tests.cc",

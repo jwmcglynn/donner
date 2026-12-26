@@ -6,6 +6,12 @@
 
 namespace donner::svg::components {
 
+/// The passes of one frame that apply animations.
+enum class AnimationPass {
+  BeforeResources,  ///< The first pass. The resources of the frame are loaded after it.
+  AfterResources,   ///< A second pass, once the fonts are loaded. Nothing is loaded after it.
+};
+
 class AnimationResourceBudget;
 
 /// Admit geometry restoration storage before applying any presentation mutation.
@@ -31,6 +37,7 @@ void RestoreAnimationPresentation(Registry& registry);
 
 /// Sample animation and apply reversible style, geometry, and transform presentation values.
 /// @param registry Document storage, held with write access by render preparation.
-void ApplyAnimationPresentation(Registry& registry);
+/// @param pass The pass of the frame.
+void ApplyAnimationPresentation(Registry& registry, AnimationPass pass);
 
 }  // namespace donner::svg::components

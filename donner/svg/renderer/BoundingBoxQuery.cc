@@ -29,6 +29,7 @@
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
@@ -420,8 +421,11 @@ private:
   }
 
   /// Whether a sized element (`svg`, `image`, `foreignObject`, an instanced `symbol`) has a zero
-  /// size, which disables its rendering.
+  /// size, or a `viewBox` with one, which disables its rendering.
   bool isSizedElementEmpty(EntityHandle element, EntityHandle data) const {
+    if (ViewBoxDisablesRendering(PresentedViewBox(*data.registry(), data.entity()))) {
+      return true;
+    }
     if (const auto* sized = element.try_get<ComputedShadowSizedElementComponent>()) {
       return sized->bounds.isEmpty();
     }
@@ -871,7 +875,7 @@ private:
     std::optional<Box2d> viewBox;
     if (layout_.overridesViewBox(markerElement)) {
       viewBox = layout_.getViewBox(markerElement);
-      if (viewBox->isEmpty()) {
+      if (ViewBoxDisablesRendering(viewBox)) {
         return std::nullopt;
       }
     }

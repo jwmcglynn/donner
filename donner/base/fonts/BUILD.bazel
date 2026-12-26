@@ -83,6 +83,8 @@ donner_cc_test(
 # declared (it lives in the dev-only non_bcr_deps module extension).
 donner_cc_library(
     name = "woff2_parser",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["Woff2Parser.cc"],
     hdrs = ["Woff2Parser.h"],
     implementation_deps = ["@woff2//:woff2_decode"],
@@ -96,6 +98,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "woff2_parser_tests",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["tests/Woff2Parser_tests.cc"],
     data = [
         "testdata/large-untransformed-table.woff2",
@@ -155,6 +159,8 @@ donner_cc_fuzzer(
 # donner_cc_fuzzer's own target_compatible_with kwarg).
 donner_cc_fuzzer(
     name = "woff2_parser_fuzzer",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["tests/Woff2Parser_fuzzer.cc"],
     corpus = "tests/woff2_corpus",
     tags = ["fuzz_text_full"],

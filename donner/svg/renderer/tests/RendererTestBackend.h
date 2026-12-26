@@ -167,7 +167,6 @@ void RegisterBackendOps(RendererBackend backend, const BackendOps& ops);
 /// Registers the tiny-skia test backend (always linked).
 void RegisterTinySkiaBackend();
 
-#ifdef DONNER_GEODE_BACKEND_AVAILABLE
 /// Registers the geode test backend (linked only in the geode-enabled build).
 void RegisterGeodeBackend();
 
@@ -225,7 +224,6 @@ int SharedGeodeTestDeviceReplacementsForTesting();
 /// Forgets earlier replacements, so a test that spent the cap leaves later tests a working device.
 /// Test seam.
 void ResetSharedGeodeTestDeviceReplacementsForTesting();
-#endif
 
 // ---------------------------------------------------------------------------
 // Active-backend convenience API (the build's *primary* backend)

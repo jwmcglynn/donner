@@ -30,6 +30,8 @@ SETTINGS_FILE = "build_defs/variant_settings.bzl"
 REVIEWED_SITES = {
     ("build_defs/variant_settings.bzl", "variant_neutral_transition"):
         "The reset to the variant-neutral configuration itself.",
+    ("build_defs/variant_settings.bzl", "text_full_variant_neutral_transition"):
+        "The reset to the full-text backend-neutral configuration itself.",
     ("build_defs/rules.bzl", "_ci_wasm_transition"):
         "Wasm product profiles; compile sharing applies to native platforms only.",
     ("donner/editor/wasm/editor_wasm_transition.bzl", "_editor_wasm_geode_transition"):
