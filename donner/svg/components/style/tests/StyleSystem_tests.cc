@@ -4986,6 +4986,42 @@ TEST_F(StyleSystemTest, TextPseudoSpacingUsesMeasuredFontMetricsWithoutMetricFon
                                       Field(&Lengthd::value, testing::DoubleNear(6.6, 1e-6)))));
 }
 
+TEST_F(StyleSystemTest, TextPseudoStylesFollowDocumentOrderAcrossUnlayeredStyleElements) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style id="later">
+        text::first-line { fill: blue; }
+        text::first-letter { fill: green; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  // Insert an earlier <style> before #later so its entity is created after #later in registry
+  // storage order while appearing earlier in document order; #later must still win.
+  const auto laterStyle = document.querySelector("#later");
+  ASSERT_THAT(laterStyle, testing::Optional(testing::_));
+  SVGStyleElement earlierStyle = SVGStyleElement::Create(document);
+  earlierStyle.setContents("text::first-line { fill: red; } text::first-letter { fill: yellow; }");
+  document.svgElement().insertBefore(earlierStyle, *laterStyle);
+
+  ParseWarningSink warningSink;
+  StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  EXPECT_THAT(
+      pseudo->firstLine->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+  EXPECT_THAT(
+      pseudo->firstLetter->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))))));
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(

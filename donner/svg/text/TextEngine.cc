@@ -7588,7 +7588,7 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
                                    Entity target, const Box2d& viewBox, double fontSizePx,
                                    bool vertical) {
   const PropertyRegistry* properties = TryEntityStyleProperties(registry, target);
-  if (properties == nullptr || target == entt::null || !registry.valid(target)) {
+  if (properties == nullptr) {
     ResolvedFaceUnits units;
     units.chInEm = FallbackChInEm(vertical, TextOrientation::Mixed);
     return units;

@@ -5390,7 +5390,7 @@ void ComputeAllTextPseudoStyles(Registry& registry, ParseWarningSink& warningSin
     return;
   }
   const auto layers = DocumentLayerOrder::Build(registry);
-  const DocumentLayerOrder* activeLayers = layers && layers->hasRanks() ? layers.get() : nullptr;
+  const DocumentLayerOrder* activeLayers = layers.get();
   for (auto view = registry.view<const ElementTypeComponent, const ComputedStyleComponent>();
        const Entity entity : view) {
     if (view.get<const ElementTypeComponent>(entity).type() != ElementType::Text) {
@@ -5409,8 +5409,7 @@ void StyleSystem::computeTextPseudoStylesForEntity(Registry& registry, Entity en
     return;
   }
   const auto layers = DocumentLayerOrder::Build(registry);
-  const DocumentLayerOrder* activeLayers = layers && layers->hasRanks() ? layers.get() : nullptr;
-  ComputeTextPseudoStylesForEntityWithLayers(registry, entity, activeLayers, warningSink);
+  ComputeTextPseudoStylesForEntityWithLayers(registry, entity, layers.get(), warningSink);
 }
 
 void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warningSink,
