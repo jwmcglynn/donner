@@ -279,5 +279,34 @@ TEST(SVGStyleElementTests, DisabledNeedsACssStylesheet) {
   EXPECT_TRUE(style.disabled());
 }
 
+TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
+  const std::string css = MakeManyRulesStylesheet(20, "rect { fill: green; }");
+  const std::string source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style>)" + css + R"(</style><rect/></svg>)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  ASSERT_TRUE(parsed.hasResult());
+
+  SVGDocument document = std::move(parsed.result());
+  auto styleElement = document.querySelector("style");
+  ASSERT_TRUE(styleElement.has_value());
+  SVGStyleElement style = styleElement->cast<SVGStyleElement>();
+
+  style.setType("text/plain");
+  auto& registry = document.registry();
+  registry.ctx().erase<components::ParsedPayloadResourceBudget>();
+  auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 1024});
+
+  const xml::ApplySourceEditResult result = document.setElementAttribute(style, "type", "text/css");
+  ASSERT_TRUE(result.diagnostic.has_value());
+  EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("parsed-payload budget"));
+  EXPECT_TRUE(budget.securityStats().rejected);
+  EXPECT_EQ(budget.securityStats().rejectedReservations, 1u);
+  const auto* component = style.entityHandle().try_get<components::StylesheetComponent>();
+  ASSERT_NE(component, nullptr);
+  EXPECT_TRUE(component->stylesheet.rules().empty());
+}
+
 }  // namespace
 }  // namespace donner::svg

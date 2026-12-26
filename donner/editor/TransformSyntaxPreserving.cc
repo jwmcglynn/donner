@@ -641,8 +641,8 @@ RcString serializeTransformForWriteback(const std::optional<RcString>& authorSou
   return CanonicalTransformAtEditPrecision(target);
 }
 
-RcString serializeTransformForCssStyle(const Transform2d& target) {
-  const RcString svgForm = serializeTransformForWriteback(std::nullopt, target);
+RcString serializeTransformForCssStyle(const Transform2d& parentFromEntity) {
+  const RcString svgForm = serializeTransformForWriteback(std::nullopt, parentFromEntity);
   if (std::string_view(svgForm).empty()) {
     return RcString("none");
   }
