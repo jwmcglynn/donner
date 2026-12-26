@@ -2771,39 +2771,45 @@ TEST(AttributeParserTest, FilterNumberAttributesRejectInvalidAndAcceptWhitespace
     </svg>
   )");
 
-  const auto& blurWs = QueryComponent<components::FEGaussianBlurComponent>(document, "#blur-ws");
-  EXPECT_DOUBLE_EQ(blurWs.stdDeviationX, 1.5);
-  EXPECT_DOUBLE_EQ(blurWs.stdDeviationY, 2.5);
+  using components::FEConvolveMatrixComponent;
+  using components::FEDropShadowComponent;
+  using components::FEGaussianBlurComponent;
+  using components::FEMorphologyComponent;
+  using components::FETurbulenceComponent;
+  using testing::AllOf;
+  using testing::DoubleEq;
+  using testing::Field;
 
-  const auto& blurComma =
-      QueryComponent<components::FEGaussianBlurComponent>(document, "#blur-comma");
-  EXPECT_DOUBLE_EQ(blurComma.stdDeviationX, 1.0);
-  EXPECT_DOUBLE_EQ(blurComma.stdDeviationY, 3.0);
-
-  const auto& blurBad = QueryComponent<components::FEGaussianBlurComponent>(document, "#blur-bad");
-  EXPECT_DOUBLE_EQ(blurBad.stdDeviationX, 0.0);
-  EXPECT_DOUBLE_EQ(blurBad.stdDeviationY, 0.0);
+  EXPECT_THAT(QueryComponent<FEGaussianBlurComponent>(document, "#blur-ws"),
+              AllOf(Field(&FEGaussianBlurComponent::stdDeviationX, DoubleEq(1.5)),
+                    Field(&FEGaussianBlurComponent::stdDeviationY, DoubleEq(2.5))));
+  EXPECT_THAT(QueryComponent<FEGaussianBlurComponent>(document, "#blur-comma"),
+              AllOf(Field(&FEGaussianBlurComponent::stdDeviationX, DoubleEq(1.0)),
+                    Field(&FEGaussianBlurComponent::stdDeviationY, DoubleEq(3.0))));
+  EXPECT_THAT(QueryComponent<FEGaussianBlurComponent>(document, "#blur-bad"),
+              AllOf(Field(&FEGaussianBlurComponent::stdDeviationX, DoubleEq(0.0)),
+                    Field(&FEGaussianBlurComponent::stdDeviationY, DoubleEq(0.0))));
 
   for (const char* selector :
        {"#shadow-bad-1", "#shadow-bad-2", "#shadow-bad-3", "#shadow-overflow"}) {
     SCOPED_TRACE(selector);
-    const auto& shadow = QueryComponent<components::FEDropShadowComponent>(document, selector);
-    EXPECT_DOUBLE_EQ(shadow.stdDeviationX, 2.0);
-    EXPECT_DOUBLE_EQ(shadow.stdDeviationY, 2.0);
+    EXPECT_THAT(QueryComponent<FEDropShadowComponent>(document, selector),
+                AllOf(Field(&FEDropShadowComponent::stdDeviationX, DoubleEq(2.0)),
+                      Field(&FEDropShadowComponent::stdDeviationY, DoubleEq(2.0))));
   }
 
   for (const char* selector : {"#morph-bad-1", "#morph-bad-2"}) {
     SCOPED_TRACE(selector);
-    const auto& morph = QueryComponent<components::FEMorphologyComponent>(document, selector);
-    EXPECT_DOUBLE_EQ(morph.radiusX, 0.0);
-    EXPECT_DOUBLE_EQ(morph.radiusY, 0.0);
+    EXPECT_THAT(QueryComponent<FEMorphologyComponent>(document, selector),
+                AllOf(Field(&FEMorphologyComponent::radiusX, DoubleEq(0.0)),
+                      Field(&FEMorphologyComponent::radiusY, DoubleEq(0.0))));
   }
 
   for (const char* selector : {"#turb-bad-1", "#turb-bad-2"}) {
     SCOPED_TRACE(selector);
-    const auto& turb = QueryComponent<components::FETurbulenceComponent>(document, selector);
-    EXPECT_DOUBLE_EQ(turb.baseFrequencyX, 0.0);
-    EXPECT_DOUBLE_EQ(turb.baseFrequencyY, 0.0);
+    EXPECT_THAT(QueryComponent<FETurbulenceComponent>(document, selector),
+                AllOf(Field(&FETurbulenceComponent::baseFrequencyX, DoubleEq(0.0)),
+                      Field(&FETurbulenceComponent::baseFrequencyY, DoubleEq(0.0))));
   }
 
   for (const char* selector : {"#cm-trailing-bad", "#cm-leading-comma", "#cm-double-comma"}) {
@@ -2815,15 +2821,14 @@ TEST(AttributeParserTest, FilterNumberAttributesRejectInvalidAndAcceptWhitespace
   for (const char* selector : {"#conv-bad-order-1", "#conv-bad-order-2", "#conv-bad-order-3",
                                "#conv-bad-order-4", "#conv-bad-order-5"}) {
     SCOPED_TRACE(selector);
-    const auto& conv = QueryComponent<components::FEConvolveMatrixComponent>(document, selector);
-    EXPECT_EQ(conv.orderX, 3);
-    EXPECT_EQ(conv.orderY, 3);
+    EXPECT_THAT(QueryComponent<FEConvolveMatrixComponent>(document, selector),
+                AllOf(Field(&FEConvolveMatrixComponent::orderX, 3),
+                      Field(&FEConvolveMatrixComponent::orderY, 3)));
   }
 
-  const auto& convDiv =
-      QueryComponent<components::FEConvolveMatrixComponent>(document, "#conv-bad-divisor");
-  EXPECT_EQ(convDiv.divisor, std::nullopt);
-  EXPECT_DOUBLE_EQ(convDiv.bias, 0.0);
+  EXPECT_THAT(QueryComponent<FEConvolveMatrixComponent>(document, "#conv-bad-divisor"),
+              AllOf(Field(&FEConvolveMatrixComponent::divisor, std::nullopt),
+                    Field(&FEConvolveMatrixComponent::bias, DoubleEq(0.0))));
 
   for (const char* selector : {"#conv-bad-kernel-1", "#conv-bad-kernel-2", "#conv-bad-kernel-3"}) {
     SCOPED_TRACE(selector);
