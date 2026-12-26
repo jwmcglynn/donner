@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -229,6 +230,7 @@ void RunStep(FuzzedDataProvider& fdp, SVGDocument& doc, bool& hadArbitrarySource
   opts.checkRevision = outcome.expectRevisionBump;
   const ParityReport report = CompareEditedDocumentToFreshParse(doc, beforeRevision, opts);
   if (!report.ok()) {
+    std::cerr << report << '\n';
     std::abort();
   }
 }
