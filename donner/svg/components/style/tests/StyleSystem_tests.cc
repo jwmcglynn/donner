@@ -4815,4 +4815,86 @@ TEST_F(StyleSystemTest, InlineStyleSourceMapLookupsDoNotGrowWithAncestorDepth) {
   }
 }
 
+TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
+  {
+    auto document = ParseAndComputeStyles(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <g font-size="40" stroke="black" stroke-width="1em" stroke-dashoffset="0.5em"
+           stroke-dasharray="1em 2em" letter-spacing="0.25em" word-spacing="0.5em">
+          <path id="child" d="M0 50H100" font-size="20"/>
+        </g>
+        <g font-size="40" stroke="black" stroke-width="calc(1em + 2px)">
+          <path id="child-calc" d="M0 50H100" font-size="20"/>
+        </g>
+      </svg>
+    )svg");
+
+    const auto child = document.querySelector("#child");
+    ASSERT_THAT(child, testing::Optional(testing::_));
+    const PropertyRegistry& props = child->getComputedStyle();
+    EXPECT_THAT(props.strokeWidth.get(), testing::Optional(Lengthd(40.0, Lengthd::Unit::Px)));
+    EXPECT_THAT(props.strokeDashoffset.get(), testing::Optional(Lengthd(20.0, Lengthd::Unit::Px)));
+    EXPECT_THAT(props.strokeDasharray.get(),
+                testing::Optional(testing::ElementsAre(Lengthd(40.0, Lengthd::Unit::Px),
+                                                       Lengthd(80.0, Lengthd::Unit::Px))));
+    EXPECT_THAT(props.letterSpacing.get(), testing::Optional(Lengthd(10.0, Lengthd::Unit::Px)));
+    EXPECT_THAT(props.wordSpacing.get(), testing::Optional(Lengthd(20.0, Lengthd::Unit::Px)));
+
+    const auto childCalc = document.querySelector("#child-calc");
+    ASSERT_THAT(childCalc, testing::Optional(testing::_));
+    EXPECT_THAT(childCalc->getComputedStyle().strokeWidth.get(),
+                testing::Optional(Lengthd(42.0, Lengthd::Unit::Px)));
+  }
+
+  // Font-metric units (`ch`, `ex`) also compute on the declaring ancestor when a
+  // FontMetricsProvider is installed, so descendants with another font-size inherit the pixel
+  // length rather than re-resolving against their own font.
+  {
+    auto document = ParseSVG(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <g font-size="40" stroke="black" stroke-width="1ch">
+          <path id="child-ch" d="M0 50H100" font-size="20"/>
+        </g>
+        <g font-size="40" stroke="black" stroke-width="1ex">
+          <path id="child-ex" d="M0 50H100" font-size="20"/>
+        </g>
+      </svg>
+    )");
+    auto resolve = [](const Registry& registry, Entity entity, const Box2d&) {
+      double fontSize = 16.0;
+      if (const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+          style && style->properties()) {
+        if (const auto fs = style->properties()->fontSize.get()) {
+          fontSize = fs->value;
+        }
+      }
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSize);
+      metrics.chUnitInEm = 0.62;
+      metrics.exUnitInEm = 0.5175;
+      return metrics;
+    };
+    document.registry().ctx().insert_or_assign<FontMetricsProvider>(FontMetricsProvider{
+        [resolve](Registry& registry, Entity entity, const Box2d& viewBox) {
+          return resolve(registry, entity, viewBox);
+        },
+        [resolve](const Registry& registry, Entity entity, const Box2d& viewBox) {
+          return resolve(registry, entity, viewBox);
+        }});
+    ParseWarningSink warningSink;
+    StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+    const auto childCh = document.querySelector("#child-ch");
+    ASSERT_THAT(childCh, testing::Optional(testing::_));
+    EXPECT_THAT(childCh->getComputedStyle().strokeWidth.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(24.8, 1e-6)))));
+
+    const auto childEx = document.querySelector("#child-ex");
+    ASSERT_THAT(childEx, testing::Optional(testing::_));
+    EXPECT_THAT(childEx->getComputedStyle().strokeWidth.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(20.7, 1e-6)))));
+  }
+}
+
 }  // namespace donner::svg::components

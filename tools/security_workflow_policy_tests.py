@@ -58,6 +58,8 @@ SECRET_USES = {
      "codecov/codecov-action"): {"CODECOV_TOKEN"},
     (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
+    (".github/workflows/editor_wasm.yml", "build", "Configure BuildBuddy read-only cache", None,
+     "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY_READONLY"},
     (".github/workflows/github_hosted_nightly.yml", "build", "Configure BuildBuddy remote cache", None,
      "./.github/actions/buildbuddy-cache"): {"BUILDBUDDY_API_KEY"},
     (".github/workflows/main.yml", "linux", "Configure BuildBuddy remote cache", "buildbuddy",
@@ -2546,15 +2548,20 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
 
     def test_hosted_browser_subset_uses_tested_base_and_keeps_release_evidence_full(self):
         workflow = self.supply_chain_files[".github/workflows/editor_wasm.yml"]
-        self.assertEqual({"schedule", "workflow_dispatch"}, _triggers(workflow))
+        self.assertEqual({"pull_request", "schedule", "workflow_dispatch"}, _triggers(workflow))
         self.assertNotIn("HOSTED_EDITOR_BROWSER_TARGETS", workflow)
         gatekeeper = _jobs(workflow)["gatekeeper"]
         build = _jobs(workflow)["build"]
         self.assertIn("python3 tools/ci/gatekeeper.py main-advanced --workflow editor_wasm.yml",
                       gatekeeper)
         self.assertNotIn("secrets.", gatekeeper)
-        self.assertIn("needs: gatekeeper", build)
-        self.assertIn("if: needs.gatekeeper.outputs.should_run == 'true'", build)
+        # The gatekeeper runs its script from the event's own checkout, so never for a pull request.
+        self.assertEqual(_job_key(gatekeeper, "if"), "github.event_name != 'pull_request'")
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", gatekeeper)
+        self.assertEqual(_job_key(build, "needs"), "[gatekeeper, trust]")
+        self.assertEqual(_job_key(build, "if"),
+                         "${{ !cancelled() && (needs.gatekeeper.outputs.should_run == 'true' || "
+                         "needs.trust.outputs.trusted_pr == 'false') }}")
         self.assertIn(
             "name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') "
             "&& 'buildbuddy-write' || '' }}", build)
@@ -3559,7 +3566,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         # The path filters of the BuildBuddy lanes' workflows, as the policy reads them.
         filtered = {path: _trigger_paths(self.supply_chain_files[path])
                     for path in sorted({path for path, _ in BUILDBUDDY_JOBS})}
-        self.assertEqual({".github/workflows/sanitizers-pr.yml": {"pull_request"}},
+        self.assertEqual({".github/workflows/editor_wasm.yml": {"pull_request"},
+                          ".github/workflows/sanitizers-pr.yml": {"pull_request"}},
                          {path: set(paths) for path, paths in filtered.items() if paths})
         self.assertIn("tools/ci/**",
                       filtered[".github/workflows/sanitizers-pr.yml"]["pull_request"])
@@ -3593,8 +3601,9 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             gates = _trust_gates(workflow, job)
             for run, (event, ref, trusted, renovate, expected) in runs.items():
                 # A lane without a trust gate (schedule and dispatch only) never writes for a
-                # pull request.
-                expected = expected and (event != "pull_request" or bool(gates))
+                # pull request. Neither does the Editor WASM build, which skips trusted ones.
+                expected = expected and (event != "pull_request" or (
+                    bool(gates) and path != ".github/workflows/editor_wasm.yml"))
                 with self.subTest(job="%s:%s" % (path, name), run=run):
                     values = {gate: {"trusted_pr": trusted, "renovate_pr": renovate}
                               for gate in gates}
@@ -5262,7 +5271,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertTrue(_artifact_upload_violations({**files, path: changed}))
 
     def test_standalone_trust_checks_execute_the_base_action(self):
-        for path in (".github/workflows/sanitizers-pr.yml",):
+        for path in (".github/workflows/editor_wasm.yml", ".github/workflows/sanitizers-pr.yml"):
             with self.subTest(workflow=path):
                 checkout, decision = _steps(_jobs(self.supply_chain_files[path])["trust"])
                 self.assertEqual(_with_key(checkout, "ref", 8), "refs/heads/main")

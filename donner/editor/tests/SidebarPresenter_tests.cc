@@ -2037,12 +2037,16 @@ TEST_F(SidebarPresenterImGuiTest, WidthStepperPreservesEmUnitAndUndoRedo) {
   const auto undone = app.document().document().querySelector("#target");
   ASSERT_TRUE(undone.has_value());
   EXPECT_EQ(undone->getAttribute("style"), std::nullopt);
-  EXPECT_EQ(undone->getComputedStyle().strokeWidth.get().value(), Lengthd(2, LengthUnit::Em));
+  ASSERT_NE(undone->specifiedStyle(), nullptr);
+  EXPECT_EQ(undone->specifiedStyle()->strokeWidth.get().value(), Lengthd(2, LengthUnit::Em));
+  EXPECT_EQ(undone->getComputedStyle().strokeWidth.get().value(), Lengthd(32, LengthUnit::Px));
   app.redo();
   ASSERT_TRUE(app.flushFrame());
   const auto redone = app.document().document().querySelector("#target");
   ASSERT_TRUE(redone.has_value());
-  EXPECT_EQ(redone->getComputedStyle().strokeWidth.get().value(), Lengthd(3, LengthUnit::Em));
+  ASSERT_NE(redone->specifiedStyle(), nullptr);
+  EXPECT_EQ(redone->specifiedStyle()->strokeWidth.get().value(), Lengthd(3, LengthUnit::Em));
+  EXPECT_EQ(redone->getComputedStyle().strokeWidth.get().value(), Lengthd(48, LengthUnit::Px));
 }
 
 TEST_F(SidebarPresenterImGuiTest, MultiFrameWidthTypingRecordsOneUndoEntry) {
@@ -2106,9 +2110,69 @@ TEST_F(SidebarPresenterImGuiTest, DashOffsetEditPreservesEmUnit) {
   ASSERT_TRUE(offset.has_value());
   ASSERT_TRUE(presenter.setStrokeDashOffsetForTesting(app, 3.0));
   ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(target->getAttribute("style"), "stroke-dashoffset: 3em");
+  ASSERT_NE(target->specifiedStyle(), nullptr);
+  EXPECT_EQ(target->specifiedStyle()->strokeDashoffset.get().value(), Lengthd(3.0, LengthUnit::Em));
   const Lengthd computedOffset = target->getComputedStyle().strokeDashoffset.get().value();
-  EXPECT_EQ(computedOffset.unit, LengthUnit::Em);
-  EXPECT_EQ(computedOffset.value, 3.0);
+  EXPECT_EQ(computedOffset.unit, LengthUnit::Px);
+}
+
+TEST_F(SidebarPresenterImGuiTest, StylesheetOverrideWinsOverLocalPresentationStrokeAttributes) {
+  constexpr std::string_view kStylesheetOverrideSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+           <style>
+             path { stroke-width: 10px; stroke-dashoffset: 10px; }
+           </style>
+           <path id="target" d="M10 40 L110 40" stroke="black"
+                 stroke-width="2" stroke-dasharray="4 2" stroke-dashoffset="2"/>
+         </svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kStylesheetOverrideSvg));
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  EXPECT_THAT(app.activePaintStyle().strokeWidth, testing::Eq(Lengthd(10.0, LengthUnit::Px)));
+
+  SidebarPresenter presenter;
+  presenter.refreshSnapshot(app);
+  constexpr char kWindowName[] = "##stylesheet_override_stroke";
+  constexpr float kTallInspector = 560.0f;
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName, ImVec2(-1.0f, -1.0f), false,
+                                    kTallInspector));
+  const auto stepWidth = presenter.strokeIncrementRectForTesting();
+  ASSERT_THAT(stepWidth, testing::Optional(testing::_));
+  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*stepWidth), true, kTallInspector);
+  EXPECT_TRUE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*stepWidth), false,
+                                   kTallInspector));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::Eq(RcString("stroke-width: 11px"))));
+
+  presenter.refreshSnapshot(app);
+  RenderInspectorFrame(presenter, &app, kWindowName, ImVec2(-1.0f, -1.0f), false, kTallInspector);
+  const auto stepOffset = presenter.strokeDashOffsetIncrementRectForTesting();
+  ASSERT_THAT(stepOffset, testing::Optional(testing::_));
+  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*stepOffset), true, kTallInspector);
+  EXPECT_TRUE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*stepOffset), false,
+                                   kTallInspector));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(
+      target->getAttribute("style"),
+      testing::Optional(testing::Eq(RcString("stroke-width: 11px; stroke-dashoffset: 10.1px"))));
+
+  // Zero-specificity author selectors (`*`) also outrank presentation attributes in the cascade.
+  constexpr std::string_view kUniversalOverrideSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+           <style>* { stroke-width: 10px; }</style>
+           <path id="target" d="M10 40 L110 40" stroke="black" stroke-width="2"/>
+         </svg>)";
+  EditorApp universalApp;
+  ASSERT_TRUE(universalApp.loadFromString(kUniversalOverrideSvg));
+  const auto universalTarget = universalApp.document().document().querySelector("#target");
+  ASSERT_THAT(universalTarget, testing::Optional(testing::_));
+  universalApp.setSelection(*universalTarget);
+  EXPECT_THAT(universalApp.activePaintStyle().strokeWidth,
+              testing::Eq(Lengthd(10.0, LengthUnit::Px)));
 }
 
 TEST_F(SidebarPresenterImGuiTest, DashOffsetStepsAndTypingKeepOrReplaceTheUnit) {

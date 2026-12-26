@@ -305,6 +305,34 @@
       }
     },
     {
+      "id": "convolve-matrix-passthrough",
+      "paths": [
+        "filters/feConvolveMatrix/empty-kernelMatrix.svg",
+        "filters/feConvolveMatrix/kernelMatrix-with-not-enough-values.svg",
+        "filters/feConvolveMatrix/kernelMatrix-with-too-many-values.svg",
+        "filters/feConvolveMatrix/no-kernelMatrix.svg",
+        "filters/feConvolveMatrix/order-with-a-negative-value-1.svg",
+        "filters/feConvolveMatrix/order-with-a-negative-value-2.svg",
+        "filters/feConvolveMatrix/order=0.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Keep Filter Effects 1 section 9.9 pass-through semantics.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "https://github.com/jwmcglynn/donner/issues/3581"
+      ],
+      "removal_criteria": "Use the adjacent image when it preserves the unfiltered input for invalid kernelMatrix counts and non-positive order at default limits.",
+      "reference_provenance": "Project pass-through golden rendered at 500x500 by the resvg suite harness; vendored references draw transparent black.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-feConvolveMatrix-passthrough.png"
+      }
+    },
+    {
       "id": "matrix-components",
       "paths": [
         "filters/feColorMatrix/type=matrix-with-non-normalized-values.svg",
