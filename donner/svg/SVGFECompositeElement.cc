@@ -24,11 +24,7 @@ CompositeOperator SVGFECompositeElement::compositeOperator() const {
 void SVGFECompositeElement::setCompositeOperator(CompositeOperator value) {
   std::ostringstream keyword;
   keyword << value;
-
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  handle_.get_or_emplace<components::FECompositeComponent>(mutation.access()).op = value;
-  (void)setAttributeFromXMLMutation("operator", keyword.str());
-  invalidateFilter();
+  (void)setAttribute("operator", keyword.str());
 }
 
 double SVGFECompositeElement::k1() const {
@@ -67,15 +63,7 @@ void SVGFECompositeElement::setCoefficient(std::string_view name, double value) 
   if (!std::isfinite(value)) {
     return;
   }
-
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  (void)setAttributeFromXMLMutation(name, donner::detail::FormatNumberForSVG(value));
-  auto& component = handle_.get_or_emplace<components::FECompositeComponent>(mutation.access());
-  component.k1 = k1();
-  component.k2 = k2();
-  component.k3 = k3();
-  component.k4 = k4();
-  invalidateFilter();
+  (void)setAttribute(xml::XMLQualifiedNameRef(name), donner::detail::FormatNumberForSVG(value));
 }
 
 }  // namespace donner::svg

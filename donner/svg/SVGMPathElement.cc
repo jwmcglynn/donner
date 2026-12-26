@@ -22,9 +22,9 @@ std::optional<RcString> SVGMPathElement::href() const {
 
 void SVGMPathElement::setHref(const std::optional<RcStringOrRef>& value) {
   if (value) {
-    (void)setAttributeFromXMLMutation("href", *value);
+    (void)setAttribute("href", *value);
   } else {
-    removeAttributeFromXMLMutation("href");
+    removeAttribute("href");
   }
 }
 

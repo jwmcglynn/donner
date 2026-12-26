@@ -60,10 +60,7 @@ RcString SVGStyleElement::stylesheetType() const {
 }
 
 void SVGStyleElement::setType(const RcStringOrRef& type) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
-  stylesheetComponent.type = RcString(type);
-  components::RenderingContext(*handle_.registry()).invalidateRenderTree();
+  (void)setAttribute("type", type);
 }
 
 void SVGStyleElement::setContents(std::string_view style) {
@@ -155,7 +152,7 @@ RcString SVGStyleElement::media() const {
 }
 
 void SVGStyleElement::setMedia(const RcStringOrRef& value) {
-  (void)setAttributeFromXMLMutation("media", value);
+  (void)setAttribute("media", value);
 }
 
 RcString SVGStyleElement::title() const {
@@ -163,7 +160,7 @@ RcString SVGStyleElement::title() const {
 }
 
 void SVGStyleElement::setTitle(const RcStringOrRef& value) {
-  (void)setAttributeFromXMLMutation("title", value);
+  (void)setAttribute("title", value);
 }
 
 bool SVGStyleElement::disabled() const {

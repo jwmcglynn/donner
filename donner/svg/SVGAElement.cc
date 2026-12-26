@@ -18,9 +18,13 @@ SVGAElement SVGAElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGAElement::setHref(const std::optional<RcString>& value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::HyperlinkComponent>(access).href = value ? *value : RcString();
+  if (value) {
+    (void)setAttribute("href", *value);
+  } else {
+    DocumentMutationBatch mutation = handle_.mutationBatch();
+    removeAttribute("href");
+    removeAttribute(xml::XMLQualifiedNameRef("xlink", "href"));
+  }
 }
 
 std::optional<RcString> SVGAElement::href() const {
@@ -35,9 +39,9 @@ std::optional<RcString> SVGAElement::href() const {
 
 void SVGAElement::setTarget(const std::optional<RcStringOrRef>& value) {
   if (value) {
-    (void)setAttributeFromXMLMutation("target", *value);
+    (void)setAttribute("target", *value);
   } else {
-    removeAttributeFromXMLMutation("target");
+    removeAttribute("target");
   }
 }
 

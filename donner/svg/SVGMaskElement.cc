@@ -6,13 +6,6 @@
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
-namespace {
-
-void InvalidateMask(EntityHandle handle) {
-  components::RenderingContext(*handle.registry()).invalidateRenderTree();
-}
-
-}  // namespace
 
 SVGMaskElement SVGMaskElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -32,10 +25,8 @@ MaskUnits SVGMaskElement::maskUnits() const {
 }
 
 void SVGMaskElement::setMaskUnits(MaskUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MaskComponent>(access).maskUnits = value;
-  InvalidateMask(handle_);
+  (void)setAttribute("maskUnits",
+                     value == MaskUnits::UserSpaceOnUse ? "userSpaceOnUse" : "objectBoundingBox");
 }
 
 MaskContentUnits SVGMaskElement::maskContentUnits() const {
@@ -44,38 +35,41 @@ MaskContentUnits SVGMaskElement::maskContentUnits() const {
 }
 
 void SVGMaskElement::setMaskContentUnits(MaskContentUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MaskComponent>(access).maskContentUnits = value;
-  InvalidateMask(handle_);
+  (void)setAttribute("maskContentUnits", value == MaskContentUnits::ObjectBoundingBox
+                                             ? "objectBoundingBox"
+                                             : "userSpaceOnUse");
 }
 
 void SVGMaskElement::setX(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MaskComponent>(access).x = value;
-  InvalidateMask(handle_);
+  if (value) {
+    (void)setAttribute("x", value->toRcString());
+  } else {
+    removeAttribute("x");
+  }
 }
 
 void SVGMaskElement::setY(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MaskComponent>(access).y = value;
-  InvalidateMask(handle_);
+  if (value) {
+    (void)setAttribute("y", value->toRcString());
+  } else {
+    removeAttribute("y");
+  }
 }
 
 void SVGMaskElement::setWidth(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MaskComponent>(access).width = value;
-  InvalidateMask(handle_);
+  if (value) {
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 void SVGMaskElement::setHeight(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MaskComponent>(access).height = value;
-  InvalidateMask(handle_);
+  if (value) {
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 std::optional<Lengthd> SVGMaskElement::x() const {

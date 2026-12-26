@@ -1,12 +1,23 @@
 #include "donner/svg/SVGPathElement.h"
 
+#include <algorithm>
 #include <cmath>
 
+#include "donner/base/FormatNumber.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 
 namespace donner::svg {
+namespace {
+
+bool FinitePathPoints(const Path& path) {
+  return std::ranges::all_of(path.points(), [](const Vector2d& point) {
+    return std::isfinite(point.x) && std::isfinite(point.y);
+  });
+}
+
+}  // namespace
 
 SVGPathElement SVGPathElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -28,18 +39,17 @@ RcString SVGPathElement::d() const {
 
 void SVGPathElement::setD(RcString d) {
   auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& path = handle_.get_or_emplace<components::PathComponent>(access);
-  path.d.set(d, css::Specificity::Override());
-  path.splineOverride.reset();
+  handle_.get_or_emplace<components::PathComponent>(mutation.access()).splineOverride.reset();
+  (void)setAttribute("d", d);
 }
 
 void SVGPathElement::setSpline(const Path& spline) {
+  if (!FinitePathPoints(spline)) {
+    return;
+  }
   auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& path = handle_.get_or_emplace<components::PathComponent>(access);
-  path.d.clear();
-  path.splineOverride = spline;
+  handle_.get_or_emplace<components::PathComponent>(mutation.access()).splineOverride.reset();
+  (void)setAttribute("d", spline.toSVGPathData());
 }
 
 Expected<std::optional<std::size_t>, DomError> SVGPathElement::getPathSegmentAtLength(

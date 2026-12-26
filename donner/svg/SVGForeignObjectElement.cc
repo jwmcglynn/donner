@@ -24,11 +24,6 @@ using components::RenderTargetCounters;
 using components::RenderTargetFrame;
 using components::SizedElementProperties;
 
-void InvalidateGeometry(EntityHandle handle) {
-  components::LayoutSystem().invalidate(handle);
-  components::RenderingContext(*handle.registry()).invalidateRenderTree();
-}
-
 /// Record that \p handle draws different content, without touching any style or layout input.
 void MarkContentFrameChanged(EntityHandle handle) {
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -123,28 +118,27 @@ SVGForeignObjectElement SVGForeignObjectElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGForeignObjectElement::setX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::x, value);
-  InvalidateGeometry(handle_);
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGForeignObjectElement::setY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::y, value);
-  InvalidateGeometry(handle_);
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGForeignObjectElement::setWidth(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
-  InvalidateGeometry(handle_);
+  if (value) {
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 void SVGForeignObjectElement::setHeight(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
-                                 value);
-  InvalidateGeometry(handle_);
+  if (value) {
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 Lengthd SVGForeignObjectElement::x() const {

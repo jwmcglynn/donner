@@ -1,11 +1,31 @@
 #include "donner/svg/SVGPolylineElement.h"
 
+#include <cmath>
+#include <string>
+
+#include "donner/base/FormatNumber.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/shape/PolyComponent.h"
 
 namespace donner::svg {
 namespace {
+
+std::string FormatPointsAttribute(const std::vector<Vector2d>& points) {
+  std::string out;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    if (!std::isfinite(points[i].x) || !std::isfinite(points[i].y)) {
+      continue;
+    }
+    if (!out.empty()) {
+      out.push_back(' ');
+    }
+    out += donner::detail::FormatNumberForSVG(points[i].x);
+    out.push_back(',');
+    out += donner::detail::FormatNumberForSVG(points[i].y);
+  }
+  return out;
+}
 
 const std::vector<Vector2d>& SnapshotPoints(const std::vector<Vector2d>* points) {
   static thread_local std::vector<Vector2d> snapshot;
@@ -27,12 +47,7 @@ SVGPolylineElement SVGPolylineElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGPolylineElement::setPoints(std::vector<Vector2d> points) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_
-      .emplace_or_replace<components::PolyComponent>(access,
-                                                     components::PolyComponent::Type::Polyline)
-      .points = std::move(points);
+  (void)setAttribute("points", FormatPointsAttribute(points));
 }
 
 const std::vector<Vector2d>& SVGPolylineElement::points() const {

@@ -20,45 +20,35 @@ SVGRectElement SVGRectElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGRectElement::setX(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.x.set(value, css::Specificity::Override());
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGRectElement::setY(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.y.set(value, css::Specificity::Override());
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGRectElement::setWidth(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.width.set(value, css::Specificity::Override());
+  (void)setAttribute("width", value.toRcString());
 }
 
 void SVGRectElement::setHeight(Lengthd value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.height.set(value, css::Specificity::Override());
+  (void)setAttribute("height", value.toRcString());
 }
 
 void SVGRectElement::setRx(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.rx.set(value, css::Specificity::Override());
+  if (value) {
+    (void)setAttribute("rx", value->toRcString());
+  } else {
+    removeAttribute("rx");
+  }
 }
 
 void SVGRectElement::setRy(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  auto& properties = handle_.get_or_emplace<components::RectComponent>(access).properties;
-  properties.ry.set(value, css::Specificity::Override());
+  if (value) {
+    (void)setAttribute("ry", value->toRcString());
+  } else {
+    removeAttribute("ry");
+  }
 }
 
 Lengthd SVGRectElement::x() const {

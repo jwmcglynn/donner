@@ -6,26 +6,6 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 
 namespace donner::svg {
-namespace {
-
-/// Points the element at the image \p href, and drops the loaded one if it is another image.
-void ApplyHref(const ElementAnchor& handle, DocumentWriteAccess& access, std::string_view /*name*/,
-               std::string_view href) {
-  handle.get<components::FEImageComponent>(access).href = RcString(href);
-
-  // The resource loader reads the URL from ImageComponent.
-  const EntityHandle entity = handle;
-  auto& image = entity.get_or_emplace<components::ImageComponent>();
-  if (image.href != href) {
-    image.href = RcString(href);
-    entity.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
-  }
-  if (href.empty()) {
-    entity.remove<components::ImageComponent>();
-  }
-}
-
-}  // namespace
 
 SVGFEImageElement SVGFEImageElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -43,7 +23,7 @@ RcString SVGFEImageElement::href() const {
 }
 
 void SVGFEImageElement::setHref(const RcStringOrRef& value) {
-  details::WriteFilterAttribute(*this, "href", value, &ApplyHref);
+  (void)setAttribute("href", value);
 }
 
 PreserveAspectRatio SVGFEImageElement::preserveAspectRatio() const {
@@ -52,8 +32,7 @@ PreserveAspectRatio SVGFEImageElement::preserveAspectRatio() const {
 }
 
 void SVGFEImageElement::setPreserveAspectRatio(const PreserveAspectRatio& value) {
-  details::SetFilterKeyword<components::FEImageComponent>(*this, "preserveAspectRatio",
-                                                          value.toAttributeValue());
+  (void)setAttribute("preserveAspectRatio", value.toAttributeValue());
 }
 
 }  // namespace donner::svg

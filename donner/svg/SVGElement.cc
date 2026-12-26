@@ -39,6 +39,7 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -145,9 +146,7 @@ bool IsUseGeometryAttribute(std::string_view name) {
 
 bool SetCoreXMLAttribute(SVGElement& element, const xml::XMLQualifiedNameRef& name,
                          std::string_view value) {
-  if (name == xml::XMLQualifiedNameRef("id")) {
-    element.setId(value);
-  } else if (IsUseHrefAttribute(element.entityHandle(), name)) {
+  if (IsUseHrefAttribute(element.entityHandle(), name)) {
     // The stored attribute feeds `[href]` selectors; retargeting itself needs no restyle.
     if (components::StyleSystem().anyStylesheetUsesAttributeInSelector(
             *element.entityHandle().registry(), name.name)) {
@@ -156,10 +155,9 @@ bool SetCoreXMLAttribute(SVGElement& element, const xml::XMLQualifiedNameRef& na
     element.entityHandle().get_or_emplace<donner::components::AttributesComponent>().setAttribute(
         *element.entityHandle().registry(), name, RcString(value));
     RetargetUseFromAttributes(element.entityHandle());
-  } else {
-    return false;
+    return true;
   }
-  return true;
+  return false;
 }
 
 struct LineAttributeMutationResult {
@@ -478,6 +476,9 @@ bool RoutePresentationStyleEdit(EntityHandle handle, std::string_view name, bool
 void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType,
                                     std::string_view name, std::string_view actualName,
                                     bool commonProperty, TryStyleEdit route) {
+  if (IsFilterElementFamily(elementType)) {
+    handle.registry()->clear<components::ComputedFilterComponent>();
+  }
   if (actualName == "transform") {
     // The value is stored as an attribute, and attributes are a live selector input:
     // `[transform]`, `[transform="..."]` and combinators keyed on them can change matches.
@@ -903,6 +904,11 @@ RcString SVGElement::id() const {
 }
 
 void SVGElement::setId(std::string_view id) {
+  (void)setAttribute("id", id);
+}
+
+template <bool kLiveStyle>
+void SVGElement::setIdImpl(std::string_view id) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   RcString previousId;
@@ -947,7 +953,7 @@ RcString SVGElement::className() const {
 }
 
 void SVGElement::setClassName(std::string_view name) {
-  setClassNameImpl<true>(name);
+  (void)setAttribute("class", name);
 }
 
 template <bool kLiveStyle>
@@ -1141,7 +1147,7 @@ Expected<bool, DomError> SVGElement::toggleClass(std::string_view name, std::opt
 }
 
 void SVGElement::setStyle(std::string_view style) {
-  setStyleImpl<true>(style);
+  (void)setAttribute("style", style);
 }
 
 template <bool kLiveStyle>
@@ -1163,8 +1169,21 @@ void SVGElement::setStyleImpl(std::string_view style) {
 
 void SVGElement::updateStyle(std::string_view style) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  if (components::StyleSystem().updateStyle(handle_, style, false) &&
-      !RouteStyleEdit(handle_, "style", {})) {
+  if (!components::StyleSystem().updateStyle(handle_, style, false)) {
+    return;
+  }
+  if (const std::shared_ptr<Registry> registry = mutation.access().documentState().sharedRegistry();
+      registry->ctx().contains<xml::components::XMLDocumentContext>()) {
+    xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
+    if (xmlDocument.hasSourceStore()) {
+      if (const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle_.resolve())) {
+        if (const std::optional<RcString> merged = getAttribute("style")) {
+          (void)xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef("style"), *merged);
+        }
+      }
+    }
+  }
+  if (!RouteStyleEdit(handle_, "style", {})) {
     MarkFullClassOrStyleEdit(handle_);
   }
 }
@@ -1572,6 +1591,10 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeImpl(
   }
   // TODO: Namespace support for these attributes
   // First check some special cases which will never be presentation attributes.
+  if (name == xml::XMLQualifiedNameRef("id")) {
+    setIdImpl<kLiveStyle>(value);
+    return std::nullopt;
+  }
   if (name == xml::XMLQualifiedNameRef("class")) {
     setClassNameImpl<kLiveStyle>(value);
     return std::nullopt;
@@ -1643,7 +1666,7 @@ void SVGElement::removeAttributeImpl(const xml::XMLQualifiedNameRef& name) {
   // TODO: Namespace support for these attributes
   // First check some special cases which will never be presentation attributes.
   if (name == xml::XMLQualifiedNameRef("id")) {
-    setId("");
+    setIdImpl<kLiveStyle>("");
   } else if (name == xml::XMLQualifiedNameRef("class")) {
     setClassNameImpl<kLiveStyle>("");
   } else if (name == xml::XMLQualifiedNameRef("style")) {
@@ -2082,7 +2105,7 @@ bool SVGElement::setTransformListAttribute(std::string_view name,
       component && component->transform.specificity == css::Specificity::Override()) {
     component->transform.clear();
   }
-  (void)setAttributeFromXMLMutation(name, value);
+  (void)setAttribute(xml::XMLQualifiedNameRef(name), value);
   return true;
 }
 

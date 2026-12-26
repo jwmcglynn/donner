@@ -20,12 +20,6 @@ namespace {
 
 using components::SizedElementProperties;
 
-void InvalidateImage(EntityHandle handle) {
-  components::LayoutSystem().invalidate(handle);
-  handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
-  components::RenderingContext(*handle.registry()).invalidateRenderTree();
-}
-
 }  // namespace
 
 SVGImageElement SVGImageElement::CreateOn(EntityHandle handle) {
@@ -38,10 +32,7 @@ SVGImageElement SVGImageElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGImageElement::setHref(RcStringOrRef value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::ImageComponent>(access).href = RcString(value);
-  InvalidateImage(handle_);
+  (void)setAttribute("href", value);
 }
 
 RcString SVGImageElement::href() const {
@@ -50,11 +41,7 @@ RcString SVGImageElement::href() const {
 }
 
 void SVGImageElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
-      preserveAspectRatio;
-  InvalidateImage(handle_);
+  (void)setAttribute("preserveAspectRatio", preserveAspectRatio.toAttributeValue());
 }
 
 PreserveAspectRatio SVGImageElement::preserveAspectRatio() const {
@@ -63,28 +50,27 @@ PreserveAspectRatio SVGImageElement::preserveAspectRatio() const {
 }
 
 void SVGImageElement::setX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::x, value);
-  InvalidateImage(handle_);
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGImageElement::setY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::y, value);
-  InvalidateImage(handle_);
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGImageElement::setWidth(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
-  InvalidateImage(handle_);
+  if (value) {
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 void SVGImageElement::setHeight(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
-                                 value);
-  InvalidateImage(handle_);
+  if (value) {
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 Lengthd SVGImageElement::x() const {

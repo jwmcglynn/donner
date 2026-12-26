@@ -24,10 +24,9 @@ ClipPathUnits SVGClipPathElement::clipPathUnits() const {
 }
 
 void SVGClipPathElement::setClipPathUnits(ClipPathUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::ClipPathComponent>(access).clipPathUnits = value;
-  components::RenderingContext(*handle_.registry()).invalidateRenderTree();
+  (void)setAttribute("clipPathUnits", value == ClipPathUnits::ObjectBoundingBox
+                                          ? "objectBoundingBox"
+                                          : "userSpaceOnUse");
 }
 
 Transform2d SVGClipPathElement::transform() const {

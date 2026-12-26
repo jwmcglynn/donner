@@ -18,19 +18,13 @@ public:
   explicit AttributeWriter(const SVGElement& element) : SVGElement(element) {}
 
   /// See \ref WriteFilterAttribute.
-  void write(std::string_view name, std::string_view value, FilterAttributeApplier apply) {
-    DocumentMutationBatch mutation = handle_.mutationBatch();
-    (void)setAttributeFromXMLMutation(name, value);
-    apply(handle_, mutation.access(), name, value);
-    InvalidateComputedFilters(handle_);
+  void write(std::string_view name, std::string_view value, FilterAttributeApplier /*apply*/) {
+    (void)setAttribute(xml::XMLQualifiedNameRef(name), value);
   }
 
   /// See \ref RemoveFilterAttribute.
-  void remove(std::string_view name, FilterAttributeApplier apply) {
-    DocumentMutationBatch mutation = handle_.mutationBatch();
-    (void)removeAttributeFromXMLMutation(name);
-    apply(handle_, mutation.access(), name, "");
-    InvalidateComputedFilters(handle_);
+  void remove(std::string_view name, FilterAttributeApplier /*apply*/) {
+    removeAttribute(xml::XMLQualifiedNameRef(name));
   }
 };
 

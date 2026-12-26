@@ -26,6 +26,7 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
@@ -35,6 +36,7 @@
 #include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/ClassComponent.h"
 
 using testing::Eq;
 using testing::HasSubstr;
@@ -503,7 +505,17 @@ TEST(DomErrors, SetAttributeReportsAValueThatTheSourceCannotHold) {
 TEST(DomErrors, SetAttributeReportsARefusedValueThatTheTreeAlreadyHas) {
   Fixture fixture(DocumentKind::Parsed);
   SVGElement group = fixture.group();
-  group.setClassName("a\x01");  // Changes only the tree.
+  // Typed setter routes through setAttribute and refuses characters XML cannot hold.
+  group.setClassName("a\x01");
+  EXPECT_THAT(group.getAttribute("class"), Eq(std::nullopt));
+
+  // Seed the unserializable value directly on the component to test the refusal path when the tree
+  // already contains it.
+  group.entityHandle()
+      .get_or_emplace<donner::components::AttributesComponent>()
+      .setAttribute(*group.entityHandle().registry(), xml::XMLQualifiedName("class"),
+                    RcString("a\x01"));
+  group.entityHandle().get_or_emplace<components::ClassComponent>().className = "a\x01";
   ASSERT_THAT(group.getAttribute("class"), Optional(Eq("a\x01")));
 
   EXPECT_THAT(group.setAttribute("class", "a\x01"), IsDomError(DomErrorType::OperationError));
@@ -543,7 +555,12 @@ TEST(DomErrors, ElementOutsideTheSourceStoresAnyValue) {
 TEST(DomErrors, RemoveClassReportsRemainingNamesThatTheSourceCannotHold) {
   Fixture fixture(DocumentKind::Parsed);
   SVGElement group = fixture.group();
-  group.setClassName("a b\x01");  // Changes only the tree.
+  // Seed the unserializable value directly on the component to test removeClass preserving it.
+  group.entityHandle()
+      .get_or_emplace<donner::components::AttributesComponent>()
+      .setAttribute(*group.entityHandle().registry(), xml::XMLQualifiedName("class"),
+                    RcString("a b\x01"));
+  group.entityHandle().get_or_emplace<components::ClassComponent>().className = "a b\x01";
 
   EXPECT_THAT(group.removeClass("a"), IsDomError(DomErrorType::OperationError));
   EXPECT_THAT(group.getAttribute("class"), Optional(Eq("a b\x01")));

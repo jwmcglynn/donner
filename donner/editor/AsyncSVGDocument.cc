@@ -15,6 +15,7 @@
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/AnimationSchedule.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::editor {
@@ -748,11 +749,9 @@ void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
   }
   svg::SVGElement element = *command.element;
   if (command.kind == EditorCommand::Kind::SetTransform) {
-    svg::SVGGraphicsElement graphics =
-        command.element->withReadAccess([&command](svg::DocumentReadAccess&, EntityHandle) {
-          return command.element->cast<svg::SVGGraphicsElement>();
-        });
-    graphics.setTransform(command.transform);
+    // Per-frame drag previews update the transient layout transform without mutating document
+    // source text; mouse-up writes back the final attribute using the pre-drag source offsets.
+    svg::internal::SetTransientElementTransform(element, command.transform);
     return;
   }
   xml::ApplySourceEditResult result;

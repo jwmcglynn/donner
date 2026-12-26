@@ -251,6 +251,9 @@ TEST(SVGStopElementTests, InheritedStopOpacityFollowsParentStyleEdits) {
   doc.querySelector("#parent")->setStyle("stop-opacity:0.8");
   EXPECT_THAT(stop.computedStopOpacity(), DoubleNear(0.8, 0.001));
   stop.setStopOpacity(0.3);
+  // Inline `style='stop-opacity:inherit'` outranks the presentation attribute.
+  EXPECT_THAT(stop.computedStopOpacity(), DoubleNear(0.8, 0.001));
+  stop.removeAttribute("style");
   EXPECT_THAT(stop.computedStopOpacity(), DoubleNear(0.3, 0.001));
 }
 

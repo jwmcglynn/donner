@@ -974,9 +974,9 @@ py_test(
     args = [
         "--product=donner_svg=$(rootpath :shipped_donner_svg)",
         "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
-        "--forbid=11SVGDocument19setElementAttribute",
-        "--forbid=11SVGDocument22removeElementAttribute",
-        "--forbid=3xml11XMLDocument12setAttribute",
+        "--forbid-in=svg_to_png=11SVGDocument19setElementAttribute",
+        "--forbid-in=svg_to_png=11SVGDocument22removeElementAttribute",
+        "--forbid-in=svg_to_png=3xml11XMLDocument12setAttribute",
         "--forbid=11SVGDocument13querySelector",
         "--forbid-in=svg_to_png=3xml11XMLDocument10insertNode",
         "--forbid-in=svg_to_png=10components20ApplyLiveStyleUpdate",

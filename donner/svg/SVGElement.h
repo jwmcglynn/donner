@@ -1170,6 +1170,8 @@ private:
     Initial,   //!< The property's initial value, whatever the text is.
   };
   template <bool kLiveStyle>
+  void setIdImpl(std::string_view id);
+  template <bool kLiveStyle>
   void setClassNameImpl(std::string_view name);
   template <bool kLiveStyle>
   void setStyleImpl(std::string_view style);

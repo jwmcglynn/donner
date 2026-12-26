@@ -382,7 +382,7 @@ TEST(EditorSyncTest, AttributeCommandsEditAttributeFromTypedSetter) {
   use.setHref(RcString("#a"));
   app.applyMutation(EditorCommand::RemoveAttributeCommand(use, "href"));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::IsEmpty());
+  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
   EXPECT_THAT(use.getAttribute("href"), testing::Eq(std::nullopt));
   EXPECT_EQ(document.source(), kUseSvg);
 }

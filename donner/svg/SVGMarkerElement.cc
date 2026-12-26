@@ -1,5 +1,6 @@
 #include "donner/svg/SVGMarkerElement.h"
 
+#include "donner/base/FormatNumber.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -9,14 +10,6 @@
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
-namespace {
-
-void InvalidateMarker(EntityHandle handle) {
-  components::LayoutSystem().invalidate(handle);
-  components::RenderingContext(*handle.registry()).invalidateRenderTree();
-}
-
-}  // namespace
 
 SVGMarkerElement SVGMarkerElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -31,10 +24,16 @@ SVGMarkerElement SVGMarkerElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGMarkerElement::setViewBox(OptionalRef<Box2d> viewBox) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::ViewBoxComponent>(access).viewBox = viewBox;
-  InvalidateMarker(handle_);
+  if (viewBox) {
+    const Vector2d size = viewBox->size();
+    const RcString value = RcString::fromFormat(
+        "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
+        donner::detail::FormatNumberForSVG(viewBox->topLeft.y),
+        donner::detail::FormatNumberForSVG(size.x), donner::detail::FormatNumberForSVG(size.y));
+    (void)setAttribute("viewBox", value);
+  } else {
+    removeAttribute("viewBox");
+  }
 }
 
 std::optional<Box2d> SVGMarkerElement::viewBox() const {
@@ -43,11 +42,7 @@ std::optional<Box2d> SVGMarkerElement::viewBox() const {
 }
 
 void SVGMarkerElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
-      preserveAspectRatio;
-  InvalidateMarker(handle_);
+  (void)setAttribute("preserveAspectRatio", preserveAspectRatio.toAttributeValue());
 }
 
 PreserveAspectRatio SVGMarkerElement::preserveAspectRatio() const {
@@ -56,10 +51,7 @@ PreserveAspectRatio SVGMarkerElement::preserveAspectRatio() const {
 }
 
 void SVGMarkerElement::setMarkerWidth(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MarkerComponent>(access).markerWidth = value;
-  InvalidateMarker(handle_);
+  (void)setAttribute("markerWidth", value.toRcString());
 }
 
 Lengthd SVGMarkerElement::markerWidth() const {
@@ -68,10 +60,7 @@ Lengthd SVGMarkerElement::markerWidth() const {
 }
 
 void SVGMarkerElement::setMarkerHeight(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MarkerComponent>(access).markerHeight = value;
-  InvalidateMarker(handle_);
+  (void)setAttribute("markerHeight", value.toRcString());
 }
 
 Lengthd SVGMarkerElement::markerHeight() const {
@@ -80,10 +69,7 @@ Lengthd SVGMarkerElement::markerHeight() const {
 }
 
 void SVGMarkerElement::setRefX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MarkerComponent>(access).refX = value;
-  InvalidateMarker(handle_);
+  (void)setAttribute("refX", value.toRcString());
 }
 
 Lengthd SVGMarkerElement::refX() const {
@@ -92,10 +78,7 @@ Lengthd SVGMarkerElement::refX() const {
 }
 
 void SVGMarkerElement::setRefY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MarkerComponent>(access).refY = value;
-  InvalidateMarker(handle_);
+  (void)setAttribute("refY", value.toRcString());
 }
 
 Lengthd SVGMarkerElement::refY() const {
@@ -109,17 +92,20 @@ MarkerUnits SVGMarkerElement::markerUnits() const {
 }
 
 void SVGMarkerElement::setMarkerUnits(MarkerUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MarkerComponent>(access).markerUnits = value;
-  InvalidateMarker(handle_);
+  (void)setAttribute("markerUnits",
+                     value == MarkerUnits::UserSpaceOnUse ? "userSpaceOnUse" : "strokeWidth");
 }
 
 void SVGMarkerElement::setOrient(MarkerOrient value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::MarkerComponent>(access).orient = value;
-  InvalidateMarker(handle_);
+  if (value.type() == MarkerOrient::Type::Auto) {
+    (void)setAttribute("orient", "auto");
+  } else if (value.type() == MarkerOrient::Type::AutoStartReverse) {
+    (void)setAttribute("orient", "auto-start-reverse");
+  } else {
+    const double degrees =
+        value.computeAngleRadians(Vector2d(1.0, 0.0)) * MathConstants<double>::kRadToDeg;
+    (void)setAttribute("orient", donner::detail::FormatNumberForSVG(degrees));
+  }
 }
 
 MarkerOrient SVGMarkerElement::orient() const {

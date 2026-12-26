@@ -193,10 +193,11 @@ std::optional<Lengthd> SVGTextContentElement::textLength() const {
 }
 
 void SVGTextContentElement::setTextLength(std::optional<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextComponent>(access).textLength = value;
-  invalidateTextGeometry();
+  if (value) {
+    (void)setAttribute("textLength", value->toRcString());
+  } else {
+    removeAttribute("textLength");
+  }
 }
 
 LengthAdjust SVGTextContentElement::lengthAdjust() const {
@@ -205,10 +206,9 @@ LengthAdjust SVGTextContentElement::lengthAdjust() const {
 }
 
 void SVGTextContentElement::setLengthAdjust(LengthAdjust value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::TextComponent>(access).lengthAdjust = value;
-  invalidateTextGeometry();
+  (void)setAttribute("lengthAdjust", value == LengthAdjust::SpacingAndGlyphs
+                                         ? "spacingAndGlyphs"
+                                         : "spacing");
 }
 
 long SVGTextContentElement::getNumberOfChars() const {

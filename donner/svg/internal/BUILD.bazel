@@ -55,3 +55,18 @@ donner_cc_library(
         "//donner/svg/renderer:renderer_utils",
     ],
 )
+
+donner_cc_library(
+    name = "transient_transform",
+    srcs = ["TransientTransform.cc"],
+    hdrs = ["TransientTransform.h"],
+    visibility = [
+        "//donner/editor:__pkg__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components/layout:layout_system",
+        "//donner/svg/renderer:rendering_context",
+    ],
+)

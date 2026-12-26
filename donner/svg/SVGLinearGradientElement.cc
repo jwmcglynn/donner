@@ -15,27 +15,35 @@ SVGLinearGradientElement SVGLinearGradientElement::CreateOn(EntityHandle handle)
 }
 
 void SVGLinearGradientElement::setX1(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LinearGradientComponent>(access).x1 = value;
+  if (value) {
+    (void)setAttribute("x1", value->toRcString());
+  } else {
+    removeAttribute("x1");
+  }
 }
 
 void SVGLinearGradientElement::setY1(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LinearGradientComponent>(access).y1 = value;
+  if (value) {
+    (void)setAttribute("y1", value->toRcString());
+  } else {
+    removeAttribute("y1");
+  }
 }
 
 void SVGLinearGradientElement::setX2(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LinearGradientComponent>(access).x2 = value;
+  if (value) {
+    (void)setAttribute("x2", value->toRcString());
+  } else {
+    removeAttribute("x2");
+  }
 }
 
 void SVGLinearGradientElement::setY2(std::optional<Lengthd> value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::LinearGradientComponent>(access).y2 = value;
+  if (value) {
+    (void)setAttribute("y2", value->toRcString());
+  } else {
+    removeAttribute("y2");
+  }
 }
 
 std::optional<Lengthd> SVGLinearGradientElement::x1() const {

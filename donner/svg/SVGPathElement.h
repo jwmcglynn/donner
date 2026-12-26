@@ -146,8 +146,9 @@ public:
   void setD(RcString d);
 
   /**
-   * Set the path spline manually. Overrides the value of the `d` attribute; afterwards \ref d()
-   * returns an empty string until \ref setD() is called.
+   * Set the path spline by serializing it to the `d` attribute so \ref d(), `getAttribute("d")`,
+   * and document source stay in sync. Non-finite coordinates are ignored without modifying the
+   * element.
    *
    * @param spline Path spline.
    */

@@ -53,23 +53,26 @@ GradientSpreadMethod SVGGradientElement::spreadMethod() const {
 }
 
 void SVGGradientElement::setHref(const std::optional<RcString>& value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::GradientComponent>(access).href = value;
-  // Force the shadow tree to be regenerated.
-  components::ShadowTreeSystem().teardownInstances(handle_);
-  handle_.remove<components::ComputedShadowTreeComponent>(access);
+  if (value) {
+    (void)setAttribute("href", *value);
+  } else {
+    removeAttribute("href");
+  }
 }
 
 void SVGGradientElement::setGradientUnits(GradientUnits value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::GradientComponent>(access).gradientUnits = value;
+  (void)setAttribute("gradientUnits", value == GradientUnits::UserSpaceOnUse
+                                          ? "userSpaceOnUse"
+                                          : "objectBoundingBox");
 }
 
 void SVGGradientElement::setGradientTransform(const Transform2d& value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  components::LayoutSystem().setRawEntityFromParentTransform(handle_, value);
+  const RcString serialized = toSVGTransformString(value);
+  if (serialized.empty()) {
+    removeAttribute("gradientTransform");
+  } else {
+    (void)setAttribute("gradientTransform", serialized);
+  }
 }
 
 std::vector<TransformFunction> SVGGradientElement::gradientTransformList() const {
@@ -81,9 +84,13 @@ bool SVGGradientElement::setGradientTransformList(const std::vector<TransformFun
 }
 
 void SVGGradientElement::setSpreadMethod(GradientSpreadMethod value) {
-  auto mutation = mutationScope([this]() { invalidate(); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::GradientComponent>(access).spreadMethod = value;
+  std::string_view keyword = "pad";
+  if (value == GradientSpreadMethod::Reflect) {
+    keyword = "reflect";
+  } else if (value == GradientSpreadMethod::Repeat) {
+    keyword = "repeat";
+  }
+  (void)setAttribute("spreadMethod", keyword);
 }
 
 void SVGGradientElement::invalidate() const {

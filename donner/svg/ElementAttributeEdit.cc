@@ -38,6 +38,7 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
@@ -189,9 +190,12 @@ bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
 }
 
 bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
+  constexpr std::array<std::string_view, 2> kText{"textLength", "lengthAdjust"};
   constexpr std::array<std::string_view, 5> kTextPos{"x", "y", "dx", "dy", "rotate"};
-  return (handle.all_of<components::TextComponent>() && name == "lengthAdjust") ||
-         HasNamedParameter<components::TextPathComponent>(handle, name, kTextPos);
+  constexpr std::array<std::string_view, 4> kTextPath{"startOffset", "method", "spacing", "side"};
+  return HasNamedParameter<components::TextComponent>(handle, name, kText) ||
+         HasNamedParameter<components::TextPositioningComponent>(handle, name, kTextPos) ||
+         HasNamedParameter<components::TextPathComponent>(handle, name, kTextPath);
 }
 
 bool UsesSeparatedAnimationGeometry(const SVGElement& element, const XMLQualifiedNameRef& name) {
@@ -234,14 +238,8 @@ void DemoteEditedPatternLength(EntityHandle handle, const XMLQualifiedNameRef& n
   }
 }
 
-void DropComputedFilterGraph(Registry& registry, const SVGElement& element) {
-  std::optional<SVGElement> owner = element;
-  while (owner.has_value() && owner->type() != ElementType::Filter) {
-    owner = owner->parentElement();
-  }
-  if (owner.has_value()) {
-    owner->entityHandle().remove<components::ComputedFilterComponent>();
-  }
+void DropComputedFilterGraph(Registry& registry, const SVGElement& /*element*/) {
+  registry.clear<components::ComputedFilterComponent>();
   components::RenderingContext(registry).invalidateRenderTree();
 }
 
@@ -382,13 +380,9 @@ void InvalidatePaintServer(EntityHandle handle, ElementType type) {
   components::RenderingContext(*handle.registry()).invalidateRenderTree();
 }
 
-void InvalidateEditedElement(EntityHandle handle, ElementType type, const XMLQualifiedNameRef& name,
-                             const RcString& previousImageHref) {
+void InvalidateEditedElement(EntityHandle handle, ElementType type,
+                             const XMLQualifiedNameRef& name) {
   Registry& registry = *handle.registry();
-  if (const auto* edited = handle.try_get<components::ImageComponent>();
-      (edited ? edited->href : RcString()) != previousImageHref) {
-    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
-  }
   if (IsViewportOrLayoutType(type)) {
     components::LayoutSystem().invalidate(handle, /*viewportChanged=*/type == ElementType::SVG);
     components::RenderingContext(registry).invalidateRenderTree();
@@ -449,10 +443,14 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
   const std::size_t editedWarningsEnd = warnings.warnings().size();
   ClearRemovedAndReapplyLink(context, mutableElement, name, !editedValue.has_value());
   DemoteEditedPatternLength(handle, name);
+  if (const auto* edited = handle.try_get<components::ImageComponent>();
+      (edited ? edited->href : RcString()) != previousImageHref) {
+    handle.remove<components::LoadedImageComponent, components::LoadedSVGImageComponent>();
+  }
   if (IsFilterElementFamily(type)) {
     DropComputedFilterGraph(*handle.registry(), element);
   } else {
-    InvalidateEditedElement(handle, type, name, previousImageHref);
+    InvalidateEditedElement(handle, type, name);
   }
   return EditDiagnostic(warnings, editedValue, std::move(diagnostic), warningsBefore,
                         editedWarningsEnd);

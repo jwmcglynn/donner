@@ -223,17 +223,18 @@ TEST(SVGFilterPrimitiveWrapperTests, In2ReflectsTheIn2Attribute) {
   ExpectIn2Reflects<SVGFEDisplacementMapElement>();
 }
 
-/// The typed setters change the DOM without editing the source text, and later attribute edits of
-/// the same element, which do edit it, keep the typed values.
+/// The typed setters update the DOM and the source text, and later attribute edits keep them.
 TEST(SVGFilterPrimitiveWrapperTests, TypedValuesSurviveLaterAttributeEdits) {
   SVGDocument document = DocumentWith<SVGFECompositeElement>("in='a'");
   SVGFECompositeElement composite = ElementP<SVGFECompositeElement>(document);
-  const std::string source(document.source());
   composite.setIn1("b");
   composite.setIn2("c");
   composite.setCompositeOperator(CompositeOperator::Arithmetic);
   composite.setK1(0.5);
-  EXPECT_THAT(document.source(), Eq(source));
+  EXPECT_THAT(document.source(), testing::HasSubstr("in='b'"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("in2=\"c\""));
+  EXPECT_THAT(document.source(), testing::HasSubstr("operator=\"arithmetic\""));
+  EXPECT_THAT(document.source(), testing::HasSubstr("k1=\"0.5\""));
 
   composite.setAttribute("result", "out");
   EXPECT_THAT(document.source(), testing::HasSubstr("result=\"out\""));

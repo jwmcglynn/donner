@@ -1,5 +1,6 @@
 #include "donner/svg/SVGPatternElement.h"
 
+#include "donner/base/FormatNumber.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
@@ -12,17 +13,6 @@
 #include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
-namespace {
-
-void InvalidatePattern(EntityHandle handle) {
-  components::LayoutSystem().invalidate(handle);
-  handle.remove<components::ComputedPatternComponent>();
-  components::ShadowTreeSystem().teardownInstances(handle);
-  handle.remove<components::ComputedShadowTreeComponent>();
-  components::RenderingContext(*handle.registry()).invalidateRenderTree();
-}
-
-}  // namespace
 
 SVGPatternElement SVGPatternElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -98,70 +88,65 @@ std::optional<RcString> SVGPatternElement::href() const {
 }
 
 void SVGPatternElement::setViewBox(OptionalRef<Box2d> viewBox) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::ViewBoxComponent>(access).viewBox = viewBox;
-  InvalidatePattern(handle_);
+  if (viewBox) {
+    const Vector2d size = viewBox->size();
+    const RcString value = RcString::fromFormat(
+        "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
+        donner::detail::FormatNumberForSVG(viewBox->topLeft.y),
+        donner::detail::FormatNumberForSVG(size.x), donner::detail::FormatNumberForSVG(size.y));
+    (void)setAttribute("viewBox", value);
+  } else {
+    removeAttribute("viewBox");
+  }
 }
 
 void SVGPatternElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
-      preserveAspectRatio;
-  InvalidatePattern(handle_);
+  (void)setAttribute("preserveAspectRatio", preserveAspectRatio.toAttributeValue());
 }
 
 void SVGPatternElement::setX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PatternComponent>(access).sizeProperties.x.set(
-      value, css::Specificity::Override());
-  InvalidatePattern(handle_);
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGPatternElement::setY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PatternComponent>(access).sizeProperties.y.set(
-      value, css::Specificity::Override());
-  InvalidatePattern(handle_);
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGPatternElement::setWidth(OptionalRef<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PatternComponent>(access).sizeProperties.width.set(
-      value, css::Specificity::Override());
-  InvalidatePattern(handle_);
+  if (value) {
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 void SVGPatternElement::setHeight(OptionalRef<Lengthd> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PatternComponent>(access).sizeProperties.height.set(
-      value, css::Specificity::Override());
-  InvalidatePattern(handle_);
+  if (value) {
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 void SVGPatternElement::setPatternUnits(PatternUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PatternComponent>(access).patternUnits = value;
-  InvalidatePattern(handle_);
+  (void)setAttribute("patternUnits", value == PatternUnits::UserSpaceOnUse
+                                         ? "userSpaceOnUse"
+                                         : "objectBoundingBox");
 }
 
 void SVGPatternElement::setPatternContentUnits(PatternContentUnits value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get_or_emplace<components::PatternComponent>(access).patternContentUnits = value;
-  InvalidatePattern(handle_);
+  (void)setAttribute("patternContentUnits", value == PatternContentUnits::ObjectBoundingBox
+                                                ? "objectBoundingBox"
+                                                : "userSpaceOnUse");
 }
 
 void SVGPatternElement::setPatternTransform(Transform2d transform) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  components::LayoutSystem().setRawEntityFromParentTransform(handle_, transform);
-  InvalidatePattern(handle_);
+  const RcString serialized = toSVGTransformString(transform);
+  if (serialized.empty()) {
+    removeAttribute("patternTransform");
+  } else {
+    (void)setAttribute("patternTransform", serialized);
+  }
 }
 
 std::vector<TransformFunction> SVGPatternElement::patternTransformList() const {
@@ -173,15 +158,11 @@ bool SVGPatternElement::setPatternTransformList(const std::vector<TransformFunct
 }
 
 void SVGPatternElement::setHref(OptionalRef<RcStringOrRef> value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
   if (value) {
-    handle_.get_or_emplace<components::PatternComponent>(access).href = RcString(value.value());
+    (void)setAttribute("href", value.value());
   } else {
-    handle_.get_or_emplace<components::PatternComponent>(access).href = std::nullopt;
+    removeAttribute("href");
   }
-
-  InvalidatePattern(handle_);
 }
 
 }  // namespace donner::svg

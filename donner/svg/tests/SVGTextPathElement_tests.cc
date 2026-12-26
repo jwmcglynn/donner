@@ -254,17 +254,18 @@ TEST(SVGTextPathElementTests, KeywordSettersUpdateValueAndContentAttribute) {
   EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("left")));
 }
 
-TEST(SVGTextPathElementTests, KeywordSettersLeaveSourceTextUnchanged) {
+TEST(SVGTextPathElementTests, KeywordSettersUpdateSourceText) {
   // `method` is authored and the other two are not.
   auto doc = makeTextPathDocument(R"(href="#myPath" method="align")");
   auto textPath = queryTextPath(doc);
-  const std::string source(doc.source());
-  ASSERT_THAT(source, testing::HasSubstr("method=\"align\""));
+  ASSERT_THAT(doc.source(), testing::HasSubstr("method=\"align\""));
 
   textPath.setMethod(TextPathMethod::Stretch);
   textPath.setSpacing(TextPathSpacing::Auto);
   textPath.setSide(TextPathSide::Right);
-  EXPECT_THAT(doc.source(), Eq(source));
+  EXPECT_THAT(doc.source(), testing::HasSubstr("method=\"stretch\""));
+  EXPECT_THAT(doc.source(), testing::HasSubstr("spacing=\"auto\""));
+  EXPECT_THAT(doc.source(), testing::HasSubstr("side=\"right\""));
 
   // An edit to another attribute does not revert the typed values.
   textPath.setAttribute("startOffset", "5");
@@ -319,7 +320,7 @@ TEST(SVGTextPathElementTests, KeywordSettersWorkOnCreatedElement) {
   EXPECT_THAT(textPath.getAttribute("spacing"), Optional(ToStringIs("auto")));
   EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("right")));
 
-  // Inserting it writes the attributes to the source, and later setter calls leave that alone.
+  // Inserting it writes the attributes to the source, and later setter calls update it too.
   document.querySelector("text")->appendChild(textPath);
   EXPECT_THAT(
       std::string(document.source()),
@@ -328,7 +329,7 @@ TEST(SVGTextPathElementTests, KeywordSettersWorkOnCreatedElement) {
   textPath.setMethod(TextPathMethod::Align);
   EXPECT_THAT(textPath.method(), Eq(TextPathMethod::Align));
   EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("align")));
-  EXPECT_THAT(std::string(document.source()), testing::HasSubstr("method=\"stretch\""));
+  EXPECT_THAT(std::string(document.source()), testing::HasSubstr("method=\"align\""));
 }
 
 }  // namespace

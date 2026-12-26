@@ -511,6 +511,7 @@ donner_cc_library(
         "//donner/svg",
         "//donner/svg/compositor",
         "//donner/svg/internal:animation_schedule",
+        "//donner/svg/internal:transient_transform",
         "//donner/svg/parser",
     ],
 )

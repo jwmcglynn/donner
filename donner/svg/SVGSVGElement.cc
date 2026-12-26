@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
@@ -160,41 +161,44 @@ std::optional<Lengthd> SVGSVGElement::computedHeight() const {
 }
 
 void SVGSVGElement::setViewBox(std::optional<Box2d> viewBox) {
-  auto mutation = mutationScope(
-      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get<components::ViewBoxComponent>(access).viewBox = viewBox;
+  if (viewBox) {
+    const Vector2d size = viewBox->size();
+    const RcString value = RcString::fromFormat(
+        "{} {} {} {}", donner::detail::FormatNumberForSVG(viewBox->topLeft.x),
+        donner::detail::FormatNumberForSVG(viewBox->topLeft.y),
+        donner::detail::FormatNumberForSVG(size.x), donner::detail::FormatNumberForSVG(size.y));
+    (void)setAttribute("viewBox", value);
+  } else {
+    removeAttribute("viewBox");
+  }
 }
 
 void SVGSVGElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  auto mutation = mutationScope(
-      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
-  DocumentWriteAccess& access = mutation.access();
-  handle_.get<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
-      preserveAspectRatio;
+  (void)setAttribute("preserveAspectRatio", preserveAspectRatio.toAttributeValue());
 }
 
 void SVGSVGElement::setX(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::x, value);
+  (void)setAttribute("x", value.toRcString());
 }
 
 void SVGSVGElement::setY(Lengthd value) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::y, value);
+  (void)setAttribute("y", value.toRcString());
 }
 
 void SVGSVGElement::setWidth(std::optional<Lengthd> value) {
-  auto mutation = mutationScope(
-      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::width, value);
+  if (value) {
+    (void)setAttribute("width", value->toRcString());
+  } else {
+    removeAttribute("width");
+  }
 }
 
 void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
-  auto mutation = mutationScope(
-      [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
-  details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
-                                 value);
+  if (value) {
+    (void)setAttribute("height", value->toRcString());
+  } else {
+    removeAttribute("height");
+  }
 }
 
 double SVGSVGElement::currentScale() const {

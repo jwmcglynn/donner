@@ -1,5 +1,8 @@
 #include "donner/svg/SVGFEOffsetElement.h"
 
+#include <cmath>
+
+#include "donner/base/FormatNumber.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 
@@ -22,12 +25,12 @@ double SVGFEOffsetElement::dy() const {
 }
 
 void SVGFEOffsetElement::setOffset(double dx, double dy) {
+  if (!std::isfinite(dx) || !std::isfinite(dy)) {
+    return;
+  }
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  auto& component = handle_.get_or_emplace<components::FEOffsetComponent>(access);
-  component.dx = dx;
-  component.dy = dy;
-  invalidateFilter();
+  (void)setAttribute("dx", donner::detail::FormatNumberForSVG(dx));
+  (void)setAttribute("dy", donner::detail::FormatNumberForSVG(dy));
 }
 
 }  // namespace donner::svg

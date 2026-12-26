@@ -76,11 +76,11 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
         [Edits that need care](#edits-that-need-care) as a case. List known failures by issue
         number; the list may only get shorter
 - [ ] Milestone 2: One way to set an attribute
-  - [ ] Give the parser an internal function that stores a typed value. Today it calls the public
+  - [x] Give the parser an internal function that stores a typed value. Today it calls the public
         setters, which would otherwise write the attribute that is being read
-  - [ ] One `applyAttribute` per element type for loading, `setAttribute`, `removeAttribute` and
+  - [x] One `applyAttribute` per element type for loading, `setAttribute`, `removeAttribute` and
         source edits; removing an attribute restores the default
-  - [ ] Typed setters go through `setAttribute`, so the source changes too
+  - [x] Typed setters go through `setAttribute`, so the source changes too
   - [ ] As the last step and alone: typed setters get the precedence of an attribute
   - [ ] Delete `ReapplyTypedAttribute`, the attribute routers and `DemoteEditedPatternLength`
   - [ ] Closes #3269, #3278, #3280, #3309, #3679
@@ -107,6 +107,9 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [ ] Source edits and drafts, with saving, viewport export, recording and the style menu
   - [ ] Delete the anchors of `XMLSourceStore`, the five reparse scopes, shape matching,
         `unreparsedSpans` and `ReconcileWholeTextSource`
+  - [ ] Restore the three `--forbid=` entries in `//tools/ci:native_shipped_symbol_absence_test`
+        (`SVGDocument::setElementAttribute`, `SVGDocument::removeElementAttribute`,
+        `XMLDocument::setAttribute`) once `SourceView` separates source editing from `donner_svg`
   - [ ] Closes #3273, #3279, #3296, #3328, #3409, #3410, #3429, #3494, #3500, #3502, #3583, #3584,
         #3611, #3631, #3639, #3703, #3704, #3706, #3707, #3708, #3709
 - [ ] Milestone 6: Every document in the editor has a source view
