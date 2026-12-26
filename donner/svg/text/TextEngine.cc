@@ -1390,9 +1390,10 @@ void ResolvePerSpanLayoutStyles(Registry& registry, components::ComputedTextComp
     }
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
-    const PropertyRegistry* propertiesPtr =
-        span.pseudoStyle ? span.pseudoStyle.get()
-                         : (resolved.style ? resolved.style->properties() : nullptr);
+    std::optional<PropertyRegistry> mergedOccurrenceStyle;
+    const PropertyRegistry* propertiesPtr = components::ResolveEffectiveSpanProperties(
+        span, resolved.entity, resolved.style ? resolved.style->properties() : nullptr,
+        mergedOccurrenceStyle);
     if (!propertiesPtr) {
       continue;
     }
@@ -4749,6 +4750,7 @@ bool ClearFirstLinePseudoStylesFrom(components::ComputedTextComponent& text,
     auto& target = text.spans[i];
     if (target.hasFirstLinePseudoStyle && !target.hasFirstLetterPseudoStyle) {
       target.pseudoStyle.reset();
+      target.pseudoOverrideMask.reset();
       target.pseudoOpacity.reset();
       target.pseudoLineHeightPx.reset();
       target.firstLineDecorationStyle = {};

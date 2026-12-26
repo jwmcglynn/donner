@@ -1186,6 +1186,7 @@ private:
         }
       }
       RecordPseudoPaintOverride(span, pseudoProps, src);
+      span.pseudoOverrideMask.set(index.value);
       std::get<index.value>(dstTuple) = src;
     });
     return std::make_shared<const PropertyRegistry>(std::move(merged));
@@ -1262,7 +1263,8 @@ private:
     ComputedTextComponent::TextSpan rootSpan;
     rootSpan.sourceEntity = rootHandle_.entity();
     auto merged = mergeSpanPseudoStyle(rootSpan, firstLineProps, /*isFirstLine=*/true);
-    return {std::move(merged), rootSpan.pseudoOverridesFill, rootSpan.pseudoOverridesStroke};
+    return {std::move(merged), rootSpan.pseudoOverrideMask, rootSpan.pseudoOverridesFill,
+            rootSpan.pseudoOverridesStroke};
   }
 
   void applyPseudoStyleToSpan(ComputedTextComponent::TextSpan& span,
@@ -1279,8 +1281,8 @@ private:
     }
     if (!isFirstLine && pseudoProps.textDecoration.isSpecified() &&
         pseudoProps.textDecoration.get().value() != TextDecoration::None) {
-      span.firstLetterDecorationStyle = {span.pseudoStyle, span.pseudoOverridesFill,
-                                         span.pseudoOverridesStroke};
+      span.firstLetterDecorationStyle = {span.pseudoStyle, span.pseudoOverrideMask,
+                                         span.pseudoOverridesFill, span.pseudoOverridesStroke};
     }
   }
 

@@ -3776,5 +3776,54 @@ TEST_F(RendererDriverTest, FirstLineOpacityAppliesToDescendantTspanDuringDraw) {
   EXPECT_THAT(halfOpacity, testing::Optional(testing::DoubleNear(0.2, 1e-6)));
 }
 
+TEST_F(RendererDriverTest, FirstLetterPseudoStylePreservesUseOccurrencePaintAndFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      text::first-letter { font-weight: bold; }
+    </style>
+    <defs>
+      <text id="t" x="10" y="60" font-family="sans-serif">Hello</text>
+    </defs>
+    <use href="#t" fill="red" font-size="30"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::optional<components::ResolvedPaintServer> firstFill;
+  std::optional<components::ResolvedPaintServer> restFill;
+  std::optional<int> firstWeight;
+  std::optional<int> restWeight;
+  std::optional<double> firstFontSize;
+  std::optional<double> restFontSize;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+            if (const auto* h = FindSpanWithText(text, "H")) {
+              firstFill = h->resolvedFill;
+              firstWeight = h->fontWeight;
+              firstFontSize = h->fontSize.value;
+            }
+            if (const auto* ello = FindSpanWithText(text, "ello")) {
+              restFill = ello->resolvedFill;
+              restWeight = ello->fontWeight;
+              restFontSize = ello->fontSize.value;
+            }
+          });
+
+  driver.draw(document);
+
+  const PaintServer::Solid kRed(css::Color(css::RGBA(255, 0, 0, 255)));
+  EXPECT_THAT(firstFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+  EXPECT_THAT(restFill, testing::Optional(testing::VariantWith<PaintServer::Solid>(kRed)));
+  EXPECT_THAT(firstWeight, testing::Optional(700));
+  EXPECT_THAT(restWeight, testing::Optional(400));
+  EXPECT_THAT(firstFontSize, testing::Optional(testing::DoubleNear(30.0, 1e-6)));
+  EXPECT_THAT(restFontSize, testing::Optional(testing::DoubleNear(30.0, 1e-6)));
+}
+
 }  // namespace
 }  // namespace donner::svg

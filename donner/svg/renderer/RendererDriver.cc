@@ -868,7 +868,7 @@ Entity DecorationProvider(Registry& registry, Entity origin, Entity nearestText)
 
 template <typename ResolvePaint>
 void AppendPseudoDecorationOrigin(
-    Registry& registry, Entity provider,
+    Registry& registry, Entity provider, Entity spanSourceEntity,
     const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
     const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
@@ -880,10 +880,19 @@ void AppendPseudoDecorationOrigin(
       decStyle.style->textDecoration.get().value() == TextDecoration::None) {
     return;
   }
-  if (const auto origin =
-          BuildDecorationOrigin(registry, provider, *decStyle.style, viewBox, baseFm, strokeScale,
-                                patternSlots, resolveSpanPaint, decStyle.style.get(),
-                                decStyle.overridesFill, decStyle.overridesStroke)) {
+  const PropertyRegistry* decProperties = decStyle.style.get();
+  std::optional<PropertyRegistry> mergedDecStyle;
+  if (provider != spanSourceEntity) {
+    if (const auto* providerStyle = registry.try_get<components::ComputedStyleComponent>(provider);
+        providerStyle && providerStyle->properties()) {
+      mergedDecStyle.emplace(components::MergePseudoStyleIntoOccurrence(
+          *providerStyle->properties(), *decStyle.style, decStyle.overrideMask));
+      decProperties = &*mergedDecStyle;
+    }
+  }
+  if (const auto origin = BuildDecorationOrigin(
+          registry, provider, *decProperties, viewBox, baseFm, strokeScale, patternSlots,
+          resolveSpanPaint, decProperties, decStyle.overridesFill, decStyle.overridesStroke)) {
     origins[count++] = *origin;
   }
 }
@@ -902,10 +911,12 @@ void AppendPseudoSpanDecorations(
     return;
   }
   const Entity provider = DecorationProvider(registry, styleEntity, nearestTextStyleEntity);
-  AppendPseudoDecorationOrigin(registry, provider, span.firstLineDecorationStyle, viewBox, baseFm,
-                               strokeScale, patternSlots, resolveSpanPaint, origins, count);
-  AppendPseudoDecorationOrigin(registry, provider, span.firstLetterDecorationStyle, viewBox, baseFm,
-                               strokeScale, patternSlots, resolveSpanPaint, origins, count);
+  AppendPseudoDecorationOrigin(registry, provider, span.sourceEntity, span.firstLineDecorationStyle,
+                               viewBox, baseFm, strokeScale, patternSlots, resolveSpanPaint,
+                               origins, count);
+  AppendPseudoDecorationOrigin(registry, provider, span.sourceEntity,
+                               span.firstLetterDecorationStyle, viewBox, baseFm, strokeScale,
+                               patternSlots, resolveSpanPaint, origins, count);
 }
 
 template <typename ResolvePaint>
@@ -1147,8 +1158,9 @@ void ApplySpanComputedStyle(components::ComputedTextComponent::TextSpan& span, E
                             bool updatePatternSlots,
                             const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
                             const ResolvePaintFn& resolveSpanPaint) {
-  const PropertyRegistry* properties =
-      span.pseudoStyle ? span.pseudoStyle.get() : (style ? style->properties() : nullptr);
+  std::optional<PropertyRegistry> mergedOccurrenceStyle;
+  const PropertyRegistry* properties = components::ResolveEffectiveSpanProperties(
+      span, styleEntity, style ? style->properties() : nullptr, mergedOccurrenceStyle);
   if (properties == nullptr) {
     if (updatePatternSlots) {
       ClearSpanPatternSlotPair(span);

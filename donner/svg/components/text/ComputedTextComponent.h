@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <entt/entity/entity.hpp>  // entt::entity, entt::null
 #include <memory>
 #include <optional>
@@ -195,11 +196,15 @@ struct ComputedTextComponent {
     /// (fill, opacity, font-weight, clip-path, mask, filter, baseline-shift, etc.).
     entt::entity sourceEntity = entt::null;
 
+    /// PropertyRegistry fields explicitly overridden by `::first-line` / `::first-letter`.
+    using PseudoPropertyMask = std::bitset<PropertyRegistry::numProperties()>;
+
     /// Snapshot of a pseudo-element's computed style when it declares `text-decoration`, kept
     /// separately for `::first-line` and `::first-letter` so the first letter preserves both
     /// decoration origins with their own paint and font metrics.
     struct PseudoDecorationStyle {
       std::shared_ptr<const PropertyRegistry> style;
+      PseudoPropertyMask overrideMask;
       bool overridesFill = false;
       bool overridesStroke = false;
     };
@@ -208,6 +213,9 @@ struct ComputedTextComponent {
     /// When set, layout and paint resolution use these properties instead of `sourceEntity`'s
     /// `ComputedStyleComponent`.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
+    /// Properties in `pseudoStyle` explicitly overridden by a pseudo-element rule, used to overlay
+    /// pseudo declarations onto `<use>` occurrence styles without clobbering inherited values.
+    PseudoPropertyMask pseudoOverrideMask;
     /// Optional opacity declared directly on `::first-line` / `::first-letter`.
     std::optional<double> pseudoOpacity;
     /// Optional resolved `line-height` in pixels from `::first-line` / `::first-letter`.
@@ -525,5 +533,38 @@ struct ComputedTextComponent {
   /// be trimmed to the first formatted line once layout computes wrap breaks.
   bool needsWrappedFirstLineTrim = false;
 };
+
+/// Overlays only the properties marked in \p overrideMask from \p pseudoStyle onto \p occurrence.
+inline PropertyRegistry MergePseudoStyleIntoOccurrence(
+    const PropertyRegistry& occurrence, const PropertyRegistry& pseudoStyle,
+    const ComputedTextComponent::TextSpan::PseudoPropertyMask& overrideMask) {
+  PropertyRegistry merged = occurrence;
+  const auto srcTuple = pseudoStyle.allProperties();
+  auto dstTuple = merged.allPropertiesMutable();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+    if (overrideMask.test(index.value)) {
+      std::get<index.value>(dstTuple) = std::get<index.value>(srcTuple);
+    }
+  });
+  return merged;
+}
+
+/// Resolves the effective PropertyRegistry for a span that may carry pseudo-element overrides.
+/// When \p styleEntity differs from \p span.sourceEntity (e.g. a `<use>` occurrence), overlays
+/// only the properties marked in \p span.pseudoOverrideMask onto \p occurrenceProperties;
+/// otherwise returns \p span.pseudoStyle directly without copying.
+inline const PropertyRegistry* ResolveEffectiveSpanProperties(
+    const ComputedTextComponent::TextSpan& span, entt::entity styleEntity,
+    const PropertyRegistry* occurrenceProperties, std::optional<PropertyRegistry>& mergedStorage) {
+  if (!span.pseudoStyle) {
+    return occurrenceProperties;
+  }
+  if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
+    mergedStorage.emplace(MergePseudoStyleIntoOccurrence(*occurrenceProperties, *span.pseudoStyle,
+                                                         span.pseudoOverrideMask));
+    return &*mergedStorage;
+  }
+  return span.pseudoStyle.get();
+}
 
 }  // namespace donner::svg::components
