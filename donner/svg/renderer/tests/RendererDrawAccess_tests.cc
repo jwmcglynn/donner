@@ -407,5 +407,34 @@ TEST(RendererDrawAccessConcurrentTest, AtlasRenderDuplicateAndOppositeOrderSeque
   EXPECT_EQ(docA.handle()->accessDiagnostics().writeLocksAcquired - locksBefore, 1u);
 }
 
+TEST(RendererDrawAccessConcurrentTest, AtlasRenderReleasesMultipleDocumentWriteLocks) {
+  auto makeDoc = [](std::string_view fragment) {
+    SVGDocument document = instantiateSubtree(fragment, {}, Vector2i(16, 16));
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+    return document;
+  };
+  std::array<SVGDocument, 3> docs = {
+      makeDoc(R"(<rect width="16" height="16" fill="red"/>)"),
+      makeDoc(R"(<rect width="16" height="16" fill="green"/>)"),
+      makeDoc(R"(<rect width="16" height="16" fill="blue"/>)"),
+  };
+  const AtlasDocumentPlacement placements[] = {
+      {&docs[0], Vector2i(0, 0)},
+      {&docs[1], Vector2i(16, 0)},
+      {&docs[2], Vector2i(32, 0)},
+  };
+
+  Renderer renderer;
+  const RendererBitmap bitmap =
+      RenderDocumentsToAtlasBitmap(renderer, placements, Vector2i(48, 16));
+  EXPECT_FALSE(bitmap.empty());
+  EXPECT_EQ(bitmap.dimensions, Vector2i(48, 16));
+  for (std::size_t i = 0; i < docs.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_FALSE(docs[i].handle()->currentThreadHasWriteAccess());
+    EXPECT_FALSE(docs[i].handle()->accessDiagnostics().writeLockHeld);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

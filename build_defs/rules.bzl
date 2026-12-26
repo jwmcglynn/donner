@@ -78,8 +78,8 @@ def libc_compat_deps():
     that invokes the kernel without rebinding to itself.
     """
     return select({
-        "//build_defs:llvm_latest_linux": ["//third_party/libc_compat:libc_compat"],
-        "//build_defs:llvm_latest_macos": ["//third_party/libc_compat:libcxx_macos_compat"],
+        Label("//build_defs:llvm_latest_linux"): [Label("//third_party/libc_compat:libc_compat")],
+        Label("//build_defs:llvm_latest_macos"): [Label("//third_party/libc_compat:libcxx_macos_compat")],
         "//conditions:default": [],
     })
 

@@ -273,9 +273,11 @@ To change individual names in the `class` attribute, use:
 - \ref donner::svg::SVGElement::removeClass "SVGElement::removeClass()"
 - \ref donner::svg::SVGElement::toggleClass "SVGElement::toggleClass()"
 
-\ref donner::svg::SVGElement::classList "SVGElement::classList()" returns the names, and
-\ref donner::svg::SVGElement::hasClass "SVGElement::hasClass()" looks for one. Styles and
-selectors see each change.
+\ref donner::svg::SVGElement::classList "SVGElement::classList()" returns the names as
+`Expected<std::vector<RcString>, DomError>` (`OperationError` if the attribute exceeds the
+document's limit for parsed values), and
+\ref donner::svg::SVGElement::hasClass "SVGElement::hasClass()" scans for one without building a
+list. Styles and selectors see each change.
 
 As in the DOM, a name that is empty or contains whitespace is an error, and nothing is changed.
 

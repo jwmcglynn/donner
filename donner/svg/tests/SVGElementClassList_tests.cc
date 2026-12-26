@@ -1,12 +1,16 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "donner/base/DomError.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -40,10 +44,11 @@ protected:
 };
 
 TEST_F(SVGElementClassListTests, ListsNamesInOrderWithoutDuplicates) {
-  EXPECT_THAT(createWithClass(std::nullopt).classList(), IsEmpty());
-  EXPECT_THAT(createWithClass("").classList(), IsEmpty());
-  EXPECT_THAT(createWithClass(" \t\n\f\r ").classList(), IsEmpty());
-  EXPECT_THAT(createWithClass(" b\ta b \n c\f").classList(), ElementsAre("b", "a", "c"));
+  EXPECT_THAT(createWithClass(std::nullopt).classList(), HoldsValue(IsEmpty()));
+  EXPECT_THAT(createWithClass("").classList(), HoldsValue(IsEmpty()));
+  EXPECT_THAT(createWithClass(" \t\n\f\r ").classList(), HoldsValue(IsEmpty()));
+  EXPECT_THAT(createWithClass(" b\ta b \n c\f").classList(),
+              HoldsValue(ElementsAre("b", "a", "c")));
 }
 
 TEST_F(SVGElementClassListTests, HasClassMatchesWholeNamesCaseSensitively) {
@@ -157,7 +162,58 @@ TEST_F(SVGElementClassListTests, WorksWithConcurrentDom) {
   EXPECT_THAT(element.removeClass("a"), Succeeds());
   EXPECT_THAT(element.toggleClass("c"), HoldsValue(true));
   EXPECT_TRUE(element.hasClass("b"));
-  EXPECT_THAT(element.classList(), ElementsAre("b", "c"));
+  EXPECT_THAT(element.classList(), HoldsValue(ElementsAre("b", "c")));
+}
+
+TEST_F(SVGElementClassListTests, RespectsParsedPayloadLimit) {
+  constexpr std::size_t kSmallPayloadLimit = 64 * 1024;
+  constexpr std::size_t kLongest =
+      (kSmallPayloadLimit - 128) / 64 - std::string_view("class").size();
+
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = kSmallPayloadLimit;
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)",
+                                            warnings, options);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  // Exactly at the limit: classList() succeeds, adding another class overflows and leaves it.
+  const std::string middle(kLongest - 11, 'x');
+  const std::string atLimit = "first " + middle + " last";
+  ASSERT_EQ(atLimit.size(), kLongest);
+  SVGElement fits = SVGRectElement::Create(document);
+  ASSERT_THAT(fits.setAttribute("class", atLimit), Succeeds());
+  EXPECT_THAT(fits.classList(), HoldsValue(ElementsAre("first", RcString(middle), "last")));
+  EXPECT_THAT(fits.addClass("z"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(fits.getAttribute("class"), Optional(Eq(atLimit)));
+
+  // Over the limit: classList() and mutating calls report OperationError, while hasClass() scans.
+  const std::string overLimit = "first " + std::string(kLongest - 10, 'x') + " last";
+  ASSERT_EQ(overLimit.size(), kLongest + 1);
+  SVGElement oversized = SVGRectElement::Create(document);
+  ASSERT_THAT(oversized.setAttribute("class", overLimit), Succeeds());
+  EXPECT_THAT(oversized.getAttribute("class"), Optional(Eq(overLimit)));
+  EXPECT_THAT(oversized.classList(), IsDomError(DomErrorType::OperationError));
+  EXPECT_TRUE(oversized.hasClass("first"));
+  EXPECT_TRUE(oversized.hasClass("last"));
+  EXPECT_FALSE(oversized.hasClass("missing"));
+
+  EXPECT_THAT(oversized.addClass("z"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(oversized.removeClass("first"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(oversized.toggleClass("z"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(oversized.toggleClass("first"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(oversized.toggleClass("z", true), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(oversized.toggleClass("first", false), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(oversized.toggleClass("first", true), HoldsValue(true));
+  EXPECT_THAT(oversized.toggleClass("z", false), HoldsValue(false));
+  EXPECT_THAT(oversized.getAttribute("class"), Optional(Eq(overLimit)));
+
+  // Adding a single name larger than the limit to an empty element changes nothing.
+  SVGElement empty = SVGRectElement::Create(document);
+  EXPECT_THAT(empty.addClass(std::string(kLongest + 1, 'z')),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(empty.getAttribute("class"), Eq(std::nullopt));
 }
 
 TEST(SVGElementClassListAnimationTests, UnchangedClassKeepsAnimatedGeometry) {

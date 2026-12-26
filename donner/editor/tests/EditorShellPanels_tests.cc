@@ -2006,7 +2006,6 @@ TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
 
   RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
   click(corner);
-  ExpectPresentationSlot(window);
   RenderToolPaletteFrame(window, shell, origin, region, corner, false, "selection-flyout.png");
   auto first = CurrentPopupFirstButtonCenter();
   ASSERT_THAT(first, testing::Ne(std::nullopt));

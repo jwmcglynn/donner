@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -9,6 +10,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "embedded/notice_embedded.h"
 
 TEST(BcrConsumer, RendersOpaqueSwatchPixels) {
   constexpr std::string_view kSvg = R"svg(
@@ -53,4 +55,11 @@ TEST(BcrConsumer, RendersOpaqueSwatchPixels) {
   }
   donner::editor::tests::CompareBitmapToBitmap(actual, expected, "bcr-consumer-swatch",
                                                donner::editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BcrConsumer, EmbedsDefaultNotice) {
+  const std::span<const unsigned char> notice = donner::embedded::kDonnerNotice;
+  const std::string_view text(reinterpret_cast<const char*>(notice.data()), notice.size());
+  ASSERT_FALSE(text.empty());
+  EXPECT_NE(text.find("tiny-skia-cpp"), std::string_view::npos) << text;
 }

@@ -139,6 +139,7 @@ TEST(EditorShellTest, CssSourceColoringAndCompletionScreenshot) {
   drawSource();
   ASSERT_TRUE(source.isAutocompleteOpen());
   window.endFrame();
+  ExpectPresentationSlot(window);
   window.beginFrame();
   drawSource();
   const ImGuiWindow* popup = ActiveSourceCompletionWindow();
