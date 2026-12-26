@@ -385,17 +385,48 @@ Path BuildGeodeColrLayerPath(TextEngine& textEngine, const TextRun& run, const T
   if (raw.empty()) {
     return raw;
   }
-  if (layer.transform.isIdentity()) {
+  if (layer.glyphFromLayer.isIdentity()) {
     return TransformPath(raw, localFromGlyph);
   }
   Transform2d pixelFromDesign;
-  pixelFromDesign.data[0] = layer.transform.data[0];
-  pixelFromDesign.data[1] = -layer.transform.data[1];
-  pixelFromDesign.data[2] = -layer.transform.data[2];
-  pixelFromDesign.data[3] = layer.transform.data[3];
-  pixelFromDesign.data[4] = layer.transform.data[4] * glyphScale;
-  pixelFromDesign.data[5] = -layer.transform.data[5] * glyphScale;
+  pixelFromDesign.data[0] = layer.glyphFromLayer.data[0];
+  pixelFromDesign.data[1] = -layer.glyphFromLayer.data[1];
+  pixelFromDesign.data[2] = -layer.glyphFromLayer.data[2];
+  pixelFromDesign.data[3] = layer.glyphFromLayer.data[3];
+  pixelFromDesign.data[4] = layer.glyphFromLayer.data[4] * glyphScale;
+  pixelFromDesign.data[5] = -layer.glyphFromLayer.data[5] * glyphScale;
   return raw.transformed(pixelFromDesign * localFromGlyph);
+}
+
+bool ReserveGeodeColrPredecode(const FontManager& fontManager, const TextEngine& textEngine,
+                               const TextRun& run, FontHandle font, int layerGlyphIndex,
+                               RendererTextMaterializationBudget& budget, bool& hasComplexity) {
+  const auto complexity =
+      textEngine.glyphOutlineComplexity(font, layerGlyphIndex, run.fontVariationSettings);
+  hasComplexity = complexity.has_value();
+  if (hasComplexity) {
+    const auto cost = GlyphPredecodeCost(*complexity);
+    return cost.has_value() && budget.reserve(*cost);
+  }
+  if (!fontManager.isTrustedFont(font)) {
+    budget.reject();
+    return false;
+  }
+  return true;
+}
+
+bool ReserveGeodeColrLayerPath(const Path& layerPath, bool hasComplexity,
+                               RendererTextMaterializationBudget& budget) {
+  if (!hasComplexity) {
+    const auto retainedBytes = layerPath.retainedBytes();
+    if (!retainedBytes.has_value() || !budget.reserve({.uniqueOutlines = 1,
+                                                       .commands = layerPath.commands().size(),
+                                                       .points = layerPath.points().size(),
+                                                       .bytes = *retainedBytes})) {
+      return false;
+    }
+  }
+  return budget.reservePathCopy(layerPath);
 }
 
 std::vector<PreparedColrLayer> PrepareGeodeColrLayers(const FontManager& fontManager,
@@ -413,40 +444,57 @@ std::vector<PreparedColrLayer> PrepareGeodeColrLayers(const FontManager& fontMan
   built.reserve(colrLayers->size());
   const Transform2d localFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph);
   for (const ColrGlyphLayer& layer : *colrLayers) {
-    const auto complexity =
-        textEngine.glyphOutlineComplexity(face.font, layer.glyphIndex, run.fontVariationSettings);
-    const bool hasComplexity = complexity.has_value();
-    if (hasComplexity) {
-      const auto cost = GlyphPredecodeCost(*complexity);
-      if (!cost.has_value() || !budget.reserve(*cost)) {
-        rejected = true;
-        return {};
-      }
-    } else if (!fontManager.isTrustedFont(face.font)) {
-      budget.reject();
+    bool hasComplexity = false;
+    if (!ReserveGeodeColrPredecode(fontManager, textEngine, run, face.font, layer.glyphIndex,
+                                   budget, hasComplexity)) {
       rejected = true;
       return {};
     }
     Path layerPath = BuildGeodeColrLayerPath(textEngine, run, glyph, face, layer, localFromGlyph);
-    if (!layerPath.empty()) {
-      if (!hasComplexity) {
-        const auto retainedBytes = layerPath.retainedBytes();
-        if (!retainedBytes.has_value() || !budget.reserve({.uniqueOutlines = 1,
-                                                           .commands = layerPath.commands().size(),
-                                                           .points = layerPath.points().size(),
-                                                           .bytes = *retainedBytes})) {
-          rejected = true;
-          return {};
-        }
-      }
-      if (!budget.reservePathCopy(layerPath)) {
-        rejected = true;
-        return {};
-      }
-      built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
+    if (layerPath.empty()) {
+      continue;
     }
+    if (!ReserveGeodeColrLayerPath(layerPath, hasComplexity, budget)) {
+      rejected = true;
+      return {};
+    }
+    built.push_back(PreparedColrLayer{std::move(layerPath), layer.color, layer.foregroundAlpha});
   }
   return built;
+}
+
+bool PrepareSingleColorGlyph(
+    RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
+    const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
+    const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
+    RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
+    OpenTypeSvgGlyphTextCache& cache, std::size_t glyphIndex, PreparedColorGlyphRun& result) {
+  const TextGlyph& glyph = run.glyphs[glyphIndex];
+  const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
+  const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
+  result.svg[glyphIndex] = cache.prepare(renderer, registry, fontManager, face.font,
+                                         glyph.glyphIndex, run.usedFontSizePx * glyph.fontSizeScale,
+                                         deviceFromGlyph, contextPaint, textBudget, shouldCancel);
+  if (shouldCancel && shouldCancel()) {
+    return false;
+  }
+  if (result.svg[glyphIndex]) {
+    return true;
+  }
+  bool colrRejected = false;
+  result.colr[glyphIndex] =
+      PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face, textBudget, colrRejected);
+  if (colrRejected) {
+    return false;
+  }
+  if (!result.colr[glyphIndex].empty()) {
+    return true;
+  }
+  bool rejected = false;
+  const float glyphScale = face.scale * glyph.fontSizeScale;
+  result.bitmap[glyphIndex] =
+      AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale, textBudget, rejected);
+  return !rejected;
 }
 
 std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
@@ -465,36 +513,12 @@ std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     return result;
   }
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
-    const TextGlyph& glyph = run.glyphs[glyphIndex];
-    if (glyph.glyphIndex == 0) {
+    if (run.glyphs[glyphIndex].glyphIndex == 0) {
       continue;
     }
-    const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
-    const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
-    result.svg[glyphIndex] =
-        cache.prepare(renderer, registry, fontManager, face.font, glyph.glyphIndex,
-                      run.usedFontSizePx * glyph.fontSizeScale, deviceFromGlyph, contextPaint,
-                      textBudget, shouldCancel);
-    if (shouldCancel && shouldCancel()) {
-      return std::nullopt;
-    }
-    if (result.svg[glyphIndex]) {
-      continue;
-    }
-    bool colrRejected = false;
-    result.colr[glyphIndex] =
-        PrepareGeodeColrLayers(fontManager, textEngine, run, glyph, face, textBudget, colrRejected);
-    if (colrRejected) {
-      return std::nullopt;
-    }
-    if (!result.colr[glyphIndex].empty()) {
-      continue;
-    }
-    bool rejected = false;
-    const float glyphScale = face.scale * glyph.fontSizeScale;
-    result.bitmap[glyphIndex] =
-        AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale, textBudget, rejected);
-    if (rejected) {
+    if (!PrepareSingleColorGlyph(renderer, registry, fontManager, run, textEngine, runScale,
+                                 runBitmapOnly, contextPaint, deviceFromLocal, textBudget,
+                                 shouldCancel, cache, glyphIndex, result)) {
       return std::nullopt;
     }
   }

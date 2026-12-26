@@ -284,27 +284,48 @@ struct ColrV1Context {
                : std::nullopt;
   }
 
-  bool evalLayers(std::size_t paintOffset, const Transform2d& glyphFromPaint, std::size_t depth) {
+  bool readLayerListRange(std::size_t paintOffset, std::uint8_t& numLayers,
+                          std::uint32_t& firstLayer, std::uint32_t& totalLayers) const {
     if (layerListOffset == 0u || layerListOffset > colr.size() ||
         colr.size() - layerListOffset < 4u) {
       return false;
     }
-    const auto numLayers = colr.u8(paintOffset + 1u);
-    const auto firstLayer = colr.u32(paintOffset + 2u);
-    const auto totalLayers = colr.u32(layerListOffset);
-    if (!numLayers || *numLayers == 0u || !firstLayer || !totalLayers ||
-        *firstLayer > *totalLayers || *numLayers > *totalLayers - *firstLayer) {
+    const auto count = colr.u8(paintOffset + 1u);
+    const auto first = colr.u32(paintOffset + 2u);
+    const auto total = colr.u32(layerListOffset);
+    if (!count || *count == 0u || !first || !total) {
       return false;
     }
+    numLayers = *count;
+    firstLayer = *first;
+    totalLayers = *total;
+    return firstLayer <= totalLayers && numLayers <= totalLayers - firstLayer;
+  }
+
+  bool evalLayerEntry(std::uint32_t layerIndex, const Transform2d& glyphFromPaint,
+                      std::size_t depth) {
     const std::size_t arrayStart = static_cast<std::size_t>(layerListOffset) + 4u;
-    for (std::uint8_t i = 0; i < *numLayers; ++i) {
-      const auto layerIndex = CheckedAdd(static_cast<std::size_t>(*firstLayer), i);
-      const auto entryDelta = layerIndex ? CheckedMul(*layerIndex, 4u) : std::nullopt;
-      const auto entryOff = entryDelta ? CheckedAdd(arrayStart, *entryDelta) : std::nullopt;
-      const auto rel = entryOff ? colr.u32(*entryOff) : std::nullopt;
-      if (!rel || *rel > colr.size() - layerListOffset ||
-          !evaluatePaint(static_cast<std::size_t>(layerListOffset) + *rel, glyphFromPaint,
-                         std::nullopt, depth + 1u)) {
+    const auto entryDelta = CheckedMul(static_cast<std::size_t>(layerIndex), 4u);
+    const auto entryOff = entryDelta ? CheckedAdd(arrayStart, *entryDelta) : std::nullopt;
+    const auto rel = entryOff ? colr.u32(*entryOff) : std::nullopt;
+    if (!rel || *rel > colr.size() - layerListOffset) {
+      return false;
+    }
+    return evaluatePaint(static_cast<std::size_t>(layerListOffset) + *rel, glyphFromPaint,
+                         std::nullopt, depth + 1u);
+  }
+
+  bool evalLayers(std::size_t paintOffset, const Transform2d& glyphFromPaint, std::size_t depth) {
+    std::uint8_t numLayers = 0;
+    std::uint32_t firstLayer = 0;
+    std::uint32_t totalLayers = 0;
+    if (!readLayerListRange(paintOffset, numLayers, firstLayer, totalLayers)) {
+      return false;
+    }
+    for (std::uint8_t i = 0; i < numLayers; ++i) {
+      const auto layerIndex = CheckedAdd(static_cast<std::size_t>(firstLayer), i);
+      if (!layerIndex ||
+          !evalLayerEntry(static_cast<std::uint32_t>(*layerIndex), glyphFromPaint, depth)) {
         return false;
       }
     }
@@ -359,37 +380,35 @@ struct ColrV1Context {
     return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
   }
 
+  std::optional<Transform2d> readSimpleTransform(std::uint8_t format,
+                                                 std::size_t paintOffset) const {
+    if (format == 14u) {
+      const auto dx = colr.i16(paintOffset + 4u);
+      const auto dy = colr.i16(paintOffset + 6u);
+      return dx && dy ? std::optional(Transform2d::Translate(Vector2d(*dx, *dy))) : std::nullopt;
+    }
+    if (format == 16u) {
+      const auto sx = colr.f2dot14(paintOffset + 4u);
+      const auto sy = colr.f2dot14(paintOffset + 6u);
+      return sx && sy ? std::optional(Transform2d::Scale(Vector2d(*sx, *sy))) : std::nullopt;
+    }
+    const auto halfTurns = colr.f2dot14(paintOffset + 4u);
+    return halfTurns ? std::optional(Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi))
+                     : std::nullopt;
+  }
+
   bool evalSimpleTransform(std::uint8_t format, std::size_t paintOffset,
                            const Transform2d& glyphFromPaint,
                            std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
     const auto rel = colr.u24(paintOffset + 1u);
-    if (!rel || *rel > colr.size() - paintOffset) {
+    const auto paintFromChild = rel && *rel <= colr.size() - paintOffset
+                                    ? readSimpleTransform(format, paintOffset)
+                                    : std::nullopt;
+    if (!paintFromChild) {
       return false;
     }
-    Transform2d paintFromChild;
-    if (format == 14u) {
-      const auto dx = colr.i16(paintOffset + 4u);
-      const auto dy = colr.i16(paintOffset + 6u);
-      if (!dx || !dy) {
-        return false;
-      }
-      paintFromChild = Transform2d::Translate(Vector2d(*dx, *dy));
-    } else if (format == 16u) {
-      const auto sx = colr.f2dot14(paintOffset + 4u);
-      const auto sy = colr.f2dot14(paintOffset + 6u);
-      if (!sx || !sy) {
-        return false;
-      }
-      paintFromChild = Transform2d::Scale(Vector2d(*sx, *sy));
-    } else {
-      const auto halfTurns = colr.f2dot14(paintOffset + 4u);
-      if (!halfTurns) {
-        return false;
-      }
-      paintFromChild = Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi);
-    }
-    const Transform2d glyphFromChild = paintFromChild * glyphFromPaint;
-    if (!IsFiniteTransform(paintFromChild) || !IsFiniteTransform(glyphFromChild)) {
+    const Transform2d glyphFromChild = *paintFromChild * glyphFromPaint;
+    if (!IsFiniteTransform(*paintFromChild) || !IsFiniteTransform(glyphFromChild)) {
       return false;
     }
     return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
@@ -410,21 +429,33 @@ struct ColrV1Context {
     return sub && evaluatePaint(*sub, glyphFromPaint, std::nullopt, depth + 1u);
   }
 
+  bool dispatchTransform(std::uint8_t format, std::size_t paintOffset,
+                         const Transform2d& glyphFromPaint, std::size_t depth) {
+    if (format == 12u) {
+      return evalTransform(paintOffset, glyphFromPaint, std::nullopt, depth);
+    }
+    if (format == 14u || format == 16u || format == 24u) {
+      return evalSimpleTransform(format, paintOffset, glyphFromPaint, std::nullopt, depth);
+    }
+    return false;
+  }
+
   bool dispatchPaint(std::uint8_t format, std::size_t paintOffset,
                      const Transform2d& glyphFromPaint, std::optional<std::uint16_t> pendingGlyph,
                      std::size_t depth) {
-    switch (format) {
-      case 1u: return !pendingGlyph && evalLayers(paintOffset, glyphFromPaint, depth);
-      case 2u: return evalSolid(paintOffset, glyphFromPaint, pendingGlyph);
-      case 10u:
-      case 11u: return !pendingGlyph && evalGlyphOrRef(format, paintOffset, glyphFromPaint, depth);
-      case 12u: return evalTransform(paintOffset, glyphFromPaint, pendingGlyph, depth);
-      case 14u:
-      case 16u:
-      case 24u:
-        return evalSimpleTransform(format, paintOffset, glyphFromPaint, pendingGlyph, depth);
-      default: return false;
+    if (format == 2u) {
+      return evalSolid(paintOffset, glyphFromPaint, pendingGlyph);
     }
+    if (pendingGlyph) {
+      return false;
+    }
+    if (format == 1u) {
+      return evalLayers(paintOffset, glyphFromPaint, depth);
+    }
+    if (format == 10u || format == 11u) {
+      return evalGlyphOrRef(format, paintOffset, glyphFromPaint, depth);
+    }
+    return dispatchTransform(format, paintOffset, glyphFromPaint, depth);
   }
 
   bool evaluatePaint(std::size_t paintOffset, const Transform2d& glyphFromPaint,

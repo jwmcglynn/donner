@@ -5887,7 +5887,32 @@ public:
         bidi_(bidi),
         sourceSpan_(sourceSpan),
         languageTags_(languageTags),
-        composite_(fallback.fontManager.hasCompositeFamily(fallback.families)) {}
+        composite_(fallback.fontManager.hasCompositeFamily(fallback.families) ||
+                   hasEarlierRestrictedFamily(fallback, run.font)) {}
+
+  /// Whether an earlier family in \c fallback.families has a restricted `unicode-range` face that
+  /// \c FindFirstAvailableFont skipped in favor of a later unrestricted space-covering face.
+  static bool hasEarlierRestrictedFamily(const ClusterFallback& fallback, FontHandle primaryFont) {
+    if (fallback.families.size() <= 1) {
+      return false;
+    }
+    FontManager& fontManager = fallback.fontManager;
+    for (const RcString& family : fallback.families) {
+      if (!fontManager.hasFamily(family)) {
+        continue;
+      }
+      for (const FontHandle face :
+           fontManager.findFonts(family, fallback.weight, fallback.style, fallback.stretch)) {
+        if (face == primaryFont) {
+          return false;
+        }
+        if (fontManager.hasRestrictedUnicodeRange(face)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   /// Shapes \p chunk, recording each glyph's fallback face in \p faces, which stays empty when the
   /// primary face draws every glyph.

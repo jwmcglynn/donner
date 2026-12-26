@@ -158,8 +158,8 @@ TEST(ColrGlyphTest, ResolvesColrV1TranslatedSolidLayer) {
   ASSERT_THAT(*layers, SizeIs(1u));
   EXPECT_EQ((*layers)[0].glyphIndex, 2);
   EXPECT_THAT((*layers)[0].color, Optional(Eq(css::RGBA(0x10, 0xA0, 0x20, 0xFF))));
-  EXPECT_DOUBLE_EQ((*layers)[0].transform.data[4], 100.0);
-  EXPECT_DOUBLE_EQ((*layers)[0].transform.data[5], -50.0);
+  EXPECT_DOUBLE_EQ((*layers)[0].glyphFromLayer.data[4], 100.0);
+  EXPECT_DOUBLE_EQ((*layers)[0].glyphFromLayer.data[5], -50.0);
 }
 
 TEST(ColrGlyphTest, RejectsOutOfRangePaletteIndex) {
@@ -293,7 +293,6 @@ TEST(ColrGlyphTest, RejectsExponentialPaintLayersDagAndZeroCount) {
     tests::AppendBe32(colr, levelRels[lvl + 1u]);
   }
   ASSERT_EQ(colr.size(), kPayloadStart);
-  // Root paint at kPayloadStart is NOT referenced by LayerList; wait, fix root offset!
   const std::uint32_t rootRel = static_cast<std::uint32_t>(colr.size() + payload.size()) - 34u;
   colr[34u + 6u] = static_cast<std::uint8_t>((rootRel >> 24u) & 0xFFu);
   colr[34u + 7u] = static_cast<std::uint8_t>((rootRel >> 16u) & 0xFFu);
@@ -454,6 +453,34 @@ TEST(ColrGlyphTest, AppliesForegroundAlphaOnPaletteIndex0xFFFF) {
   ASSERT_THAT(*layers, SizeIs(1u));
   EXPECT_EQ((*layers)[0].color, std::nullopt);
   EXPECT_DOUBLE_EQ((*layers)[0].foregroundAlpha, 0.5);
+}
+
+TEST(ColrGlyphTest, RejectsTransformInsidePaintGlyph) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0x10, 0xA0, 0x20, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  // PaintGlyph (6 bytes) -> PaintTranslate (8 bytes) -> PaintSolid (5 bytes): paint-only transform.
+  colr.push_back(10u);
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  colr.push_back(14u);
+  AppendBe24(colr, 8u);
+  tests::AppendBe16(colr, 100u);
+  tests::AppendBe16(colr, 0u);
+  colr.push_back(2u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe16(colr, 0x4000u);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
 }
 
 }  // namespace

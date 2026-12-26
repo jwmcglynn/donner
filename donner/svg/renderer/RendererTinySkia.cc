@@ -399,16 +399,16 @@ Path BuildColrLayerPath(TextEngine& textEngine, const TextRun& run, const TextGl
   if (raw.empty()) {
     return raw;
   }
-  if (layer.transform.isIdentity()) {
+  if (layer.glyphFromLayer.isIdentity()) {
     return TransformPath(raw, localFromGlyph);
   }
   Transform2d pixelFromDesign;
-  pixelFromDesign.data[0] = layer.transform.data[0];
-  pixelFromDesign.data[1] = -layer.transform.data[1];
-  pixelFromDesign.data[2] = -layer.transform.data[2];
-  pixelFromDesign.data[3] = layer.transform.data[3];
-  pixelFromDesign.data[4] = layer.transform.data[4] * glyphScale;
-  pixelFromDesign.data[5] = -layer.transform.data[5] * glyphScale;
+  pixelFromDesign.data[0] = layer.glyphFromLayer.data[0];
+  pixelFromDesign.data[1] = -layer.glyphFromLayer.data[1];
+  pixelFromDesign.data[2] = -layer.glyphFromLayer.data[2];
+  pixelFromDesign.data[3] = layer.glyphFromLayer.data[3];
+  pixelFromDesign.data[4] = layer.glyphFromLayer.data[4] * glyphScale;
+  pixelFromDesign.data[5] = -layer.glyphFromLayer.data[5] * glyphScale;
   return raw.transformed(pixelFromDesign * localFromGlyph);
 }
 

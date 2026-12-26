@@ -875,6 +875,22 @@ TEST(FontSelection, UnicodeRangeFormsCompositeFontAndRestrictsCodepoints) {
       "'); }"
       "</style>";
   EXPECT_THAT(measureWith(fallbackStyles, "i"), testing::DoubleNear(serifI, 1e-3));
+
+  // Earlier single-face restricted family covering uppercase 'W' (excluding U+0020) must still
+  // win over a later unrestricted fallback chosen by the space-based primary-font lookup.
+  const std::string restrictedBeforeFallback =
+      "<style>"
+      "@font-face { font-family: Comp; src: url('" +
+      std::string(kMonoFile) +
+      "'); unicode-range: U+0041-005A; }"
+      "@font-face { font-family: FallbackFam; src: url('" +
+      std::string(kSerifFile) +
+      "'); }"
+      "</style>";
+  EXPECT_THAT(measureWith(restrictedBeforeFallback, "W"), testing::DoubleNear(monoW, 1e-3));
+  EXPECT_THAT(measureWith(restrictedBeforeFallback, "i"), testing::DoubleNear(serifI, 1e-3));
+  EXPECT_THAT(measureWith(restrictedBeforeFallback, "Wi"),
+              testing::DoubleNear(monoW + serifI, 1.0));
 }
 
 /// Serves an `@font-face` rule for the family "Same" as `<font file>.css`.

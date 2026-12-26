@@ -23,8 +23,9 @@ struct ColrGlyphLayer {
   /// Alpha multiplier from COLR v1 `PaintSolid` (`F2DOT14`) when \ref color is `std::nullopt`.
   double foregroundAlpha = 1.0;
 
-  /// Optional transform in font design units (identity for COLR v0).
-  Transform2d transform;
+  /// Optional transform mapping layer-glyph design units to base-glyph design units (identity for
+  /// COLR v0).
+  Transform2d glyphFromLayer;
 };
 
 /// Resolve the paint layers for one glyph from a validated font's `COLR` and `CPAL` tables.
