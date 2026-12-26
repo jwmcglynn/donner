@@ -27,6 +27,7 @@ using donner::Box2d;
 using donner::ParseWarningSink;
 using donner::Registry;
 using donner::Transform2d;
+using donner::Vector2i;
 using donner::svg::ImageParams;
 using donner::svg::ImageResource;
 using donner::svg::PaintParams;
