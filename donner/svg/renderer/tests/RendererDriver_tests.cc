@@ -19,6 +19,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/Specificity.h"
 #include "donner/svg/SVGForeignObjectElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/IdComponent.h"
@@ -923,6 +924,47 @@ TEST_F(RendererDriverTest, FirstLineDecorationPreservedAcrossNestedTspan) {
       });
 
   driver.draw(document);
+}
+
+TEST_F(RendererDriverTest, IncrementalStylesheetEditUpdatesFirstLetterPseudoStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style id="s">
+      text { fill: black; font-size: 24px; }
+      text::first-letter { fill: red; }
+    </style>
+    <text x="10" y="50">Abc</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  css::RGBA observedFirstFill(0, 0, 0, 0);
+  auto captureFirstFill = [&](Registry&, const components::ComputedTextComponent& text,
+                              const TextParams&) {
+    const auto firstIt = std::find_if(text.spans.begin(), text.spans.end(), [](const auto& span) {
+      return std::string_view(span.text).substr(span.start, span.end - span.start) == "A";
+    });
+    ASSERT_NE(firstIt, text.spans.end());
+    const auto* solid = std::get_if<PaintServer::Solid>(&firstIt->resolvedFill);
+    ASSERT_THAT(solid, testing::NotNull());
+    observedFirstFill = solid->color.resolve(css::RGBA(0, 0, 0, 255), 1.0f);
+  };
+  EXPECT_CALL(renderer, beginFrame(_)).Times(2);
+  EXPECT_CALL(renderer, endFrame()).Times(2);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(2));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(2));
+  EXPECT_CALL(renderer, drawText(_, _, _)).Times(2).WillRepeatedly(captureFirstFill);
+
+  driver.draw(document);
+  EXPECT_THAT(observedFirstFill, Eq(css::RGBA(255, 0, 0, 255)));
+
+  const auto styleEl = document.querySelector("#s");
+  ASSERT_THAT(styleEl, testing::Optional(testing::_));
+  styleEl->cast<SVGStyleElement>().setContents(
+      "text { fill: black; font-size: 24px; }\n"
+      "text::first-letter { fill: blue; }\n");
+
+  driver.draw(document);
+  EXPECT_THAT(observedFirstFill, Eq(css::RGBA(0, 0, 255, 255)));
 }
 
 TEST_F(RendererDriverTest, FirstLetterPseudoPatternStagesPatternSlot) {

@@ -5618,6 +5618,11 @@ bool MatchChangedRules(const Registry& registry, std::span<const css::SelectorRu
     return true;
   }
   const RuleIndex index(rules);
+  if (index.hasPseudoElementRules()) {
+    // Pseudo-element rules affect span splitting, pseudo style components, and offscreen
+    // pseudo-pattern branches beyond ordinary element styles; fall back to full invalidation.
+    return false;
+  }
   std::vector<std::uint32_t> candidates;
   for (const Entity entity : registry.view<const donner::components::TreeComponent>()) {
     if (!NeedsRuleEditProbe(registry, entity)) {
