@@ -1652,6 +1652,12 @@ def _release_identities(releases: object, message: str, *, require_schema: bool 
     return identities
 
 
+def _require_subset_identities(subset: dict, superset: dict, message: str) -> None:
+    site.require(set(subset) <= set(superset)
+                 and all(superset[version] == identity for version, identity in subset.items()),
+                 message)
+
+
 def _manual_pending_scope(record: dict, selected: dict, current: dict, manifest: dict,
                           candidate_manifest: dict) -> None:
     site.require(isinstance(selected, dict), "pending manual publication metadata must be objects")
@@ -1665,9 +1671,15 @@ def _manual_pending_scope(record: dict, selected: dict, current: dict, manifest:
         current.get("releases"), "pending manual snapshot releases are invalid")
     prior_ids = _manifest_identities(manifest, "pending manual prior manifest is invalid")
     prior_ids.pop("main", None)
-    site.require(prior_ids == current_ids,
-                 "pending manual publication prior manifest differs from snapshot index")
+    # After rollback() to an older composition, current["releases"] may retain newer releases
+    # absent from the rolled-back prior manifest. Require preservation rather than equality.
+    _require_subset_identities(
+        prior_ids, current_ids,
+        "pending manual publication prior manifest differs from snapshot index")
     require_preserved_releases(manifest, selected["releases"])
+    _require_subset_identities(
+        current_ids, release_ids,
+        "pending manual publication removed an existing snapshot release")
     source_inputs = selected.get("source_inputs")
     site.require(isinstance(source_inputs, dict)
                  and source_inputs == {**release_ids, "main": source_inputs.get("main")},

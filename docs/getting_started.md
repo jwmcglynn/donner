@@ -368,7 +368,9 @@ With a standard host toolchain (outside Donner's `--config=latest_llvm` Linux to
 `cc_binary` from `@rules_cc//cc:defs.bzl` works in place of `donner_cc_binary`.
 
 `includes = ["."]` lets sources include the generated header as `embedded/notice_embedded.h` from
-any package. Donner builds this recipe as `//examples:third_party_notice`.
+any package. Omit `includes = ["."]` when placing these targets in your repository's root
+`BUILD.bazel`, because Bazel rejects `includes = ["."]` at the workspace root. Donner builds this
+recipe as `//examples:third_party_notice`.
 
 The generated `.cpp` filename is the input filename with non-alphanumeric characters replaced by
 underscores, so `notice_default.txt` becomes `notice_default_txt.cpp`.

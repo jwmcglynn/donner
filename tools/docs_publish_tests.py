@@ -3537,11 +3537,16 @@ class DocsPublishTest(unittest.TestCase):
             publish._reconcile_pending(self.api, "e" * 40, pending_state, work / "bad-releases-type")
         activate.assert_not_called()
 
-        # Prior manifest differing from snapshot index releases is refused.
+        # Prior manifest release identity differing from snapshot index releases is refused.
         def restore_drifted_prior_manifest(api, snapshot, target, output):
             rec, sel = restore_pair(api, snapshot, target, output)
             if target != record["archive_sha256"]:
-                drifted = {"versions": {"main": prior_manifest["versions"]["main"]}}
+                drifted = {
+                    "versions": {
+                        "0.8.0": {"identity": {"version": "0.8.0", "source_commit": "0" * 40}},
+                        "main": prior_manifest["versions"]["main"],
+                    }
+                }
                 (output / "site/_docs/versions.json").write_bytes(site.canonical(drifted))
             return rec, sel
 
@@ -3578,6 +3583,79 @@ class DocsPublishTest(unittest.TestCase):
                 self.assertEqual(site.read_json(work / "result.json")["status"], outcome)
                 self.assertEqual(deploy.call_count, 1)
         self.root = original_root
+
+    def test_manual_pending_after_rollback_preserves_retained_release_roster(self):
+        (work, record, plan, selected, origin, marker, _, restore_pair,
+         prior_manifest, _) = self._manual_release_transaction()
+        # Simulate state after rollback() to an older composition: snapshot index retains 0.8.1,
+        # while the live prior manifest only contains 0.8.0.
+        rolled_back_state = {
+            **plan["current"],
+            "releases": selected["releases"],
+            "pending": record["archive_sha256"],
+        }
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_verify_retained_release") as verify_release, \
+             mock.patch.object(publish.site, "verify_site", return_value=marker), \
+             mock.patch.object(publish, "_verify_live"), \
+             mock.patch.object(publish.store, "index", return_value=rolled_back_state), \
+             mock.patch.object(publish, "_activate", return_value="f" * 40) as activate, \
+             mock.patch.object(publish, "deploy") as deploy:
+            snapshot, activated = publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "after-rollback")
+        self.assertEqual(snapshot, "f" * 40)
+        self.assertEqual(activated["current"], record["archive_sha256"])
+        self.assertEqual(activated["releases"], selected["releases"])
+        self.assertNotIn("pending", activated)
+        self.assertEqual(verify_release.call_count, 2)
+        activate.assert_called_once()
+        deploy.assert_not_called()
+
+        # Dropping a retained-only release (present in current["releases"] after rollback, absent
+        # from the rolled-back prior manifest) must still be refused.
+        retained_dropped_selected = {
+            **selected,
+            "releases": {"0.8.0": selected["releases"]["0.8.0"]},
+            "source_inputs": {
+                "0.8.0": selected["source_inputs"]["0.8.0"],
+                "main": selected["source_inputs"]["main"],
+            },
+        }
+
+        def restore_dropped_retained(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            return (rec, retained_dropped_selected) if target == record["archive_sha256"] else (rec, sel)
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_dropped_retained), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "removed an existing snapshot release"):
+            publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "drop-retained")
+        activate.assert_not_called()
+
+        # A prior manifest release missing from or differing from current["releases"] is refused.
+        def restore_extra_prior(api, snapshot, target, output):
+            rec, sel = restore_pair(api, snapshot, target, output)
+            if target != record["archive_sha256"]:
+                extra = {
+                    **prior_manifest,
+                    "versions": {
+                        **prior_manifest["versions"],
+                        "0.8.2": {"identity": {"version": "0.8.2"}},
+                    },
+                }
+                (output / "site/_docs/versions.json").write_bytes(site.canonical(extra))
+            return rec, sel
+
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_extra_prior), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_activate") as activate, \
+             self.assertRaisesRegex(ValueError, "prior manifest differs from snapshot index"):
+            publish._reconcile_pending(
+                self.api, "e" * 40, rolled_back_state, work / "extra-prior")
+        activate.assert_not_called()
 
     def test_manual_sha_timeout_activates_immediately_when_candidate_already_live(self):
         import copy

@@ -28,7 +28,6 @@ cc_library(
     name = "embedded_notice",
     srcs = ["embedded/notice_default_txt.cpp"],
     hdrs = ["embedded/notice_embedded.h"],
-    includes = ["."],
 )
 
 genrule(
