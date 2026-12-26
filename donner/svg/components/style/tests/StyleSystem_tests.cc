@@ -5168,6 +5168,94 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsFirstLineCustomPropertiesTh
   expectFirstLetterFill("#var-chain", css::RGBA(128, 0, 128, 255));
 }
 
+TEST_F(StyleSystemTest, TextPseudoFirstLetterResolvesLhAndFontMetricsAgainstFirstLine) {
+  {
+    auto document = ParseAndComputeStyles(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-size: 12px; line-height: 12px; }
+          text::first-line { line-height: 48px; }
+          text::first-letter { font-size: 1lh; letter-spacing: 0.5lh; }
+        </style>
+        <text id="t">Hello</text>
+      </svg>
+    )");
+
+    const auto text = document.querySelector("#t");
+    ASSERT_THAT(text, testing::Optional(testing::_));
+    const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(pseudo, NotNull());
+    ASSERT_THAT(pseudo->firstLetter, NotNull());
+    EXPECT_THAT(pseudo->firstLetter->fontSize.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(48.0, 1e-6)))));
+    EXPECT_THAT(pseudo->firstLetter->letterSpacing.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(24.0, 1e-6)))));
+  }
+
+  {
+    auto document = ParseSVG(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-family: sans-serif; font-size: 12px; line-height: 12px; }
+          #lh::first-line { font-family: monospace; font-size: 20px; line-height: 48px; }
+          #lh::first-letter { font-size: 1lh; }
+          #ch::first-line { font-family: monospace; font-size: 20px; }
+          #ch::first-letter { font-size: 1ch; }
+        </style>
+        <text id="lh">Hello</text>
+        <text id="ch">Hello</text>
+      </svg>
+    )");
+
+    const auto resolveEntity = [](const Registry&, Entity, const Box2d&) {
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(12.0);
+      metrics.chUnitInEm = 0.5;
+      metrics.lhPx = 12.0;
+      return metrics;
+    };
+    const auto resolveProps = [](const Registry&, Entity, const PropertyRegistry& props,
+                                 const Box2d&) {
+      const double fontSizePx = props.fontSize.get().value().value;
+      FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontSizePx);
+      const auto families = props.fontFamily.get().value();
+      const bool isMono = !families.empty() && families[0] == "monospace";
+      metrics.chUnitInEm = isMono ? 0.75 : 0.5;
+      const LineHeight lh = props.lineHeight.get().value();
+      if (lh.isLength() && lh.length.unit == Lengthd::Unit::Px) {
+        metrics.lhPx = lh.length.value;
+      } else {
+        metrics.lhPx = 1.2 * fontSizePx;
+      }
+      return metrics;
+    };
+    document.registry().ctx().insert_or_assign<FontMetricsProvider>(
+        FontMetricsProvider{resolveEntity, resolveEntity, resolveProps});
+
+    ParseWarningSink warningSink;
+    StyleSystem().computeAllStyles(document.registry(), warningSink);
+
+    const auto lhText = document.querySelector("#lh");
+    ASSERT_THAT(lhText, testing::Optional(testing::_));
+    const auto* lhPseudo = lhText->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(lhPseudo, NotNull());
+    ASSERT_THAT(lhPseudo->firstLetter, NotNull());
+    EXPECT_THAT(lhPseudo->firstLetter->fontSize.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(48.0, 1e-6)))));
+
+    const auto chText = document.querySelector("#ch");
+    ASSERT_THAT(chText, testing::Optional(testing::_));
+    const auto* chPseudo = chText->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+    ASSERT_THAT(chPseudo, NotNull());
+    ASSERT_THAT(chPseudo->firstLetter, NotNull());
+    EXPECT_THAT(chPseudo->firstLetter->fontSize.get(),
+                testing::Optional(AllOf(Field(&Lengthd::unit, Lengthd::Unit::Px),
+                                        Field(&Lengthd::value, testing::DoubleNear(15.0, 1e-6)))));
+  }
+}
+
 TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
   auto document = ParseAndComputeStyles(R"(
     <svg xmlns="http://www.w3.org/2000/svg" xml:lang="en-US">

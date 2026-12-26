@@ -5037,25 +5037,99 @@ PropertyRegistry BuildEffectivePseudoFontProperties(const PropertyRegistry& base
   return effective;
 }
 
+std::optional<double> ComputePseudoLineHeightPx(
+    const Registry& registry, Entity entity, const PropertyRegistry& props,
+    const RootFontEvalContext& rootCtx, std::optional<double> inheritedLhPx = std::nullopt) {
+  const LineHeight lh = props.lineHeight.get().value();
+  if (lh.ancestorHops > 0) {
+    if (const auto inherited = ResolveInheritedEntityLineHeightPx(
+            registry, entity, props, lh, rootCtx.viewportBox, rootCtx.rootFontSizePx,
+            rootCtx.rootLineHeightPx, rootCtx.rootVertical, /*depth=*/0)) {
+      return inherited;
+    }
+  }
+  std::optional<double> parentLh = inheritedLhPx;
+  if (!parentLh.has_value() && LineHeightNeedsParentContext(lh)) {
+    parentLh = ComputeEntityLineHeightPx(registry, entity, rootCtx.viewportBox,
+                                         rootCtx.rootFontSizePx, rootCtx.rootLineHeightPx,
+                                         rootCtx.rootVertical);
+  }
+  return ComputeLineHeightPxForProperties(&props, rootCtx.viewportBox, rootCtx.rootFontSizePx,
+                                          parentLh, rootCtx.rootLineHeightPx,
+                                          rootCtx.rootVertical);
+}
+
+std::optional<FontMetrics> TryResolvePseudoParentFontMetrics(
+    const Registry& registry, Entity entity, const PropertyRegistry& base,
+    const PropertyRegistry& filtered, const RootFontEvalContext& rootCtx,
+    std::optional<double> parentLineHeightPx) {
+  const Lengthd fontSize = filtered.fontSize.get().value();
+  if (fontSize.usesViewportUnit()) {
+    if (const auto* state = registry.ctx().find<ViewportFontSizeState>()) {
+      state->present.store(true, std::memory_order_relaxed);
+      if (!registry.ctx().contains<OwnerMeasuredViewportContext>()) {
+        state->needsOwnerReplay.store(true, std::memory_order_relaxed);
+      }
+    }
+  }
+  if (!fontSize.usesFontMetricUnit()) {
+    return std::nullopt;
+  }
+  if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
+    fsState->present.store(true, std::memory_order_relaxed);
+  }
+  if (rootCtx.isRootElement) {
+    return std::nullopt;
+  }
+  const auto* provider = registry.ctx().find<FontMetricsProvider>();
+  if (!provider) {
+    return std::nullopt;
+  }
+  const LineHeight baseLh = base.lineHeight.get().value();
+  if (provider->resolveForPropertiesReadOnly) {
+    FontMetrics resolved =
+        provider->resolveForPropertiesReadOnly(registry, entity, base, rootCtx.viewportBox);
+    if (parentLineHeightPx.has_value() &&
+        (baseLh.ancestorHops > 0 || LineHeightNeedsParentContext(baseLh))) {
+      resolved.lhPx = parentLineHeightPx;
+    }
+    return resolved;
+  }
+  if (!provider->resolveReadOnly) {
+    return std::nullopt;
+  }
+  FontMetrics resolved = provider->resolveReadOnly(registry, entity, rootCtx.viewportBox);
+  resolved.fontSize = base.fontSize.get().value().value;
+  if (parentLineHeightPx.has_value() && !baseLh.isNormal()) {
+    resolved.lhPx = parentLineHeightPx;
+  }
+  return resolved;
+}
+
 /// Resolves font-metric inherited lengths on a text pseudo-element using the installed
 /// `FontMetricsProvider` against the pseudo-element's effective font properties.
 void ResolvePseudoFontMetricLengths(const Registry& registry, Entity entity,
                                     const PropertyRegistry& base,
                                     const RootFontEvalContext& rootCtx,
                                     const FontMetrics* resolvedParentMetrics,
-                                    double parentFontSizePx, PropertyRegistry& filtered) {
+                                    double parentFontSizePx,
+                                    std::optional<double> parentLineHeightPx,
+                                    PropertyRegistry& filtered) {
   if (!HasFontMetricInheritedLengths(filtered)) {
     return;
   }
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
     fsState->present.store(true, std::memory_order_relaxed);
   }
+  const PropertyRegistry effectiveProps = BuildEffectivePseudoFontProperties(base, filtered);
+  const LineHeight effectiveLh = effectiveProps.lineHeight.get().value();
   FontMetrics effectiveMetrics = FontMetrics::DefaultsWithFontSize(parentFontSizePx);
+  bool resolvedFromPropertiesProvider = false;
   if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
       provider && provider->resolveForPropertiesReadOnly) {
-    const PropertyRegistry effectiveProps = BuildEffectivePseudoFontProperties(base, filtered);
     effectiveMetrics = provider->resolveForPropertiesReadOnly(registry, entity, effectiveProps,
                                                               rootCtx.viewportBox);
+    resolvedFromPropertiesProvider = true;
   } else if (resolvedParentMetrics != nullptr) {
     effectiveMetrics = *resolvedParentMetrics;
   } else if (const auto* fallbackProvider = registry.ctx().find<FontMetricsProvider>();
@@ -5064,6 +5138,18 @@ void ResolvePseudoFontMetricLengths(const Registry& registry, Entity entity,
   }
   effectiveMetrics.fontSize = filtered.fontSize.get().value().value;
   effectiveMetrics.rootFontSize = rootCtx.rootFontSizePx;
+  if (!resolvedFromPropertiesProvider || effectiveLh.ancestorHops > 0 ||
+      LineHeightNeedsParentContext(effectiveLh)) {
+    if (const auto computedLh = ComputePseudoLineHeightPx(registry, entity, effectiveProps, rootCtx,
+                                                          parentLineHeightPx);
+        computedLh.has_value() && (!resolvedFromPropertiesProvider || !effectiveLh.isNormal())) {
+      effectiveMetrics.lhPx = computedLh;
+    }
+    if (!resolvedFromPropertiesProvider) {
+      effectiveMetrics.rootLhPx = rootCtx.rootLineHeightPx;
+      effectiveMetrics.rootVerticalWritingMode = rootCtx.rootVertical;
+    }
+  }
   ResolveFontMetricInheritedLengths(filtered, effectiveMetrics);
 }
 
@@ -5077,13 +5163,11 @@ void ResolvePseudoRelativeFontProperties(const Registry& registry, Entity entity
   const auto* document = registry.ctx().find<SVGDocumentContext>();
   const RootFontEvalContext rootCtx =
       BuildRootFontEvalContext(registry, document, entity, filtered);
-  const std::optional<FontMetrics> resolvedParentMetrics =
-      TryResolveFontMetricParentContext(registry, document, entity, entity, filtered, rootCtx);
-  const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
   const double parentFontSizePx = base.fontSize.get().value().value;
-  const auto parentLineHeightPx =
-      ComputeEntityLineHeightPx(registry, entity, rootCtx.viewportBox, rootCtx.rootFontSizePx,
-                                rootCtx.rootLineHeightPx, rootCtx.rootVertical);
+  const auto parentLineHeightPx = ComputePseudoLineHeightPx(registry, entity, base, rootCtx);
+  const std::optional<FontMetrics> resolvedParentMetrics = TryResolvePseudoParentFontMetrics(
+      registry, entity, base, filtered, rootCtx, parentLineHeightPx);
+  const FontMetrics* resolvedPtr = resolvedParentMetrics ? &*resolvedParentMetrics : nullptr;
   if (filtered.fontWeight.isSpecified()) {
     filtered.resolveFontWeight(base.fontWeight.get().value());
   }
@@ -5099,7 +5183,7 @@ void ResolvePseudoRelativeFontProperties(const Registry& registry, Entity entity
                            rootCtx.rootVertical, resolvedPtr);
   filtered.resolveTextDecorationThickness(rootCtx.rootFontSizePx);
   ResolvePseudoFontMetricLengths(registry, entity, base, rootCtx, resolvedPtr, parentFontSizePx,
-                                 filtered);
+                                 parentLineHeightPx, filtered);
   if (!hadFontSize) {
     filtered.fontSize.state = PropertyState::NotSet;
     filtered.fontSize.value.reset();
