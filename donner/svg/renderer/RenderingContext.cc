@@ -2221,10 +2221,10 @@ public:
       return false;
     }
     if (const auto* lin = std::get_if<CssLinearGradient>(&src.value)) {
-      layer.cssImage = *lin;
+      layer.cssImage = lin;
       return true;
     }
-    layer.cssImage = std::get<CssRadialGradient>(src.value);
+    layer.cssImage = &std::get<CssRadialGradient>(src.value);
     return true;
   }
 
@@ -2257,6 +2257,9 @@ public:
     const auto* computedShadow = shadowTreeHost.try_get<ComputedShadowTreeComponent>();
 
     ResolvedMask result;
+    if (const auto* styleComp = styleHandle.try_get<ComputedStyleComponent>()) {
+      result.computedStyleOwner = styleComp->style;
+    }
     result.layers.reserve(images->size());
     bool anyValidLayer = false;
     for (std::size_t i = 0; i < images->size(); ++i) {

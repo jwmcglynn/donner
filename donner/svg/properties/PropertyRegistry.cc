@@ -3962,6 +3962,20 @@ void AddDasharrayAndFontBytes(std::size_t& result, const StrokeDasharray* dashar
   }
 }
 
+void AddMaskImageBytes(std::size_t& result, const std::vector<MaskImageSource>* maskImages) {
+  if (!maskImages) {
+    return;
+  }
+  SaturatingAddArrayBytes(result, maskImages->capacity(), sizeof(MaskImageSource));
+  for (const MaskImageSource& source : *maskImages) {
+    if (const auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
+      SaturatingAddArrayBytes(result, lin->stops.capacity(), sizeof(CssGradientStop));
+    } else if (const auto* rad = std::get_if<CssRadialGradient>(&source.value)) {
+      SaturatingAddArrayBytes(result, rad->stops.capacity(), sizeof(CssGradientStop));
+    }
+  }
+}
+
 }  // namespace
 
 std::size_t PropertyRegistry::complexPropertyBytes() const {
@@ -3972,6 +3986,7 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
                            fontVariationSettings.getStoredValue());
   AddFilterEffectsBytes(result, filter.getStoredValue());
   AddClipPathBytes(result, clipPath.getStoredValue());
+  AddMaskImageBytes(result, maskImage.getStoredValue());
   bool hasSharedDeclarations = false;
   for (const auto& entry : unparsedProperties) {
     const parser::UnparsedProperty& property = entry.second;

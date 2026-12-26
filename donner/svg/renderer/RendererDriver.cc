@@ -6695,18 +6695,22 @@ PreparedCssGradient PrepareRadialCssGradient(const CssRadialGradient& rad, doubl
   return prepared;
 }
 
-PreparedCssGradient PrepareCssGradient(
-    const std::variant<std::monostate, CssLinearGradient, CssRadialGradient>& cssImage,
-    double tileW, double tileH, const FontMetrics& fontMetrics, css::RGBA currentColor) {
+using CssMaskImageRef =
+    std::variant<std::monostate, const CssLinearGradient*, const CssRadialGradient*>;
+
+PreparedCssGradient PrepareCssGradient(const CssMaskImageRef& cssImage, double tileW, double tileH,
+                                       const FontMetrics& fontMetrics, css::RGBA currentColor) {
   if (!std::isfinite(tileW) || !(tileW > 0.0) || !std::isfinite(tileH) || !(tileH > 0.0)) {
     return {};
   }
   const Box2d tileBox = Box2d::FromXYWH(0.0, 0.0, tileW, tileH);
-  if (const auto* lin = std::get_if<CssLinearGradient>(&cssImage)) {
-    return PrepareLinearCssGradient(*lin, tileW, tileH, fontMetrics, currentColor);
+  if (const auto* lin = std::get_if<const CssLinearGradient*>(&cssImage);
+      lin != nullptr && *lin != nullptr) {
+    return PrepareLinearCssGradient(**lin, tileW, tileH, fontMetrics, currentColor);
   }
-  if (const auto* rad = std::get_if<CssRadialGradient>(&cssImage)) {
-    return PrepareRadialCssGradient(*rad, tileW, tileH, tileBox, fontMetrics, currentColor);
+  if (const auto* rad = std::get_if<const CssRadialGradient*>(&cssImage);
+      rad != nullptr && *rad != nullptr) {
+    return PrepareRadialCssGradient(**rad, tileW, tileH, tileBox, fontMetrics, currentColor);
   }
   return {};
 }
@@ -6874,11 +6878,13 @@ double SampleMaskLayerAtLocalPoint(const components::ResolvedMaskLayer& layer,
 }
 
 std::uint64_t CssMaskLayerStopCount(const components::ResolvedMaskLayer& layer) {
-  if (const auto* lin = std::get_if<CssLinearGradient>(&layer.cssImage)) {
-    return std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(lin->stops.size()));
+  if (const auto* lin = std::get_if<const CssLinearGradient*>(&layer.cssImage);
+      lin != nullptr && *lin != nullptr) {
+    return std::max<std::uint64_t>(1u, static_cast<std::uint64_t>((*lin)->stops.size()));
   }
-  if (const auto* rad = std::get_if<CssRadialGradient>(&layer.cssImage)) {
-    return std::max<std::uint64_t>(1u, static_cast<std::uint64_t>(rad->stops.size()));
+  if (const auto* rad = std::get_if<const CssRadialGradient*>(&layer.cssImage);
+      rad != nullptr && *rad != nullptr) {
+    return std::max<std::uint64_t>(1u, static_cast<std::uint64_t>((*rad)->stops.size()));
   }
   return 1u;
 }

@@ -3557,5 +3557,54 @@ TEST_F(RendererDriverTest, CssMaskRasterWorkBudgetIsSharedAcrossIndependentTileD
   EXPECT_TRUE(sharedBudget.exhausted);
 }
 
+TEST_F(RendererDriverTest, SharedStylesheetMaskGradientsShareImmutablePayloadsAcrossInstances) {
+  std::string stops;
+  for (int i = 0; i < 64; ++i) {
+    if (i > 0) {
+      stops += ", ";
+    }
+    stops += (i % 2 == 0) ? "white" : "black";
+  }
+  std::string layers;
+  for (int i = 0; i < 16; ++i) {
+    if (i > 0) {
+      layers += ", ";
+    }
+    layers += "linear-gradient(" + stops + ")";
+  }
+  std::string body = "<style>rect { mask-image: " + layers + "; }</style>";
+  for (int i = 0; i < 128; ++i) {
+    body += R"svg(<rect width="8" height="8" fill="green"/>)svg";
+  }
+  SVGDocument document = makeDocument(body, Vector2i(8, 8));
+
+  ParseWarningSink warnings;
+  components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings);
+
+  const void* sharedOwner = nullptr;
+  const CssLinearGradient* sharedLayer0 = nullptr;
+  int maskedRects = 0;
+  for (auto view = document.registry().view<components::RenderingInstanceComponent>();
+       auto entity : view) {
+    const auto& instance = view.get<components::RenderingInstanceComponent>(entity);
+    if (!instance.mask.has_value() || instance.mask->layers.empty()) {
+      continue;
+    }
+    ASSERT_NE(instance.mask->computedStyleOwner, nullptr);
+    const auto* lin = std::get_if<const CssLinearGradient*>(&instance.mask->layers[0].cssImage);
+    ASSERT_NE(lin, nullptr);
+    ASSERT_NE(*lin, nullptr);
+    if (sharedOwner == nullptr) {
+      sharedOwner = instance.mask->computedStyleOwner.get();
+      sharedLayer0 = *lin;
+    } else {
+      EXPECT_EQ(instance.mask->computedStyleOwner.get(), sharedOwner);
+      EXPECT_EQ(*lin, sharedLayer0);
+    }
+    ++maskedRects;
+  }
+  EXPECT_EQ(maskedRects, 128);
+}
+
 }  // namespace
 }  // namespace donner::svg

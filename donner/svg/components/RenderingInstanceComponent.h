@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <entt/entity/helper.hpp>  // entt::to_entity (2-arg overload)
+#include <memory>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -110,8 +111,8 @@ struct ResolvedMaskLayer {
   std::optional<SubtreeInfo> subtreeInfo;
   /// The mask content units for a \ref xml_mask element.
   MaskContentUnits contentUnits = MaskContentUnits::Default;
-  /// CSS gradient image when this layer is a CSS `<image>` source.
-  std::variant<std::monostate, CssLinearGradient, CssRadialGradient> cssImage;
+  /// Non-owning pointer to a CSS gradient image owned by `ResolvedMask::computedStyleOwner`.
+  std::variant<std::monostate, const CssLinearGradient*, const CssRadialGradient*> cssImage;
   /// True when this layer represents `none` (transparent black) inside a multi-layer stack.
   bool isNone = false;
   /// Resolved per-layer `mask-mode`.
@@ -148,6 +149,9 @@ struct ResolvedMask {
   MaskContentUnits contentUnits = MaskContentUnits::Default;
   /// Ordered CSS mask layers (front-to-back, matching CSS Masking 1).
   std::vector<ResolvedMaskLayer> layers;
+  /// Shared immutable computed-style record owning any CSS gradient payloads referenced by
+  /// \ref layers.
+  std::shared_ptr<const void> computedStyleOwner;
 
   /// Returns true if a single `<mask>` reference or any mask layer is present.
   bool valid() const { return reference.valid() || !layers.empty(); }
