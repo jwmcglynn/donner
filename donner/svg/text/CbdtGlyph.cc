@@ -1,6 +1,7 @@
 #include "donner/svg/text/CbdtGlyph.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,25 @@ namespace {
 
 constexpr std::uint32_t kMaximumCbdtStrikes = 64;
 constexpr std::uint32_t kMaximumIndexSubtables = 1024;
+constexpr std::array<std::uint8_t, 8> kPngSignature = {
+    0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au,
+};
+
+std::optional<std::size_t> CheckedAdd(std::size_t lhs, std::size_t rhs) {
+  return rhs <= std::numeric_limits<std::size_t>::max() - lhs ? std::optional(lhs + rhs)
+                                                              : std::nullopt;
+}
+
+std::optional<std::size_t> CheckedMul(std::size_t lhs, std::size_t rhs) {
+  return lhs == 0u || rhs <= std::numeric_limits<std::size_t>::max() / lhs
+             ? std::optional(lhs * rhs)
+             : std::nullopt;
+}
+
+bool HasPngSignature(std::span<const std::uint8_t> bytes) {
+  return bytes.size() >= kPngSignature.size() &&
+         std::equal(kPngSignature.begin(), kPngSignature.end(), bytes.begin());
+}
 
 class Reader {
 public:
@@ -33,16 +53,19 @@ public:
   }
 
   std::optional<std::uint16_t> u16(std::size_t offset) const {
-    if (offset > bytes_.size() || bytes_.size() - offset < 2) {
+    if (offset > bytes_.size() || bytes_.size() - offset < 2u) {
       return std::nullopt;
     }
     return static_cast<std::uint16_t>((static_cast<std::uint16_t>(bytes_[offset]) << 8) |
-                                      bytes_[offset + 1]);
+                                      bytes_[offset + 1u]);
   }
 
   std::optional<std::uint32_t> u32(std::size_t offset) const {
+    if (offset > bytes_.size() || bytes_.size() - offset < 4u) {
+      return std::nullopt;
+    }
     const auto high = u16(offset);
-    const auto low = u16(offset + 2);
+    const auto low = u16(offset + 2u);
     return high && low ? std::optional((static_cast<std::uint32_t>(*high) << 16) | *low)
                        : std::nullopt;
   }
@@ -80,31 +103,53 @@ std::optional<GlyphDataSlice> ResolveFormat1Or3Slice(const Reader& cblc, std::si
                                                      std::uint32_t imageDataOffset,
                                                      std::size_t glyphOrdinal) {
   const std::size_t stride = wideOffsets ? 4u : 2u;
-  const std::size_t offPos = subtableOffset + 8u + glyphOrdinal * stride;
-  const auto relStart =
-      wideOffsets ? cblc.u32(offPos) : std::optional<std::uint32_t>(cblc.u16(offPos).value_or(0u));
-  const auto relEnd = wideOffsets
-                          ? cblc.u32(offPos + 4u)
-                          : std::optional<std::uint32_t>(cblc.u16(offPos + 2u).value_or(0u));
-  if (offPos + stride * 2u > cblc.size() || !relStart || !relEnd || *relEnd <= *relStart) {
+  const auto headerEnd = CheckedAdd(subtableOffset, 8u);
+  const auto entryDelta = CheckedMul(glyphOrdinal, stride);
+  const auto offPos = headerEnd && entryDelta ? CheckedAdd(*headerEnd, *entryDelta) : std::nullopt;
+  const auto nextPos = offPos ? CheckedAdd(*offPos, stride) : std::nullopt;
+  if (!offPos || !nextPos) {
     return std::nullopt;
   }
-  return GlyphDataSlice{static_cast<std::size_t>(imageDataOffset) + *relStart,
-                        static_cast<std::size_t>(imageDataOffset) + *relEnd, std::nullopt,
-                        std::nullopt};
+  const std::optional<std::uint32_t> relStart =
+      wideOffsets
+          ? cblc.u32(*offPos)
+          : (cblc.u16(*offPos) ? std::optional<std::uint32_t>(*cblc.u16(*offPos)) : std::nullopt);
+  const std::optional<std::uint32_t> relEnd =
+      wideOffsets
+          ? cblc.u32(*nextPos)
+          : (cblc.u16(*nextPos) ? std::optional<std::uint32_t>(*cblc.u16(*nextPos)) : std::nullopt);
+  if (!relStart || !relEnd || *relEnd <= *relStart) {
+    return std::nullopt;
+  }
+  const auto start = CheckedAdd(static_cast<std::size_t>(imageDataOffset), *relStart);
+  const auto end = CheckedAdd(static_cast<std::size_t>(imageDataOffset), *relEnd);
+  if (!start || !end) {
+    return std::nullopt;
+  }
+  return GlyphDataSlice{*start, *end, std::nullopt, std::nullopt};
 }
 
 std::optional<GlyphDataSlice> ResolveFormat2Slice(const Reader& cblc, std::size_t subtableOffset,
                                                   std::uint32_t imageDataOffset,
                                                   std::size_t glyphOrdinal) {
+  // IndexSubTableFormat2: header (8) + imageSize (4) + BigGlyphMetrics (8) = 20 bytes.
+  if (subtableOffset > cblc.size() || cblc.size() - subtableOffset < 20u) {
+    return std::nullopt;
+  }
   const auto imageSize = cblc.u32(subtableOffset + 8u);
   const auto bx = cblc.i8(subtableOffset + 14u);
   const auto by = cblc.i8(subtableOffset + 15u);
   if (!imageSize || *imageSize == 0u || !bx || !by) {
     return std::nullopt;
   }
-  const std::size_t start = static_cast<std::size_t>(imageDataOffset) + glyphOrdinal * *imageSize;
-  return GlyphDataSlice{start, start + *imageSize, *bx, *by};
+  const auto delta = CheckedMul(glyphOrdinal, static_cast<std::size_t>(*imageSize));
+  const auto start =
+      delta ? CheckedAdd(static_cast<std::size_t>(imageDataOffset), *delta) : std::nullopt;
+  const auto end = start ? CheckedAdd(*start, static_cast<std::size_t>(*imageSize)) : std::nullopt;
+  if (!start || !end) {
+    return std::nullopt;
+  }
+  return GlyphDataSlice{*start, *end, *bx, *by};
 }
 
 std::optional<GlyphDataSlice> ResolveIndexSubtableSlice(const Reader& cblc,
@@ -129,6 +174,11 @@ struct PngBearingHeader {
 
 std::optional<PngBearingHeader> ReadCbdtBearingHeader(const Reader& cbdt, std::uint16_t imageFormat,
                                                       const GlyphDataSlice& slice) {
+  const std::size_t sliceSize = slice.end - slice.start;
+  const std::size_t minBytes = imageFormat == 17u ? 9u : imageFormat == 18u ? 12u : 4u;
+  if (sliceSize < minBytes) {
+    return std::nullopt;
+  }
   if (imageFormat == 17u || imageFormat == 18u) {
     const auto bx = cbdt.i8(slice.start + 2u);
     const auto by = cbdt.i8(slice.start + 3u);
@@ -147,14 +197,16 @@ std::optional<CbdtRecord> InspectCbdtPngRecord(const Reader& cbdt, const GlyphDa
                                                const PngBearingHeader& header, int strikeIndex,
                                                std::uint8_t ppemY) {
   const auto pngLen = cbdt.u32(header.pngLenOffset);
-  const std::size_t pngStart = header.pngLenOffset + 4u;
-  if (!pngLen || *pngLen == 0u || pngStart > slice.end || *pngLen > slice.end - pngStart) {
+  const auto pngStart = CheckedAdd(header.pngLenOffset, 4u);
+  if (!pngLen || *pngLen == 0u || !pngStart || *pngStart > slice.end ||
+      *pngLen > slice.end - *pngStart) {
     return std::nullopt;
   }
-  const auto pngSpan = cbdt.span(pngStart, *pngLen);
-  const auto info = pngSpan
-                        ? details::InspectRasterImage(*pngSpan, details::kMaximumBitmapGlyphBytes)
-                        : std::nullopt;
+  const auto pngSpan = cbdt.span(*pngStart, *pngLen);
+  if (!pngSpan || !HasPngSignature(*pngSpan)) {
+    return std::nullopt;
+  }
+  const auto info = details::InspectRasterImage(*pngSpan, details::kMaximumBitmapGlyphBytes);
   const int maxDim = static_cast<int>(details::kMaximumBitmapGlyphDimension);
   if (!info || info->width <= 0 || info->height <= 0 || info->width > maxDim ||
       info->height > maxDim) {
@@ -167,6 +219,9 @@ std::optional<CbdtRecord> ExtractGlyphFromSubtable(const Reader& cblc, const Rea
                                                    std::size_t subtableOffset,
                                                    std::uint16_t firstGlyph, std::uint16_t glyphId,
                                                    int strikeIndex, std::uint8_t ppemY) {
+  if (subtableOffset > cblc.size() || cblc.size() - subtableOffset < 8u) {
+    return std::nullopt;
+  }
   const auto indexFormat = cblc.u16(subtableOffset);
   const auto imageFormat = cblc.u16(subtableOffset + 2u);
   const auto imageDataOffset = cblc.u32(subtableOffset + 4u);
@@ -191,7 +246,7 @@ struct StrikeDescriptor {
 
 std::optional<StrikeDescriptor> ReadStrikeForGlyph(const Reader& cblc, std::size_t sizeOffset,
                                                    std::uint16_t glyphId) {
-  if (sizeOffset + 48u > cblc.size()) {
+  if (sizeOffset > cblc.size() || cblc.size() - sizeOffset < 48u) {
     return std::nullopt;
   }
   const std::uint32_t arrayOffset = *cblc.u32(sizeOffset);
@@ -200,8 +255,10 @@ std::optional<StrikeDescriptor> ReadStrikeForGlyph(const Reader& cblc, std::size
   const std::uint16_t endGlyph = *cblc.u16(sizeOffset + 42u);
   const std::uint8_t ppemY = *cblc.u8(sizeOffset + 45u);
   const std::uint8_t bitDepth = *cblc.u8(sizeOffset + 46u);
-  const bool valid = numSubtables <= kMaximumIndexSubtables && ppemY > 0u && bitDepth == 32u &&
-                     glyphId >= startGlyph && glyphId <= endGlyph;
+  const bool arrayBoundsOk =
+      arrayOffset <= cblc.size() && numSubtables <= (cblc.size() - arrayOffset) / 8u;
+  const bool valid = arrayBoundsOk && numSubtables <= kMaximumIndexSubtables && ppemY > 0u &&
+                     bitDepth == 32u && glyphId >= startGlyph && glyphId <= endGlyph;
   return valid ? std::optional(StrikeDescriptor{arrayOffset, numSubtables, ppemY}) : std::nullopt;
 }
 
@@ -219,10 +276,13 @@ std::optional<CbdtRecord> SearchStrikeSubtables(const Reader& cblc, const Reader
     const auto lastGlyph = cblc.u16(entryOff + 2u);
     const auto addOffset = cblc.u32(entryOff + 4u);
     if (firstGlyph && lastGlyph && addOffset && glyphId >= *firstGlyph && glyphId <= *lastGlyph) {
-      const std::size_t subtableOffset =
-          static_cast<std::size_t>(strike->arrayOffset) + static_cast<std::size_t>(*addOffset);
-      return ExtractGlyphFromSubtable(cblc, cbdt, subtableOffset, *firstGlyph, glyphId, strikeIndex,
-                                      strike->ppemY);
+      const auto subtableOffset = CheckedAdd(static_cast<std::size_t>(strike->arrayOffset),
+                                             static_cast<std::size_t>(*addOffset));
+      if (!subtableOffset) {
+        return std::nullopt;
+      }
+      return ExtractGlyphFromSubtable(cblc, cbdt, *subtableOffset, *firstGlyph, glyphId,
+                                      strikeIndex, strike->ppemY);
     }
   }
   return std::nullopt;
@@ -245,32 +305,72 @@ bool ValidCbdtRequest(const FontManager& manager, FontHandle font, int glyphInde
          requestedScale > 0.0f;
 }
 
-std::optional<CbdtRecord> SelectCbdtRecord(const FontManager& manager, FontHandle font,
-                                           int glyphIndex, float requestedScale) {
+bool IsBetterStrike(std::uint8_t candidatePpem, std::uint8_t bestPpem, double targetPpem) {
+  const bool candidateCovers = static_cast<double>(candidatePpem) >= targetPpem;
+  const bool bestCovers = static_cast<double>(bestPpem) >= targetPpem;
+  if (candidateCovers != bestCovers) {
+    return candidateCovers;
+  }
+  return candidateCovers ? candidatePpem < bestPpem : candidatePpem > bestPpem;
+}
+
+struct SelectedCbdt {
+  CbdtRecord record;
+  std::uint16_t unitsPerEm = 0;
+};
+
+std::optional<SelectedCbdt> SelectCbdtRecord(const FontManager& manager, FontHandle font,
+                                             int glyphIndex, float requestedScale) {
   if (!ValidCbdtRequest(manager, font, glyphIndex, requestedScale)) {
     return std::nullopt;
   }
   const auto cblcBytes = manager.sfntTable(font, "CBLC");
   const auto cbdtBytes = manager.sfntTable(font, "CBDT");
+  const auto head = manager.sfntTable(font, "head");
+  const auto unitsPerEm = head && head->size() >= 20u ? Reader(*head).u16(18) : std::nullopt;
   std::uint32_t numSizes = 0;
-  if (!cblcBytes || !cbdtBytes ||
+  if (!cblcBytes || !cbdtBytes || !unitsPerEm || *unitsPerEm == 0u ||
       !ValidCbdtHeaders(Reader(*cblcBytes), Reader(*cbdtBytes), numSizes)) {
     return std::nullopt;
   }
   const Reader cblc(*cblcBytes);
   const Reader cbdt(*cbdtBytes);
   const auto glyphId = static_cast<std::uint16_t>(glyphIndex);
+  const double targetPpem = static_cast<double>(requestedScale) * static_cast<double>(*unitsPerEm);
   std::optional<CbdtRecord> best;
   for (std::uint32_t strikeIdx = 0; strikeIdx < numSizes; ++strikeIdx) {
     const std::size_t sizeOffset = 8u + static_cast<std::size_t>(strikeIdx) * 48u;
     if (auto candidate =
             SearchStrikeSubtables(cblc, cbdt, sizeOffset, glyphId, static_cast<int>(strikeIdx))) {
-      if (!best || candidate->ppemY > best->ppemY) {
+      if (!best || IsBetterStrike(candidate->ppemY, best->ppemY, targetPpem)) {
         best = candidate;
       }
     }
   }
-  return best;
+  return best ? std::optional(SelectedCbdt{*best, *unitsPerEm}) : std::nullopt;
+}
+
+std::optional<TextBackend::BitmapGlyphMetrics> MetricsFromSelected(FontHandle font, int glyphIndex,
+                                                                   float requestedScale,
+                                                                   const SelectedCbdt& selected) {
+  const double bitmapScale = static_cast<double>(requestedScale) *
+                             static_cast<double>(selected.unitsPerEm) /
+                             static_cast<double>(selected.record.ppemY);
+  if (!std::isfinite(bitmapScale) || bitmapScale <= 0.0) {
+    return std::nullopt;
+  }
+  return TextBackend::BitmapGlyphMetrics{
+      .font = font,
+      .glyphIndex = glyphIndex,
+      .selectedStrikeIndex = selected.record.strikeIndex,
+      .width = selected.record.image.width,
+      .height = selected.record.image.height,
+      .rgbaBytes = selected.record.image.rgbaBytes,
+      .bearingX = static_cast<double>(selected.record.bearingX) * bitmapScale,
+      .bearingY = static_cast<double>(selected.record.bearingY) * bitmapScale,
+      .scale = bitmapScale,
+      .requestedScale = requestedScale,
+  };
 }
 
 void PremultiplyRgba(std::vector<std::uint8_t>& rgba) {
@@ -288,41 +388,21 @@ void PremultiplyRgba(std::vector<std::uint8_t>& rgba) {
 std::optional<TextBackend::BitmapGlyphMetrics> CbdtGlyphMetrics(const FontManager& manager,
                                                                 FontHandle font, int glyphIndex,
                                                                 float requestedScale) {
-  const auto record = SelectCbdtRecord(manager, font, glyphIndex, requestedScale);
-  const auto head = manager.sfntTable(font, "head");
-  const auto unitsPerEm = head && head->size() >= 20u ? Reader(*head).u16(18) : std::nullopt;
-  if (!record || !unitsPerEm || *unitsPerEm == 0u) {
-    return std::nullopt;
-  }
-  const double bitmapScale =
-      static_cast<double>(requestedScale) * *unitsPerEm / static_cast<double>(record->ppemY);
-  if (!std::isfinite(bitmapScale) || bitmapScale <= 0.0) {
-    return std::nullopt;
-  }
-  return TextBackend::BitmapGlyphMetrics{
-      .font = font,
-      .glyphIndex = glyphIndex,
-      .selectedStrikeIndex = record->strikeIndex,
-      .width = record->image.width,
-      .height = record->image.height,
-      .rgbaBytes = record->image.rgbaBytes,
-      .bearingX = static_cast<double>(record->bearingX) * bitmapScale,
-      .bearingY = static_cast<double>(record->bearingY) * bitmapScale,
-      .scale = bitmapScale,
-      .requestedScale = requestedScale,
-  };
+  const auto selected = SelectCbdtRecord(manager, font, glyphIndex, requestedScale);
+  return selected ? MetricsFromSelected(font, glyphIndex, requestedScale, *selected) : std::nullopt;
 }
 
 std::optional<TextBackend::BitmapGlyph> DecodeCbdtGlyph(
     const FontManager& manager, FontHandle font, int glyphIndex, float requestedScale,
     const TextBackend::BitmapGlyphMetrics& admitted, std::size_t maximumRgbaBytes) {
-  const auto current = CbdtGlyphMetrics(manager, font, glyphIndex, requestedScale);
-  const auto record = SelectCbdtRecord(manager, font, glyphIndex, requestedScale);
-  if (!current || *current != admitted || !record || current->rgbaBytes > maximumRgbaBytes) {
+  const auto selected = SelectCbdtRecord(manager, font, glyphIndex, requestedScale);
+  const auto current =
+      selected ? MetricsFromSelected(font, glyphIndex, requestedScale, *selected) : std::nullopt;
+  if (!current || *current != admitted || current->rgbaBytes > maximumRgbaBytes) {
     return std::nullopt;
   }
   const details::RasterImageInfo imageInfo{current->width, current->height, current->rgbaBytes};
-  auto image = details::DecodeRasterImage(record->png, imageInfo, maximumRgbaBytes);
+  auto image = details::DecodeRasterImage(selected->record.png, imageInfo, maximumRgbaBytes);
   if (!image) {
     return std::nullopt;
   }

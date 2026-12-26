@@ -20,6 +20,9 @@ struct ColrGlyphLayer {
   /// host text's foreground fill color.
   std::optional<css::RGBA> color;
 
+  /// Alpha multiplier from COLR v1 `PaintSolid` (`F2DOT14`) when \ref color is `std::nullopt`.
+  double foregroundAlpha = 1.0;
+
   /// Optional transform in font design units (identity for COLR v0).
   Transform2d transform;
 };

@@ -178,5 +178,283 @@ TEST(ColrGlyphTest, RejectsOutOfRangePaletteIndex) {
   EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
 }
 
+std::vector<std::uint8_t> BuildColrV1Header(std::uint32_t baseGlyphListOffset,
+                                            std::uint32_t layerListOffset) {
+  std::vector<std::uint8_t> colr;
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe32(colr, baseGlyphListOffset);
+  tests::AppendBe32(colr, layerListOffset);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  return colr;
+}
+
+TEST(ColrGlyphTest, RejectsCyclicPaintColrGlyph) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  // BaseGlyphList: 1 record for glyph 1 -> PaintColrGlyph(1) at offset 44.
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  colr.push_back(11u);
+  tests::AppendBe16(colr, 1u);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, RejectsCyclicPaintTransform) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  // PaintTransform (format 12): self-loop rel=0, affine at +7 (identity).
+  colr.push_back(12u);
+  AppendBe24(colr, 0u);
+  AppendBe24(colr, 7u);
+  tests::AppendBe32(colr, 0x00010000u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0x00010000u);
+  tests::AppendBe32(colr, 0u);
+  tests::AppendBe32(colr, 0u);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, RejectsExponentialPaintLayersDagAndZeroCount) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  // Layout: header(34) + BaseGlyphList(10) + LayerList.
+  // LayerList has 2 + 13*2 + 1 = 29 entries:
+  //   [0]: valid PaintGlyph(2) -> PaintSolid(0, 1.0)
+  //   [1]: root of binary diamond DAG (depth 13, 2^14-1 = 16383 visits ending at numLayers=0)
+  //   [2*k, 2*k+1]: both point to level k+1 node; level 13 has numLayers=0.
+  constexpr std::uint32_t kLevels = 13u;
+  constexpr std::uint32_t kLayerListOff = 44u;
+  constexpr std::uint32_t kNumLayerEntries = 2u + kLevels * 2u;
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, kLayerListOff);
+  // BaseGlyphList: glyph 1 -> PaintColrLayers(numLayers=2, firstLayer=0) placed after LayerList.
+  const std::uint32_t kPayloadStart = kLayerListOff + 4u + kNumLayerEntries * 4u;
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, kPayloadStart - 34u);
+  ASSERT_EQ(colr.size(), kLayerListOff);
+
+  std::vector<std::uint8_t> payload;
+  auto emitLayersNode = [&](std::uint8_t count, std::uint32_t first) {
+    const std::uint32_t rel =
+        kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+    payload.push_back(1u);
+    payload.push_back(count);
+    tests::AppendBe32(payload, first);
+    return rel;
+  };
+  const std::uint32_t solidRel =
+      kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(10u);
+  AppendBe24(payload, 6u);
+  tests::AppendBe16(payload, 2u);
+  payload.push_back(2u);
+  tests::AppendBe16(payload, 0u);
+  tests::AppendBe16(payload, 0x4000u);
+
+  std::vector<std::uint32_t> levelRels(kLevels + 1u);
+  for (std::uint32_t lvl = 0; lvl < kLevels; ++lvl) {
+    levelRels[lvl] = emitLayersNode(2u, 2u + lvl * 2u);
+  }
+  levelRels[kLevels] = emitLayersNode(0u, 0u);
+
+  tests::AppendBe32(colr, kNumLayerEntries);
+  tests::AppendBe32(colr, solidRel);
+  tests::AppendBe32(colr, levelRels[0]);
+  for (std::uint32_t lvl = 0; lvl < kLevels; ++lvl) {
+    tests::AppendBe32(colr, levelRels[lvl + 1u]);
+    tests::AppendBe32(colr, levelRels[lvl + 1u]);
+  }
+  ASSERT_EQ(colr.size(), kPayloadStart);
+  // Root paint at kPayloadStart is NOT referenced by LayerList; wait, fix root offset!
+  const std::uint32_t rootRel = static_cast<std::uint32_t>(colr.size() + payload.size()) - 34u;
+  colr[34u + 6u] = static_cast<std::uint8_t>((rootRel >> 24u) & 0xFFu);
+  colr[34u + 7u] = static_cast<std::uint8_t>((rootRel >> 16u) & 0xFFu);
+  colr[34u + 8u] = static_cast<std::uint8_t>((rootRel >> 8u) & 0xFFu);
+  colr[34u + 9u] = static_cast<std::uint8_t>(rootRel & 0xFFu);
+  colr.insert(colr.end(), payload.begin(), payload.end());
+  colr.push_back(1u);
+  colr.push_back(2u);
+  tests::AppendBe32(colr, 0u);
+
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, RejectsPaintColrLayersFirstLayerOverflow) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 44u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 18u);  // root at 52
+  // LayerList at 44: numLayers = 1, entry[0] = 0.
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe32(colr, 0u);
+  // PaintColrLayers at 52: numLayers = 1, firstLayer = 0xFFFFFFFFu (wraps 32-bit addition).
+  colr.push_back(1u);
+  colr.push_back(1u);
+  tests::AppendBe32(colr, 0xFFFFFFFFu);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, RejectsExcessivePaintDepth) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  for (int i = 0; i < 17; ++i) {
+    colr.push_back(14u);  // PaintTranslate (8 bytes)
+    AppendBe24(colr, 8u);
+    tests::AppendBe16(colr, 1u);
+    tests::AppendBe16(colr, 0u);
+  }
+  colr.push_back(10u);
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  colr.push_back(2u);
+  tests::AppendBe16(colr, 0u);
+  tests::AppendBe16(colr, 0x4000u);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, RejectsExcessiveLayerCount) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  std::vector<std::pair<std::uint16_t, std::uint16_t>> tooMany(1025u, {2u, 0u});
+  const std::vector<std::uint8_t> colr = BuildColrV0Table(1u, tooMany);
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, RejectsHugeWidthDiamondDagWithinBudget) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  // 15 levels of PaintColrLayers(numLayers=255) ending at a PaintSolid leaf (255^15 paths).
+  // The total visit cap (4096) must terminate immediately and return nullopt.
+  constexpr std::uint32_t kLevels = 15u;
+  constexpr std::uint32_t kFanout = 255u;
+  constexpr std::uint32_t kLayerListOff = 44u;
+  constexpr std::uint32_t kNumLayerEntries = kLevels * kFanout;
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, kLayerListOff);
+  const std::uint32_t kPayloadStart = kLayerListOff + 4u + kNumLayerEntries * 4u;
+  std::vector<std::uint8_t> payload;
+  std::vector<std::uint32_t> levelRels(kLevels + 1u);
+  for (std::uint32_t lvl = 0; lvl < kLevels; ++lvl) {
+    levelRels[lvl] = kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+    payload.push_back(1u);
+    payload.push_back(static_cast<std::uint8_t>(kFanout));
+    tests::AppendBe32(payload, lvl * kFanout);
+  }
+  levelRels[kLevels] = kPayloadStart - kLayerListOff + static_cast<std::uint32_t>(payload.size());
+  payload.push_back(10u);
+  AppendBe24(payload, 6u);
+  tests::AppendBe16(payload, 2u);
+  payload.push_back(2u);
+  tests::AppendBe16(payload, 0u);
+  tests::AppendBe16(payload, 0x4000u);
+
+  const std::uint32_t rootRel = levelRels[0] + kLayerListOff - 34u;
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, rootRel);
+  tests::AppendBe32(colr, kNumLayerEntries);
+  for (std::uint32_t lvl = 0; lvl < kLevels; ++lvl) {
+    for (std::uint32_t i = 0; i < kFanout; ++i) {
+      tests::AppendBe32(colr, levelRels[lvl + 1u]);
+    }
+  }
+  colr.insert(colr.end(), payload.begin(), payload.end());
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  EXPECT_EQ(QueryColrGlyphLayers(manager, font, 1), std::nullopt);
+}
+
+TEST(ColrGlyphTest, AppliesForegroundAlphaOnPaletteIndex0xFFFF) {
+  std::vector<std::uint8_t> fontBytes = BaseFontBytes();
+  ASSERT_FALSE(fontBytes.empty());
+  const std::vector<std::uint8_t> cpal = BuildCpalTable({css::RGBA(0xFF, 0x00, 0x00, 0xFF)});
+  std::vector<std::uint8_t> colr = BuildColrV1Header(34u, 0u);
+  tests::AppendBe32(colr, 1u);
+  tests::AppendBe16(colr, 1u);
+  tests::AppendBe32(colr, 10u);
+  colr.push_back(10u);
+  AppendBe24(colr, 6u);
+  tests::AppendBe16(colr, 2u);
+  colr.push_back(2u);
+  tests::AppendBe16(colr, 0xFFFFu);
+  tests::AppendBe16(colr, 0x2000u);  // 0.5 in F2DOT14
+  fontBytes = tests::WithSfntTable(fontBytes, "CPAL", cpal);
+  fontBytes = tests::WithSfntTable(fontBytes, "COLR", colr);
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(fontBytes, FontDataTrust::Untrusted);
+  ASSERT_TRUE(static_cast<bool>(font));
+  const auto layers = QueryColrGlyphLayers(manager, font, 1);
+  ASSERT_TRUE(layers.has_value());
+  ASSERT_THAT(*layers, SizeIs(1u));
+  EXPECT_EQ((*layers)[0].color, std::nullopt);
+  EXPECT_DOUBLE_EQ((*layers)[0].foregroundAlpha, 0.5);
+}
+
 }  // namespace
 }  // namespace donner::svg

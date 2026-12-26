@@ -17,7 +17,28 @@ namespace {
 
 constexpr std::size_t kMaximumColrLayers = 1024;
 constexpr std::size_t kMaximumColrV1Depth = 16;
+constexpr std::size_t kMaximumColrV1Visits = 4096;
 constexpr std::uint16_t kForegroundPaletteIndex = 0xFFFFu;
+
+std::optional<std::size_t> CheckedAdd(std::size_t lhs, std::size_t rhs) {
+  return rhs <= std::numeric_limits<std::size_t>::max() - lhs ? std::optional(lhs + rhs)
+                                                              : std::nullopt;
+}
+
+std::optional<std::size_t> CheckedMul(std::size_t lhs, std::size_t rhs) {
+  return lhs == 0u || rhs <= std::numeric_limits<std::size_t>::max() / lhs
+             ? std::optional(lhs * rhs)
+             : std::nullopt;
+}
+
+bool IsFiniteTransform(const Transform2d& transform) {
+  for (const double value : transform.data) {
+    if (!std::isfinite(value)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 class Reader {
 public:
@@ -28,11 +49,11 @@ public:
   }
 
   std::optional<std::uint16_t> u16(std::size_t offset) const {
-    if (offset > bytes_.size() || bytes_.size() - offset < 2) {
+    if (offset > bytes_.size() || bytes_.size() - offset < 2u) {
       return std::nullopt;
     }
     return static_cast<std::uint16_t>((static_cast<std::uint16_t>(bytes_[offset]) << 8) |
-                                      bytes_[offset + 1]);
+                                      bytes_[offset + 1u]);
   }
 
   std::optional<std::int16_t> i16(std::size_t offset) const {
@@ -41,17 +62,20 @@ public:
   }
 
   std::optional<std::uint32_t> u24(std::size_t offset) const {
-    if (offset > bytes_.size() || bytes_.size() - offset < 3) {
+    if (offset > bytes_.size() || bytes_.size() - offset < 3u) {
       return std::nullopt;
     }
     return (static_cast<std::uint32_t>(bytes_[offset]) << 16) |
-           (static_cast<std::uint32_t>(bytes_[offset + 1]) << 8) |
-           static_cast<std::uint32_t>(bytes_[offset + 2]);
+           (static_cast<std::uint32_t>(bytes_[offset + 1u]) << 8) |
+           static_cast<std::uint32_t>(bytes_[offset + 2u]);
   }
 
   std::optional<std::uint32_t> u32(std::size_t offset) const {
+    if (offset > bytes_.size() || bytes_.size() - offset < 4u) {
+      return std::nullopt;
+    }
     const auto high = u16(offset);
-    const auto low = u16(offset + 2);
+    const auto low = u16(offset + 2u);
     return high && low ? std::optional((static_cast<std::uint32_t>(*high) << 16) | *low)
                        : std::nullopt;
   }
@@ -87,17 +111,20 @@ struct CpalPalette {
     if (paletteIndex >= numPaletteEntries) {
       return std::nullopt;
     }
-    const std::size_t recordIndex =
-        static_cast<std::size_t>(palette0Start) + static_cast<std::size_t>(paletteIndex);
-    const std::size_t byteOffset = static_cast<std::size_t>(colorRecordsOffset) + recordIndex * 4u;
-    if (byteOffset > table.size() || table.size() - byteOffset < 4u) {
+    const auto recordIndex =
+        CheckedAdd(static_cast<std::size_t>(palette0Start), static_cast<std::size_t>(paletteIndex));
+    const auto recordBytes = recordIndex ? CheckedMul(*recordIndex, 4u) : std::nullopt;
+    const auto byteOffset =
+        recordBytes ? CheckedAdd(static_cast<std::size_t>(colorRecordsOffset), *recordBytes)
+                    : std::nullopt;
+    if (!byteOffset || *byteOffset > table.size() || table.size() - *byteOffset < 4u) {
       return std::nullopt;
     }
     // CPAL ColorRecord order is BGRA.
-    const std::uint8_t b = table[byteOffset];
-    const std::uint8_t g = table[byteOffset + 1u];
-    const std::uint8_t r = table[byteOffset + 2u];
-    const std::uint8_t a = table[byteOffset + 3u];
+    const std::uint8_t b = table[*byteOffset];
+    const std::uint8_t g = table[*byteOffset + 1u];
+    const std::uint8_t r = table[*byteOffset + 2u];
+    const std::uint8_t a = table[*byteOffset + 3u];
     const double scaledAlpha =
         std::clamp(static_cast<double>(a) * std::clamp(alphaScale, 0.0, 1.0), 0.0, 255.0);
     return css::RGBA(r, g, b, static_cast<std::uint8_t>(std::lround(scaledAlpha)));
@@ -107,11 +134,11 @@ struct CpalPalette {
 bool ValidCpalBounds(std::size_t tableSize, std::uint16_t numEntries, std::uint16_t numPalettes,
                      std::uint16_t numRecords, std::uint32_t recordsOffset,
                      std::uint16_t palette0Start) {
-  const std::size_t endIndex =
-      static_cast<std::size_t>(palette0Start) + static_cast<std::size_t>(numEntries);
-  const std::size_t recordsBytes = static_cast<std::size_t>(numRecords) * 4u;
-  return numEntries > 0u && numPalettes > 0u && endIndex <= numRecords &&
-         recordsOffset <= tableSize && recordsBytes <= tableSize - recordsOffset;
+  const auto endIndex =
+      CheckedAdd(static_cast<std::size_t>(palette0Start), static_cast<std::size_t>(numEntries));
+  const auto recordsBytes = CheckedMul(static_cast<std::size_t>(numRecords), 4u);
+  return numEntries > 0u && numPalettes > 0u && endIndex && *endIndex <= numRecords &&
+         recordsBytes && recordsOffset <= tableSize && *recordsBytes <= tableSize - recordsOffset;
 }
 
 std::optional<CpalPalette> ReadCpalPalette0(std::span<const std::uint8_t> cpalBytes) {
@@ -139,7 +166,9 @@ std::optional<std::size_t> BinarySearchGlyphRecord(const Reader& colr, std::size
   std::size_t hi = count;
   while (lo < hi) {
     const std::size_t mid = lo + (hi - lo) / 2u;
-    const auto midGlyph = colr.u16(tableOffset + mid * stride);
+    const auto scaled = CheckedMul(mid, stride);
+    const auto entryOff = scaled ? CheckedAdd(tableOffset, *scaled) : std::nullopt;
+    const auto midGlyph = entryOff ? colr.u16(*entryOff) : std::nullopt;
     if (!midGlyph) {
       return std::nullopt;
     }
@@ -161,21 +190,25 @@ std::optional<std::vector<ColrGlyphLayer>> ReadColrV0Layers(
   std::vector<ColrGlyphLayer> layers;
   layers.reserve(numLayers);
   for (std::uint16_t i = 0; i < numLayers; ++i) {
-    const std::size_t layerOffset =
-        layerRecordsOffset + (static_cast<std::size_t>(firstLayer) + i) * 4u;
-    const std::uint16_t layerGlyph = *colr.u16(layerOffset);
-    const std::uint16_t paletteIndex = *colr.u16(layerOffset + 2u);
-    if (layerGlyph >= numGlyphs) {
+    const auto idx = CheckedAdd(static_cast<std::size_t>(firstLayer), i);
+    const auto bytes = idx ? CheckedMul(*idx, 4u) : std::nullopt;
+    const auto layerOffset = bytes ? CheckedAdd(layerRecordsOffset, *bytes) : std::nullopt;
+    if (!layerOffset) {
+      return std::nullopt;
+    }
+    const auto layerGlyph = colr.u16(*layerOffset);
+    const auto paletteIndex = colr.u16(*layerOffset + 2u);
+    if (!layerGlyph || !paletteIndex || *layerGlyph >= numGlyphs) {
       return std::nullopt;
     }
     std::optional<css::RGBA> color;
-    if (paletteIndex != kForegroundPaletteIndex) {
-      color = cpal.colorAt(paletteIndex);
+    if (*paletteIndex != kForegroundPaletteIndex) {
+      color = cpal.colorAt(*paletteIndex);
       if (!color) {
         return std::nullopt;
       }
     }
-    layers.push_back(ColrGlyphLayer{static_cast<int>(layerGlyph), color, Transform2d()});
+    layers.push_back(ColrGlyphLayer{static_cast<int>(*layerGlyph), color, 1.0, Transform2d()});
   }
   return layers;
 }
@@ -193,10 +226,9 @@ std::optional<ColrV0Header> ReadColrV0Header(const Reader& colr) {
   }
   const ColrV0Header hdr{*colr.u16(2), *colr.u32(4), *colr.u32(8), *colr.u16(12)};
   const bool baseOk = hdr.numBase > 0u && hdr.baseOff <= colr.size() &&
-                      static_cast<std::size_t>(hdr.numBase) * 6u <= colr.size() - hdr.baseOff;
+                      hdr.numBase <= (colr.size() - hdr.baseOff) / 6u;
   const bool layerOk =
-      hdr.layerOff <= colr.size() &&
-      static_cast<std::size_t>(hdr.numLayerRecords) * 4u <= colr.size() - hdr.layerOff;
+      hdr.layerOff <= colr.size() && hdr.numLayerRecords <= (colr.size() - hdr.layerOff) / 4u;
   return baseOk && layerOk ? std::optional(hdr) : std::nullopt;
 }
 
@@ -211,14 +243,17 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV0(const Reader& colr, const
   if (!found) {
     return std::nullopt;
   }
-  const std::size_t recOff = hdr->baseOff + *found * 6u;
-  const std::uint16_t firstLayer = *colr.u16(recOff + 2u);
-  const std::uint16_t numLayers = *colr.u16(recOff + 4u);
-  if (numLayers == 0u || numLayers > kMaximumColrLayers ||
-      static_cast<std::size_t>(firstLayer) + numLayers > hdr->numLayerRecords) {
+  const auto recOff = CheckedAdd(hdr->baseOff, *found * 6u);
+  if (!recOff) {
     return std::nullopt;
   }
-  return ReadColrV0Layers(colr, cpal, hdr->layerOff, firstLayer, numLayers, numGlyphs);
+  const auto firstLayer = colr.u16(*recOff + 2u);
+  const auto numLayers = colr.u16(*recOff + 4u);
+  if (!firstLayer || !numLayers || *numLayers == 0u || *numLayers > kMaximumColrLayers ||
+      *firstLayer > hdr->numLayerRecords || *numLayers > hdr->numLayerRecords - *firstLayer) {
+    return std::nullopt;
+  }
+  return ReadColrV0Layers(colr, cpal, hdr->layerOff, *firstLayer, *numLayers, numGlyphs);
 }
 
 struct ColrV1Context {
@@ -229,12 +264,17 @@ struct ColrV1Context {
   std::uint16_t numGlyphs = 0;
   std::vector<ColrGlyphLayer> layers;
   std::unordered_set<std::size_t> activeOffsets;
+  std::size_t visitedPaints = 0;
 
   std::optional<std::size_t> findBasePaintOffset(std::uint16_t glyphId) const {
-    const auto numRecords = baseGlyphListOffset > 0u ? colr.u32(baseGlyphListOffset) : std::nullopt;
+    if (baseGlyphListOffset == 0u || baseGlyphListOffset > colr.size() ||
+        colr.size() - baseGlyphListOffset < 4u) {
+      return std::nullopt;
+    }
+    const auto numRecords = colr.u32(baseGlyphListOffset);
     const std::size_t listStart = static_cast<std::size_t>(baseGlyphListOffset) + 4u;
-    if (!numRecords || *numRecords == 0u || *numRecords > 65536u || listStart > colr.size() ||
-        static_cast<std::size_t>(*numRecords) * 6u > colr.size() - listStart) {
+    if (!numRecords || *numRecords == 0u || *numRecords > 65536u ||
+        *numRecords > (colr.size() - listStart) / 6u) {
       return std::nullopt;
     }
     const auto found = BinarySearchGlyphRecord(colr, listStart, *numRecords, 6u, glyphId);
@@ -244,28 +284,34 @@ struct ColrV1Context {
                : std::nullopt;
   }
 
-  bool evalLayers(std::size_t paintOffset, const Transform2d& xform, std::size_t depth) {
-    const auto numLayers = colr.u8(paintOffset + 1u);
-    const auto firstLayer = colr.u32(paintOffset + 2u);
-    const auto totalLayers = layerListOffset > 0u ? colr.u32(layerListOffset) : std::nullopt;
-    if (!numLayers || !firstLayer || !totalLayers ||
-        static_cast<std::size_t>(*firstLayer) + *numLayers > *totalLayers) {
+  bool evalLayers(std::size_t paintOffset, const Transform2d& glyphFromPaint, std::size_t depth) {
+    if (layerListOffset == 0u || layerListOffset > colr.size() ||
+        colr.size() - layerListOffset < 4u) {
       return false;
     }
+    const auto numLayers = colr.u8(paintOffset + 1u);
+    const auto firstLayer = colr.u32(paintOffset + 2u);
+    const auto totalLayers = colr.u32(layerListOffset);
+    if (!numLayers || *numLayers == 0u || !firstLayer || !totalLayers ||
+        *firstLayer > *totalLayers || *numLayers > *totalLayers - *firstLayer) {
+      return false;
+    }
+    const std::size_t arrayStart = static_cast<std::size_t>(layerListOffset) + 4u;
     for (std::uint8_t i = 0; i < *numLayers; ++i) {
-      const std::size_t entryOff = static_cast<std::size_t>(layerListOffset) + 4u +
-                                   (static_cast<std::size_t>(*firstLayer) + i) * 4u;
-      const auto rel = colr.u32(entryOff);
+      const auto layerIndex = CheckedAdd(static_cast<std::size_t>(*firstLayer), i);
+      const auto entryDelta = layerIndex ? CheckedMul(*layerIndex, 4u) : std::nullopt;
+      const auto entryOff = entryDelta ? CheckedAdd(arrayStart, *entryDelta) : std::nullopt;
+      const auto rel = entryOff ? colr.u32(*entryOff) : std::nullopt;
       if (!rel || *rel > colr.size() - layerListOffset ||
-          !evaluatePaint(static_cast<std::size_t>(layerListOffset) + *rel, xform, std::nullopt,
-                         depth + 1u)) {
+          !evaluatePaint(static_cast<std::size_t>(layerListOffset) + *rel, glyphFromPaint,
+                         std::nullopt, depth + 1u)) {
         return false;
       }
     }
     return true;
   }
 
-  bool evalSolid(std::size_t paintOffset, const Transform2d& xform,
+  bool evalSolid(std::size_t paintOffset, const Transform2d& glyphFromPaint,
                  std::optional<std::uint16_t> pendingGlyph) {
     const auto paletteIndex = colr.u16(paintOffset + 1u);
     const auto alpha = colr.f2dot14(paintOffset + 3u);
@@ -273,17 +319,21 @@ struct ColrV1Context {
       return false;
     }
     std::optional<css::RGBA> color;
+    double foregroundAlpha = 1.0;
     if (*paletteIndex != kForegroundPaletteIndex) {
       color = cpal.colorAt(*paletteIndex, *alpha);
       if (!color) {
         return false;
       }
+    } else {
+      foregroundAlpha = std::clamp(*alpha, 0.0, 1.0);
     }
-    layers.push_back(ColrGlyphLayer{static_cast<int>(*pendingGlyph), color, xform});
+    layers.push_back(
+        ColrGlyphLayer{static_cast<int>(*pendingGlyph), color, foregroundAlpha, glyphFromPaint});
     return true;
   }
 
-  bool evalTransform(std::size_t paintOffset, const Transform2d& xform,
+  bool evalTransform(std::size_t paintOffset, const Transform2d& glyphFromPaint,
                      std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
     const auto rel = colr.u24(paintOffset + 1u);
     const auto affRel = colr.u24(paintOffset + 4u);
@@ -295,81 +345,93 @@ struct ColrV1Context {
     if (colr.size() - aff < 24u) {
       return false;
     }
-    Transform2d local;
-    local.data[0] = *colr.fixed16dot16(aff);
-    local.data[1] = *colr.fixed16dot16(aff + 4u);
-    local.data[2] = *colr.fixed16dot16(aff + 8u);
-    local.data[3] = *colr.fixed16dot16(aff + 12u);
-    local.data[4] = *colr.fixed16dot16(aff + 16u);
-    local.data[5] = *colr.fixed16dot16(aff + 20u);
-    return evaluatePaint(paintOffset + *rel, local * xform, pendingGlyph, depth + 1u);
+    Transform2d paintFromChild;
+    paintFromChild.data[0] = *colr.fixed16dot16(aff);
+    paintFromChild.data[1] = *colr.fixed16dot16(aff + 4u);
+    paintFromChild.data[2] = *colr.fixed16dot16(aff + 8u);
+    paintFromChild.data[3] = *colr.fixed16dot16(aff + 12u);
+    paintFromChild.data[4] = *colr.fixed16dot16(aff + 16u);
+    paintFromChild.data[5] = *colr.fixed16dot16(aff + 20u);
+    const Transform2d glyphFromChild = paintFromChild * glyphFromPaint;
+    if (!IsFiniteTransform(paintFromChild) || !IsFiniteTransform(glyphFromChild)) {
+      return false;
+    }
+    return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
   }
 
-  bool evalSimpleTransform(std::uint8_t format, std::size_t paintOffset, const Transform2d& xform,
+  bool evalSimpleTransform(std::uint8_t format, std::size_t paintOffset,
+                           const Transform2d& glyphFromPaint,
                            std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
     const auto rel = colr.u24(paintOffset + 1u);
     if (!rel || *rel > colr.size() - paintOffset) {
       return false;
     }
-    Transform2d local;
+    Transform2d paintFromChild;
     if (format == 14u) {
       const auto dx = colr.i16(paintOffset + 4u);
       const auto dy = colr.i16(paintOffset + 6u);
       if (!dx || !dy) {
         return false;
       }
-      local = Transform2d::Translate(Vector2d(*dx, *dy));
+      paintFromChild = Transform2d::Translate(Vector2d(*dx, *dy));
     } else if (format == 16u) {
       const auto sx = colr.f2dot14(paintOffset + 4u);
       const auto sy = colr.f2dot14(paintOffset + 6u);
       if (!sx || !sy) {
         return false;
       }
-      local = Transform2d::Scale(Vector2d(*sx, *sy));
+      paintFromChild = Transform2d::Scale(Vector2d(*sx, *sy));
     } else {
       const auto halfTurns = colr.f2dot14(paintOffset + 4u);
       if (!halfTurns) {
         return false;
       }
-      local = Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi);
+      paintFromChild = Transform2d::Rotate(*halfTurns * MathConstants<double>::kPi);
     }
-    return evaluatePaint(paintOffset + *rel, local * xform, pendingGlyph, depth + 1u);
+    const Transform2d glyphFromChild = paintFromChild * glyphFromPaint;
+    if (!IsFiniteTransform(paintFromChild) || !IsFiniteTransform(glyphFromChild)) {
+      return false;
+    }
+    return evaluatePaint(paintOffset + *rel, glyphFromChild, pendingGlyph, depth + 1u);
   }
 
-  bool evalGlyphOrRef(std::uint8_t format, std::size_t paintOffset, const Transform2d& xform,
-                      std::size_t depth) {
+  bool evalGlyphOrRef(std::uint8_t format, std::size_t paintOffset,
+                      const Transform2d& glyphFromPaint, std::size_t depth) {
     if (format == 10u) {
       const auto rel = colr.u24(paintOffset + 1u);
       const auto glyphId = colr.u16(paintOffset + 4u);
       if (!rel || !glyphId || *glyphId >= numGlyphs || *rel > colr.size() - paintOffset) {
         return false;
       }
-      return evaluatePaint(paintOffset + *rel, xform, *glyphId, depth + 1u);
+      return evaluatePaint(paintOffset + *rel, glyphFromPaint, *glyphId, depth + 1u);
     }
     const auto glyphId = colr.u16(paintOffset + 1u);
     const auto sub = glyphId && *glyphId < numGlyphs ? findBasePaintOffset(*glyphId) : std::nullopt;
-    return sub && evaluatePaint(*sub, xform, std::nullopt, depth + 1u);
+    return sub && evaluatePaint(*sub, glyphFromPaint, std::nullopt, depth + 1u);
   }
 
-  bool dispatchPaint(std::uint8_t format, std::size_t paintOffset, const Transform2d& xform,
-                     std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
+  bool dispatchPaint(std::uint8_t format, std::size_t paintOffset,
+                     const Transform2d& glyphFromPaint, std::optional<std::uint16_t> pendingGlyph,
+                     std::size_t depth) {
     switch (format) {
-      case 1u: return !pendingGlyph && evalLayers(paintOffset, xform, depth);
-      case 2u: return evalSolid(paintOffset, xform, pendingGlyph);
+      case 1u: return !pendingGlyph && evalLayers(paintOffset, glyphFromPaint, depth);
+      case 2u: return evalSolid(paintOffset, glyphFromPaint, pendingGlyph);
       case 10u:
-      case 11u: return !pendingGlyph && evalGlyphOrRef(format, paintOffset, xform, depth);
-      case 12u: return evalTransform(paintOffset, xform, pendingGlyph, depth);
+      case 11u: return !pendingGlyph && evalGlyphOrRef(format, paintOffset, glyphFromPaint, depth);
+      case 12u: return evalTransform(paintOffset, glyphFromPaint, pendingGlyph, depth);
       case 14u:
       case 16u:
-      case 24u: return evalSimpleTransform(format, paintOffset, xform, pendingGlyph, depth);
+      case 24u:
+        return evalSimpleTransform(format, paintOffset, glyphFromPaint, pendingGlyph, depth);
       default: return false;
     }
   }
 
-  bool evaluatePaint(std::size_t paintOffset, const Transform2d& currentTransform,
+  bool evaluatePaint(std::size_t paintOffset, const Transform2d& glyphFromPaint,
                      std::optional<std::uint16_t> pendingGlyph, std::size_t depth) {
-    if (depth > kMaximumColrV1Depth || paintOffset >= colr.size() ||
-        layers.size() >= kMaximumColrLayers || !activeOffsets.insert(paintOffset).second) {
+    if (++visitedPaints > kMaximumColrV1Visits || depth > kMaximumColrV1Depth ||
+        paintOffset >= colr.size() || layers.size() >= kMaximumColrLayers ||
+        !activeOffsets.insert(paintOffset).second) {
       return false;
     }
     struct ScopeGuard {
@@ -379,7 +441,7 @@ struct ColrV1Context {
     } guard{activeOffsets, paintOffset};
 
     const auto format = colr.u8(paintOffset);
-    return format && dispatchPaint(*format, paintOffset, currentTransform, pendingGlyph, depth);
+    return format && dispatchPaint(*format, paintOffset, glyphFromPaint, pendingGlyph, depth);
   }
 };
 
@@ -391,7 +453,7 @@ std::optional<std::vector<ColrGlyphLayer>> QueryColrV1(const Reader& colr, const
   if (!baseGlyphListOffset || !layerListOffset || *baseGlyphListOffset == 0u) {
     return std::nullopt;
   }
-  ColrV1Context ctx{colr, cpal, *baseGlyphListOffset, *layerListOffset, numGlyphs, {}, {}};
+  ColrV1Context ctx{colr, cpal, *baseGlyphListOffset, *layerListOffset, numGlyphs, {}, {}, 0};
   const auto paintOffset = ctx.findBasePaintOffset(glyphId);
   if (!paintOffset || !ctx.evaluatePaint(*paintOffset, Transform2d(), std::nullopt, 0) ||
       ctx.layers.empty()) {

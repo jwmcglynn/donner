@@ -2087,7 +2087,7 @@ text_font_properties	feat:css-fonts-4/font-face-src-local()	partial	low	M	yes
 text_font_properties	feat:css-fonts-4/font-face-font-style	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-weight	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-width	partial	low	S	yes
-text_font_properties	feat:css-fonts-4/font-face-unicode-range	conformant	medium	-	yes
+text_font_properties	feat:css-fonts-4/font-face-unicode-range	partial	medium	S	yes
 text_font_properties	feat:css-fonts-4/font-face-font-feature-settings	missing	low	S	no
 text_font_properties	feat:css-fonts-4/font-face-font-variation-settings	missing	low	S	no
 text_font_properties	feat:css-fonts-4/font-face-font-named-instance	missing	low	S	no

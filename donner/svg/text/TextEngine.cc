@@ -5886,7 +5886,8 @@ public:
         fallback_(fallback),
         bidi_(bidi),
         sourceSpan_(sourceSpan),
-        languageTags_(languageTags) {}
+        languageTags_(languageTags),
+        composite_(fallback.fontManager.hasCompositeFamily(fallback.families)) {}
 
   /// Shapes \p chunk, recording each glyph's fallback face in \p faces, which stays empty when the
   /// primary face draws every glyph.
@@ -5935,8 +5936,7 @@ public:
     TextBackend::ShapedRun primary = shapeWith(run_.font, chunk, context, orientation);
     PrimaryClusters clusters = primaryClusters(primary, chunk);
     const bool needsUnicodeRangeSplit =
-        fallback_.fontManager.hasRestrictedUnicodeRange(run_.font) ||
-        fallback_.fontManager.hasCompositeFamily(fallback_.families);
+        fallback_.fontManager.hasRestrictedUnicodeRange(run_.font) || composite_;
     if (!clusters.anyNotdef && !needsUnicodeRangeSplit) {
       return primary;
     }
@@ -5989,7 +5989,6 @@ private:
 
   /// Splits \p chunk into runs of clusters that share a face, in logical order.
   std::vector<Item> itemize(const ChunkRange& chunk, const PrimaryClusters& clusters) const {
-    const bool composite = fallback_.fontManager.hasCompositeFamily(fallback_.families);
     const bool restrictedPrimary = fallback_.fontManager.hasRestrictedUnicodeRange(run_.font);
     std::vector<Item> items;
     for (size_t start = chunk.byteStart; start < chunk.byteEnd;) {
@@ -6001,7 +6000,7 @@ private:
           clusters.notdef.begin() + static_cast<std::ptrdiff_t>(start - chunk.byteStart);
       const auto last =
           clusters.notdef.begin() + static_cast<std::ptrdiff_t>(end - chunk.byteStart);
-      const bool needsFallback = composite || std::find(first, last, true) != last ||
+      const bool needsFallback = composite_ || std::find(first, last, true) != last ||
                                  (restrictedPrimary && !coversUnicodeRange(run_.font, start, end));
       const FontHandle face = needsFallback ? clusterFace(start, end) : run_.font;
       if (!items.empty() && items.back().face == face) {
@@ -6096,10 +6095,9 @@ private:
   FontHandle clusterFace(size_t start, size_t end) const {
     const auto [entry, inserted] = clusterFaces_.try_emplace(text_.substr(start, end - start));
     if (inserted) {
-      const bool composite = fallback_.fontManager.hasCompositeFamily(fallback_.families);
       // A backend may report `.notdef` for a joiner the face need not map. Resolving the
       // candidates first applies the element's minimum grant before the exhaustion check.
-      if (composite) {
+      if (composite_) {
         entry->second = candidates().empty() || fallback_.coverage.exhausted()
                             ? run_.font
                             : findFace(start, end);
@@ -6158,9 +6156,8 @@ private:
     }
     candidatesResolved_ = true;
     FontManager& fontManager = fallback_.fontManager;
-    const bool composite = fontManager.hasCompositeFamily(fallback_.families);
     const auto addFace = [&](FontHandle face) {
-      if (face && (composite || face != run_.font) &&
+      if (face && (composite_ || face != run_.font) &&
           std::find(candidates_.begin(), candidates_.end(), face) == candidates_.end()) {
         candidates_.push_back(face);
       }
@@ -6200,6 +6197,7 @@ private:
   NormalBidiPlan* bidi_ = nullptr;
   size_t sourceSpan_ = 0;
   std::array<uint32_t, 3> languageTags_{};
+  bool composite_ = false;
   /// Resolved faces keyed by cluster text, which views the span text.
   mutable std::unordered_map<std::string_view, FontHandle> clusterFaces_;
   mutable std::vector<FontHandle> candidates_;
