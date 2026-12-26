@@ -202,7 +202,10 @@ def version_links(text: str, current: str, versions: list[str], base: str) -> st
 # end of the page, and Doxygen applies the outline width that a reader chose even later. With the
 # class and the width, selector.css reserves the right space from the start.
 OUTLINE_SCRIPT = (
-    "<script>document.documentElement.classList.add('docs-outline');try{const width=parseInt(localStorage.getItem('doxygen_pagenav'));"
+    "<script>document.documentElement.classList.add('docs-outline');try{"
+    # Doxygen's cookie.js uses the storage only in browsers that have `window.chrome`.
+    "const width=parseInt(window.chrome?localStorage.getItem('doxygen_pagenav')"
+    ":/doxygen_pagenav=(\\d+)/.exec(document.cookie)?.[1]);"
     "if(width>0)document.documentElement.style.setProperty('--docs-outline-width',width+'px')}"
     "catch(error){}</script>")
 

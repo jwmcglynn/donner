@@ -123,7 +123,8 @@ bazel_dep(name = "donner-svg", version = "<released version>", repo_name = "donn
 
 `repo_name` keeps the labels at `@donner`. Through 0.8.0 the module itself was named `donner`.
 
-Until that version is on the registry, override it to the matching release tag, never a commit:
+Until that version is on the registry, override it to the matching release tag. Bazel 7 does not
+accept `tag` here, so use `commit` with the full hash of the tag's commit there:
 
 ```py
 git_override(

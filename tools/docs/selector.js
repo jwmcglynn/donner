@@ -53,9 +53,10 @@
   mobileCode.addEventListener("change", wrapCodeTokens);
   const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   const sha = text => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(hex);
-  async function read(path, limit, expected, signal) {
+  async function read(path, limit, expected, timeout) {
     const url = new URL(path, base);
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) throw new Error("Invalid docs URL");
+    const signal = timeout ? AbortSignal.timeout(timeout) : undefined;
     const response = await fetch(url, {cache: "no-store", redirect: "error", signal});
     if (!response.ok || !response.body) throw new Error("Docs inventory unavailable");
     const reader = response.body.getReader();
@@ -93,7 +94,7 @@
   } else if (parameters.has("docs-anchor-missing")) {
     notice("The selected version does not contain the section you were viewing.");
   }
-  read("_docs/versions.json", 65536, undefined, AbortSignal.timeout(10000)).then(manifest => {
+  read("_docs/versions.json", 65536, undefined, 10000).then(manifest => {
     const keys = Object.keys(manifest.versions || {});
     if (manifest.schema !== 1 || keys.length < 2 || keys.length > 32 || !keys.includes("main") ||
         !keys.includes(manifest.stable) || keys.some(key => key !== "main" && !/^\d+\.\d+\.\d+$/.test(key)) ||

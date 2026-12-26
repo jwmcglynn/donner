@@ -47,11 +47,16 @@ document.addEventListener("DOMContentLoaded", async () => {
   const outline = document.getElementById("page-nav"), container = document.getElementById("container");
   document.getElementById("doc-content").style.height = innerHeight - 31 + "px";
   if (!outline) { container.style.gridTemplateColumns = "auto"; return; }
-  const resize = width => {
+  // The text keeps 335px beside the side navigation.
+  const resize = wanted => {
+    const width = Math.max(6, Math.min(wanted, container.offsetWidth - 256 - 335));
     container.style.gridTemplateColumns = "auto " + width + "px";
     outline.style.width = width - 1 + "px";
   };
-  resize(parseInt(localStorage.getItem("doxygen_pagenav") || 335));
+  // cookie.js uses the storage only in browsers that have `window.chrome`.
+  const cookie = document.cookie.split("; ").find(item => item.startsWith("doxygen_pagenav="));
+  const stored = window.chrome ? localStorage.getItem("doxygen_pagenav") : cookie?.split("=")[1];
+  resize(parseInt(stored || 335));
   const entry = (level, text, arrow, members = "") => '<li class="vis"><div class="item"><span class="arrow" style="padding-left:' +
     16 * level + 'px;">' + (arrow ? '<span class="arrowhead opened"></span>' : "") +
     '</span><a href="#section">' + text + "</a></div>" + members + "</li>";
@@ -62,7 +67,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     entry(1, "Member group", true, "<ul>" + entry(2, "First member", false) + entry(2, "Second member", false) + "</ul>") +
     entry(0, "Last section", false) + "</ul>";
   document.getElementById("page-nav-resize-handle").addEventListener("mousedown", () => {
-    const move = event => resize(Math.max(6, container.offsetWidth - event.clientX + 3));
+    const move = event => resize(container.offsetWidth - event.clientX + 3);
     document.addEventListener("mousemove", move);
     document.addEventListener("mouseup", () => document.removeEventListener("mousemove", move), {once: true});
   });

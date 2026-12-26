@@ -39,10 +39,12 @@ html { --code-font-size: 13px; }
 /* The selector and the GitHub corner sit on top of the page outline, which a reader can resize. Its
  * edge stops before the selector, so the selector never covers the line or its resize handle. */
 @media screen and (width > 1400px) {
+  /* Doxygen's script keeps 335px for the text beside the side navigation of 256px. */
+  html { --docs-outline-limited: min(var(--docs-outline-width, 335px), 100vw - 591px); }
   #container { grid-template-columns: minmax(0, 1fr) auto !important; }
   /* Doxygen's own width, including a border of 1px, so its script changes nothing at load. */
-  #page-nav { width: calc(var(--docs-outline-width, 335px) - 1px); min-width: 275px; }
-  .docs-outline #container:not(:has(> #page-nav)) { padding-right: max(276px, var(--docs-outline-width, 335px)); }
+  #page-nav { width: calc(var(--docs-outline-limited) - 1px); min-width: 275px; }
+  .docs-outline #container:not(:has(> #page-nav)) { padding-right: max(276px, var(--docs-outline-limited)); }
 }
 
 /* The outline's links are blocks, so an entry's arrow box took a line of its own above the text and

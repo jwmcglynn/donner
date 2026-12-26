@@ -8,9 +8,10 @@ successful main build automatically composes and publishes a development-docs up
 The public site contains `/0.8.0/` and `/main/`. Release documentation stays bound to its tag;
 `main` names a development channel and displays its underlying module version and source commit.
 Every page of the latest stable version also has a small page at its old unversioned address, which
-redirects there and keeps the query and section, so existing deep links still work. Besides these
-redirects the root holds only `docs-site.json` and the version metadata, selector script and styles
-in `_docs/`; images, search data and build markers exist only below a version.
+redirects there, so existing deep links still work. Its script keeps the query and section; without
+scripts the reader arrives at the top of the page and the query is lost. Besides these redirects the
+root holds only `docs-site.json` and the version metadata, selector script and styles in `_docs/`;
+images, search data and build markers exist only below a version.
 Each version has its own search index, assets and reports. The selector preserves a page and
 section when they exist in the target version, with an explained index fallback otherwise.
 

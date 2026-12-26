@@ -43,6 +43,8 @@ CPP_LOOKING = re.compile(
 FENCE = re.compile(r"^\s*```(?P<lang>[\w+-]*)\s*$")
 BINDING = re.compile(r"^\s*<!--\s*example:\s*(?P<path>\S+)(?:\s+\[(?P<tag>[\w-]+)\])?\s*-->\s*$")
 MARKER = re.compile(r"^\s*(?://!|#)\s*\[(?P<tag>[\w-]+)\]\s*$")
+# The module's name until v0.8.0, where a reader would copy it. `repo_name = "donner"` is correct.
+OLD_MODULE = re.compile(r'\b(?:module_)?name\s*=\s*"donner"|override_module[= ]donner=')
 SNIPPET = re.compile(r"^\s*\\snippet(?:\{[^}]*\})?\s+(?P<file>\S+)\s+(?P<tag>[\w-]+)\s*$")
 
 
@@ -224,6 +226,13 @@ class DocumentedExamplesTest(unittest.TestCase):
         region = extract_region(self.read_example("bazel_consumer/MODULE.bazel"), "module_deps")
         self.assertEqual(re.findall(r'bazel_dep\(name = "([^"]+)"', region),
                          ["donner-svg", "apple_support", "rules_cc"])
+        self.assertRegex(region, r'bazel_dep\(name = "donner-svg",[^)]* repo_name = "donner"\)',
+                         "the pages' labels start with `@donner`")
+
+    def test_pages_do_not_use_the_old_module_name(self):
+        for page in DOXYGEN_PAGES:
+            with self.subTest(page=page):
+                self.assertEqual(OLD_MODULE.findall(self.read(page)), [])
 
     def test_release_notes_mirror_compiled_examples(self):
         section = newest_release_section(self.read(RELEASE_NOTES))
@@ -285,6 +294,14 @@ class CheckerTest(unittest.TestCase):
         findings = snippet_findings("page.md", text, read_example)
         self.assertEqual(len(findings), 1)
         self.assertIn("page.md:2: \\snippet main.cc missing", findings[0])
+
+    def test_old_module_name_is_found_where_a_reader_would_copy_it(self):
+        for old in ('bazel_dep(name = "donner", version = "0.8.0")',
+                    'git_override(\n    module_name = "donner",', "--override_module=donner=/path"):
+            self.assertRegex(old, OLD_MODULE)
+        for current in ('bazel_dep(name = "donner-svg", version = "0.8.1", repo_name = "donner")',
+                        "--override_module=donner-svg=/path", "v0.8.0 used the module name `donner`."):
+            self.assertNotRegex(current, OLD_MODULE)
 
     def test_newest_release_section_stops_at_the_next_version(self):
         text = "# Donner\n\n## v2\n\nnew\n\n## v1\n\nold\n"

@@ -121,6 +121,14 @@ class DocsSiteTest(unittest.TestCase):
         self.assertEqual(text.count("<script"), 1)
         self.assertEqual(text.count(target), 4)
 
+    def test_a_root_redirect_encodes_quotes_and_ampersands(self):
+        page = b'<html><head></head><body><span id="projectnumber">0.8.0</span></body></html>'
+        output = self.root / "site"
+        site.compose({"0.8.0": self.source(extra={"a&b's.html": page}), "main": self.source("main")},
+                     "0.8.0", output)
+        self.assertEqual((output / "a&b's.html").read_text(),
+                         site.redirect_page("/donner-svg/0.8.0/a%26b%27s.html"))
+
     def test_page_and_anchor_inventory_describes_real_nested_pages(self):
         output, _ = self.compose()
         pages = json.loads((output / "0.8.0/_docs/pages.json").read_bytes())["pages"]

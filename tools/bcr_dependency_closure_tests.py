@@ -361,12 +361,14 @@ class BazelVersionsTest(unittest.TestCase):
         self.assertEqual(preflight, [", ".join(f"'{version}'" for version in versions)])
 
         majors = [version.removesuffix(".x") for version in versions]
-        documented = f"Bazel {', '.join(majors[:-1])} and {majors[-1]}"
+        documented = f"{', '.join(majors[:-1])} and {majors[-1]}"
         for page in ("docs/building.md", "docs/getting_started.md",
                      "docs/design_docs/0018-bcr_release.md"):
             with self.subTest(page=page):
-                self.assertTrue(documented in " ".join(repository_text(page).split()),
-                                f"{page} does not say `{documented}`")
+                # Every list of supported versions, such as `Bazel 7, 8 and 9` or `Bazel 7/8`.
+                named = re.findall(r"Bazel (\d+(?:(?:, | and |/)\d+)+)",
+                                   " ".join(repository_text(page).split()))
+                self.assertEqual(set(named), {documented})
 
 
 if __name__ == "__main__":

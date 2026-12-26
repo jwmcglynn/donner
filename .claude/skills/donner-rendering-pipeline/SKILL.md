@@ -202,10 +202,10 @@ the number). Verified rules:
 Render locally with the CLI wrapper (suppresses Bazel noise, wraps `bazel run //donner/svg/tool`):
 
 ```sh
-tools/donner-svg input.svg --output out.png [--width px] [--height px]
-tools/donner-svg input.svg --preview        # terminal preview
-tools/donner-svg input.svg --interactive    # element picking + inspection (implies --preview)
-tools/donner-svg input.svg --verbose        # verbose renderer logging
+tools/donner-cli input.svg --output out.png [--width px] [--height px]
+tools/donner-cli input.svg --preview        # terminal preview
+tools/donner-cli input.svg --interactive    # element picking + inspection (implies --preview)
+tools/donner-cli input.svg --verbose        # verbose renderer logging
 ```
 
 `--verbose` output is the runtime inspection tool for the table below. It prints one
