@@ -77,6 +77,7 @@ donner_cc_library(
         "//donner/svg/components:current_view",
         "//donner/svg/components/filter:components",
         "//donner/svg/graph",
+        "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:image_loader",
         "//donner/svg/resources:resource_loader_interface",
         "//donner/svg/resources:url_loader",

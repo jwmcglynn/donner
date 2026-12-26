@@ -159,10 +159,6 @@ struct StylesheetComponent {
   /// imports contributed any; see \ref cascadeFontFaces().
   std::vector<css::FontFace> combinedFontFaces;
 
-  /// Incremented whenever \ref cascadeFontFaces may have changed, so font registration notices
-  /// new contents even if their storage address and size are reused.
-  std::uint64_t fontFaceRevision = 0;
-
   /// Resource-manager generation for which \ref importedStylesheets was resolved, or nullopt when
   /// the imports of the current \ref stylesheet have not been resolved yet.
   std::optional<std::uint64_t> importGeneration;
@@ -222,10 +218,6 @@ struct StylesheetComponent {
    * @return True if the rules that apply may have changed.
    */
   bool applyMediaEnvironment(const css::MediaEnvironment& environment);
-
-  /// Returns true if \ref applyMediaEnvironment or \ref setMedia ever changed the rules that apply.
-  /// Font faces registered before then can be stale or out of order.
-  bool mediaHasChanged() const { return mediaHasChanged_; }
 
   /// Returns a stylesheet with the attributes and environment of this one but no contents, into
   /// which replacement contents can be parsed.
@@ -304,8 +296,7 @@ private:
   void resetImports();
 
   css::MediaEnvironment mediaEnvironment_;
-  bool mediaMatches_ = true;      ///< Whether \ref media matches \ref mediaEnvironment_.
-  bool mediaHasChanged_ = false;  ///< See \ref mediaHasChanged.
+  bool mediaMatches_ = true;  ///< Whether \ref media matches \ref mediaEnvironment_.
 
   std::uint64_t contentRevision_ = 0;
 };
