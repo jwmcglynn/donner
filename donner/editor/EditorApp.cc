@@ -3366,7 +3366,11 @@ void EditorApp::rememberSelectionPaint() {
     const css::RGBA currentColor = style.color.get().value().resolve(css::RGBA(0, 0, 0, 255), 1.0f);
     activePaintStyle_.fill = AuthoringPaintValue(style.fill.get().value(), currentColor);
     activePaintStyle_.stroke = AuthoringPaintValue(style.stroke.get().value(), currentColor);
-    activePaintStyle_.strokeWidth = style.strokeWidth.get().value();
+    const svg::PropertyRegistry* specified = selected.specifiedStyle();
+    const Lengthd* storedStrokeWidth =
+        specified ? specified->strokeWidth.getStoredValue() : nullptr;
+    activePaintStyle_.strokeWidth =
+        storedStrokeWidth ? *storedStrokeWidth : style.strokeWidth.get().value();
   });
 }
 

@@ -2037,12 +2037,16 @@ TEST_F(SidebarPresenterImGuiTest, WidthStepperPreservesEmUnitAndUndoRedo) {
   const auto undone = app.document().document().querySelector("#target");
   ASSERT_TRUE(undone.has_value());
   EXPECT_EQ(undone->getAttribute("style"), std::nullopt);
-  EXPECT_EQ(undone->getComputedStyle().strokeWidth.get().value(), Lengthd(2, LengthUnit::Em));
+  ASSERT_NE(undone->specifiedStyle(), nullptr);
+  EXPECT_EQ(undone->specifiedStyle()->strokeWidth.get().value(), Lengthd(2, LengthUnit::Em));
+  EXPECT_EQ(undone->getComputedStyle().strokeWidth.get().value(), Lengthd(32, LengthUnit::Px));
   app.redo();
   ASSERT_TRUE(app.flushFrame());
   const auto redone = app.document().document().querySelector("#target");
   ASSERT_TRUE(redone.has_value());
-  EXPECT_EQ(redone->getComputedStyle().strokeWidth.get().value(), Lengthd(3, LengthUnit::Em));
+  ASSERT_NE(redone->specifiedStyle(), nullptr);
+  EXPECT_EQ(redone->specifiedStyle()->strokeWidth.get().value(), Lengthd(3, LengthUnit::Em));
+  EXPECT_EQ(redone->getComputedStyle().strokeWidth.get().value(), Lengthd(48, LengthUnit::Px));
 }
 
 TEST_F(SidebarPresenterImGuiTest, MultiFrameWidthTypingRecordsOneUndoEntry) {
@@ -2106,9 +2110,11 @@ TEST_F(SidebarPresenterImGuiTest, DashOffsetEditPreservesEmUnit) {
   ASSERT_TRUE(offset.has_value());
   ASSERT_TRUE(presenter.setStrokeDashOffsetForTesting(app, 3.0));
   ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(target->getAttribute("style"), "stroke-dashoffset: 3em");
+  ASSERT_NE(target->specifiedStyle(), nullptr);
+  EXPECT_EQ(target->specifiedStyle()->strokeDashoffset.get().value(), Lengthd(3.0, LengthUnit::Em));
   const Lengthd computedOffset = target->getComputedStyle().strokeDashoffset.get().value();
-  EXPECT_EQ(computedOffset.unit, LengthUnit::Em);
-  EXPECT_EQ(computedOffset.value, 3.0);
+  EXPECT_EQ(computedOffset.unit, LengthUnit::Px);
 }
 
 TEST_F(SidebarPresenterImGuiTest, DashOffsetStepsAndTypingKeepOrReplaceTheUnit) {

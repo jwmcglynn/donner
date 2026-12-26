@@ -943,13 +943,31 @@ bool RenderPathOperationsPanel(EditorApp* liveApp,
   return queuedMutation;
 }
 
+Lengthd AuthoredOrComputedStrokeWidth(const svg::SVGElement& element) {
+  if (const svg::PropertyRegistry* specified = element.specifiedStyle()) {
+    if (const Lengthd* stored = specified->strokeWidth.getStoredValue()) {
+      return *stored;
+    }
+  }
+  return element.getComputedStyle().strokeWidth.get().value();
+}
+
+Lengthd AuthoredOrComputedStrokeDashoffset(const svg::SVGElement& element) {
+  if (const svg::PropertyRegistry* specified = element.specifiedStyle()) {
+    if (const Lengthd* stored = specified->strokeDashoffset.getStoredValue()) {
+      return *stored;
+    }
+  }
+  return element.getComputedStyle().strokeDashoffset.get().value();
+}
+
 Lengthd FirstSelectedStrokeWidth(const EditorApp& app) {
   const std::vector<svg::SVGElement>& selection = app.selectedElements();
   if (selection.empty()) {
     return Lengthd(1.0);
   }
 
-  return selection.front().getComputedStyle().strokeWidth.get().value();
+  return AuthoredOrComputedStrokeWidth(selection.front());
 }
 
 }  // namespace
@@ -1126,7 +1144,7 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
     return;
   }
   const auto& stroke = selection.front().getComputedStyle();
-  inspector.strokeWidth = stroke.strokeWidth.get().value();
+  inspector.strokeWidth = AuthoredOrComputedStrokeWidth(selection.front());
   inspector.strokeLinecap = static_cast<int>(stroke.strokeLinecap.get().value());
   inspector.strokeLinejoin = static_cast<int>(stroke.strokeLinejoin.get().value());
   inspector.strokeMiterlimit = stroke.strokeMiterlimit.get().value();
@@ -1142,7 +1160,7 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
     }
     inspector.strokeDasharray = std::move(formatted);
   }
-  inspector.strokeDashoffset = stroke.strokeDashoffset.get().value();
+  inspector.strokeDashoffset = AuthoredOrComputedStrokeDashoffset(selection.front());
   if (const auto marker = stroke.markerStart.get(); marker.has_value()) {
     inspector.markerStart = "url(" + std::string(std::string_view(marker->href)) + ")";
   }
