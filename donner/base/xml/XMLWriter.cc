@@ -256,7 +256,8 @@ std::optional<WriteError> WriteComment(std::string_view val, std::string& out) {
 std::optional<WriteError> WriteProcessingInstruction(const Registry& registry, Entity entity,
                                                      std::string_view val, std::string& out) {
   const XMLQualifiedName& target = registry.get<TreeComponent>(entity).tagName();
-  if (!target.namespacePrefix.empty()) {
+  if (!target.namespacePrefix.empty() ||
+      std::string_view(target.name).find(':') != std::string_view::npos) {
     return WriteError{WriteErrorType::InvalidProcessingInstruction,
                       RcString("Processing instruction target must not contain ':'")};
   }

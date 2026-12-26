@@ -162,15 +162,6 @@ void ClearTextProjectionProvenance(EntityHandle handle) {
   handle.remove<ProjectedTextParentComponent>();
 }
 
-/// Serialize an XMLQualifiedNameRef to XML syntax (ns:name or just name).
-void AppendQualifiedName(std::string& out, const XMLQualifiedNameRef& qname) {
-  if (!qname.namespacePrefix.empty()) {
-    out.append(qname.namespacePrefix);
-    out.push_back(':');
-  }
-  out.append(qname.name);
-}
-
 XMLSourceStore* GetSourceStore(EntityHandle handle) {
   return handle.registry()->ctx().get<XMLDocumentContext>().sourceStoreHolder->store.get();
 }

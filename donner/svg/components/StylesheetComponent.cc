@@ -151,12 +151,16 @@ void StylesheetSourceMap::shiftSourceOffsets(std::size_t offset, std::size_t rem
     const std::size_t segLen = segment.cssEndOffset - segment.cssStartOffset;
     if (start >= removedEnd) {
       const std::size_t shiftedBase = start - removedLength;
-      segment.documentStartOffset = insertedLength <= kMax - shiftedBase
-                                        ? FileOffset::Offset(shiftedBase + insertedLength)
-                                        : FileOffset();
-    } else if (removedEnd > start && offset < start + segLen) {
+      if (insertedLength <= kMax - shiftedBase) {
+        segment.documentStartOffset = FileOffset::Offset(shiftedBase + insertedLength);
+      } else {
+        segment.documentStartOffset.offset.reset();
+        segment.documentStartOffset.lineInfo.reset();
+      }
+    } else if (removedEnd > start && (segLen > kMax - start || offset < start + segLen)) {
       // Edit overlapped or fell inside this segment; drop stale mapping.
-      segment.documentStartOffset = FileOffset();
+      segment.documentStartOffset.offset.reset();
+      segment.documentStartOffset.lineInfo.reset();
     }
   }
 }

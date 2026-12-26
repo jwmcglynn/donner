@@ -746,8 +746,7 @@ TEST_F(XMLNodeTests, WriteXmlNode_ProcessingInstructionAndValidation) {
   ASSERT_FALSE(reservedRes.has_value());
   EXPECT_EQ(reservedRes.error().type, WriteErrorType::InvalidProcessingInstruction);
 
-  XMLNode colonTarget =
-      XMLNode::CreateProcessingInstructionNode(doc, XMLQualifiedNameRef("ns", "pi"), "data");
+  XMLNode colonTarget = XMLNode::CreateProcessingInstructionNode(doc, "ns:pi", "data");
   const auto colonRes = WriteXmlNode(colonTarget);
   ASSERT_FALSE(colonRes.has_value());
   EXPECT_EQ(colonRes.error().type, WriteErrorType::InvalidProcessingInstruction);
