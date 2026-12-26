@@ -1103,6 +1103,8 @@ donner_cc_test(
 # and device load cannot change the measured count.
 donner_cc_test(
     name = "browser_owner_round_trip_tests",
+    # Depends on Geode-only fake_browser_geode_context.
+    variant_neutral = False,
     srcs = ["BrowserOwnerRoundTrip_tests.cc"],
     data = [
         "//:geode_splash.svg",

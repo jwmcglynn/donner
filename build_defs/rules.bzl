@@ -1397,6 +1397,7 @@ def donner_cc_fuzzer(
         extra_soak_tags = [],
         dictionary = None,
         data = [],
+        variant_neutral = None,
         **kwargs):
     """
     Create a libfuzzer-based fuzz target.
@@ -1550,6 +1551,7 @@ def donner_cc_fuzzer(
         }),
         target_compatible_with = fuzzer_compatible_with(),
         tags = ["manual"] if full_text_only else corpus_tags,
+        variant_neutral = "text_full" if (variant_neutral == None and full_text_only) else variant_neutral,
         **kwargs
     )
 

@@ -222,6 +222,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "compositor_geode_splash_tests",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     # Runs in the hosted macOS Geode editor lane, whose paravirtual GPU is several times slower
     # than local hardware.
     size = "medium",

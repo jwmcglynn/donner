@@ -37,6 +37,8 @@ filegroup(
 
 donner_cc_test(
     name = "nested_svg_font_resources_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["NestedSvgFontResources_tests.cc"],
     tags = ["manual"],
     target_compatible_with = select({
@@ -1503,6 +1505,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "bitmap_glyph_geometry_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["BitmapGlyphGeometry_tests.cc"],
     data = ["//donner/svg/text:bitmap_glyph_test_font"],
     tags = ["manual"],
@@ -1662,6 +1666,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "vertical_text_path_precision_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["VerticalTextPathPrecision_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1707,6 +1713,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "text_bidi_convergence_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["TextBidiConvergence_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1750,6 +1758,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "mixed_vertical_text_convergence_tests_impl",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = ["MixedVerticalTextConvergence_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
     tags = ["manual"],
@@ -1914,6 +1924,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "geode_text_budget_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = [
         "GeodeTextBudget_tests.cc",
         "MockTextBackend.h",
@@ -2091,6 +2103,8 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "renderer_geode_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     # The full suite exceeds the default 60-second small-test limit with Vulkan
     # synchronization validation. Match the transitioned wrapper's bounded limit.
     size = "large",
@@ -2144,6 +2158,8 @@ donner_cc_test(
 # Host textures lent to foreignObject frames: drawing, accounting and lease retirement on Geode.
 donner_cc_library(
     name = "host_texture_test_utils",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     testonly = 1,
     hdrs = ["HostTextureTestUtils.h"],
     target_compatible_with = select({
@@ -2161,6 +2177,8 @@ donner_cc_library(
 
 donner_cc_test(
     name = "foreign_object_host_texture_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["ForeignObjectHostTexture_tests.cc"],
     target_compatible_with = select({
         "//donner/svg/renderer/geode:geode_enabled": [],
@@ -2215,6 +2233,8 @@ donner_multi_transitioned_test(
 # phone-sized canvas. Manual perf lane: run with `--config=geode`.
 donner_cc_test(
     name = "geode_filter_surfaces_wallclock",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     srcs = ["GeodeFilterSurfacesWallclock_tests.cc"],
     tags = [
         "manual",
@@ -2239,6 +2259,8 @@ donner_cc_test(
 # model on the PR gate; the manual wall-clock half waits for GPU completion without pixel readback.
 donner_perf_cc_test(
     name = "geode_large_blur_perf_tests",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     size = "small",
     correctness_srcs = ["GeodeLargeBlurCorrectness_tests.cc"],
     opens_gpu_device = True,
@@ -2286,6 +2308,8 @@ objc_library(
 
 donner_cc_test(
     name = "renderer_geode_surface_target_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -2332,6 +2356,8 @@ objc_library(
 
 donner_cc_test(
     name = "geode_surface_renderer_tests_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     target_compatible_with = ["@platforms//os:macos"] + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -2776,6 +2802,8 @@ donner_multi_transitioned_test(
 # selects it explicitly.
 donner_cc_test(
     name = "resvg_test_suite_wgpu_reference_linux_impl",
+    # Compatible only with Geode enabled.
+    variant_neutral = False,
     size = "large",
     srcs = [
         "resvg_test_suite.cc",

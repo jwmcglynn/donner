@@ -471,6 +471,8 @@ donner_cc_fuzzer(
 
 donner_cc_test(
     name = "text_backend_full_bitmap_tests",
+    # Compatible only in the full text tier, where it is backend-neutral.
+    variant_neutral = "text_full",
     srcs = [
         "tests/HarfBuzzThreading_tests.cc",
         "tests/TextBackendFullBitmap_tests.cc",
