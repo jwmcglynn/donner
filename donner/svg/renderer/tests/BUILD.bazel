@@ -690,6 +690,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest",
