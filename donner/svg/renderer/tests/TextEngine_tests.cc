@@ -6638,6 +6638,44 @@ TEST(TextEngineTest, FirstLetterFontSizeDoesNotAlterOriginatingPositionAttribute
   EXPECT_DOUBLE_EQ(runs[0].glyphs.front().xPosition, 20.0);
 }
 
+TEST(TextEngineTest, FirstLinePseudoStyleTrimsWithCalcInlineSize) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <style>
+          text { font-size: 12px; inline-size: calc(40px + 5px); }
+          text::first-line { fill: red; }
+        </style>
+        <text id="t">aaa bbb ccc</text>
+      </svg>
+      )",
+      warnings);
+  ASSERT_TRUE(parsed.hasResult());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+
+  const auto textElement = document.querySelector("#t");
+  ASSERT_THAT(textElement, testing::Optional(testing::_));
+  const EntityHandle rootHandle = textElement->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(rootHandle, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+  EXPECT_TRUE(text.needsWrappedFirstLineTrim);
+  engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+  ASSERT_THAT(text.spans, SizeIs(2));
+  EXPECT_EQ(std::string_view(text.spans[0].text), "aaa ");
+  EXPECT_EQ(std::string_view(text.spans[1].text), "bbb ccc");
+  ASSERT_THAT(text.spans[0].pseudoStyle, testing::NotNull());
+  EXPECT_THAT(
+      text.spans[0].pseudoStyle->fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+  EXPECT_THAT(text.spans[1].pseudoStyle, testing::IsNull());
+}
+
 }  // namespace
 
 }  // namespace donner::svg

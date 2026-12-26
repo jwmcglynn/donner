@@ -5048,19 +5048,23 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterSkipsConditionallyHiddenLeadingSpan
 }
 
 TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsFirstLineCustomPropertiesThroughTspan) {
-  auto document = ParseAndComputeStyles(R"(
+  auto document = ParseAndComputeStyles(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
       <style>
-        text::first-line { --accent: red; }
+        text::first-line { --accent: red; --other: purple; }
         text::first-letter { fill: var(--accent, blue); }
+        tspan.reset { --accent: initial; }
       </style>
       <text id="plain"><tspan>Hello</tspan></text>
       <text id="override"><tspan style="--accent: green">Hello</tspan></text>
       <text id="unrelated" style="--accent: blue"><tspan style="--other: 10px">Hello</tspan></text>
       <text id="nested-inherit" style="--accent: blue"><tspan style="--a: 1px"><tspan style="--b: 2px">Hello</tspan></tspan></text>
       <text id="nested-override" style="--accent: blue"><tspan style="--accent: green"><tspan style="--b: 2px">Hello</tspan></tspan></text>
+      <text id="reset-inline"><tspan style="--accent: initial">Hello</tspan></text>
+      <text id="reset-rule"><tspan class="reset">Hello</tspan></text>
+      <text id="var-chain"><tspan style="--accent: var(--other)">Hello</tspan></text>
     </svg>
-  )");
+  )svg");
 
   auto expectFirstLetterFill = [&](const char* id, const css::RGBA& expected) {
     SCOPED_TRACE(id);
@@ -5078,6 +5082,9 @@ TEST_F(StyleSystemTest, TextPseudoFirstLetterInheritsFirstLineCustomPropertiesTh
   expectFirstLetterFill("#unrelated", css::RGBA(255, 0, 0, 255));
   expectFirstLetterFill("#nested-inherit", css::RGBA(255, 0, 0, 255));
   expectFirstLetterFill("#nested-override", css::RGBA(0, 128, 0, 255));
+  expectFirstLetterFill("#reset-inline", css::RGBA(0, 0, 255, 255));
+  expectFirstLetterFill("#reset-rule", css::RGBA(0, 0, 255, 255));
+  expectFirstLetterFill("#var-chain", css::RGBA(128, 0, 128, 255));
 }
 
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
