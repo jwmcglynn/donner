@@ -1102,7 +1102,8 @@ TEST(Path, VerticesClosePath) {
 TEST(Path, VerticesClosePathWithoutLine) {
   Path spline = PathBuilder().moveTo(kVec1).lineTo(kVec2).moveTo(kVec1).closePath().build();
 
-  EXPECT_THAT(spline.vertices(), VertexPointsAre(kVec1, kVec2, kVec1));
+  // The second subpath has a first and a last vertex at the same point.
+  EXPECT_THAT(spline.vertices(), VertexPointsAre(kVec1, kVec2, kVec1, kVec1));
 }
 
 TEST(Path, VerticesCircle) {

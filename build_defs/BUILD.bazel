@@ -547,6 +547,7 @@ config_setting(
     flag_values = {
         ":llvm_latest": "1",
     },
+    visibility = ["//visibility:public"],
 )
 
 config_setting(
@@ -557,6 +558,7 @@ config_setting(
     flag_values = {
         ":llvm_latest": "1",
     },
+    visibility = ["//visibility:public"],
 )
 
 donner_cc_fuzzer(

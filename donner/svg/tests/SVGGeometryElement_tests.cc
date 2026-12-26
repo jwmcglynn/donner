@@ -307,6 +307,26 @@ TEST(SVGGeometryElementTests, StrokeDashesWithRoundCaps) {
   EXPECT_THAT(dashed.element, Not(InStroke(Vector2d(30, 50)))) << "between the caps";
 }
 
+TEST(SVGGeometryElementTests, StrokeOfClosedPoint) {
+  // The square cap covers 5 on each side of the point, but only if the point is in a dash.
+  const auto parsePoint = [](std::string_view dashes) {
+    return ParseGeometry(
+        "<path id=\"g\" d=\"M50 50Z\" stroke-width=\"10\" stroke-linecap=\"square\" " +
+        std::string(dashes) + "/>");
+  };
+  auto solid = parsePoint("");
+  EXPECT_THAT(solid.element, InStroke(Vector2d(50, 50)));
+  EXPECT_THAT(solid.element, InStroke(Vector2d(54.9, 45.1)));
+  EXPECT_THAT(solid.element, Not(InStroke(Vector2d(55.1, 50))));
+
+  auto dash = parsePoint(R"(stroke-dasharray="1 1")");
+  EXPECT_THAT(dash.element, InStroke(Vector2d(54.9, 45.1)));
+
+  auto gap = parsePoint(R"(stroke-dasharray="1 1" stroke-dashoffset="1.5")");
+  EXPECT_THAT(gap.element, Not(InStroke(Vector2d(50, 50))));
+  EXPECT_THAT(gap.element, Not(InStroke(Vector2d(54.9, 45.1))));
+}
+
 TEST(SVGGeometryElementTests, StrokeCurveIsExact) {
   auto circle = ParseGeometry(R"(<circle id="g" cx="50" cy="50" r="40" stroke-width="2" />)");
 

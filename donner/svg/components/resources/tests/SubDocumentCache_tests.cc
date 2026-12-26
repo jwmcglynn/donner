@@ -22,15 +22,34 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/resources/SubDocumentAdmission.h"
-#define private public
 #include "donner/svg/components/resources/ResourceManagerContext.h"
-#undef private
+#include "donner/svg/components/resources/SubDocumentAdmission.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
 
 namespace donner::svg::components {
+
+class ResourceManagerContextTestPeer {
+public:
+  static size_t remainingResourceBytes(const ResourceManagerContext& context) {
+    return context.remainingResourceBytes_;
+  }
+
+  static void setRemainingResourceBytes(ResourceManagerContext& context, size_t bytes) {
+    context.remainingResourceBytes_ = bytes;
+  }
+
+  static size_t remainingResourceFetchAttempts(const ResourceManagerContext& context) {
+    return context.remainingResourceFetchAttempts_;
+  }
+
+  static const LoadedImageComponent* getLoadedImageComponent(const ResourceManagerContext& context,
+                                                             Entity entity) {
+    return context.getLoadedImageComponent(entity);
+  }
+};
+
 namespace {
 
 FontSourceVerdict AcceptAnyFont(const css::FontFaceSource& /*source*/) {
@@ -810,7 +829,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
   resourceManager.loadResources(warnings, AcceptAnyFont);
 
   ASSERT_TRUE(registry.all_of<LoadedSVGImageComponent>(firstImage));
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
 
   const Entity cachedImage = registry.create();
   registry.emplace<ImageComponent>(cachedImage, ImageComponent{RcString("image.svgz")});
@@ -821,7 +840,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
             registry.get<LoadedSVGImageComponent>(firstImage).subDocument);
   EXPECT_EQ(fetchCount, 1);
   EXPECT_EQ(parseCount, 1);
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
   EXPECT_FALSE(warnings.hasWarnings());
 }
 
@@ -847,7 +866,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
 
   EXPECT_FALSE(result.has_value());
   EXPECT_EQ(parseCount, 0);
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
   const auto& cache = registry.ctx().get<SubDocumentCache>();
   EXPECT_EQ(cache.size(), 0u);
   EXPECT_FALSE(cache.isLoading("external.svgz"));
@@ -881,7 +900,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
 
   EXPECT_FALSE(second.has_value());
   EXPECT_EQ(parseCount, 1);
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
   const auto& cache = registry.ctx().get<SubDocumentCache>();
   EXPECT_EQ(cache.size(), 1u);
   EXPECT_EQ(cache.get("first.svgz"), first);
@@ -912,7 +931,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
 
   EXPECT_FALSE(result.has_value());
   EXPECT_EQ(parseCount, 1);
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
   EXPECT_EQ(registry.ctx().get<SubDocumentCache>().size(), 0u);
 }
 
@@ -934,7 +953,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
 
   EXPECT_FALSE(result.has_value());
   EXPECT_EQ(parseCount, 0);
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
   EXPECT_EQ(registry.ctx().get<SubDocumentCache>().size(), 0u);
   EXPECT_TRUE(warnings.hasWarnings());
 }
@@ -958,7 +977,7 @@ TEST(ResourceManagerContextAggregateBudgetTest,
   resourceManager.loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(parseCount, 0);
-  EXPECT_EQ(resourceManager.remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(resourceManager), 0u);
   EXPECT_TRUE(registry.all_of<LoadedImageComponent>(image));
   EXPECT_FALSE(registry.all_of<LoadedSVGImageComponent>(image));
   EXPECT_EQ(registry.ctx().get<SubDocumentCache>().size(), 0u);
@@ -1206,14 +1225,14 @@ TEST_F(ResourceManagerContextTest, SecureDataImageSupportsUrlEncodedPayload) {
 
 TEST_F(ResourceManagerContextTest, SecureDataImagesStillConsumeAggregateBudget) {
   setProcessingMode(ProcessingMode::SecureStatic);
-  resourceManager_->remainingResourceBytes_ = 1;
+  ResourceManagerContextTestPeer::setRemainingResourceBytes(*resourceManager_, 1);
   const Entity image = addImage(kTinyPngDataUrl);
   ParseWarningSink warnings;
   resourceManager_->loadResources(warnings, AcceptAnyFont);
   const auto* loaded = registry_.try_get<LoadedImageComponent>(image);
   ASSERT_NE(loaded, nullptr);
   EXPECT_FALSE(loaded->image.has_value());
-  EXPECT_EQ(resourceManager_->remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(*resourceManager_), 0u);
   EXPECT_TRUE(warnings.hasWarnings());
 }
 
@@ -1312,7 +1331,8 @@ TEST_F(ResourceManagerContextTest, SecureDataImageLookupCannotInvokeExternalLoad
   setResourceLoader(std::make_unique<TestResourceLoader>([&requests]() { ++requests; }));
   setProcessingMode(ProcessingMode::SecureStatic);
   const Entity entity = addImage("https://example.invalid/image.png");
-  EXPECT_EQ(resourceManager_->getLoadedImageComponent(entity), nullptr);
+  EXPECT_EQ(ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, entity),
+            nullptr);
   EXPECT_EQ(requests, 0);
 }
 
@@ -1324,11 +1344,13 @@ TEST_F(ResourceManagerContextTest, SecureImageLookupRejectsLoadedExternalCompone
   loader->addFile("external.png", decoded.result());
   setResourceLoader(std::move(loader));
   const Entity image = addImage("external.png");
-  const auto* loaded = resourceManager_->getLoadedImageComponent(image);
+  const auto* loaded =
+      ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, image);
   ASSERT_NE(loaded, nullptr);
   ASSERT_TRUE(loaded->image.has_value());
   setProcessingMode(ProcessingMode::SecureStatic);
-  EXPECT_EQ(resourceManager_->getLoadedImageComponent(image), nullptr);
+  EXPECT_EQ(ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, image),
+            nullptr);
   EXPECT_EQ(requests, 1);
 }
 
@@ -1684,7 +1706,8 @@ TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstSubDocumentLimits) {
     addImage("sprites.svg#v" + std::to_string(i));
   }
 
-  const std::size_t bytesBefore = resourceManager_->remainingResourceBytes_;
+  const std::size_t bytesBefore =
+      ResourceManagerContextTestPeer::remainingResourceBytes(*resourceManager_);
   ParseWarningSink warnings;
   resourceManager_->loadResources(warnings, AcceptAnyFont);
 
@@ -1694,7 +1717,7 @@ TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstSubDocumentLimits) {
   EXPECT_EQ(parses, static_cast<int>(kMaximumDocuments));
   // One document is the plain file. The first refused view still reads the file.
   EXPECT_EQ(registry_.view<LoadedSVGImageComponent>().size(), kMaximumDocuments - 1);
-  EXPECT_EQ(bytesBefore - resourceManager_->remainingResourceBytes_,
+  EXPECT_EQ(bytesBefore - ResourceManagerContextTestPeer::remainingResourceBytes(*resourceManager_),
             source.size() * kMaximumDocuments);
 
   // The refused views do not take the plain file or the loaded views with them.
@@ -1829,8 +1852,8 @@ TEST_F(ResourceManagerContextTest, ExternalFetchAttemptCapLatchesBeforeCapPlusOn
   resourceManager_->loadResources(warnings, AcceptAnyFont);
 
   EXPECT_EQ(fetchCount, ResourceManagerContext::kMaximumResourceFetchAttempts);
-  EXPECT_EQ(resourceManager_->remainingResourceFetchAttempts_, 0u);
-  EXPECT_EQ(resourceManager_->remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceFetchAttempts(*resourceManager_), 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(*resourceManager_), 0u);
 }
 
 TEST_F(ResourceManagerContextTest, SvgzExpansionFailureLatchesBeforeAnotherDistinctFetch) {
@@ -1849,7 +1872,7 @@ TEST_F(ResourceManagerContextTest, SvgzExpansionFailureLatchesBeforeAnotherDisti
 
   EXPECT_EQ(fetchCount, 1);
   EXPECT_EQ(parseCount, 0);
-  EXPECT_EQ(resourceManager_->remainingResourceBytes_, 0u);
+  EXPECT_EQ(ResourceManagerContextTestPeer::remainingResourceBytes(*resourceManager_), 0u);
 }
 
 TEST_F(ResourceManagerContextTest, AddFontFacesHydratesUrlFontSources) {
@@ -1958,7 +1981,8 @@ TEST_F(ResourceManagerContextTest, GetLoadedImageComponentReturnsExistingLoadedI
   auto& loaded = registry_.emplace<LoadedImageComponent>(imageEntity);
   loaded.image = ImageResource{{0xFF, 0x00, 0x00, 0xFF}, 1, 1};
 
-  const LoadedImageComponent* result = resourceManager_->getLoadedImageComponent(imageEntity);
+  const LoadedImageComponent* result =
+      ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, imageEntity);
 
   ASSERT_NE(result, nullptr);
   ASSERT_TRUE(result->image.has_value());
@@ -1968,13 +1992,15 @@ TEST_F(ResourceManagerContextTest, GetLoadedImageComponentReturnsExistingLoadedI
 
 TEST_F(ResourceManagerContextTest, GetLoadedImageComponentReturnsNullWithoutImageComponent) {
   Entity entity = registry_.create();
-  EXPECT_EQ(resourceManager_->getLoadedImageComponent(entity), nullptr);
+  EXPECT_EQ(ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, entity),
+            nullptr);
 }
 
 TEST_F(ResourceManagerContextTest, GetLoadedImageComponentLoadsDataUriWithoutResourceLoader) {
   const Entity imageEntity = addImage(kTinyPngDataUrl);
 
-  const LoadedImageComponent* result = resourceManager_->getLoadedImageComponent(imageEntity);
+  const LoadedImageComponent* result =
+      ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, imageEntity);
 
   ASSERT_NE(result, nullptr);
   ASSERT_TRUE(result->image.has_value());
@@ -1986,7 +2012,8 @@ TEST_F(ResourceManagerContextTest, GetLoadedImageComponentReturnsNullForSvgDataU
   const Entity imageEntity = addImage(
       "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=");
 
-  EXPECT_EQ(resourceManager_->getLoadedImageComponent(imageEntity), nullptr);
+  EXPECT_EQ(ResourceManagerContextTestPeer::getLoadedImageComponent(*resourceManager_, imageEntity),
+            nullptr);
 }
 
 }  // namespace

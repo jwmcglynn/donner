@@ -1235,16 +1235,20 @@ struct FilterRegionContext {
   }
 
   /// Resolve a position. @param length Value. @param extent Axis. @param origin Object origin.
-  /// @param boundingBoxDimension Object extent on that axis.
+  /// @param boundingBoxDimension Object extent on that axis. @param fontMetrics Element font
+  /// metrics.
   double resolvePrimitivePosition(const Lengthd& length, Lengthd::Extent extent, double origin,
-                                  double boundingBoxDimension) const {
-    return resolvePosition(length, extent, origin, boundingBoxDimension);
+                                  double boundingBoxDimension,
+                                  const FontMetrics& fontMetrics = FontMetrics()) const {
+    return resolvePosition(length, extent, origin, boundingBoxDimension, fontMetrics);
   }
 
   /// Resolve a size. @param length Value. @param extent Axis. @param boundingBoxDimension Extent.
+  /// @param fontMetrics Element font metrics.
   double resolvePrimitiveSize(const Lengthd& length, Lengthd::Extent extent,
-                              double boundingBoxDimension) const {
-    return resolveSize(length, extent, boundingBoxDimension);
+                              double boundingBoxDimension,
+                              const FontMetrics& fontMetrics = FontMetrics()) const {
+    return resolveSize(length, extent, boundingBoxDimension, fontMetrics);
   }
 
   Box2d filterRegion;                 ///< Filter region in user coordinates.
@@ -1315,6 +1319,7 @@ private:
     }
     components::AnimationValueContext context;
     context.viewBox = primitiveUnitsBounds;
+    context.fontMetrics = node.fontMetrics;
     context.extent = index % 2 == 0 ? Lengthd::Extent::X : Lengthd::Extent::Y;
     const double dimension = index % 2 == 0 ? boundingBoxWidth : boundingBoxHeight;
     const double origin = index % 2 == 0 ? boundingBoxX : boundingBoxY;
@@ -1326,9 +1331,10 @@ private:
     if (!sampled) {
       return std::nullopt;
     }
-    const double value = index < 2 ? resolvePosition(*sampled, context.extent,
-                                                     isObjectBoundingBox ? origin : 0, dimension)
-                                   : resolveSize(*sampled, context.extent, dimension);
+    const double value =
+        index < 2 ? resolvePosition(*sampled, context.extent, isObjectBoundingBox ? origin : 0,
+                                    dimension, node.fontMetrics)
+                  : resolveSize(*sampled, context.extent, dimension, node.fontMetrics);
     return std::isfinite(value) ? std::optional(value) : std::nullopt;
   }
 
@@ -1348,7 +1354,7 @@ private:
   }
 
   double resolvePosition(const Lengthd& length, Lengthd::Extent extent, double origin,
-                         double boundingBoxDimension) const {
+                         double boundingBoxDimension, const FontMetrics& fontMetrics) const {
     if (isObjectBoundingBox && length.unit == Lengthd::Unit::None) {
       return origin + length.value * boundingBoxDimension;
     }
@@ -1361,11 +1367,11 @@ private:
                                                               : primitiveUnitsBounds.height());
       return referenceOrigin + referenceSize * length.value / 100.0;
     }
-    return length.toPixels(primitiveUnitsBounds, FontMetrics(), extent);
+    return length.toPixels(primitiveUnitsBounds, fontMetrics, extent);
   }
 
-  double resolveSize(const Lengthd& length, Lengthd::Extent extent,
-                     double boundingBoxDimension) const {
+  double resolveSize(const Lengthd& length, Lengthd::Extent extent, double boundingBoxDimension,
+                     const FontMetrics& fontMetrics) const {
     if (isObjectBoundingBox && length.unit == Lengthd::Unit::None) {
       return length.value * boundingBoxDimension;
     }
@@ -1376,7 +1382,7 @@ private:
                                                               : primitiveUnitsBounds.height());
       return referenceSize * length.value / 100.0;
     }
-    return length.toPixels(primitiveUnitsBounds, FontMetrics(), extent);
+    return length.toPixels(primitiveUnitsBounds, fontMetrics, extent);
   }
 
   static Box2d intersect(const Box2d& first, const Box2d& second) {
@@ -1395,18 +1401,18 @@ private:
   Box2d explicitNodeRegion(const FilterNode& node) const {
     const double x = node.x.has_value() ? resolvePosition(*node.x, Lengthd::Extent::X,
                                                           isObjectBoundingBox ? boundingBoxX : 0.0,
-                                                          boundingBoxWidth)
+                                                          boundingBoxWidth, node.fontMetrics)
                                         : filterRegion.topLeft.x;
     const double y = node.y.has_value() ? resolvePosition(*node.y, Lengthd::Extent::Y,
                                                           isObjectBoundingBox ? boundingBoxY : 0.0,
-                                                          boundingBoxHeight)
+                                                          boundingBoxHeight, node.fontMetrics)
                                         : filterRegion.topLeft.y;
-    const double width = node.width.has_value()
-                             ? resolveSize(*node.width, Lengthd::Extent::X, boundingBoxWidth)
-                             : filterRegion.width();
-    const double height = node.height.has_value()
-                              ? resolveSize(*node.height, Lengthd::Extent::Y, boundingBoxHeight)
-                              : filterRegion.height();
+    const double width = node.width.has_value() ? resolveSize(*node.width, Lengthd::Extent::X,
+                                                              boundingBoxWidth, node.fontMetrics)
+                                                : filterRegion.width();
+    const double height = node.height.has_value() ? resolveSize(*node.height, Lengthd::Extent::Y,
+                                                                boundingBoxHeight, node.fontMetrics)
+                                                  : filterRegion.height();
     return Box2d(Vector2d(x, y), Vector2d(x + width, y + height));
   }
 

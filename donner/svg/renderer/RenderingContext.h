@@ -60,9 +60,9 @@ void ForgetMissingFallbackFontReport(Registry& registry);
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,
                             const ShadowTreeComponent& shadowTree);
 
-/// Limits the work that one hit test does to build stroke outlines. A stroke whose path has more
-/// commands than there is budget left is tested by its distance to the path, which ignores caps and
-/// joins.
+/// Limits the work that one hit test or rectangle query does to build stroke outlines. A stroke
+/// whose path has more commands than there is budget left is tested by its distance to the path,
+/// which ignores caps and joins, or in a rectangle query by the bounds of its path segments.
 class StrokeHitBudget {
 public:
   /// Path commands that one hit test may look at to build outlines, plus the points of those
@@ -70,13 +70,34 @@ public:
   /// test has a tolerance. Tests by distance are not charged.
   static constexpr std::size_t kMaximumPoints = 256 * 1024;
 
+  /// The higher limit for one rectangle query, which can match many strokes.
+  static constexpr std::size_t kMaximumRectQueryPoints = Path::kMaximumStrokeOutputPoints;
+
   /// Constructor.
   /// @param maximumPoints Lowerable budget, capped at \ref kMaximumPoints.
   explicit StrokeHitBudget(std::size_t maximumPoints = kMaximumPoints)
       : remaining_(std::min(maximumPoints, kMaximumPoints)) {}
 
+  /// The budget of one rectangle query, for all elements that it tests.
+  static StrokeHitBudget ForRectQuery() {
+    StrokeHitBudget budget;
+    budget.remaining_ = kMaximumRectQueryPoints;
+    return budget;
+  }
+
   /// Charges the commands of a path before they are looked at, or the points of one outline.
   void spend(std::size_t points) { remaining_ -= std::min(points, remaining_); }
+
+  /// Charges every outline that was built for a stroke.
+  /// @param points Points of the finished outline.
+  /// @param usedCoarserOutline Whether a finer outline was built before it, see
+  ///   \ref Path::strokeToFill.
+  void spendOutline(std::size_t points, bool usedCoarserOutline) {
+    spend(points);
+    if (usedCoarserOutline) {
+      spend(Path::kMaximumStrokeOutputPoints);
+    }
+  }
 
   /// Whether an outline may be built for a path with this many commands.
   [[nodiscard]] bool allowsOutlineOf(std::size_t commands) const { return commands <= remaining_; }
@@ -119,7 +140,8 @@ public:
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.
     /// @param strokeTolerance Document-space distance outside the stroke that still hits it. Must
-    /// be finite and non-negative; any other value counts as zero.
+    /// be finite and non-negative; any other value counts as zero. It also hits a fill that is at
+    /// most this far away, but no further than a tenth of a unit of the path.
     /// @param budget Outline work left for the hit test this call belongs to.
     bool contains(const Vector2d& point, const Path* path, double strokeTolerance,
                   StrokeHitBudget& budget) const;
@@ -273,9 +295,11 @@ public:
    * @param rect Rectangle in the space that \p rectFromDocument maps to.
    * @param rectFromDocument Transform from document space to the space of \p rect.
    * @param match How the geometry has to lie relative to the rectangle.
+   * @param budget Outline work left for the query this call belongs to, see
+   *   \ref StrokeHitBudget::ForRectQuery.
    */
   bool matchesRect(Entity entity, const Box2d& rect, const Transform2d& rectFromDocument,
-                   RectMatch match);
+                   RectMatch match, StrokeHitBudget& budget);
 
   /// Light DOM counterparts of the hit's shadow ancestors, in event order.
   static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);

@@ -902,6 +902,43 @@ public:
     return makeNodeError(std::move(message), child);
   }
 
+  static bool HasActiveStylesheetRel(std::string_view rel) {
+    bool hasStylesheet = false;
+    for (std::string_view token : StringUtils::SplitAsciiWhitespace(rel)) {
+      const RcString tokenStr(token);
+      if (tokenStr.equalsLowercase("alternate")) {
+        return false;
+      }
+      if (tokenStr.equalsLowercase("stylesheet")) {
+        hasStylesheet = true;
+      }
+    }
+    return hasStylesheet;
+  }
+
+  static void TryAttachHtmlLinkStylesheet(const XMLNode& child, const XMLQualifiedNameRef& name) {
+    if (name.name != "link" ||
+        child.getNamespaceUri(name.namespacePrefix) != "http://www.w3.org/1999/xhtml") {
+      return;
+    }
+    const std::optional<RcString> rel = child.getAttribute("rel");
+    const std::optional<RcString> href = child.getAttribute("href");
+    if (!rel || !href || href->empty() || !HasActiveStylesheetRel(*rel)) {
+      return;
+    }
+    const std::optional<RcString> type = child.getAttribute("type");
+    if (type && !type->empty() && !type->equalsIgnoreCase("text/css")) {
+      return;
+    }
+    const components::ExternalStylesheetSpec spec{
+        .href = *href,
+        .type = type.value_or(RcString()),
+        .media = child.getAttribute("media").value_or(RcString()),
+    };
+    components::AttachExternalStylesheet(child.entityHandle(), spec,
+                                         child.sourceStartOffset().value_or(FileOffset::Offset(0)));
+  }
+
   std::optional<ParseDiagnostic> convertChildElement(const SVGElement& parent, XMLNode& child,
                                                      const XMLQualifiedNameRef& name,
                                                      std::size_t childDepth) {
@@ -917,6 +954,9 @@ public:
     auto maybeNewElement = createElement(child.tagName(), child, isSvgNamespace);
     if (maybeNewElement.hasError()) {
       return std::move(maybeNewElement.error());
+    }
+    if (!isSvgNamespace) {
+      TryAttachHtmlLinkStylesheet(child, name);
     }
 
     return walkChildren(maybeNewElement.result(), child, childDepth);
@@ -973,6 +1013,21 @@ public:
    * @param rootNode XML node whose children are converted.
    * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
    */
+  static bool TryAttachPrologXmlStylesheet(bool allowXmlStylesheet, const XMLNode& child) {
+    if (!allowXmlStylesheet || child.type() != XMLNode::Type::ProcessingInstruction ||
+        child.tagName().name != "xml-stylesheet") {
+      return false;
+    }
+    const auto spec =
+        components::ParseXmlStylesheetPseudoAttributes(child.value().value_or(RcString()));
+    if (!spec) {
+      return false;
+    }
+    components::AttachExternalStylesheet(child.entityHandle(), *spec,
+                                         child.sourceStartOffset().value_or(FileOffset::Offset(0)));
+    return true;
+  }
+
   std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
                                               const XMLNode& rootNode, std::size_t parentDepth) {
     bool foundRootSvg = false;
@@ -987,11 +1042,11 @@ public:
       ++totalVisitedNodes_;
 
       if (child->type() != XMLNode::Type::Element) {
-        // Remove non-element nodes from the projected SVG tree without counting discarded
-        // whitespace, comments, or other non-element nodes toward the element-node budget.
-        XMLNode nodeToRemove = child.value();
+        XMLNode node = child.value();
         child = child->nextSibling();
-        nodeToRemove.removeForProjection();
+        if (!TryAttachPrologXmlStylesheet(!element && !foundRootSvg, node)) {
+          node.removeForProjection();
+        }
         continue;
       }
 
@@ -1078,6 +1133,7 @@ ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
                                                const SVGParser::Options& options) {
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseCustomEntities = true;
+  xmlOptions.parseProcessingInstructions = true;
   xmlOptions.maximumInputSize = options.maximumInputSize;
   xmlOptions.maxElements = options.maximumTreeNodes;
   xmlOptions.maxNestingDepth = static_cast<int>(std::min(

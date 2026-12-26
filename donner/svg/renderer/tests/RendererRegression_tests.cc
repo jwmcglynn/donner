@@ -397,6 +397,65 @@ TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
   }
 }
 
+/// A closed subpath of one point gets the caps of a line without a length, and a lone moveto gets
+/// nothing. The square cap has whole pixel edges, so it matches a rect.
+TEST_F(RendererRegressionTests, ClosedPointHasCapsAndLoneMoveToHasNone) {
+  const auto render = [](std::string_view d, std::string_view cap) {
+    return RenderReferenceContract("<path d=\"" + std::string(d) +
+                                   "\" stroke=\"green\" stroke-width=\"20\" stroke-linecap=\"" +
+                                   std::string(cap) + "\"/>");
+  };
+  const RendererBitmap empty = RenderReferenceContract("");
+  const RendererBitmap square =
+      RenderReferenceContract(R"svg(<rect x="22" y="22" width="20" height="20" fill="green"/>)svg");
+  const auto params = editor::tests::PixelmatchIdentityParams();
+
+  editor::tests::CompareBitmapToBitmap(render("M32 32Z", "square"), square, "closed_point_square",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render("M32 32Z", "round"), render("M32 32L32 32", "round"),
+                                       "closed_point_round", params);
+  EXPECT_THAT(PixelAt(render("M32 32Z", "round"), 32, 32)[3], testing::Eq(255));
+  editor::tests::CompareBitmapToBitmap(render("M32 32Z", "butt"), empty, "closed_point_butt",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render("M32 32", "square"), empty, "lone_moveto_square",
+                                       params);
+}
+
+// A gap of the dash pattern that covers a point leaves it without caps, and a dash gives it caps.
+TEST_F(RendererRegressionTests, DashedPointHasCapsOnlyInsideADash) {
+  struct TestCase {
+    std::string dashes;
+    bool hasCaps;
+  };
+  // Ten percent is 6.4 units here.
+  const std::vector<TestCase> testCases = {
+      {R"(stroke-dasharray="1 1")", true},
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="1.5")", false},
+      {R"(stroke-dasharray="10% 10%" stroke-dashoffset="3" pathLength="0")", true},
+      {R"(stroke-dasharray="10% 10%" stroke-dashoffset="-3")", false},
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="10%")", true},
+      {R"(stroke-dasharray="1 1" stroke-dashoffset="-10%")", false},
+  };
+  const RendererBitmap empty = RenderReferenceContract("");
+  const RendererBitmap square =
+      RenderReferenceContract(R"svg(<rect x="22" y="22" width="20" height="20" fill="green"/>)svg");
+  for (const TestCase& testCase : testCases) {
+    if (testCase.hasCaps && ActiveRendererBackend() != RendererBackend::Geode) {
+      continue;  // The CPU rasterizer draws no dash on a contour without a length.
+    }
+    for (const std::string_view d : {"M32 32Z", "M32 32L32 32"}) {
+      SCOPED_TRACE(testing::Message() << d << " " << testCase.dashes);
+      const RendererBitmap actual = RenderReferenceContract(
+          "<path d=\"" + std::string(d) + "\" " + testCase.dashes +
+          " stroke=\"green\" stroke-width=\"20\" stroke-linecap=\"square\"/>");
+      editor::tests::CompareBitmapToBitmap(
+          actual, testCase.hasCaps ? square : empty,
+          testCase.hasCaps ? "dashed_point_dash" : "dashed_point_gap",
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, PlusLighterClampsPremultipliedColorAndAlpha) {
   const RendererBitmap actual = RenderReferenceContract(R"svg(
       <rect width="64" height="64" fill="#c8140a"/>
@@ -1460,6 +1519,152 @@ TEST_F(RendererRegressionTests, UseResolvesNumericAndCyrillicIds) {
   EXPECT_THAT(PixelAt(actual, 12, 14), testing::ElementsAre(0, 255, 0, 255));
   EXPECT_THAT(PixelAt(actual, 46, 42), testing::ElementsAre(0, 0, 255, 255));
   editor::tests::CompareBitmapToBitmap(actual, expected, "use_numeric_and_cyrillic_ids",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The first vertex of a closed subpath is oriented half way between the closing segment and the
+// first one. The two are opposite here, so each marker fills one quarter of the square.
+TEST_F(RendererRegressionTests, MarkerAtStartOfClosedSubpathBisectsClosingSegment) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="64" markerHeight="32" markerUnits="userSpaceOnUse"
+              orient="auto" refX="32" refY="32">
+        <path d="M32,-5L69,32h-74z" fill="green"/>
+      </marker>
+      <g marker-start="url(#m)">
+        <path d="M32,0v32z"/><path d="M64,32h-32z"/>
+        <path d="M32,64v-32z"/><path d="M0,32h32z"/>
+      </g>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      actual, RenderReferenceContract(R"svg(<rect width="64" height="64" fill="green"/>)svg"),
+      "marker_closed_subpath_direction", editor::tests::PixelmatchIdentityParams());
+}
+
+// A curve that ends at the start of its subpath has a vertex there before ClosePath, so marker-mid
+// is drawn at both curve ends.
+TEST_F(RendererRegressionTests, MarkerMidAtEndOfLastCurveOfClosedSubpath) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="green"/>
+      </marker>
+      <path d="M30,10 C10,10 10,50 30,50 C50,50 50,10 30,10 Z" fill="none"
+            marker-mid="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(R"svg(
+          <rect x="26" y="46" width="8" height="8" fill="green"/>
+          <rect x="26" y="6" width="8" height="8" fill="green"/>)svg"),
+                                       "marker_mid_closed_curve",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Every moveto has a vertex, so the first one of the path has the start marker.
+TEST_F(RendererRegressionTests, MarkersOfConsecutiveMoveTos) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="start" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="blue"/>
+      </marker>
+      <marker id="mid" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="green"/>
+      </marker>
+      <path d="M10,10 M30,20 M10,40 L40,40" fill="none"
+            marker-start="url(#start)" marker-mid="url(#mid)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(R"svg(
+          <rect x="6" y="6" width="8" height="8" fill="blue"/>
+          <rect x="26" y="16" width="8" height="8" fill="green"/>
+          <rect x="6" y="36" width="8" height="8" fill="green"/>)svg"),
+                                       "marker_consecutive_movetos",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The point of a path of one moveto alone has a start and an end marker that point along the
+// positive x-axis, like the paths next to it that have no length. A path without a valid moveto has
+// none.
+TEST_F(RendererRegressionTests, MarkersOfOneMoveToAlone) {
+  const auto render = [](std::string_view shape) {
+    return RenderReferenceContract(R"svg(
+      <marker id="start" markerWidth="16" markerHeight="8" markerUnits="userSpaceOnUse"
+              refY="4" orient="auto">
+        <rect width="16" height="8" fill="blue"/>
+      </marker>
+      <marker id="mid" markerWidth="30" markerHeight="30" markerUnits="userSpaceOnUse"
+              refX="15" refY="15">
+        <rect width="30" height="30" fill="red"/>
+      </marker>
+      <marker id="end" markerWidth="8" markerHeight="4" markerUnits="userSpaceOnUse"
+              refY="2" orient="auto">
+        <rect width="8" height="4" fill="green"/>
+      </marker>
+      <g fill="none" marker-start="url(#start)" marker-mid="url(#mid)" marker-end="url(#end)">)svg" +
+                                   std::string(shape) + "</g>");
+  };
+  const RendererBitmap both = RenderReferenceContract(R"svg(
+      <rect x="20" y="16" width="16" height="8" fill="blue"/>
+      <rect x="20" y="18" width="8" height="4" fill="green"/>)svg");
+  const RendererBitmap none = RenderReferenceContract("");
+  const auto params = editor::tests::PixelmatchIdentityParams();
+
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="M20,20"/>)"), both, "marker_one_moveto",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<polyline points="20,20"/>)"), both,
+                                       "marker_one_point_polyline", params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="M20,20 Z"/>)"), both,
+                                       "marker_moveto_close", params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="M20,20 L20,20"/>)"), both,
+                                       "marker_zero_length_line", params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d=""/>)"), none, "marker_empty_path",
+                                       params);
+  editor::tests::CompareBitmapToBitmap(render(R"(<path d="L20,20"/>)"), none, "marker_invalid_path",
+                                       params);
+}
+
+// A segment directly after a closepath adds no `marker-mid` at the point where the subpath closed.
+// A moveto in between adds one. The markers are half transparent, so two of them are darker than
+// one.
+TEST_F(RendererRegressionTests, MarkersOfSegmentAfterClosePath) {
+  const auto render = [](std::string_view d) {
+    return RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="green" fill-opacity="0.5"/>
+      </marker>
+      <path fill="none" marker-mid="url(#m)" d=")svg" +
+                                   std::string(d) + "\"/>");
+  };
+  const std::string single = R"svg(<g fill="green" fill-opacity="0.5">
+      <rect x="6" y="6" width="8" height="8"/>
+      <rect x="46" y="6" width="8" height="8"/>
+      <rect x="46" y="36" width="8" height="8"/>)svg";
+  const RendererBitmap one = RenderReferenceContract(single + "</g>");
+  const RendererBitmap two =
+      RenderReferenceContract(single + R"svg(<rect x="6" y="6" width="8" height="8"/></g>)svg");
+  const auto params = editor::tests::PixelmatchIdentityParams();
+
+  editor::tests::CompareBitmapToBitmap(render("M10,10 H50 V40 Z L10,55"), one,
+                                       "marker_line_after_close", params);
+  editor::tests::CompareBitmapToBitmap(render("M10,10 H50 V40 Z C5,20 5,40 10,55"), one,
+                                       "marker_curve_after_close", params);
+  editor::tests::CompareBitmapToBitmap(render("M10,10 H50 V40 Z M10,10 L10,55"), two,
+                                       "marker_moveto_after_close", params);
+}
+
+// The start of a rounded rect has a start and an end marker, but no `marker-mid`.
+TEST_F(RendererRegressionTests, RoundedRectHasNoMarkerMidAtItsStart) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="4" markerHeight="4" markerUnits="userSpaceOnUse"
+              refX="2" refY="2">
+        <rect width="4" height="4" fill="green"/>
+      </marker>
+      <rect x="10" y="10" width="40" height="40" rx="10" fill="none" marker-mid="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(R"svg(
+          <rect x="38" y="8" width="4" height="4" fill="green"/>
+          <rect x="48" y="18" width="4" height="4" fill="green"/>
+          <rect x="48" y="38" width="4" height="4" fill="green"/>
+          <rect x="38" y="48" width="4" height="4" fill="green"/>
+          <rect x="18" y="48" width="4" height="4" fill="green"/>
+          <rect x="8" y="38" width="4" height="4" fill="green"/>
+          <rect x="8" y="18" width="4" height="4" fill="green"/>)svg"),
+                                       "marker_rounded_rect",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

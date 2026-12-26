@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "donner/base/BezierUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/parser/PathParser.h"
 
 namespace donner::editor {
 namespace {
@@ -208,9 +210,64 @@ TEST(EditablePathTest, RemovingASubpathRewritesARelativeMoveToAfterIt) {
 
 TEST(EditablePathTest, ImplicitSubpathAfterCloseSerializesCanonically) {
   // Drawing after `Z` without a moveto starts a subpath with no text of its own, so the data is
-  // written in canonical form rather than split by guesswork.
+  // written in canonical form rather than split by guesswork. No moveto is added for it.
   EXPECT_THAT(RoundTrip("M 10 10 L 20 10 L 20 20 Z L 0 0 M 5 5 l 1 0"),
-              Eq("M 10 10 L 20 10 L 20 20 Z M 10 10 L 0 0 M 5 5 L 6 5"));
+              Eq("M 10 10 L 20 10 L 20 20 Z L 0 0 M 5 5 L 6 5"));
+}
+
+// An added moveto would be one more vertex, with one more marker on it.
+TEST(EditablePathTest, EditingAnAnchorKeepsTheNumberOfVerticesAfterClose) {
+  for (const std::string_view pathData : {
+           "M50 50 H150 V150 Z L50 150",
+           "M50 50 H150 V150 Z L50 150 Z",
+           "M50 50 H150 V150 Z C30 80 30 120 50 150",
+           "M50 50 H150 V150 Z M50 50 L50 150",
+       }) {
+    SCOPED_TRACE(pathData);
+    EditablePath path;
+    ASSERT_NO_FATAL_FAILURE(ParseInto(pathData, path));
+    path.anchor(Ref(0, 1)).point = Vector2d(160, 50);
+    path.anchor(Ref(1, 1)).point = Vector2d(50, 160);
+
+    const ParseResult<Path> before = svg::parser::PathParser::Parse(pathData);
+    ASSERT_THAT(before, NoParseError());
+    const ParseResult<Path> after = svg::parser::PathParser::Parse(path.toPathData());
+    ASSERT_THAT(after, NoParseError());
+    EXPECT_THAT(after.result().vertices(), SizeIs(before.result().vertices().size()));
+  }
+}
+
+TEST(EditablePathTest, ArcToItsOwnStartAfterCloseAddsNothing) {
+  EXPECT_THAT(RoundTrip("M 50 50 L 150 50 L 150 150 Z A 10 10 0 0 1 50 50"),
+              Eq("M 50 50 L 150 50 L 150 150 Z"));
+}
+
+TEST(EditablePathTest, SubpathAfterCloseGetsAMoveToOnlyWhenItNeedsOne) {
+  const auto edited = [](auto&& edit) {
+    EditablePath path;
+    ParseInto("M 0 0 L 10 0 L 10 10 Z L 0 20 L 5 20", path);
+    edit(path);
+    return path.toPathData();
+  };
+
+  EXPECT_THAT(edited([](EditablePath& path) { path.anchor(Ref(0, 1)).point = Vector2d(12, 0); }),
+              Eq("M 0 0 L 12 0 L 10 10 Z L 0 20 L 5 20"));
+  // The two subpaths no longer start at the same point.
+  EXPECT_THAT(edited([](EditablePath& path) { path.anchor(Ref(0, 0)).point = Vector2d(1, 0); }),
+              Eq("M 1 0 L 10 0 L 10 10 Z M 0 0 L 0 20 L 5 20"));
+  EXPECT_THAT(edited([](EditablePath& path) { path.removeAnchor(Ref(1, 0)); }),
+              Eq("M 0 0 L 10 0 L 10 10 Z M 0 20 L 5 20"));
+  // The first subpath no longer ends at its start.
+  EXPECT_THAT(edited([](EditablePath& path) { path.subpaths()[0].closed = false; }),
+              Eq("M 0 0 L 10 0 L 10 10 M 0 0 L 0 20 L 5 20"));
+  EXPECT_THAT(edited([](EditablePath& path) { path.subpaths().erase(path.subpaths().begin()); }),
+              Eq("M 0 0 L 0 20 L 5 20"));
+  // A subpath of one point has nothing but its moveto.
+  EXPECT_THAT(edited([](EditablePath& path) {
+                path.removeAnchor(Ref(1, 2));
+                path.removeAnchor(Ref(1, 1));
+              }),
+              Eq("M 0 0 L 10 0 L 10 10 Z M 0 0"));
 }
 
 TEST(EditablePathTest, DrawingAfterCloseStartsSubpathAtCloseStart) {
@@ -546,6 +603,35 @@ TEST(EditablePathTest, MoveHandleOntoAnchorDoesNotTurnOpposite) {
   EXPECT_TRUE(path.moveHandle(Ref(0, 0), EditableHandleSide::Out, Vector2d(10, 10), 10.0));
   EXPECT_THAT(path.anchor(Ref(0, 0)),
               CoincidesWith(WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(10, 10))));
+}
+
+TEST(EditablePathTest, RepeatedClosePathsRoundTripAndSurviveEdits) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0 L30 0 Z Z", path));
+  ASSERT_THAT(path.subpaths(), SizeIs(1));
+  EXPECT_THAT(path.subpaths()[0], Field("closed", &EditableSubpath::closed, true));
+  EXPECT_THAT(path.subpaths()[0],
+              Field("repeatedCloses", &EditableSubpath::repeatedCloses, uint16_t{1}));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 30 0 Z Z"));
+
+  const EditableAnchor start = path.anchor(Ref(0, 1));
+  EXPECT_TRUE(path.moveAnchor(Ref(0, 1), start, Vector2d(10, 0)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 40 0 Z Z"));
+
+  EditablePath compound;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0 L30 0 Z Z M50 0 L60 0", compound));
+  ASSERT_THAT(compound.subpaths(), SizeIs(2));
+  EXPECT_THAT(compound.subpaths()[0],
+              Field("repeatedCloses", &EditableSubpath::repeatedCloses, uint16_t{1}));
+  const EditableAnchor firstEnd = compound.anchor(Ref(0, 1));
+  EXPECT_TRUE(compound.moveAnchor(Ref(0, 1), firstEnd, Vector2d(5, 0)));
+  EXPECT_THAT(compound.toPathData(), Eq("M 0 0 L 35 0 Z Z M50 0 L60 0"));
+
+  // Editing repeatedCloses directly invalidates source reuse for an unedited compound subpath.
+  EditablePath editedRepeats;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0 L30 0 Z Z M50 0 L60 0", editedRepeats));
+  editedRepeats.subpaths()[0].repeatedCloses = 2;
+  EXPECT_THAT(editedRepeats.toPathData(), Eq("M 0 0 L 30 0 Z Z Z M50 0 L60 0"));
 }
 
 }  // namespace

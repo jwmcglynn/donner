@@ -2088,7 +2088,7 @@ void SamplePreparedImageDimensions(const components::FilterGraph& graph,
 /// default subregion's extent.
 double resolveFeImageSubregionLength(const std::optional<Lengthd>& length, Lengthd::Extent extent,
                                      const Box2d& defaultSubregion, const Box2d& referenceBox,
-                                     bool isObjectBoundingBox) {
+                                     bool isObjectBoundingBox, const FontMetrics& fontMetrics) {
   const bool isX = extent == Lengthd::Extent::X;
   if (!length.has_value()) {
     return isX ? defaultSubregion.width() : defaultSubregion.height();
@@ -2101,7 +2101,7 @@ double resolveFeImageSubregionLength(const std::optional<Lengthd>& length, Lengt
   if (length->unit == Lengthd::Unit::Percent) {
     return refSize * length->value / 100.0;
   }
-  return length->toPixels(referenceBox, FontMetrics(), extent);
+  return length->toPixels(referenceBox, fontMetrics, extent);
 }
 
 /// Resolve an feImage primitive subregion's size in user space.
@@ -2114,10 +2114,10 @@ std::optional<Vector2d> resolveFeImageSubregionSize(const components::FilterGrap
   const Box2d referenceBox = isOBB ? *filterGraph.elementBoundingBox
                                    : filterGraph.primitiveViewport.value_or(defaultSubregion);
 
-  const double widthUser = resolveFeImageSubregionLength(node.width, Lengthd::Extent::X,
-                                                         defaultSubregion, referenceBox, isOBB);
-  const double heightUser = resolveFeImageSubregionLength(node.height, Lengthd::Extent::Y,
-                                                          defaultSubregion, referenceBox, isOBB);
+  const double widthUser = resolveFeImageSubregionLength(
+      node.width, Lengthd::Extent::X, defaultSubregion, referenceBox, isOBB, node.fontMetrics);
+  const double heightUser = resolveFeImageSubregionLength(
+      node.height, Lengthd::Extent::Y, defaultSubregion, referenceBox, isOBB, node.fontMetrics);
   if (!std::isfinite(widthUser) || !std::isfinite(heightUser) || widthUser <= 0.0 ||
       heightUser <= 0.0) {
     return std::nullopt;
@@ -2802,6 +2802,10 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
           ? *objectBounds
           : RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
 
+  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
+  const FontMetrics filterMetrics = components::LayoutSystem::resolveFontMetrics(
+      *reference->handle.registry(), reference->handle.entity(), viewBox);
+
   if (computed->filterUnits == FilterUnits::ObjectBoundingBox) {
     // In objectBoundingBox mode, x/y/width/height are fractions/percentages of the bbox.
     // Unitless values are fractions (e.g., 0.1 = 10% of bbox dimension).
@@ -2811,7 +2815,7 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
         return len.value * bboxDim;
       }
       // Percent and other units: toPixels resolves relative to shapeBounds.
-      return len.toPixels(shapeBounds, FontMetrics(),
+      return len.toPixels(shapeBounds, filterMetrics,
                           bboxDim == shapeBounds.width() ? Lengthd::Extent::X : Lengthd::Extent::Y);
     };
     const double xPx = resolveOBB(computed->x, shapeBounds.width()) + shapeBounds.topLeft.x;
@@ -2821,11 +2825,10 @@ std::optional<Box2d> computeFilterRegion(Registry& registry,
     return Box2d::FromXYWH(xPx, yPx, wPx, hPx);
   }
 
-  const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  const double xPx = computed->x.toPixels(viewBox, FontMetrics(), Lengthd::Extent::X);
-  const double yPx = computed->y.toPixels(viewBox, FontMetrics(), Lengthd::Extent::Y);
-  const double wPx = computed->width.toPixels(viewBox, FontMetrics(), Lengthd::Extent::X);
-  const double hPx = computed->height.toPixels(viewBox, FontMetrics(), Lengthd::Extent::Y);
+  const double xPx = computed->x.toPixels(viewBox, filterMetrics, Lengthd::Extent::X);
+  const double yPx = computed->y.toPixels(viewBox, filterMetrics, Lengthd::Extent::Y);
+  const double wPx = computed->width.toPixels(viewBox, filterMetrics, Lengthd::Extent::X);
+  const double hPx = computed->height.toPixels(viewBox, filterMetrics, Lengthd::Extent::Y);
   return Box2d::FromXYWH(xPx, yPx, wPx, hPx);
 }
 
@@ -2923,6 +2926,14 @@ std::optional<std::vector<components::FilterGraph>> resolveFilterStages(
     }
     if (graph->nodes.size() > components::kMaximumFilterGraphNodes - nodeCount) {
       return std::nullopt;
+    }
+    for (components::FilterNode& node : graph->nodes) {
+      if (node.primitiveEntity != entt::null && registry.valid(node.primitiveEntity)) {
+        node.fontMetrics =
+            components::LayoutSystem::resolveFontMetrics(registry, node.primitiveEntity, viewBox);
+      } else {
+        node.fontMetrics = fontMetrics;
+      }
     }
     nodeCount += graph->nodes.size();
     graph->filterRegion = computeFilterRegion(registry, stage, instance, objectBounds);
@@ -6042,6 +6053,10 @@ std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
   const Box2d maskUnitsBounds = objectBoundingBox
                                     ? shapeLocalBounds
                                     : components::LayoutSystem().getViewBoxAround(maskHandle);
+  const FontMetrics maskFontMetrics =
+      maskHandle.valid() ? components::LayoutSystem::resolveFontMetrics(
+                               *maskHandle.registry(), maskHandle.entity(), maskUnitsBounds)
+                         : FontMetrics();
 
   const Lengthd x = mask.x.value_or(Lengthd(-10.0, Lengthd::Unit::Percent));
   const Lengthd y = mask.y.value_or(Lengthd(-10.0, Lengthd::Unit::Percent));
@@ -6058,7 +6073,7 @@ std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
         extent == Lengthd::Extent::X ? maskUnitsBounds.width() : maskUnitsBounds.height();
     double pixels = objectBoundingBox && length.unit == Lengthd::Unit::None
                         ? length.value * extentPixels
-                        : length.toPixels(maskUnitsBounds, FontMetrics(), extent);
+                        : length.toPixels(maskUnitsBounds, maskFontMetrics, extent);
     if (objectBoundingBox && isPosition) {
       pixels +=
           extent == Lengthd::Extent::X ? maskUnitsBounds.topLeft.x : maskUnitsBounds.topLeft.y;
@@ -7876,8 +7891,7 @@ void RendererDriver::drawMarkers(RenderingInstanceView& view, Registry& registry
     return;
   }
 
-  const auto& commands = path.spline.commands();
-  if (commands.size() < 2) {
+  if (path.spline.empty()) {
     skipInlineMarkerContent(view, registry, instance);
     return;
   }
@@ -7937,21 +7951,23 @@ void RendererDriver::drawMarkers(RenderingInstanceView& view, Registry& registry
 namespace {
 
 Vector2d MarkerDimensions(const components::ResolvedMarker& marker,
-                          const components::MarkerComponent& component, const Box2d& viewport) {
+                          const components::MarkerComponent& component, const Box2d& viewport,
+                          const FontMetrics& fontMetrics) {
   if (marker.animatedLengths) {
     return {marker.animatedLengths->width, marker.animatedLengths->height};
   }
-  return {component.markerWidth.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
-          component.markerHeight.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y)};
+  return {component.markerWidth.toPixels(viewport, fontMetrics, Lengthd::Extent::X),
+          component.markerHeight.toPixels(viewport, fontMetrics, Lengthd::Extent::Y)};
 }
 
 Vector2d MarkerReferencePoint(const components::ResolvedMarker& marker,
-                              const components::MarkerComponent& component, const Box2d& viewport) {
+                              const components::MarkerComponent& component, const Box2d& viewport,
+                              const FontMetrics& fontMetrics) {
   if (marker.animatedLengths) {
     return {marker.animatedLengths->refX, marker.animatedLengths->refY};
   }
-  return {component.refX.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
-          component.refY.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y)};
+  return {component.refX.toPixels(viewport, fontMetrics, Lengthd::Extent::X),
+          component.refY.toPixels(viewport, fontMetrics, Lengthd::Extent::Y)};
 }
 
 /// Returns the marker's viewBox, or std::nullopt when it has none.
@@ -7983,7 +7999,10 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   components::LayoutSystem layoutSystem;
   // Marker percentages resolve against the viewport around the marker definition.
   const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
-  const Vector2d dimensions = MarkerDimensions(marker, *markerComponent, markerPercentViewport);
+  const FontMetrics markerFontMetrics = components::LayoutSystem::resolveFontMetrics(
+      *markerHandle.registry(), markerHandle.entity(), markerPercentViewport);
+  const Vector2d dimensions =
+      MarkerDimensions(marker, *markerComponent, markerPercentViewport, markerFontMetrics);
 
   if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {
     return;
@@ -8003,7 +8022,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   // the behavior the resvg reference expects (e.g. painting/marker/percent-values).
   const Box2d refPercentViewport = markerViewBox.value_or(markerPercentViewport);
   const Vector2d referencePoint =
-      MarkerReferencePoint(marker, *markerComponent, refPercentViewport);
+      MarkerReferencePoint(marker, *markerComponent, refPercentViewport, markerFontMetrics);
   const PreserveAspectRatio preserveAspectRatio =
       components::PresentedPreserveAspectRatio(*markerHandle.registry(), markerHandle.entity());
 

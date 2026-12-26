@@ -179,7 +179,7 @@ private:
   }
   void append(const MaskImageSource::None&) { fields(static_cast<std::uint8_t>(0x4Du)); }
   void append(const MaskImageSource& value) { appendMembers<1>(value); }
-  void append(const Path::Command& value) { appendMembers<3>(value); }
+  void append(const Path::Command& value) { appendMembers<4>(value); }
   void append(const FileOffset& value) { appendMembers<2>(value); }
   void append(const FileOffset::LineInfo& value) { appendMembers<2>(value); }
   void append(const SourceRange& value) { appendMembers<2>(value); }

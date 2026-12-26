@@ -162,6 +162,7 @@ SVGGraphicsElement OversizedElement(Fixture& fixture) {
   SVGGraphicsElement element = SVGGElement::Create(fixture.document);
   element.setAttribute("requiredExtensions", value);
   element.setAttribute("systemLanguage", value);
+  element.setAttribute("class", value);
   return element;
 }
 
@@ -221,18 +222,26 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) { return ErrorOf(f.group().setAttribute("a b", "v")); }},
     {"SVGElement.h", "setTextContent", DomErrorType::OperationError,
      [](Fixture& f) { return ErrorOf(f.group().setTextContent("text")); }},
+    {"SVGElement.h", "classList", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(OversizedElement(f).classList()); }},
     {"SVGElement.h", "addClass", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().addClass("")); }},
     {"SVGElement.h", "addClass", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().addClass("a b")); }},
+    {"SVGElement.h", "addClass", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(OversizedElement(f).addClass("a")); }},
     {"SVGElement.h", "removeClass", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().removeClass("")); }},
     {"SVGElement.h", "removeClass", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().removeClass("a b")); }},
+    {"SVGElement.h", "removeClass", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(OversizedElement(f).removeClass("a")); }},
     {"SVGElement.h", "toggleClass", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().toggleClass("")); }},
     {"SVGElement.h", "toggleClass", DomErrorType::InvalidCharacterError,
      [](Fixture& f) { return ErrorOf(f.group().toggleClass("a b")); }},
+    {"SVGElement.h", "toggleClass", DomErrorType::OperationError,
+     [](Fixture& f) { return ErrorOf(OversizedElement(f).toggleClass("a")); }},
     {"SVGAnimationElement.h", "getStartTime", DomErrorType::InvalidStateError,
      [](Fixture& f) { return ErrorOf(f.animation().getStartTime()); }},
     {"SVGAnimationElement.h", "getSimpleDuration", DomErrorType::NotSupportedError,

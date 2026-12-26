@@ -4974,6 +4974,293 @@ TEST_F(StyleSystemTest, InlineStyleSourceMapLookupsDoNotGrowWithAncestorDepth) {
   }
 }
 
+TEST_F(StyleSystemTest, LinkUserActionAndLangPseudoClasses) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" xml:lang="en-US">
+      <style>
+        a, a:hover { fill: blue; }
+        a:link { stroke: green; }
+        a:visited { stroke: purple; }
+        a:any-link { opacity: 0.5; }
+        #btn:hover { fill: red; }
+        #btn:active { stroke: orange; }
+        #btn:focus { stroke-width: 4px; }
+        #btn:focus-visible { opacity: 0.25; }
+        #container:focus-within { fill: yellow; }
+        rect:lang(en) { fill: lime; }
+        rect:lang(fr-CA) { fill: cyan; }
+        rect:lang("*-CH") { fill: magenta; }
+      </style>
+      <a id="linked" href="#target"><rect id="r-en"/></a>
+      <a id="unlinked"><rect id="r-reset" xml:lang=""/></a>
+      <g id="container" xml:lang="fr-CA">
+        <rect id="btn"/>
+      </g>
+      <g xml:lang="de-CH">
+        <rect id="r-ch"/>
+      </g>
+    </svg>
+  )");
+
+  const auto linked = document.querySelector("#linked");
+  const auto unlinked = document.querySelector("#unlinked");
+  const auto container = document.querySelector("#container");
+  const auto btn = document.querySelector("#btn");
+  const auto rEn = document.querySelector("#r-en");
+  const auto rReset = document.querySelector("#r-reset");
+  const auto rCh = document.querySelector("#r-ch");
+  ASSERT_THAT(linked, testing::Optional(testing::_));
+  ASSERT_THAT(unlinked, testing::Optional(testing::_));
+  ASSERT_THAT(container, testing::Optional(testing::_));
+  ASSERT_THAT(btn, testing::Optional(testing::_));
+  ASSERT_THAT(rEn, testing::Optional(testing::_));
+  ASSERT_THAT(rReset, testing::Optional(testing::_));
+  ASSERT_THAT(rCh, testing::Optional(testing::_));
+
+  // `a, a:hover { fill: blue }` survives parsing; `:link, :visited { cursor: pointer }` from UA
+  // stylesheet applies only to hyperlinks.
+  EXPECT_EQ(linked->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_EQ(linked->getComputedStyle().stroke.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
+  EXPECT_EQ(linked->getComputedStyle().opacity.get(), 0.5);
+  EXPECT_EQ(linked->getComputedStyle().cursor.get()->fallback, CursorType::Pointer);
+  EXPECT_EQ(unlinked->getComputedStyle().cursor.get()->fallback, CursorType::Auto);
+  EXPECT_EQ(unlinked->getComputedStyle().opacity.get(), 1.0);
+
+  // `:lang()` matches inherited xml:lang, resets on xml:lang="", and supports extended filtering.
+  EXPECT_EQ(rEn->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))));
+  EXPECT_EQ(rReset->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_EQ(btn->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 255, 255))));
+  EXPECT_EQ(rCh->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 0, 255, 255))));
+
+  // Supply host interactive & visited state via PseudoClassStateComponent.
+  {
+    auto access = document.writeAccess();
+    linked->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.visited = true});
+    btn->entityHandle().emplace_or_replace<PseudoClassStateComponent>(PseudoClassStateComponent{
+        .hovered = true, .active = true, .focused = true, .focusVisible = true});
+    styleSystem.invalidateComputed(linked->entityHandle());
+    styleSystem.invalidateComputed(btn->entityHandle());
+    styleSystem.invalidateComputed(container->entityHandle());
+  }
+
+  EXPECT_EQ(linked->getComputedStyle().stroke.get(),
+            PaintServer::Solid(css::Color(css::RGBA(128, 0, 128, 255))));
+  EXPECT_EQ(linked->getComputedStyle().opacity.get(), 0.5);
+  EXPECT_EQ(linked->getComputedStyle().cursor.get()->fallback, CursorType::Pointer);
+  EXPECT_EQ(btn->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+  EXPECT_EQ(btn->getComputedStyle().stroke.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 165, 0, 255))));
+  EXPECT_EQ(btn->getComputedStyle().strokeWidth.get(), Lengthd(4, Lengthd::Unit::Px));
+  EXPECT_EQ(btn->getComputedStyle().opacity.get(), 0.25);
+  EXPECT_EQ(container->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(255, 255, 0, 255))));
+}
+
+TEST_F(StyleSystemTest, EmptyLangSelectorMatchesUntaggedAndResetElements) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect:lang("") { fill: lime; }
+        rect:lang(en) { fill: blue; }
+      </style>
+      <rect id="untagged"/>
+      <g xml:lang="en">
+        <rect id="english"/>
+        <rect id="reset" xml:lang=""/>
+      </g>
+    </svg>
+  )");
+
+  const auto untagged = document.querySelector("#untagged");
+  const auto english = document.querySelector("#english");
+  const auto reset = document.querySelector("#reset");
+  ASSERT_THAT(untagged, testing::Optional(testing::_));
+  ASSERT_THAT(english, testing::Optional(testing::_));
+  ASSERT_THAT(reset, testing::Optional(testing::_));
+
+  EXPECT_EQ(untagged->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))));
+  EXPECT_EQ(english->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_EQ(reset->getComputedStyle().fill.get(),
+            PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255))));
+
+  const auto queried = document.querySelector(R"(rect:lang(""))");
+  ASSERT_THAT(queried, testing::Optional(testing::_));
+  EXPECT_EQ(queried->id(), "untagged");
+  EXPECT_EQ(document.querySelector(R"(#english:lang(""))"), std::nullopt);
+  EXPECT_THAT(document.querySelector(R"(#reset:lang(""))"), testing::Optional(testing::_));
+}
+
+TEST_F(StyleSystemTest, FocusWithinDoesNotLeakIntoUseShadowTreeAndRespectsBudget) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        g { fill: blue; }
+        g:focus-within { fill: red; }
+      </style>
+      <defs>
+        <g id="def"><rect id="inner"/></g>
+      </defs>
+      <use id="inst" href="#def"/>
+    </svg>
+  )");
+
+  const auto defGroup = document.querySelector("#def");
+  const auto inner = document.querySelector("#inner");
+  const auto inst = document.querySelector("#inst");
+  ASSERT_THAT(defGroup, testing::Optional(testing::_));
+  ASSERT_THAT(inner, testing::Optional(testing::_));
+  ASSERT_THAT(inst, testing::Optional(testing::_));
+
+  {
+    auto access = document.writeAccess();
+    inner->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = true});
+    styleSystem.invalidateComputed(inner->entityHandle());
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+
+    auto& shadowTree = inst->entityHandle().get_or_emplace<ComputedShadowTreeComponent>();
+    ParseWarningSink warnings;
+    ShadowTreeSystem().populateInstance(inst->entityHandle(), shadowTree, ShadowBranchType::Main,
+                                        defGroup->entityHandle().entity(), RcString("#def"),
+                                        warnings);
+    ASSERT_THAT(shadowTree.mainBranch, testing::Optional(testing::_));
+    ASSERT_THAT(shadowTree.mainBranch->shadowEntities, testing::Not(testing::IsEmpty()));
+
+    // Main-tree ancestor matches `:focus-within`, while the `<use>` shadow instance does not.
+    EXPECT_EQ(defGroup->getComputedStyle().fill.get(),
+              PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+    EntityHandle shadowRoot(access.registry(), shadowTree.mainBranch->shadowEntities.front());
+    const auto& shadowProps = styleSystem.computeStyle(shadowRoot, warnings).properties();
+    ASSERT_THAT(shadowProps, NotNull());
+    EXPECT_EQ(shadowProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+
+    // Measure the exact unbudgeted selector traversal steps needed to match `:focus-within`, then
+    // verify that trimming by 1 step rejects `:focus-within` while preserving `g { fill: blue; }`.
+    access.registry().ctx().erase<StyleResourceBudget>();
+    auto& measureBudget =
+        access.registry().ctx().emplace<StyleResourceBudget>(StyleResourceBudget::Limits{});
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+    const auto& measuredProps =
+        styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
+    ASSERT_THAT(measuredProps, NotNull());
+    EXPECT_FALSE(measureBudget.selectorTraversal().rejected());
+    EXPECT_EQ(measuredProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))));
+    const std::size_t stepsWithFocusWithin = measureBudget.selectorTraversal().steps();
+    ASSERT_GT(stepsWithFocusWithin, 1u);
+
+    // Exhausting the selector traversal budget inside `:focus-within` causes it to fail closed
+    // while earlier matching rules (`g { fill: blue; }`) still apply.
+    access.registry().ctx().erase<StyleResourceBudget>();
+    auto& budget = access.registry().ctx().emplace<StyleResourceBudget>(
+        StyleResourceBudget::Limits{.selectorTraversalSteps = stepsWithFocusWithin - 1});
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+    const auto& budgetedProps =
+        styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
+    ASSERT_THAT(budgetedProps, NotNull());
+    EXPECT_TRUE(budget.selectorTraversal().rejected());
+    EXPECT_EQ(budgetedProps->fill.get(), PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+
+    // Verify that `isFocusWithin` itself charges ancestor-walk steps by comparing against the
+    // unfocused case (same single `PseudoClassStateComponent`, no ancestor walk).
+    inner->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = false});
+    access.registry().ctx().erase<StyleResourceBudget>();
+    auto& unfocusedBudget =
+        access.registry().ctx().emplace<StyleResourceBudget>(StyleResourceBudget::Limits{});
+    styleSystem.invalidateComputed(defGroup->entityHandle());
+    const auto& unfocusedProps =
+        styleSystem.computeStyle(defGroup->entityHandle(), warnings).properties();
+    ASSERT_THAT(unfocusedProps, NotNull());
+    EXPECT_EQ(unfocusedProps->fill.get(),
+              PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+    EXPECT_GT(stepsWithFocusWithin, unfocusedBudget.selectorTraversal().steps());
+  }
+}
+
+TEST_F(StyleSystemTest, InvalidateForInteractiveStateChangeUpdatesSelectorDependents) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        rect { fill: blue; }
+        g:hover rect { fill: red; }
+        a:focus + rect { fill: lime; }
+        #outer:focus-within #nested { fill: yellow; }
+      </style>
+      <g id="hover-group">
+        <rect id="descendant"/>
+      </g>
+      <g id="outer">
+        <a id="link" href="https://example.com"><rect id="focus-child"/></a>
+        <rect id="sibling"/>
+        <rect id="nested"/>
+      </g>
+    </svg>
+  )");
+
+  const auto hoverGroup = document.querySelector("#hover-group");
+  const auto descendant = document.querySelector("#descendant");
+  const auto link = document.querySelector("#link");
+  const auto sibling = document.querySelector("#sibling");
+  const auto nested = document.querySelector("#nested");
+  ASSERT_THAT(hoverGroup, testing::Optional(testing::_));
+  ASSERT_THAT(descendant, testing::Optional(testing::_));
+  ASSERT_THAT(link, testing::Optional(testing::_));
+  ASSERT_THAT(sibling, testing::Optional(testing::_));
+  ASSERT_THAT(nested, testing::Optional(testing::_));
+
+  const auto blue = PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)));
+  const auto red = PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+  const auto lime = PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255)));
+  const auto yellow = PaintServer::Solid(css::Color(css::RGBA(255, 255, 0, 255)));
+
+  EXPECT_EQ(descendant->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(sibling->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(nested->getComputedStyle().fill.get(), blue);
+
+  // Hovering `g` must invalidate descendant `g:hover rect`.
+  {
+    auto access = document.writeAccess();
+    hoverGroup->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.hovered = true});
+    styleSystem.invalidateForInteractiveStateChange(hoverGroup->entityHandle());
+  }
+  EXPECT_EQ(descendant->getComputedStyle().fill.get(), red);
+
+  // Focusing `a` must invalidate following sibling `a:focus + rect` and ancestor `:focus-within`
+  // dependent `#outer:focus-within #nested`.
+  {
+    auto access = document.writeAccess();
+    link->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = true});
+    styleSystem.invalidateForInteractiveStateChange(link->entityHandle());
+  }
+  EXPECT_EQ(sibling->getComputedStyle().fill.get(), lime);
+  EXPECT_EQ(nested->getComputedStyle().fill.get(), yellow);
+
+  // Clearing states must invalidate dependents back to their base styles.
+  {
+    auto access = document.writeAccess();
+    hoverGroup->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.hovered = false});
+    link->entityHandle().emplace_or_replace<PseudoClassStateComponent>(
+        PseudoClassStateComponent{.focused = false});
+    styleSystem.invalidateForInteractiveStateChange(link->entityHandle());
+  }
+  EXPECT_EQ(descendant->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(sibling->getComputedStyle().fill.get(), blue);
+  EXPECT_EQ(nested->getComputedStyle().fill.get(), blue);
+}
+
 TEST_F(StyleSystemTest, InheritedStrokeAndSpacingLengthsComputeAgainstDeclaringFont) {
   {
     auto document = ParseAndComputeStyles(R"svg(

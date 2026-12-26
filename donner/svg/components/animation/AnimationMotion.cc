@@ -166,15 +166,20 @@ std::optional<std::vector<double>> AuthoredMotionTimingPoints(
   points.reserve(segmentEndDistances.size() + 1);
   points.push_back(0);
   std::size_t segmentIndex = 0;
-  for (const Path::Command& command : path.commands()) {
-    if (command.verb == Path::Verb::MoveTo) {
+  const std::span<const Path::Command> commands = path.commands();
+  for (std::size_t i = 0; i < commands.size(); ++i) {
+    if (commands[i].verb == Path::Verb::MoveTo) {
       continue;
     }
     if (segmentIndex >= segmentEndDistances.size()) {
       return std::nullopt;
     }
     const double endDistance = segmentEndDistances[segmentIndex++];
-    if (!command.isInternal) {
+    // The last arc of an ellipse or a rounded rect is internal only for markers. It still ends a
+    // timing segment.
+    const bool endsBeforeClose =
+        i + 1 < commands.size() && commands[i + 1].verb == Path::Verb::ClosePath;
+    if (!commands[i].isInternal || endsBeforeClose) {
       points.push_back(measured.pathLength() > 0 ? endDistance / measured.pathLength() : 0);
     }
   }

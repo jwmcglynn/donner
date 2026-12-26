@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -112,11 +113,19 @@ public:
   struct Command {
     Verb verb;                ///< The verb type.
     uint32_t pointIndex;      ///< Index of the first point for this command in the points array.
-    bool isInternal = false;  ///< True for each cubic of a decomposed arc except the last, whose
-                              ///< end point is interior to the arc. \ref Path::vertices skips
-                              ///< those points when placing markers.
+    bool isInternal = false;  ///< True if the end point of this command is not a vertex of its own:
+                              ///< for each cubic of a decomposed arc except the last, and for the
+                              ///< last arc of an ellipse or a rounded rect, which ends where the
+                              ///< shape starts. Also true for a MoveTo that \ref PathBuilder adds
+                              ///< because a segment follows a ClosePath directly.
+                              ///< \ref Path::vertices skips those points when placing markers.
+    uint16_t repeatedCloses = 0;  ///< For a ClosePath, the number of closepath commands directly
+                                  ///< after it, up to the largest value of the type. Each one
+                                  ///< closes a subpath without a length, which only \ref
+                                  ///< Path::vertices sees.
 
-    /// Equality operator. Compares `verb` and `pointIndex`; `isInternal` is ignored.
+    /// Equality operator. Compares `verb` and `pointIndex`; `isInternal` and `repeatedCloses` are
+    /// ignored.
     bool operator==(const Command& other) const {
       return verb == other.verb && pointIndex == other.pointIndex;
     }
@@ -513,7 +522,8 @@ public:
    * the end of the original. A closed subpath stays closed.
    *
    * The result carries no arc-decomposition grouping: an arc that was expanded into several
-   * cubics reverses into ordinary cubics, so marker placement must use the original path.
+   * cubics reverses into ordinary cubics, so marker placement must use the original path. Repeated
+   * closepaths are left out for the same reason.
    *
    * @return A new Path tracing this path's geometry in the opposite direction.
    */
@@ -545,13 +555,22 @@ public:
    * @param flattenTolerance Tolerance for approximating curves, round caps, round joins and
    *   zero-length round dots with line segments, in this path's coordinate space. Curves smaller
    *   than half the stroke width use a proportionally smaller tolerance.
+   * @param usedCoarserOutline If not null, set to whether the outline with the smaller tolerance
+   * was refused for its size and the result is a second one without it. A caller that limits its
+   * work has to count both.
+   * @param outlineRefused If not null, set to whether the returned path is empty because a point
+   * or dash work budget was exhausted or intermediate geometry overflowed, as opposed to
+   * legitimately producing no stroke area (empty path, non-positive or non-finite width or
+   * tolerance, zero-length stroke with no caps, or a path inside a dash gap).
    *
    * @return A new Path representing the filled outline of the stroke. Returns an empty Path when
    *   this path is empty, when the stroke width or \p flattenTolerance is not a positive finite
-   *   number, or when the outline cannot be represented: the aggregate point budget or the dash
-   *   work budget is exhausted, or a piece's coordinates or corner products do not fit a double.
+   *   number, when the stroke has no area, or when the outline cannot be represented: the aggregate
+   *   point budget or the dash work budget is exhausted, or a piece's coordinates or corner
+   *   products do not fit a double.
    */
-  Path strokeToFill(const StrokeStyle& style, double flattenTolerance) const;
+  Path strokeToFill(const StrokeStyle& style, double flattenTolerance,
+                    bool* usedCoarserOutline = nullptr, bool* outlineRefused = nullptr) const;
 
   /// @}
 
@@ -566,11 +585,11 @@ public:
    * values use the shortest round-trippable decimal form (C++20 `{}` format).
    *
    * Supported verbs and output format:
-   * - MoveTo    → `M x y`
+   * - MoveTo    → `M x y`, or nothing for one that the builder added after a closepath
    * - LineTo    → `L x y`
    * - QuadTo    → `Q cx cy x y`
    * - CurveTo   → `C c1x c1y c2x c2y x y`
-   * - ClosePath → `Z`
+   * - ClosePath → `Z`, once more for each repeated closepath
    *
    * Arc commands (`PathBuilder::arcTo`) are decomposed to cubic Bézier curves
    * by the builder before they reach the Path data model, so they appear as
@@ -623,6 +642,7 @@ public:
   /// Each vertex contains a point on the path and an orientation vector indicating the direction
   /// at that point. For vertices at joints between segments, the orientation is interpolated
   /// between the outgoing tangent of the previous segment and the incoming tangent of the next.
+  /// Each repeated closepath adds a vertex at the start of the subpath it repeats.
   std::vector<Vertex> vertices() const;
 
   /// @}
@@ -645,11 +665,14 @@ public:
   /// Value equality. Two paths compare equal iff their command verb /
   /// point-index sequences match and their points compare equal with
   /// `Vector2d::operator==`, which allows an absolute difference of machine
-  /// epsilon per coordinate. `Command::isInternal` is not compared. Used to
-  /// skip redundant updates when shape attributes recompute to the same
-  /// geometry.
+  /// epsilon per coordinate. `Command::isInternal` and `Command::repeatedCloses`
+  /// are compared too, because they change the vertices. Used to skip redundant
+  /// updates when shape attributes recompute to the same geometry.
   bool operator==(const Path& other) const {
-    return commands_ == other.commands_ && points_ == other.points_;
+    return points_ == other.points_ &&
+           std::ranges::equal(commands_, other.commands_, [](const Command& a, const Command& b) {
+             return a == b && a.isInternal == b.isInternal && a.repeatedCloses == b.repeatedCloses;
+           });
   }
 
 private:
@@ -667,9 +690,10 @@ private:
   bool hasCurveShorterThan(double length) const;
 
   /// Outline the stroke of the path flattened with \ref flattenInto, which gets \p curveHalfWidth
-  /// as its half width. Returns an empty path when a point budget is exhausted.
-  Path strokeFlattened(const StrokeStyle& style, double flattenTolerance,
-                       double curveHalfWidth) const;
+  /// as its half width. Sets \p refused when a point or dash work budget is exhausted or
+  /// intermediate geometry overflows.
+  Path strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
+                       bool& refused) const;
 
   std::vector<Vector2d> points_;
   std::vector<Command> commands_;
@@ -719,7 +743,8 @@ public:
   PathBuilder& curveTo(const Vector2d& c1, const Vector2d& c2, const Vector2d& end);
 
   /**
-   * Elliptical arc from the current point to \p end.
+   * Elliptical arc from the current point to \p end. Directly after \ref closePath, the arc starts
+   * at the last moveTo point.
    *
    * The arc is decomposed into cubic Bézier curves internally.
    *
@@ -736,8 +761,9 @@ public:
   PathBuilder& arcTo(const Vector2d& radius, double rotationRadians, bool largeArc, bool sweep,
                      const Vector2d& end);
 
-  /// Close the current subpath with a straight line back to the last moveTo point. Has no effect
-  /// when there is no open subpath.
+  /// Close the current subpath with a straight line back to the last moveTo point. Directly after
+  /// another closePath, adds no command and only counts up \ref Path::Command::repeatedCloses. Has
+  /// no effect on an empty path.
   PathBuilder& closePath();
 
   /// @}

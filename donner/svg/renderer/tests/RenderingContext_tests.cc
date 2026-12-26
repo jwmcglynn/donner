@@ -1692,6 +1692,119 @@ TEST_F(RenderingContextTest, StrokeHitAreaOfZeroLengthSubpathsIsTheirCaps) {
   }
 }
 
+/// The hit area of a fill ends at its edge, also when a transform scales it up.
+TEST_F(RenderingContextTest, FillHitAreaEndsAtItsEdgeAtAnyScale) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400">
+      <path id="notch" d="M 1 1 H 3 V 2 H 2 V 3 H 1 Z" transform="scale(100)"/>
+      <path id="thin" d="M 4 1 L 6 3 L 6.02 3 L 4.02 1 Z" transform="scale(100)"/>
+      <path id="small" d="M 700 100 H 720 V 110 H 710 V 120 H 700 Z"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const auto entity = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  const Entity none = entt::null;
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 199.9)), Eq(entity("#notch")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 200)), Eq(entity("#notch"))) << "on the edge";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(200, 200)), Eq(entity("#notch"))) << "on the corner";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 200.1)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 205)), Eq(none));
+
+  // This fill is 2 wide along the x-axis.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(501, 200)), Eq(entity("#thin")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(500, 200)), Eq(entity("#thin"))) << "on the edge";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(499, 200)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(503, 200)), Eq(none));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(715, 109.95)), Eq(entity("#small")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(715, 110.05)), Eq(none));
+}
+
+/// The hit area also ends at the edge if a transform scales a long path up in one direction only.
+TEST_F(RenderingContextTest, FillHitAreaEndsAtItsEdgeUnderUnevenScale) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <path id="notch" d="M 0 0 H 10000 V 0.5 H 5000 V 1 H 0 Z" transform="scale(0.01 100)"/>
+      <path id="flat" d="M 0 0 H 10000 V 0.5 H 5000 V 1 H 0 Z" transform="translate(0 150) scale(0.01 0)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity notch = document.querySelector("#notch")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 49.9)), Eq(notch));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 50)), Eq(notch)) << "on the edge";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 50.1)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 55)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50.1, 75)), Eq(Entity(entt::null)));
+
+  // A transform without an inverse leaves no area to hit.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 150)), Eq(Entity(entt::null)));
+}
+
+/// A line has no area to fill, so without a stroke not even its center is hit.
+TEST_F(RenderingContextTest, FillWithoutAreaIsNotHit) {
+  for (const std::string_view shape :
+       {R"(<line x1="1" y1="1" x2="3" y2="3"/>)", R"(<line x1="1" y1="2" x2="3" y2="2"/>)",
+        R"(<path d="M 1 1 L 3 3 L 1 1 Z"/>)", R"(<polyline points="1,1 2,2 3,3"/>)",
+        R"(<path d="M 1 1 Q 2 2 3 3"/>)", R"(<path d="M 2 2 Z"/>)"}) {
+    for (const std::string_view scale : {"1", "100"}) {
+      SCOPED_TRACE(std::string(shape) + " scale " + std::string(scale));
+      auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">)"
+                               R"(<g transform="scale()" +
+                               std::string(scale) + ")\">" + std::string(shape) + "</g></svg>");
+      RenderingContext ctx(document.registry());
+      const double factor = scale == "1" ? 1.0 : 100.0;
+      EXPECT_THAT(ctx.findIntersecting(Vector2d(2, 2) * factor), Eq(Entity(entt::null)));
+      EXPECT_THAT(ctx.findIntersecting(Vector2d(2, 2.05) * factor), Eq(Entity(entt::null)));
+    }
+  }
+}
+
+/// A line next to an area does not hide it, and where contours cancel each other there is none.
+TEST_F(RenderingContextTest, FillHitOnAnEdgeNeedsAreaBesideIt) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <path id="spike" d="M 10 10 H 30 V 30 H 60 H 30 V 50 H 10 Z"/>
+      <path id="canceled" fill-rule="evenodd" d="M 110 10 H 150 V 50 H 110 Z M 110 10 H 150 V 50 H 110 Z"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity spike = document.querySelector("#spike")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 20)), Eq(spike));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 30)), Eq(spike));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(45, 30)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(130, 30)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(130, 10)), Eq(Entity(entt::null)));
+}
+
+/// With a tolerance, as in the editor, a very thin fill is hit from a little further away. This
+/// never exceeds the tolerance.
+TEST_F(RenderingContextTest, StrokeToleranceAlsoFindsThinFills) {
+  const Path line = PathBuilder().moveTo({1, 1}).lineTo({3, 3}).build();
+  for (const double scale : {1.0, 100.0}) {
+    SCOPED_TRACE(scale);
+    RenderingContext::HitGeometry geometry;
+    geometry.testFill = true;
+    geometry.documentBounds = Box2d({0, 0}, {400, 400});
+    geometry.entityFromDocumentTransform = Transform2d::Scale(1.0 / scale);
+    const auto hits = [&](double distance, double tolerance) {
+      const double offset = distance * std::sqrt(0.5);
+      StrokeHitBudget budget;
+      return geometry.contains(Vector2d(2 * scale + offset, 2 * scale - offset), &line, tolerance,
+                               budget);
+    };
+    const double reach = std::min(2.0, 0.1 * scale);
+    EXPECT_THAT(hits(0.0, 0.0), testing::IsFalse());
+    EXPECT_THAT(hits(0.0, 2.0), testing::IsTrue());
+    EXPECT_THAT(hits(0.9 * reach, 2.0), testing::IsTrue());
+    EXPECT_THAT(hits(1.1 * reach, 2.0), testing::IsFalse());
+  }
+}
+
 TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
   struct TestCase {
     std::string shape;
@@ -1715,6 +1828,12 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
       {R"svg(<path d="M 100 100 L 100 100" stroke-width="60" stroke-linecap="round"/>)svg",
        {129, 100},
        {129, 129}},
+      {R"svg(<path d="M 100 100 Z" stroke-width="60" stroke-linecap="square"/>)svg",
+       {129.5, 129.5},
+       {130.5, 100}},
+      {R"svg(<path d="M 100 100 Z" stroke-width="60" stroke-linecap="round"/>)svg",
+       {129, 100},
+       {129, 129}},
       // Strokes that a transform scales.
       {R"svg(<path d="M 6 10 H 14" stroke-width="4" transform="scale(10)"/>)svg",
        {100, 119.5},
@@ -1731,14 +1850,65 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
     RenderingContext ctx(document.registry());
     const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
     const auto rectangleHits = [&](const Vector2d& point) {
+      StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
       return ctx.matchesRect(path, Box2d(point, point + Vector2d(1e-3, 1e-3)), Transform2d(),
-                             RectMatch::Intersects);
+                             RectMatch::Intersects, budget);
     };
     EXPECT_THAT(ctx.findIntersecting(testCase.inside), Eq(path));
     EXPECT_THAT(rectangleHits(testCase.inside), testing::IsTrue());
     EXPECT_THAT(ctx.findIntersecting(testCase.outside), Eq(Entity(entt::null)));
     EXPECT_THAT(rectangleHits(testCase.outside), testing::IsFalse());
   }
+}
+
+/// The stroke is hit in the gaps of a dash pattern too, on a line and on a subpath of one point.
+TEST_F(RenderingContextTest, StrokeHitIgnoresDashes) {
+  for (const std::string_view shape :
+       {R"(<path d="M 50 50 Z" stroke-dasharray="1 1" stroke-dashoffset="1.5"/>)",
+        R"(<path d="M 50 50 H 80" stroke-dasharray="1 50" stroke-dashoffset="2"/>)",
+        R"(<path d="M 10 50 L 20 50" stroke-dasharray="1 100" stroke-dashoffset="50"/>)"}) {
+    SCOPED_TRACE(shape);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"
+           stroke-width="20" stroke-linecap="square">)svg" +
+                             std::string(shape) + "</svg>");
+    RenderingContext ctx(document.registry());
+    const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
+    const bool isShortLine = shape.find("M 10 50") != std::string_view::npos;
+    const Vector2d inside = isShortLine ? Vector2d(15, 50) : Vector2d(41, 41);
+    const Vector2d outside = isShortLine ? Vector2d(15, 65) : Vector2d(39, 50);
+    EXPECT_THAT(ctx.findIntersecting(inside), Eq(path));
+    EXPECT_THAT(ctx.findIntersecting(outside), Eq(Entity(entt::null)));
+    StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+    EXPECT_THAT(ctx.matchesRect(path, Box2d(inside, inside + Vector2d(1e-3, 1e-3)), Transform2d(),
+                                RectMatch::Intersects, budget),
+                testing::IsTrue());
+  }
+}
+
+/// A positive-length degenerate segment whose valid empty outline has no ink does not fall back to
+/// segment bounds or exhaust the shared rectangle-query budget for subsequent elements.
+TEST_F(RenderingContextTest, ValidEmptyStrokeOutlineDoesNotFallbackOrSpendMaxBudget) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"
+         stroke-width="10" stroke-linecap="butt">
+      <path id="degenerate" d="M 10 50 L 10.00000000001 50"/>
+      <path id="diagonal" d="M 30 30 L 70 70"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity degenerate = document.querySelector("#degenerate")->unsafeEntityHandle().entity();
+  const Entity diagonal = document.querySelector("#diagonal")->unsafeEntityHandle().entity();
+
+  StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+  EXPECT_THAT(ctx.matchesRect(degenerate, Box2d({9, 49}, {11, 51}), Transform2d(),
+                              RectMatch::Intersects, budget),
+              testing::IsFalse());
+  EXPECT_THAT(budget.spent(), testing::IsFalse());
+  // Corner (30, 70) lies inside the diagonal's segment bbox, but outside its exact stroke outline.
+  EXPECT_THAT(ctx.matchesRect(diagonal, Box2d({29, 69}, {31, 71}), Transform2d(),
+                              RectMatch::Intersects, budget),
+              testing::IsFalse());
 }
 
 TEST_F(RenderingContextTest, PointerEventsHitUnpaintedStrokeUnlessPaintIsRequired) {
@@ -2023,6 +2193,78 @@ TEST_F(RenderingContextTest, StrokeHitUsesDistanceOnceItsBudgetIsSpent) {
   EXPECT_THAT(geometry.contains(miterCorner, &path, 0.0, budget), testing::IsFalse());
   EXPECT_THAT(geometry.contains(edge, &path, 0.0, budget), testing::IsTrue());
   EXPECT_THAT(geometry.contains(outside, &path, 0.0, budget), testing::IsFalse());
+
+  // The middle of this curve is at (50, 50).
+  const Path curve = PathBuilder().moveTo({20, 80}).quadTo({50, 20}, {80, 80}).build();
+  EXPECT_THAT(geometry.contains(Vector2d(50, 45.5), &curve, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(geometry.contains(Vector2d(50, 44.5), &curve, 0.0, budget), testing::IsFalse());
+}
+
+/// The budget counts every outline that is built.
+TEST_F(RenderingContextTest, StrokeHitCountsEveryAttempt) {
+  PathBuilder builder;
+  for (int i = 0; i < 4000; ++i) {
+    builder.addCircle({100 + i * 0.001, 100}, 0.1);
+  }
+  const Path path = builder.build();
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke = StrokeStyle{.width = 40.0, .join = LineJoin::Bevel};
+
+  // The coarser outline alone fits in the budget.
+  bool usedCoarserOutline = false;
+  const Path outline = path.strokeToFill(geometry.stroke, 0.04, &usedCoarserOutline);
+  ASSERT_THAT(usedCoarserOutline, testing::IsTrue());
+  ASSERT_THAT(path.commands().size() + outline.points().size(),
+              testing::Lt(StrokeHitBudget::kMaximumPoints));
+
+  StrokeHitBudget budget;
+  EXPECT_THAT(geometry.contains(Vector2d(102, 115), &path, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(budget.spent(), testing::IsTrue());
+}
+
+/// The tests of one rectangle query share a budget. Once it is spent, a stroke is matched by the
+/// bounds of its path segments, widened by half the stroke width.
+TEST_F(RenderingContextTest, RectangleQueryUsesSegmentBoundsOnceItsBudgetIsSpent) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <path d="M 20 20 L 50 80 H 90" fill="none" stroke="black" stroke-width="10"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
+  ctx.findIntersecting(Vector2d(0, 0));  // Prepares the render tree.
+  const auto matches = [&](const Box2d& rect, RectMatch match, StrokeHitBudget& budget) {
+    return ctx.matchesRect(path, rect, Transform2d(), match, budget);
+  };
+  const Box2d onTheStroke({70, 75.5}, {71, 76});
+  const Box2d besideTheDiagonal({45, 25}, {46, 26});  // Inside its bounds.
+  const Box2d outsideBothSegments({60, 40}, {80, 60});
+  const Box2d around({10, 10}, {96, 90});
+  const Box2d tight({15.2, 17}, {91, 86});  // Encloses the stroke, but not the widened bounds.
+
+  StrokeHitBudget full = StrokeHitBudget::ForRectQuery();
+  EXPECT_THAT(matches(onTheStroke, RectMatch::Intersects, full), testing::IsTrue());
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, full), testing::IsFalse());
+  EXPECT_THAT(matches(outsideBothSegments, RectMatch::Intersects, full), testing::IsFalse());
+  EXPECT_THAT(matches(around, RectMatch::Encloses, full), testing::IsTrue());
+  EXPECT_THAT(matches(tight, RectMatch::Encloses, full), testing::IsTrue());
+  EXPECT_THAT(full.spent(), testing::IsFalse());
+
+  // The path has three commands, and its outline spends the rest.
+  StrokeHitBudget small(4);
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, small), testing::IsFalse());
+  EXPECT_THAT(small.spent(), testing::IsTrue());
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, small), testing::IsTrue());
+  EXPECT_THAT(matches(onTheStroke, RectMatch::Intersects, small), testing::IsTrue());
+  EXPECT_THAT(matches(outsideBothSegments, RectMatch::Intersects, small), testing::IsFalse());
+  EXPECT_THAT(matches(around, RectMatch::Encloses, small), testing::IsTrue());
+  EXPECT_THAT(matches(tight, RectMatch::Encloses, small), testing::IsFalse());
+
+  // A path that is too long for the budget gets no outline at all, and is not charged.
+  StrokeHitBudget tooSmall(2);
+  EXPECT_THAT(matches(besideTheDiagonal, RectMatch::Intersects, tooSmall), testing::IsTrue());
+  EXPECT_THAT(tooSmall.spent(), testing::IsFalse());
 }
 
 /// A path that turns at every one of its \p segments lines, between y = 100 and y = 200.
