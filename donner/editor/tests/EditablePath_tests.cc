@@ -605,5 +605,34 @@ TEST(EditablePathTest, MoveHandleOntoAnchorDoesNotTurnOpposite) {
               CoincidesWith(WithHandles(Vector2d(10, 10), Vector2d(0, 10), Vector2d(10, 10))));
 }
 
+TEST(EditablePathTest, RepeatedClosePathsRoundTripAndSurviveEdits) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0 L30 0 Z Z", path));
+  ASSERT_THAT(path.subpaths(), SizeIs(1));
+  EXPECT_THAT(path.subpaths()[0], Field("closed", &EditableSubpath::closed, true));
+  EXPECT_THAT(path.subpaths()[0],
+              Field("repeatedCloses", &EditableSubpath::repeatedCloses, uint16_t{1}));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 30 0 Z Z"));
+
+  const EditableAnchor start = path.anchor(Ref(0, 1));
+  EXPECT_TRUE(path.moveAnchor(Ref(0, 1), start, Vector2d(10, 0)));
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 40 0 Z Z"));
+
+  EditablePath compound;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0 L30 0 Z Z M50 0 L60 0", compound));
+  ASSERT_THAT(compound.subpaths(), SizeIs(2));
+  EXPECT_THAT(compound.subpaths()[0],
+              Field("repeatedCloses", &EditableSubpath::repeatedCloses, uint16_t{1}));
+  const EditableAnchor firstEnd = compound.anchor(Ref(0, 1));
+  EXPECT_TRUE(compound.moveAnchor(Ref(0, 1), firstEnd, Vector2d(5, 0)));
+  EXPECT_THAT(compound.toPathData(), Eq("M 0 0 L 35 0 Z Z M50 0 L60 0"));
+
+  // Editing repeatedCloses directly invalidates source reuse for an unedited compound subpath.
+  EditablePath editedRepeats;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0 L30 0 Z Z M50 0 L60 0", editedRepeats));
+  editedRepeats.subpaths()[0].repeatedCloses = 2;
+  EXPECT_THAT(editedRepeats.toPathData(), Eq("M 0 0 L 30 0 Z Z Z M50 0 L60 0"));
+}
+
 }  // namespace
 }  // namespace donner::editor

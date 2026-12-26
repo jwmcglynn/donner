@@ -67,6 +67,9 @@ void AppendSubpathData(const EditableSubpath& subpath, bool writeMoveTo, std::st
       AppendSegmentData(anchors.back(), anchors.front(), out);
     }
     out += " Z";
+    for (uint16_t i = 0; i < subpath.repeatedCloses; ++i) {
+      out += " Z";
+    }
   }
 }
 
@@ -98,7 +101,10 @@ bool AppendDrawCommand(const Path& path, const Path::Command& command,
       anchors.back().outHandle = points[0];
       anchors.push_back(EditableAnchor{.point = points[2], .inHandle = points[1]});
       break;
-    case Path::Verb::ClosePath: subpath.closed = true; break;
+    case Path::Verb::ClosePath:
+      subpath.closed = true;
+      subpath.repeatedCloses = command.repeatedCloses;
+      break;
   }
   return true;
 }
@@ -139,7 +145,7 @@ bool SameOptionalPoint(const std::optional<Vector2d>& lhs, const std::optional<V
 
 /// Whether \p subpath still holds exactly the geometry its source text parsed to.
 bool MatchesSource(const EditableSubpath& subpath, const EditableSubpathSource& source) {
-  return subpath.closed == source.closed &&
+  return subpath.closed == source.closed && subpath.repeatedCloses == source.repeatedCloses &&
          std::ranges::equal(subpath.anchors, source.anchors,
                             [](const EditableAnchor& lhs, const EditableAnchor& rhs) {
                               return SamePoint(lhs.point, rhs.point) &&
@@ -179,6 +185,7 @@ void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath
         .text = std::string(text),
         .anchors = subpaths[i].anchors,
         .closed = subpaths[i].closed,
+        .repeatedCloses = subpaths[i].repeatedCloses,
         .relativeTo =
             relativeMoveTo ? std::make_optional(SubpathEndPoint(subpaths[i - 1u])) : std::nullopt,
         .endsData = i + 1u == subpaths.size(),

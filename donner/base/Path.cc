@@ -1577,9 +1577,14 @@ Vector2d tangentAtEnd(const std::vector<Path::Command>& commands,
   return Vector2d::Zero();
 }
 
-/// Unit direction of \p tangent, or zero for the tangent of a zero-length segment.
+/// Unit direction of \p tangent, or zero when \p tangent is zero or not representable.
 Vector2d unitDirection(const Vector2d& tangent) {
-  return NearZero(tangent.lengthSquared()) ? Vector2d::Zero() : tangent.normalize();
+  const double len = std::hypot(tangent.x, tangent.y);
+  if (!(len > 0.0) || !std::isfinite(len)) {
+    return Vector2d::Zero();
+  }
+  const Vector2d unit(tangent.x / len, tangent.y / len);
+  return std::isfinite(unit.x) && std::isfinite(unit.y) ? unit : Vector2d::Zero();
 }
 
 /// Directions at the start and the end of a path segment.

@@ -3659,6 +3659,22 @@ TEST(Path, VerticesPathWithoutLengthPointsAlongXAxis) {
                                                     VertexNear(Vector2d(8, 8), Vector2d(1, 0))));
 }
 
+TEST(Path, VerticesSmallNonZeroSegmentPreservesDirection) {
+  const Path small = PathBuilder().moveTo({0, 0}).lineTo({0, 1e-9}).build();
+  EXPECT_THAT(small.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(0, 1)),
+                                   VertexNear(Vector2d(0, 1e-9), Vector2d(0, 1))));
+
+  const Path subnormal = PathBuilder().moveTo({0, 0}).lineTo({0, 1e-300}).build();
+  EXPECT_THAT(subnormal.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(0, 1)),
+                                   VertexNear(Vector2d(0, 1e-300), Vector2d(0, 1))));
+
+  const Path zero = PathBuilder().moveTo({0, 0}).lineTo({0, 0}).build();
+  EXPECT_THAT(zero.vertices(), testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(0, 0), Vector2d(1, 0))));
+}
+
 TEST(Path, VerticesDegenerateCurveStartWalksForwardToNextNonZeroTangent) {
   Path path = PathBuilder()
                   .moveTo({0, 0})

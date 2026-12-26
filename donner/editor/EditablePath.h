@@ -87,7 +87,8 @@ struct EditableSubpathSource {
   /// The anchors \ref text parsed to, compared exactly against the subpath's current anchors to
   /// tell whether it was edited.
   std::vector<EditableAnchor> anchors;
-  bool closed = false;  //!< Whether \ref text closed the subpath.
+  bool closed = false;          //!< Whether \ref text closed the subpath.
+  uint16_t repeatedCloses = 0;  //!< Repeated closepaths after the first in \ref text.
   /// For text that starts with a relative moveto, the end point of the previous subpath that the
   /// moveto is relative to. The text is reused only while that end point is unchanged.
   std::optional<Vector2d> relativeTo;
@@ -99,7 +100,8 @@ struct EditableSubpathSource {
 /// One subpath of an editable path: an ordered run of anchors, open or closed.
 struct EditableSubpath {
   std::vector<EditableAnchor> anchors;  //!< Anchors in drawing order.
-  bool closed = false;  //!< Whether a segment joins the last anchor back to the first.
+  bool closed = false;          //!< Whether a segment joins the last anchor back to the first.
+  uint16_t repeatedCloses = 0;  //!< Repeated closepaths after the first `Z`.
   /// Whether the path data has no moveto for this subpath, because it follows a closepath and
   /// starts at the same point as the subpath before it.
   bool implicitMoveTo = false;
