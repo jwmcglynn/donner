@@ -15457,6 +15457,88 @@ TEST_F(RendererRegressionTests, CssMaskDefaultPositionAndCalcPercentageBases) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskZeroRadiusRadialGradientPaintsLastStop) {
+  const RendererBitmap zeroRadiusReveal = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: radial-gradient(circle 0px, transparent, white)"/>
+    </svg>
+  )svg");
+  const RendererBitmap solidGreen = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(zeroRadiusReveal, solidGreen,
+                                       "css_mask_zero_radius_radial_reveal",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap zeroRadiusHide = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: radial-gradient(circle 0px, white, transparent)"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedEmpty = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(zeroRadiusHide, expectedEmpty,
+                                       "css_mask_zero_radius_radial_hide",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssMaskInheritedFontRelativeSizeUsesAncestorFontSize) {
+  const RendererBitmap inheritedSize = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <g style="font-size: 20px; mask-size: 1em 1em">
+        <rect width="64" height="64" fill="green"
+              style="font-size: 40px; mask-image: linear-gradient(white, white);
+                     mask-size: inherit; mask-repeat: no-repeat"/>
+      </g>
+    </svg>
+  )svg");
+  const RendererBitmap explicit20 = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white);
+                   mask-size: 20px 20px; mask-repeat: no-repeat"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(explicit20, "css_mask_inherited_em_size_visible");
+  editor::tests::CompareBitmapToBitmap(inheritedSize, explicit20, "css_mask_inherited_em_size_20px",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssMaskMultiLayerWorksThroughSnapshotReplay) {
+  constexpr std::string_view kDocSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="44" height="64" fill="white"/>
+        </mask>
+        <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="20" y="0" width="44" height="64" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="green" style="mask: url(#left) exclude, url(#right)"/>
+    </svg>
+  )svg";
+
+  const RendererBitmap directBitmap = RenderFullSvgDocument64(kDocSvg);
+  ExpectVisibleBitmap(directBitmap, "css_mask_snapshot_direct_visible");
+
+  // `ConcurrentDom` snapshot recording + replay must preserve `pushMaskCompositeLayer` /
+  // `popMaskCompositeLayer`.
+  SVGDocument snapshotDoc = ParseSvg(kDocSvg);
+  snapshotDoc.setCanvasSize(64, 64);
+  snapshotDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const RendererBitmap snapshotBitmap =
+      RenderDocumentWithBackend(snapshotDoc, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(snapshotBitmap, directBitmap,
+                                       "css_mask_multilayer_snapshot_replay",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathCloses) {
   for (const std::string_view shape :
        {R"(<circle cx="32" cy="32" r="1")", R"(<ellipse cx="32" cy="32" rx="1" ry="0.5")"}) {

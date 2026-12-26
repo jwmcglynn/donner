@@ -5131,6 +5131,59 @@ void ResolveStoredFontSizeRelativeDasharray(
   }
 }
 
+void ResolveCssGradientStopsForFontSize(std::vector<CssGradientStop>& stops, double resolvedPx,
+                                        double rootFontSizePx) {
+  for (CssGradientStop& stop : stops) {
+    if (stop.position.has_value()) {
+      stop.position = ResolveFontSizeRelativeLength(*stop.position, resolvedPx, rootFontSizePx);
+    }
+  }
+}
+
+void ResolveMaskImageLengthsForFontSize(std::vector<MaskImageSource>& sources, double resolvedPx,
+                                        double rootFontSizePx) {
+  for (MaskImageSource& source : sources) {
+    if (auto* lin = std::get_if<CssLinearGradient>(&source.value)) {
+      ResolveCssGradientStopsForFontSize(lin->stops, resolvedPx, rootFontSizePx);
+    } else if (auto* rad = std::get_if<CssRadialGradient>(&source.value)) {
+      if (rad->radiusX.has_value()) {
+        rad->radiusX = ResolveFontSizeRelativeLength(*rad->radiusX, resolvedPx, rootFontSizePx);
+      }
+      if (rad->radiusY.has_value()) {
+        rad->radiusY = ResolveFontSizeRelativeLength(*rad->radiusY, resolvedPx, rootFontSizePx);
+      }
+      rad->center.x.offset =
+          ResolveFontSizeRelativeLength(rad->center.x.offset, resolvedPx, rootFontSizePx);
+      rad->center.y.offset =
+          ResolveFontSizeRelativeLength(rad->center.y.offset, resolvedPx, rootFontSizePx);
+      ResolveCssGradientStopsForFontSize(rad->stops, resolvedPx, rootFontSizePx);
+    }
+  }
+}
+
+void ResolveMaskLengthsForFontSize(PropertyRegistry& properties, double resolvedPx,
+                                   double rootFontSizePx) {
+  if (properties.maskSize.value.has_value()) {
+    for (MaskSize& size : *properties.maskSize.value) {
+      if (size.width.has_value()) {
+        size.width = ResolveFontSizeRelativeLength(*size.width, resolvedPx, rootFontSizePx);
+      }
+      if (size.height.has_value()) {
+        size.height = ResolveFontSizeRelativeLength(*size.height, resolvedPx, rootFontSizePx);
+      }
+    }
+  }
+  if (properties.maskPosition.value.has_value()) {
+    for (MaskPosition& pos : *properties.maskPosition.value) {
+      pos.x.offset = ResolveFontSizeRelativeLength(pos.x.offset, resolvedPx, rootFontSizePx);
+      pos.y.offset = ResolveFontSizeRelativeLength(pos.y.offset, resolvedPx, rootFontSizePx);
+    }
+  }
+  if (properties.maskImage.value.has_value()) {
+    ResolveMaskImageLengthsForFontSize(*properties.maskImage.value, resolvedPx, rootFontSizePx);
+  }
+}
+
 }  // namespace
 
 void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontSizePx,
@@ -5172,6 +5225,7 @@ void PropertyRegistry::resolveFontSize(double parentFontSizePx, double rootFontS
   ResolveStoredFontSizeRelativeDasharray(strokeDasharray, resolvedPx, effectiveRootFontSizePx);
   ResolveStoredFontSizeRelativeLength(letterSpacing, resolvedPx, effectiveRootFontSizePx);
   ResolveStoredFontSizeRelativeLength(wordSpacing, resolvedPx, effectiveRootFontSizePx);
+  ResolveMaskLengthsForFontSize(*this, resolvedPx, effectiveRootFontSizePx);
 }
 
 void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {

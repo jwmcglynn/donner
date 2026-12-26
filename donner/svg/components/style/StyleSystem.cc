@@ -3304,6 +3304,25 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
   return resolved;
 }
 
+bool HasFontMetricMaskLengths(const PropertyRegistry& properties) {
+  if (const auto* sizes = properties.maskSize.getStoredValue()) {
+    for (const MaskSize& size : *sizes) {
+      if ((size.width && size.width->usesFontMetricUnit()) ||
+          (size.height && size.height->usesFontMetricUnit())) {
+        return true;
+      }
+    }
+  }
+  if (const auto* positions = properties.maskPosition.getStoredValue()) {
+    for (const MaskPosition& pos : *positions) {
+      if (pos.x.offset.usesFontMetricUnit() || pos.y.offset.usesFontMetricUnit()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
   const auto hasMetric = [](const auto& prop) {
     const Lengthd* stored = prop.getStoredValue();
@@ -3314,10 +3333,12 @@ bool HasFontMetricInheritedLengths(const PropertyRegistry& properties) {
     return true;
   }
   if (const StrokeDasharray* dashes = properties.strokeDasharray.getStoredValue()) {
-    return std::any_of(dashes->begin(), dashes->end(),
-                       [](const Lengthd& dash) { return dash.usesFontMetricUnit(); });
+    if (std::any_of(dashes->begin(), dashes->end(),
+                    [](const Lengthd& dash) { return dash.usesFontMetricUnit(); })) {
+      return true;
+    }
   }
-  return false;
+  return HasFontMetricMaskLengths(properties);
 }
 
 Lengthd ResolveFontMetricLength(const Lengthd& length, const FontMetrics& metrics) {
@@ -3346,6 +3367,22 @@ void ResolveFontMetricInheritedLengths(PropertyRegistry& properties, const FontM
   if (properties.strokeDasharray.value.has_value()) {
     for (Lengthd& dash : *properties.strokeDasharray.value) {
       dash = ResolveFontMetricLength(dash, metrics);
+    }
+  }
+  if (properties.maskSize.value.has_value()) {
+    for (MaskSize& size : *properties.maskSize.value) {
+      if (size.width.has_value()) {
+        size.width = ResolveFontMetricLength(*size.width, metrics);
+      }
+      if (size.height.has_value()) {
+        size.height = ResolveFontMetricLength(*size.height, metrics);
+      }
+    }
+  }
+  if (properties.maskPosition.value.has_value()) {
+    for (MaskPosition& pos : *properties.maskPosition.value) {
+      pos.x.offset = ResolveFontMetricLength(pos.x.offset, metrics);
+      pos.y.offset = ResolveFontMetricLength(pos.y.offset, metrics);
     }
   }
 }

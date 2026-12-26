@@ -6583,7 +6583,7 @@ double ResolveCenterAxis(const RadialClipPath::Position& pos, double size, const
 }
 
 struct PreparedCssGradient {
-  enum class Kind { None, Linear, Radial };
+  enum class Kind { None, Linear, Radial, SolidLastStop };
   Kind kind = Kind::None;
   bool repeating = false;
   std::vector<ResolvedStop> stops;
@@ -6668,7 +6668,15 @@ PreparedCssGradient PrepareRadialCssGradient(const CssRadialGradient& rad, doubl
   }
   const Vector2d radii =
       ResolveRadialGradientRadii(rad, cx, cy, tileW, tileH, tileBox, fontMetrics);
-  if (!std::isfinite(radii.x) || !(radii.x > 0.0) || !std::isfinite(radii.y) || !(radii.y > 0.0)) {
+  if (!std::isfinite(radii.x) || !std::isfinite(radii.y) || radii.x < 0.0 || radii.y < 0.0) {
+    return prepared;
+  }
+  if (radii.x == 0.0 || radii.y == 0.0) {
+    if (!rad.repeating && !rad.stops.empty()) {
+      prepared.kind = PreparedCssGradient::Kind::SolidLastStop;
+      prepared.stops.push_back(
+          ConvertCssGradientStop(rad.stops.back(), 0.0, fontMetrics, currentColor));
+    }
     return prepared;
   }
   prepared.kind = PreparedCssGradient::Kind::Radial;
@@ -6703,6 +6711,12 @@ std::array<double, 4> SamplePreparedCssGradient(const PreparedCssGradient& prepa
     const double t = (d + prepared.gradLen * 0.5) / prepared.gradLen;
     return std::isfinite(t) ? SampleResolvedStops(prepared.stops, t, prepared.repeating)
                             : std::array<double, 4>{0.0, 0.0, 0.0, 0.0};
+  }
+  if (prepared.kind == PreparedCssGradient::Kind::SolidLastStop) {
+    return prepared.stops.empty()
+               ? std::array<double, 4>{0.0, 0.0, 0.0, 0.0}
+               : std::array<double, 4>{prepared.stops.back().r, prepared.stops.back().g,
+                                       prepared.stops.back().b, prepared.stops.back().a};
   }
   if (prepared.kind == PreparedCssGradient::Kind::Radial) {
     const double t =

@@ -146,6 +146,8 @@ public:
                 ColorInterpolation colorInterpolation) override;
   void transitionMaskToContent() override;
   void popMask() override;
+  void pushMaskCompositeLayer(MaskCompositeMode mode) override;
+  void popMaskCompositeLayer() override;
   [[nodiscard]] bool beginPatternTile(const Box2d& tileRect,
                                       const Transform2d& targetFromPattern) override;
   [[nodiscard]] bool beginPatternWindow(const Box2d& windowRect,

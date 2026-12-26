@@ -82,6 +82,12 @@ struct TransitionMaskToContentCommand {};
 
 struct PopMaskCommand {};
 
+struct PushMaskCompositeLayerCommand {
+  MaskCompositeMode mode = MaskCompositeMode::Add;
+};
+
+struct PopMaskCompositeLayerCommand {};
+
 struct BeginPatternTileCommand {
   Box2d tileRect;
   Transform2d targetFromPattern;
@@ -181,6 +187,7 @@ using RenderCommand =
                  PopTransformCommand, PushClipCommand, PopClipCommand, PushIsolatedLayerCommand,
                  PopIsolatedLayerCommand, PushFilterLayerCommand, PopFilterLayerCommand,
                  PushMaskCommand, TransitionMaskToContentCommand, PopMaskCommand,
+                 PushMaskCompositeLayerCommand, PopMaskCompositeLayerCommand,
                  BeginPatternTileCommand, EndPatternTileCommand, SetPaintCommand, DrawPathCommand,
                  DrawRectCommand, DrawEllipseCommand, DrawImageCommand, DrawTextCommand>;
 
@@ -671,6 +678,10 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const TransitionMaskToContentCommand&) { renderer.transitionMaskToContent(); },
           [&](const PopMaskCommand&) { renderer.popMask(); },
+          [&](const PushMaskCompositeLayerCommand& value) {
+            renderer.pushMaskCompositeLayer(value.mode);
+          },
+          [&](const PopMaskCompositeLayerCommand&) { renderer.popMaskCompositeLayer(); },
           [&](const BeginPatternTileCommand& value) { (void)value.begin(renderer); },
           [&](const EndPatternTileCommand& value) {
             renderer.endPatternTile(value.forStroke, value.spanSlot);
@@ -1034,6 +1045,14 @@ void RenderSnapshotRecorder::transitionMaskToContent() {
 
 void RenderSnapshotRecorder::popMask() {
   snapshot_.impl_->commands.push_back(PopMaskCommand{});
+}
+
+void RenderSnapshotRecorder::pushMaskCompositeLayer(MaskCompositeMode mode) {
+  snapshot_.impl_->commands.push_back(PushMaskCompositeLayerCommand{mode});
+}
+
+void RenderSnapshotRecorder::popMaskCompositeLayer() {
+  snapshot_.impl_->commands.push_back(PopMaskCompositeLayerCommand{});
 }
 
 bool RenderSnapshotRecorder::beginPatternTile(const Box2d& tileRect,

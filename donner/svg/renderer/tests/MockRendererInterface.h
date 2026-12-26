@@ -41,6 +41,8 @@ public:
               (override));
   MOCK_METHOD(void, transitionMaskToContent, (), (override));
   MOCK_METHOD(void, popMask, (), (override));
+  MOCK_METHOD(void, pushMaskCompositeLayer, (MaskCompositeMode mode), (override));
+  MOCK_METHOD(void, popMaskCompositeLayer, (), (override));
   MOCK_METHOD(bool, beginPatternTile, (const Box2d& tileRect, const Transform2d& targetFromPattern),
               (override));
   MOCK_METHOD(bool, beginPatternWindow,

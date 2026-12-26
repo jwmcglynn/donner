@@ -1840,6 +1840,29 @@ TEST_F(StyleSystemTest, InsetDetachedRootContextUsesInitialFontWithoutRecursion)
   context.rootEntity = originalRoot;
 }
 
+TEST_F(StyleSystemTest, MaskSizeAndPositionComputeFontRelativeLengthsBeforeInheritance) {
+  auto document = ParseAndComputeStyles(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g style="font-size: 20px; mask-size: 1em 1em; mask-position: 1em 0.5em">
+        <rect id="child" style="font-size: 40px; mask-size: inherit; mask-position: inherit"/>
+      </g>
+    </svg>)svg");
+  const auto element = document.querySelector("#child");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const auto& properties = document.registry()
+                               .get<ComputedStyleComponent>(element->entityHandle().entity())
+                               .properties();
+  ASSERT_THAT(properties, NotNull());
+  const MaskSize expectedSize{MaskSize::Mode::Lengths, Lengthd(20.0, Lengthd::Unit::Px),
+                              Lengthd(20.0, Lengthd::Unit::Px)};
+  const MaskPosition expectedPosition{
+      RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false},
+      RadialClipPath::Position{Lengthd(10.0, Lengthd::Unit::Px), false},
+  };
+  EXPECT_THAT(properties->maskSize.get(), testing::Optional(ElementsAre(expectedSize)));
+  EXPECT_THAT(properties->maskPosition.get(), testing::Optional(ElementsAre(expectedPosition)));
+}
+
 TEST(StyleResourceBudgetTest, SharesRetainedBytesAcrossDocumentFamily) {
   DocumentResourceFamilyBudget::Limits familyLimits;
   familyLimits.computedStyleBytes = 1024;

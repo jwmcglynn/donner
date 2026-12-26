@@ -6,6 +6,7 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/graph/Reference.h"
 
@@ -89,7 +90,9 @@ public:
   void clearExtraMaskBranches() { extraMaskBranches_.clear(); }
 
   /// Additional `<mask>` layer references beyond the primary `OffscreenMask` branch.
-  const std::vector<Reference>& extraMaskBranches() const { return extraMaskBranches_; }
+  const std::vector<Reference>& extraMaskBranches() const UTILS_LIFETIME_BOUND {
+    return extraMaskBranches_;
+  }
 
 private:
   /// Contains all of the branches for this shadow tree.

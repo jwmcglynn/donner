@@ -150,6 +150,34 @@ TEST(RendererSnapshotTests, ReplayingSnapshotPreservesMaskColorInterpolation) {
   driver.draw(snapshot);
 }
 
+TEST(RendererSnapshotTests, ReplayingSnapshotPreservesMaskCompositeLayers) {
+  SVGDocument document = MakeDocument(R"svg(
+    <defs>
+      <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <rect x="0" y="0" width="12" height="16" fill="white" />
+      </mask>
+      <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <rect x="4" y="0" width="12" height="16" fill="white" />
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="green" style="mask: url(#left) exclude, url(#right)" />
+  )svg");
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+
+  {
+    ::testing::InSequence seq;
+    EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskCompositeMode::Add)).Times(1);
+    EXPECT_CALL(renderer, popMaskCompositeLayer()).Times(1);
+    EXPECT_CALL(renderer, pushMaskCompositeLayer(MaskCompositeMode::Exclude)).Times(1);
+    EXPECT_CALL(renderer, popMaskCompositeLayer()).Times(1);
+  }
+
+  driver.draw(snapshot);
+}
+
 TEST(RendererSnapshotTests, ConcurrentDomMutationsCanCompleteWhileSnapshotReplays) {
   SVGDocument document = MakeDocument(R"svg(
     <rect x="1" y="2" width="8" height="6" fill="red" />
