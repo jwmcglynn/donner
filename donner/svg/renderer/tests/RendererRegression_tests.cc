@@ -13680,5 +13680,95 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, CssMaskManyExcludeLayersStayLinear) {
+  // 33 layers of `exclude` over the same full mask: an odd number of identical masks XORs to full
+  // coverage, whereas 32 layers XOR to empty. Exponential O(2^N) compositing would hang here.
+  auto buildSvg = [](int count) {
+    std::string images;
+    std::string composites;
+    for (int i = 0; i < count; ++i) {
+      if (i > 0) {
+        images += ", ";
+        composites += ", ";
+      }
+      images += "url(#m)";
+      composites += "exclude";
+    }
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="8" y="8" width="48" height="48" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="green" style="mask-image: )svg" +
+           images + "; mask-composite: " + composites + R"svg("/>
+    </svg>)svg";
+  };
+
+  const RendererBitmap expectedOdd = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="8" y="8" width="48" height="48" fill="green"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedEven = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
+  )svg");
+
+  const RendererBitmap actual33 = RenderFullSvgDocument64(buildSvg(33));
+  const RendererBitmap actual32 = RenderFullSvgDocument64(buildSvg(32));
+  editor::tests::CompareBitmapToBitmap(actual33, expectedOdd, "css_mask_33_exclude_layers",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(actual32, expectedEven, "css_mask_32_exclude_layers",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, CssMaskCyclicMultiLayerReferencesDoNotHang) {
+  const RendererBitmap actual = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="m1" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="32" height="64" fill="white" style="mask-image: url(#m2)"/>
+        </mask>
+        <mask id="m2" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="64" height="32" fill="white" style="mask-image: url(#m1)"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="green" style="mask-image: url(#m1), url(#m2)"/>
+    </svg>
+  )svg");
+  EXPECT_EQ(actual.dimensions, Vector2i(64, 64));
+}
+
+TEST_F(RendererRegressionTests, CssMaskEdgeSizesZeroHugeAndCalc) {
+  const RendererBitmap expectedEmpty = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"/>
+  )svg");
+  const RendererBitmap zeroSize = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white); mask-size: 0px 0px"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(zeroSize, expectedEmpty, "css_mask_zero_size",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap hugeSize = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(white, white); mask-size: 1e30px 1e30px"/>
+    </svg>
+  )svg");
+  EXPECT_EQ(hugeSize.dimensions, Vector2i(64, 64));
+
+  const RendererBitmap calcMask = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="64" height="64" fill="green"
+            style="mask-image: linear-gradient(to right, white calc(50% - 4px), transparent calc(50% - 4px));
+                   mask-position: calc(0% + 4px) 0px; mask-repeat: no-repeat"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(calcMask, "css_mask_calc_visible");
+}
+
 }  // namespace
 }  // namespace donner::svg

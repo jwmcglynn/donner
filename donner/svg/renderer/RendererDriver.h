@@ -621,23 +621,15 @@ private:
                          std::span<const components::ResolvedMaskLayer> layers,
                          const Box2d& fillBox, const Box2d& strokeBox,
                          const Transform2d& surfaceFromEntity);
-  void replayMaskSubtree(RenderingInstanceView& view, Registry& registry,
-                         const components::SubtreeInfo& subtree, const Box2d& bounds);
-  bool pushResolvedMaskLayer(RenderingInstanceView& view, Registry& registry,
-                             const components::RenderingInstanceComponent& instance,
-                             const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
-                             const Box2d& strokeBox, const Transform2d& surfaceFromEntity);
-  void drawMaskLayerAsAlpha(RenderingInstanceView& view, Registry& registry,
-                            const components::RenderingInstanceComponent& instance,
-                            const components::ResolvedMaskLayer& layer, const Box2d& fillBox,
-                            const Box2d& strokeBox, const Box2d& coverRect,
-                            const Transform2d& surfaceFromEntity);
-  void renderMaskLayerComposite(RenderingInstanceView& view, Registry& registry,
-                                const components::RenderingInstanceComponent& instance,
-                                const components::ResolvedMask& mask, std::size_t idx,
-                                const Box2d& fillBox, const Box2d& strokeBox,
-                                const Box2d& coverRect, const Transform2d& surfaceFromEntity,
-                                const components::FilterGraph& invertAlpha);
+  bool rasterizeMaskElementLayerAlpha(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance,
+                                      const components::ResolvedMaskLayer& layer,
+                                      const Box2d& localRect, int pixelW, int pixelH,
+                                      std::vector<double>& outLayerAlpha);
+  int renderMultiLayerMask(RenderingInstanceView& view, Registry& registry,
+                           const components::RenderingInstanceComponent& instance,
+                           const components::ResolvedMask& mask, const Box2d& fillBox,
+                           const Box2d& strokeBox, const Transform2d& surfaceFromEntity);
   void skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
                              const components::RenderingInstanceComponent& instance,
                              const components::ResolvedMask& mask);

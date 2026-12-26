@@ -1122,7 +1122,11 @@ public:
     Entity current = entity.entity();
     LayoutSystem layout;
     while (current != entt::null && current != clipPathRoot) {
-      result = result * layout.getEntityFromParentTransform(EntityHandle(registry_, current));
+      const EntityHandle handle(registry_, current);
+      const Transform2d step = current == entity.entity()
+                                   ? layout.getEntityFromParentTransform(handle)
+                                   : layout.getEntityContentFromParentTransform(handle);
+      result = result * step;
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       if (!tree) {
         break;
@@ -3956,16 +3960,39 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
   }
 }
 
+struct NestedMarkerWork {
+  Entity shadowEntity;
+  ShadowBranchType branchType;
+  Reference reference;
+};
+
+void CollectNestedMarkerWorkForShadowIndex(Registry& registry,
+                                           const ComputedShadowTreeComponent& computedShadow,
+                                           size_t instanceIndex,
+                                           std::vector<NestedMarkerWork>& outWork) {
+  for (const Entity shadowEntity : computedShadow.offscreenShadowEntities(instanceIndex)) {
+    const auto* shadowStyle = registry.try_get<ComputedStyleComponent>(shadowEntity);
+    if (!shadowStyle || !shadowStyle->properties()) {
+      continue;
+    }
+    const auto& props = *shadowStyle->properties();
+    if (auto m = props.markerStart.get()) {
+      outWork.push_back({shadowEntity, ShadowBranchType::OffscreenMarkerStart, m.value()});
+    }
+    if (auto m = props.markerMid.get()) {
+      outWork.push_back({shadowEntity, ShadowBranchType::OffscreenMarkerMid, m.value()});
+    }
+    if (auto m = props.markerEnd.get()) {
+      outWork.push_back({shadowEntity, ShadowBranchType::OffscreenMarkerEnd, m.value()});
+    }
+  }
+}
+
 void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningSink) {
   {
     // Collect shadow entities that need marker shadow trees (can't modify registry while
     // iterating views).
-    struct MarkerWork {
-      Entity shadowEntity;
-      ShadowBranchType branchType;
-      Reference reference;
-    };
-    std::vector<MarkerWork> nestedMarkerWork;
+    std::vector<NestedMarkerWork> nestedMarkerWork;
 
     for (auto view = registry.view<ComputedShadowTreeComponent>(); auto entity : view) {
       const auto& computedShadow = view.get<ComputedShadowTreeComponent>(entity);
@@ -3974,28 +4001,20 @@ void InstantiateNestedMarkerTrees(Registry& registry, ParseWarningSink& warningS
         continue;
       }
       for (auto [branchType, ref] : offscreen->branches()) {
-        const std::optional<size_t> instanceIndex = computedShadow.findOffscreenShadow(branchType);
-        if (!instanceIndex) {
+        if (const auto instanceIndex = computedShadow.findOffscreenShadow(branchType)) {
+          CollectNestedMarkerWorkForShadowIndex(registry, computedShadow, *instanceIndex,
+                                                nestedMarkerWork);
+        }
+      }
+      for (const Reference& extraRef : offscreen->extraMaskBranches()) {
+        const auto resolved = extraRef.resolve(registry);
+        if (!resolved) {
           continue;
         }
-        for (const Entity shadowEntity : computedShadow.offscreenShadowEntities(*instanceIndex)) {
-          const auto* shadowStyle = registry.try_get<ComputedStyleComponent>(shadowEntity);
-          if (!shadowStyle || !shadowStyle->properties()) {
-            continue;
-          }
-          const auto& props = *shadowStyle->properties();
-          if (auto m = props.markerStart.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerStart, m.value()});
-          }
-          if (auto m = props.markerMid.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerMid, m.value()});
-          }
-          if (auto m = props.markerEnd.get()) {
-            nestedMarkerWork.push_back(
-                {shadowEntity, ShadowBranchType::OffscreenMarkerEnd, m.value()});
-          }
+        if (const auto instanceIndex = computedShadow.findOffscreenShadow(
+                ShadowBranchType::OffscreenMask, resolved->handle.entity())) {
+          CollectNestedMarkerWorkForShadowIndex(registry, computedShadow, *instanceIndex,
+                                                nestedMarkerWork);
         }
       }
     }

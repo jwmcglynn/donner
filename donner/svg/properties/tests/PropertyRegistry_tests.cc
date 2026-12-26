@@ -2492,6 +2492,54 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
   }
 }
 
+TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
+  std::string tooManyLayers;
+  for (std::size_t i = 0; i < kMaxMaskLayers + 1; ++i) {
+    if (i > 0) {
+      tooManyLayers += ", ";
+    }
+    tooManyLayers += "url(#m)";
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: url(#ok)");
+    const css::Declaration overflowImage =
+        css::CSS::ParseStyleAttribute("mask-image: " + tooManyLayers).at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowImage, Specificity::Override()).has_value());
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask: url(#ok)");
+    const css::Declaration overflowShorthand =
+        css::CSS::ParseStyleAttribute("mask: " + tooManyLayers).at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowShorthand, Specificity::Override()).has_value());
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+  }
+
+  std::string tooManyStops;
+  for (std::size_t i = 0; i < kMaxCssGradientStops + 1; ++i) {
+    if (i > 0) {
+      tooManyStops += ", ";
+    }
+    tooManyStops += (i % 2 == 0) ? "white" : "black";
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: url(#ok)");
+    const css::Declaration overflowLinear =
+        css::CSS::ParseStyleAttribute("mask-image: linear-gradient(" + tooManyStops + ")").at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowLinear, Specificity::Override()).has_value());
+    const css::Declaration overflowRadial =
+        css::CSS::ParseStyleAttribute("mask-image: radial-gradient(" + tooManyStops + ")").at(0);
+    EXPECT_TRUE(registry.parseProperty(overflowRadial, Specificity::Override()).has_value());
+    ASSERT_TRUE(registry.maskImage.get().has_value());
+    EXPECT_THAT(*registry.maskImage.get(), testing::SizeIs(1));
+  }
+}
+
 TEST(PropertyRegistry, MarkerShorthandAcceptsNoneAndQuotedUrls) {
   PropertyRegistry quoted;
   quoted.parseStyle("marker: url(\"#m\")");
