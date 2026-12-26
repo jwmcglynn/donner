@@ -1457,5 +1457,24 @@ TEST(SVGInsertedXmlElement, WorksWithConcurrentDom) {
   EXPECT_THAT(document.querySelectorAll("circle").size(), Eq(1u));
 }
 
+TEST(SVGInsertedXmlElement, RemovesTreeOnlyChildFromDetachedParentInParsedDocument) {
+  SVGDocument document = ParseSVG(Source(""));
+  SVGGElement detachedParent = SVGGElement::Create(document);
+  SVGRectElement detachedChild = SVGRectElement::Create(document);
+  ASSERT_TRUE(detachedParent.appendChild(detachedChild).has_value());
+
+  const auto removeDetached = detachedParent.removeChild(detachedChild);
+  ASSERT_TRUE(removeDetached.has_value());
+  EXPECT_FALSE(detachedChild.parentElement().has_value());
+
+  SVGElement inSourceParent = document.querySelector("#to").value();
+  SVGRectElement inSourceChild = SVGRectElement::Create(document);
+  ASSERT_TRUE(inSourceParent.appendChild(inSourceChild).has_value());
+
+  const auto removeInSource = inSourceParent.removeChild(inSourceChild);
+  ASSERT_TRUE(removeInSource.has_value());
+  EXPECT_FALSE(inSourceChild.parentElement().has_value());
+}
+
 }  // namespace
 }  // namespace donner::svg
