@@ -56,6 +56,9 @@ def editor_cc_test(name, deps = [], tags = [], variants = None, renderer_backend
     """Keep each editor test and backend variant on the full-text product configuration and Geode by default."""
     implementation_kwargs = dict(kwargs)
     implementation_kwargs["visibility"] = ["//visibility:private"]
+    # Editor tests outside //donner/editor still require the full text tier, so default to
+    # "text_full" neutral compiles rather than the core "default" (text_full=False) configuration.
+    implementation_kwargs.setdefault("variant_neutral", "text_full")
     donner_cc_test(
         name = name + "_impl",
         deps = deps + [_FULL_TEXT_GUARD],

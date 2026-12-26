@@ -19,6 +19,16 @@ _EDITOR_ROOTS = {
     "wasm": "//donner/editor/wasm:serve_http",
 }
 
+# Native editor products require Geode unconditionally; disabling backend transitions only remains
+# compatible when the ambient configuration selects Geode.
+_GEODE_ONLY_ROOTS = {
+    "native": True,
+    "replay": True,
+    "mcp": True,
+    "shell_tests": True,
+    "mcp_tests": True,
+}
+
 # Resolve in this repository before Skylib creates its analysis-test transition.
 _TEXT_SETTING = str(Label("//donner/svg/renderer:text"))
 _FULL_TEXT_SETTING = str(Label("//donner/svg/renderer:text_full"))
@@ -96,12 +106,16 @@ def editor_product_dependency_tests():
             suffix = tier + ("_backend_transition_disabled" if bypass else "")
             for product, target in _EDITOR_ROOTS.items():
                 name = "editor_" + product + "_" + suffix + "_dependency_test"
+                geode_only_bypass = bypass and product in _GEODE_ONLY_ROOTS
                 configured_dependency_audit_test(
                     name = name,
                     target = target,
                     text_configuration = tier,
+                    renderer_backend = "geode" if geode_only_bypass else "inherit",
                     disable_backend_transitions = bypass,
-                    required = _FULL_TEXT_DEPS + ["//donner/editor:requires_text_true_and_text_full_true"],
+                    required = _FULL_TEXT_DEPS + ["//donner/editor:requires_text_true_and_text_full_true"] + (
+                        ["//donner/svg/renderer:renderer_geode"] if geode_only_bypass else []
+                    ),
                     size = "small",
                 )
                 tests.append(":" + name)
