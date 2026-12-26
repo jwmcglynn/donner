@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/FormatNumber.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -291,6 +292,20 @@ void AppendBasicShapeTypedSummary(const SVGElement& el, std::ostringstream& os) 
   }
 }
 
+std::string FormatPointsList(const std::vector<Vector2d>& points) {
+  std::ostringstream os;
+  os << "[";
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    if (i > 0) {
+      os << " ";
+    }
+    os << donner::detail::FormatNumberForSVG(points[i].x) << ","
+       << donner::detail::FormatNumberForSVG(points[i].y);
+  }
+  os << "]";
+  return os.str();
+}
+
 void AppendPathAndPolyTypedSummary(const SVGElement& el, std::ostringstream& os) {
   if (el.isa<SVGLineElement>()) {
     const auto l = el.cast<SVGLineElement>();
@@ -299,9 +314,9 @@ void AppendPathAndPolyTypedSummary(const SVGElement& el, std::ostringstream& os)
     const auto p = el.cast<SVGPathElement>();
     os << " path(d=" << p.d().str() << ")";
   } else if (el.isa<SVGPolygonElement>()) {
-    os << " polygon(n=" << el.cast<SVGPolygonElement>().points().size() << ")";
+    os << " polygon(points=" << FormatPointsList(el.cast<SVGPolygonElement>().points()) << ")";
   } else if (el.isa<SVGPolylineElement>()) {
-    os << " polyline(n=" << el.cast<SVGPolylineElement>().points().size() << ")";
+    os << " polyline(points=" << FormatPointsList(el.cast<SVGPolylineElement>().points()) << ")";
   }
 }
 

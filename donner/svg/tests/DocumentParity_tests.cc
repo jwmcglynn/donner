@@ -916,5 +916,40 @@ TEST(DocumentParityTests, ComparatorReportsDifferingRenderInstanceValues) {
                      testing::HasSubstr("matrix(1 0 0 1 5 7)")));
 }
 
+TEST(DocumentParityComparatorSelfTest, FailsOnSameLengthDifferentPolygonAndPolylinePoints) {
+  DocumentParityOptions opts;
+  opts.checkTree = false;
+
+  {
+    constexpr std::string_view kPolygonSvg =
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><polygon id="pg" points="0,0 4,0 4,4"/></svg>)";
+    SVGDocument edited = MustParseSVG(kPolygonSvg);
+    SVGDocument fresh = MustParseSVG(kPolygonSvg);
+    const std::uint64_t beforeRev = edited.handle()->revision();
+    edited.querySelector("#pg")->cast<SVGPolygonElement>().setPoints(
+        {Vector2d(0, 0), Vector2d(4, 0), Vector2d(8, 9)});
+    const ParityReport report = CompareDocumentsParity(edited, fresh, beforeRev, opts);
+    EXPECT_TRUE(report.hasCategory(ParityMismatchCategory::TypedState));
+    EXPECT_THAT(testing::PrintToString(report),
+                testing::AllOf(testing::HasSubstr("polygon(points=[0,0 4,0 8,9])"),
+                               testing::HasSubstr("polygon(points=[0,0 4,0 4,4])")));
+  }
+
+  {
+    constexpr std::string_view kPolylineSvg =
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><polyline id="pl" points="0,0 4,0 4,4"/></svg>)";
+    SVGDocument edited = MustParseSVG(kPolylineSvg);
+    SVGDocument fresh = MustParseSVG(kPolylineSvg);
+    const std::uint64_t beforeRev = edited.handle()->revision();
+    edited.querySelector("#pl")->cast<SVGPolylineElement>().setPoints(
+        {Vector2d(0, 0), Vector2d(7, 2), Vector2d(4, 4)});
+    const ParityReport report = CompareDocumentsParity(edited, fresh, beforeRev, opts);
+    EXPECT_TRUE(report.hasCategory(ParityMismatchCategory::TypedState));
+    EXPECT_THAT(testing::PrintToString(report),
+                testing::AllOf(testing::HasSubstr("polyline(points=[0,0 7,2 4,4])"),
+                               testing::HasSubstr("polyline(points=[0,0 4,0 4,4])")));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg::tests
