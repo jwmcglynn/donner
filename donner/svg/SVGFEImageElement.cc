@@ -37,6 +37,7 @@ SVGFEImageElement SVGFEImageElement::CreateOn(EntityHandle handle) {
 }
 
 RcString SVGFEImageElement::href() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   std::optional<RcString> value = getAttribute("href");
   if (!value) {
     if (const auto* attributes = handle_.try_get<donner::components::AttributesComponent>()) {
